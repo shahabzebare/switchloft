@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/waha-types",
+    "crates/waha-api",
+    "crates/waha-ws",
+    "crates/switchloft-store",
+    "crates/switchloft-media",
+    "crates/switchloft-voice",
+    "crates/switchloft-sys",
+    "crates/switchloft-core",
+    "crates/switchloft-bridge",
+    "crates/waha-mock",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/shahabzebare/switchloft"
+publish = false
+
+# Versions for every crate used by the workspace (Plan §4.1). Member crates use `workspace = true`.
+# switchloft-bridge is deliberately absent: no crate may depend on it (Plan §2).
+[workspace.dependencies]
+waha-types = { path = "crates/waha-types" }
+waha-api = { path = "crates/waha-api" }
+waha-ws = { path = "crates/waha-ws" }
+switchloft-store = { path = "crates/switchloft-store" }
+switchloft-media = { path = "crates/switchloft-media" }
+switchloft-voice = { path = "crates/switchloft-voice" }
+switchloft-sys = { path = "crates/switchloft-sys" }
+switchloft-core = { path = "crates/switchloft-core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Plan §10
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

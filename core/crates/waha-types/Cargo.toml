@@ -1,0 +1,11 @@
+[package]
+name = "waha-types"
+description = "Shared WAHA IDs, enums and DTOs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
