@@ -80,7 +80,7 @@ Before every commit: run `just fmt`, `just lint`, `just test` and `just check-de
 2. Branch from `main`, named `<task-key>/<slug>`, for example `p0-07/waha-mock`.
    - If a dependency's PR isn't merged yet, branch from that PR's branch instead (a stacked PR).
    - Set the PR base to that branch, and say so at the top of the PR.
-3. Write tests alongside the code, following the spec's test plan.
+3. Work test-first (see "Test-driven development" below), following the spec's test plan.
 4. Run the four `just` checks above. For Rust changes, also run the review below.
 5. Commit with Conventional Commits, scoped by area:
    - format: `feat(core): …`, `fix(app): …`, `chore(ci): …`;
@@ -91,7 +91,46 @@ Before every commit: run `just fmt`, `just lint`, `just test` and `just check-de
    - every acceptance criterion copied and ticked, with its evidence;
    - a "Deviations from the spec" section.
 7. Set the issue's label to `status:in-review`. Add `blocked` and say why if you're waiting on the owner.
-8. When review comments arrive, fix them in new commits on the same branch. Rebase stacked branches with `--force-with-lease`, and only on your own branches.
+8. Wait for the Claude review in CI, then follow "The review loop" below until it passes.
+
+## Test-driven development
+
+Work in red, green, refactor cycles, one requirement or acceptance criterion at a time:
+
+1. **Red:** write a test for the next requirement, run it, and watch it fail for the right reason (not a compile error or a typo).
+2. **Green:** write the least code that makes it pass.
+3. **Refactor:** clean up with all tests still green. Then take the next requirement.
+
+Rules:
+- **Every requirement gets at least one test** that would fail without the change. Name tests after the behaviour, for example `ack_never_moves_backwards`.
+- **Bugs and review findings start with a failing test** that reproduces them, then the fix.
+- **Commit the tests first.** Commit the failing test (`test(scope): …`) before the change that makes it pass, or show the red run in the PR under "How it was tested".
+- **Pick the right level of test:**
+  - Rust: unit tests next to the code, then integration tests against `waha-mock`.
+  - Payload decoding: `insta` snapshots on real fixtures.
+  - Parsers and IDs: `proptest`.
+  - Flutter: widget tests for behaviour, golden tests for looks.
+- **Exceptions** are only for files with no behaviour (docs, config, generated code) and Phase 0 spikes, which may prototype first. Say so in the PR and add the tests before the task closes.
+
+## The review loop
+
+Every non-draft PR is reviewed by Claude in CI (`.github/workflows/claude-pr-review.yml`).
+- The review posts one comment with a verdict: ✅ safe, ⚠️ fixes or ⛔ blocked.
+- It sets the required **`Claude review`** status check, and moves the labels `ready for review` → `changes requested` or `ready for owner`.
+
+**A PR is never merged unless the `Claude review` check is green and the owner approves.** You never merge, even when the check is green.
+
+When the verdict is ⚠️ or ⛔:
+1. Read the review comment: `gh pr view N --comments`.
+2. Fix every 🔴, 🟠 and 🟡 item test-first: a failing test that shows the problem, then the fix.
+3. Answer every ❓ question, in the PR or by updating the spec.
+4. Push to the same branch. The review runs again on the new commit.
+5. Reply in the PR with what you fixed, one line per finding with the commit.
+6. Repeat until ✅. Leave the 💡 Low items for the owner unless they're trivial.
+
+If you disagree with a finding, don't ignore it. Reply with the evidence (code, spec, plan or research) and let the owner decide.
+
+For stacked PRs, rebase onto the updated base branch with `--force-with-lease`, and only on your own branches.
 
 ## Review before committing Rust changes
 

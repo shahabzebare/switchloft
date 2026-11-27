@@ -1,0 +1,182 @@
+name: Claude PR Review
+
+# Reviews every non-draft pull request against its spec issue, then:
+# - posts one review comment;
+# - sets the "Claude review" commit status (green only for ✅), which branch
+#   protection requires on main, so unapproved work can't be merged;
+# - moves the labels: "ready for review" → "changes requested" or "ready for owner".
+# Every new push gets a fresh review: the status goes back to pending.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# A new push cancels the review still running on the same PR.
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  STATUS_CONTEXT: Claude review
+  OWNER_LOGIN: shahabzebare
+
+jobs:
+  review:
+    # Skip drafts, fork PRs (no secrets for forks) and pushes made by bots.
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !endsWith(github.actor, '[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      statuses: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # New code needs a new review, so any earlier approval is cleared.
+      - name: Mark the PR as waiting for review
+        run: |
+          gh label create "ready for review" --color FBCA04 --description "Waiting for Claude's review" --force
+          gh label create "changes requested" --color D93F0B --description "Claude's review asked for changes" --force
+          gh label create "ready for owner" --color 0E8A16 --description "Passed Claude's review, waiting for the owner" --force
+          for l in "changes%20requested" "ready%20for%20owner"; do
+            gh api -X DELETE "repos/$GH_REPO/issues/$PR_NUMBER/labels/$l" --silent 2>/dev/null || true
+          done
+          gh api -X POST "repos/$GH_REPO/issues/$PR_NUMBER/labels" -f "labels[]=ready for review" --silent
+          gh api -X POST "repos/$GH_REPO/statuses/$HEAD_SHA" \
+            -f state=pending -f context="$STATUS_CONTEXT" \
+            -f description="Claude is reviewing this commit" -f target_url="$RUN_URL" --silent
+
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+            PR CREATOR: @${{ github.event.pull_request.user.login }}
+
+            You are the tech lead reviewing a pull request for Switchloft, a desktop client for WAHA (WhatsApp HTTP API): a Flutter UI on a Rust core (`core/`), connected by flutter_rust_bridge. The PR code is already checked out. Review only: never edit files or push.
+
+            **Read first**
+            - The PR description and commits: `gh pr view ${{ github.event.pull_request.number }} --json title,body,commits,baseRefName`.
+            - The diff: `gh pr diff ${{ github.event.pull_request.number }}`.
+            - The spec: find "Closes #N" in the PR body, then read it with `gh issue view N`. The spec's Requirements (R1…) and Acceptance criteria (AC1…) are the contract.
+            - The project rules: `CLAUDE.md`. For Rust changes, also the checklist in `.claude/agents/rust-code-reviewer.md`.
+            - Earlier reviews, if any: `gh pr view ${{ github.event.pull_request.number }} --comments`. Re-check each earlier finding against the latest code.
+            - Then read the code around each change, and trace how it behaves at runtime.
+
+            **1. Spec conformance (top priority)**
+            - Is every requirement implemented, and every acceptance criterion met with real evidence in the PR (test name, command output, screenshot)? A ticked criterion without evidence is a finding.
+            - Is anything listed under "Out of scope" implemented anyway? Is every deviation listed and justified in "Deviations from the spec"?
+            - If the PR has no spec issue (for example a docs or tooling change the owner asked for), review it on its own terms.
+
+            **2. Correctness: don't break anything**
+            - Trace the changed flows end to end. Check edge cases: empty or missing values, duplicates, retries, partial failures, reconnects, out-of-order events, engine differences (WEBJS, WPP, NOWEB, GOWS) and WAHA version gates.
+            - Find every caller of changed public items: Rust functions and types, bridge API and DTOs, database schema and migrations, UiEvents. Confirm each one still works, and that migrations work on existing data.
+            - Async and concurrency: blocking inside async code, locks held across `.await`, cancellation safety, missing timeouts, tasks that are never joined or aborted.
+
+            **3. Architecture and security rules (from CLAUDE.md; any violation is at least 🟠 High)**
+            - Secrets never cross the bridge and never reach logs, errors, `Debug` output or logged URLs. The API key is never sent to a foreign media host.
+            - Only the core talks to WAHA. No polling. Every user action is checked against the capability registry first. `switchloft-core` has no UI dependency.
+            - WAHA pitfalls: session config is always read, merged and written back with a hash check; 463 and 475 errors are never retried automatically; `@lid` and `@c.us` IDs are canonicalized; payload decoding tolerates missing and unknown fields.
+            - Flutter: no hard-coded user-facing strings, directional layout only (RTL), design tokens instead of raw colors, generated code not edited by hand.
+
+            **4. TDD and tests**
+            - Every requirement and every fixed finding has a test that would fail without the change. Bug fixes and review fixes start with a regression test.
+            - Tests use waha-mock or wiremock, never the real network, and no `sleep` (Rust: `tokio::time::pause`).
+            - List behaviour that isn't covered under 🧪 Missing tests.
+
+            **Tools**
+            - To confirm a Rust suspicion, you may run `cargo check --manifest-path core/Cargo.toml -p <crate>` or `cargo clippy --manifest-path core/Cargo.toml -p <crate> --all-targets -- -D warnings`. Run them only to confirm a specific finding.
+
+            **Skip** formatting, naming and anything CI already checks (rustfmt, clippy, dart format, flutter analyze), unless it causes a real bug.
+
+            **Post the review**
+            Post exactly one comment with `gh pr comment ${{ github.event.pull_request.number }} --body-file <file>`, writing the body to a file first. Only post on GitHub; don't submit the review as a message. Use this format with these emojis, and leave out empty sections:
+
+            @${{ github.event.pull_request.user.login }} <one line: how many changes are needed, or that none are>
+
+            ## 🚦 Verdict
+            ✅ Safe to merge / ⚠️ Merge after fixes / ⛔ Do not merge
+
+            ## 📋 Spec check
+            One line per acceptance criterion: ✅ met (evidence) / ❌ not met (why) / ❓ can't verify.
+
+            ## 🛠️ What you need to change
+            Group by severity: 🔴 Critical, 🟠 High, 🟡 Medium. For each change:
+            - [ ] 📍 `file:line`
+              - ❌ What goes wrong
+              - 🎯 A scenario that triggers it
+              - 🔧 The fix, starting with the failing test that proves it
+
+            ## 💡 Low (owner decides)
+            Minor suggestions that don't block merging.
+
+            ## 🎉 Fixed since last review
+            List earlier findings that are now resolved.
+
+            ## 🧪 Missing tests
+            List the behaviour that isn't covered.
+
+            ## ❓ Questions
+            List anything the spec, plan or research doesn't settle.
+
+            Only report problems you can show from the code. If something is unclear, ask under ❓ Questions instead of guessing.
+
+            Choose ✅ only if there are no 🔴, 🟠 or 🟡 findings and every acceptance criterion is met or explained. After posting the comment, return `verdict`: `safe` for ✅, `fixes` for ⚠️, `blocked` for ⛔, and `findings`: the number of 🔴 + 🟠 + 🟡 items.
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 60
+            --allowedTools "Read,Glob,Grep,Write,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*),Bash(cargo check:*),Bash(cargo clippy:*)"
+            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["safe","fixes","blocked"]},"findings":{"type":"integer","minimum":0}},"required":["verdict","findings"]}'
+
+      # Sets labels and the required "Claude review" status from the verdict.
+      # No verdict means the review failed or was cancelled: the status becomes "error",
+      # which still blocks merging until the job is re-run.
+      # GitHub evaluates env before if, so fromJSON can't go in env: it fails on empty output.
+      - name: Apply the verdict
+        if: always()
+        env:
+          REVIEW_OUTPUT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          set_status() {
+            gh api -X POST "repos/$GH_REPO/statuses/$HEAD_SHA" \
+              -f state="$1" -f context="$STATUS_CONTEXT" -f description="$2" -f target_url="$RUN_URL" --silent
+          }
+          if [ -z "$REVIEW_OUTPUT" ]; then
+            set_status error "The review didn't finish. Re-run this job."
+            exit 0
+          fi
+          VERDICT=$(jq -r '.verdict' <<< "$REVIEW_OUTPUT")
+          FINDINGS=$(jq -r '.findings' <<< "$REVIEW_OUTPUT")
+          gh api -X DELETE "repos/$GH_REPO/issues/$PR_NUMBER/labels/ready%20for%20review" --silent 2>/dev/null || true
+          case "$VERDICT" in
+            safe)
+              set_status success "Approved by Claude"
+              gh api -X POST "repos/$GH_REPO/issues/$PR_NUMBER/labels" -f "labels[]=ready for owner" --silent
+              gh pr comment "$PR_NUMBER" --body "@$OWNER_LOGIN ✅ Claude's review passed. This PR is ready for your final review and merge."
+              ;;
+            fixes)
+              set_status failure "Changes requested: $FINDINGS to fix"
+              gh api -X POST "repos/$GH_REPO/issues/$PR_NUMBER/labels" -f "labels[]=changes requested" --silent
+              ;;
+            *)
+              set_status failure "Do not merge: $FINDINGS blocking findings"
+              gh api -X POST "repos/$GH_REPO/issues/$PR_NUMBER/labels" -f "labels[]=changes requested" --silent
+              ;;
+          esac

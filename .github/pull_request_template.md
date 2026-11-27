@@ -14,7 +14,10 @@ Closes #<!-- issue number -->
 
 ## How it was tested
 
-- [ ] Locally on macOS
+<!-- Test-first: show the red run (the test failing before the change), or link the commit that added the failing test. -->
+
+- [ ] Red: tests written first and seen failing (output or commit):
+- [ ] Green: locally on macOS
 - [ ] CI on Linux, macOS and Windows
 - [ ] Needs an owner check (what and where):
 
@@ -28,6 +31,7 @@ None
 
 - [ ] Every acceptance criterion is met
 - [ ] CI is green (format, lints with warnings as errors, tests, generated code up to date)
-- [ ] Tests added as the spec's test plan says
+- [ ] Tests written first, as the spec's test plan says; every requirement has a test
+- [ ] The `Claude review` check is green, and every finding is fixed or answered
 - [ ] No secrets in code, logs, URLs or the bridge
 - [ ] Docs and the plan updated if behaviour or a decision changed
