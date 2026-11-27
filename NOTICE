@@ -1,0 +1,16 @@
+Switchloft
+Copyright 2026 The Switchloft Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Switchloft is an independent open-source project. It is not affiliated with,
+endorsed by or sponsored by WhatsApp, Meta or devlike.pro.
+
+Third-party components
+======================
+
+Each pull request that adds a dependency, font or bundled asset adds a row here.
+"How it is used" is one of: linked, bundled, dynamically loaded.
+
+| Component | Version | License | How it is used | Source URL |
+|---|---|---|---|---|
