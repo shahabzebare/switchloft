@@ -101,3 +101,5 @@ class UiEventBatch {
           seq == other.seq &&
           ticks == other.ticks;
 }
+
+// THROWAWAY (P0-06 AC3): a hand edit to generated code.
