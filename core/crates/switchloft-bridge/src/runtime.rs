@@ -14,18 +14,27 @@ use crate::api::{AppInfo, BridgeError, InitConfig, UiEventBatch};
 /// is gone (Dart cancelled the stream), which stops the ticker.
 pub(crate) trait BatchSink: Send + 'static {
     fn send(&self, batch: UiEventBatch) -> bool;
+    /// Delivers an error to the Dart stream's listener.
+    fn send_error(&self, error: BridgeError) -> bool;
 }
 
 impl BatchSink for crate::frb_generated::StreamSink<UiEventBatch> {
     fn send(&self, batch: UiEventBatch) -> bool {
         self.add(batch).is_ok()
     }
+
+    fn send_error(&self, error: BridgeError) -> bool {
+        self.add_error(error).is_ok()
+    }
 }
 
 pub(crate) struct BridgeState {
     runtime: OnceLock<Runtime>,
     info: OnceLock<AppInfo>,
-    ticker: Mutex<Option<tokio::task::AbortHandle>>,
+    /// Serializes `init` so concurrent calls build one runtime.
+    init_lock: Mutex<()>,
+    /// The task forwarding ticks to the current Dart stream.
+    stream_task: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 pub(crate) static STATE: BridgeState = BridgeState::new();
@@ -35,7 +44,8 @@ impl BridgeState {
         Self {
             runtime: OnceLock::new(),
             info: OnceLock::new(),
-            ticker: Mutex::new(None),
+            init_lock: Mutex::new(()),
+            stream_task: Mutex::new(None),
         }
     }
 
@@ -89,7 +99,7 @@ impl BridgeState {
             let _ = ticker.await;
         });
         let previous = self
-            .ticker
+            .stream_task
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replace(forward.abort_handle());
@@ -104,8 +114,10 @@ impl BridgeState {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
     use std::time::Duration;
+
+    use tokio::runtime::Builder;
 
     use super::*;
 
@@ -116,12 +128,28 @@ mod tests {
         }
     }
 
-    /// Counts batches and can be closed, like a Dart stream being cancelled.
-    #[derive(Clone, Default)]
+    /// Records what reaches it and can be closed, like a cancelled Dart stream.
+    #[derive(Clone)]
     struct TestSink {
         received: Arc<AtomicI64>,
         last_tick: Arc<AtomicI64>,
+        last_seq: Arc<AtomicI64>,
+        seq_in_order: Arc<AtomicBool>,
+        errors: Arc<Mutex<Vec<BridgeError>>>,
         closed: Arc<AtomicBool>,
+    }
+
+    impl Default for TestSink {
+        fn default() -> Self {
+            Self {
+                received: Arc::default(),
+                last_tick: Arc::default(),
+                last_seq: Arc::default(),
+                seq_in_order: Arc::new(AtomicBool::new(true)),
+                errors: Arc::default(),
+                closed: Arc::default(),
+            }
+        }
     }
 
     impl BatchSink for TestSink {
@@ -130,9 +158,17 @@ mod tests {
                 return false;
             }
             self.received.fetch_add(1, Ordering::SeqCst);
+            if self.last_seq.swap(batch.seq, Ordering::SeqCst) + 1 != batch.seq {
+                self.seq_in_order.store(false, Ordering::SeqCst);
+            }
             if let Some(tick) = batch.ticks.last() {
                 self.last_tick.store(*tick, Ordering::SeqCst);
             }
+            true
+        }
+
+        fn send_error(&self, error: BridgeError) -> bool {
+            self.errors.lock().expect("lock").push(error);
             true
         }
     }
@@ -147,12 +183,21 @@ mod tests {
     fn init_paused(state: &BridgeState) -> AppInfo {
         state
             .init_with(cfg("en"), || {
-                tokio::runtime::Builder::new_current_thread()
+                Builder::new_current_thread()
                     .enable_time()
                     .start_paused(true)
                     .build()
             })
             .expect("init succeeds")
+    }
+
+    fn current_stream_task(state: &BridgeState) -> tokio::task::AbortHandle {
+        state
+            .stream_task
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("a stream task ran")
     }
 
     #[test]
@@ -164,26 +209,50 @@ mod tests {
     }
 
     #[test]
-    fn a_second_init_returns_the_same_info_without_a_new_runtime() {
+    fn a_second_init_builds_no_second_runtime() {
         let state = BridgeState::new();
-        let first = state.init(cfg("en")).expect("first init");
-        let runtime: *const Runtime = state.runtime.get().expect("runtime");
-        let second = state.init(cfg("ar")).expect("second init");
+        let builds = AtomicUsize::new(0);
+        let build = || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            Builder::new_current_thread().build()
+        };
+        let first = state.init_with(cfg("en"), build).expect("first init");
+        let second = state.init_with(cfg("ar"), build).expect("second init");
         assert_eq!(first, second);
-        assert!(std::ptr::eq(runtime, state.runtime.get().expect("runtime")));
+        assert_eq!(builds.load(Ordering::SeqCst), 1, "one runtime built");
     }
 
     #[test]
-    fn ui_events_before_init_is_an_error() {
+    fn init_builds_the_runtime_under_its_lock() {
         let state = BridgeState::new();
+        state
+            .init_with(cfg("en"), || {
+                assert!(
+                    state.init_lock.try_lock().is_err(),
+                    "init holds its lock while building, so a concurrent init can't build a second runtime"
+                );
+                Builder::new_current_thread().build()
+            })
+            .expect("init succeeds");
+    }
+
+    #[test]
+    fn ui_events_before_init_errors_and_tells_the_stream() {
+        let state = BridgeState::new();
+        let sink = TestSink::default();
         assert_eq!(
-            state.start_ticker(TestSink::default()),
+            state.start_ticker(sink.clone()),
             Err(BridgeError::NotInitialized)
+        );
+        assert_eq!(
+            *sink.errors.lock().expect("lock"),
+            vec![BridgeError::NotInitialized],
+            "the Dart listener sees the error"
         );
     }
 
     #[test]
-    fn ticks_reach_the_sink_about_every_16_ms() {
+    fn ticks_reach_the_sink_about_every_16_ms_in_order() {
         let state = BridgeState::new();
         init_paused(&state);
         let sink = TestSink::default();
@@ -194,37 +263,45 @@ mod tests {
             (62..=64).contains(&received),
             "got {received} batches in one second"
         );
+        assert_eq!(
+            sink.last_tick.load(Ordering::SeqCst),
+            received,
+            "ticks count up from 1"
+        );
+        assert!(
+            sink.seq_in_order.load(Ordering::SeqCst),
+            "seq increases by one"
+        );
     }
 
     #[test]
-    fn the_ticker_stops_when_the_stream_is_cancelled() {
+    fn the_stream_task_stops_within_one_tick_of_cancelling() {
         let state = BridgeState::new();
         init_paused(&state);
         let sink = TestSink::default();
         state.start_ticker(sink.clone()).expect("ticker starts");
         advance(&state, Duration::from_millis(100));
         sink.closed.store(true, Ordering::SeqCst);
-        advance(&state, Duration::from_millis(32));
-        let handle = state
-            .ticker
-            .lock()
-            .expect("lock")
-            .clone()
-            .expect("a ticker ran");
-        assert!(handle.is_finished(), "the forwarding task stopped");
+        advance(&state, demo::TICK_PERIOD);
+        assert!(
+            current_stream_task(&state).is_finished(),
+            "stopped within one tick"
+        );
     }
 
     #[test]
-    fn a_new_ui_events_call_replaces_the_previous_stream() {
+    fn a_new_ui_events_call_replaces_and_stops_the_previous_stream() {
         let state = BridgeState::new();
         init_paused(&state);
         let first = TestSink::default();
         let second = TestSink::default();
         state.start_ticker(first.clone()).expect("first stream");
         advance(&state, Duration::from_millis(100));
+        let first_task = current_stream_task(&state);
         state.start_ticker(second.clone()).expect("second stream");
         let first_count = first.received.load(Ordering::SeqCst);
         advance(&state, Duration::from_millis(100));
+        assert!(first_task.is_finished(), "the old stream task stopped");
         assert_eq!(
             first.received.load(Ordering::SeqCst),
             first_count,

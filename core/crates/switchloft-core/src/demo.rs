@@ -75,6 +75,6 @@ mod tests {
             .await
             .expect("the ticker stops within one tick")
             .expect("the ticker task doesn't panic");
-        assert!(sent >= received, "it returns how many ticks it sent");
+        assert_eq!(sent, received, "it returns how many ticks it sent");
     }
 }
