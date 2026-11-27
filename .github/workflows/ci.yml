@@ -1,0 +1,153 @@
+name: CI
+
+# Formatting, lints, tests, desktop builds and an FRB drift check on Linux,
+# macOS and Windows (plan §10, spec P0-06). `ci-ok` is the single required check.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Cancel superseded runs on pull requests only; every push to main runs to the end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # Linux packages for Flutter desktop builds, plus X11/Xi for window_manager.
+  LINUX_PACKAGES: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libx11-dev libxi-dev
+
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core
+      - name: Lint (cargo fmt --check, clippy -D warnings)
+        run: just lint-rust
+      - name: Test
+        run: just test-rust
+      - name: Crate dependency direction
+        run: just check-deps
+
+  app:
+    name: app (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            test-args: ""
+          - os: macos-latest
+            platform: macos
+            test-args: --exclude-tags golden
+          - os: windows-latest
+            platform: windows
+            test-args: --exclude-tags golden
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Load version pins
+        run: cat tools/toolchain/versions.env >> "$GITHUB_ENV"
+      - name: Install Linux build packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core
+          cache-bin: true
+      - name: Install flutter_rust_bridge_codegen
+        run: |
+          if [ "$(flutter_rust_bridge_codegen --version 2>/dev/null | grep -o '[0-9][0-9.]*' | head -n 1)" != "$FRB_CODEGEN_VERSION" ]; then
+            cargo install flutter_rust_bridge_codegen --version "$FRB_CODEGEN_VERSION" --locked
+          fi
+      - name: Check tools (just setup)
+        run: just setup
+      - name: Lint (dart format check, flutter analyze)
+        run: just lint-app
+      - name: Test
+        run: just test-app ${{ matrix.test-args }}
+      - name: Debug desktop build (also compiles the Rust core through cargokit)
+        working-directory: app
+        run: flutter build ${{ matrix.platform }} --debug
+
+  codegen-drift:
+    name: codegen drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Load version pins
+        run: cat tools/toolchain/versions.env >> "$GITHUB_ENV"
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core
+          cache-bin: true
+      - name: Install flutter_rust_bridge_codegen
+        run: |
+          if [ "$(flutter_rust_bridge_codegen --version 2>/dev/null | grep -o '[0-9][0-9.]*' | head -n 1)" != "$FRB_CODEGEN_VERSION" ]; then
+            cargo install flutter_rust_bridge_codegen --version "$FRB_CODEGEN_VERSION" --locked
+          fi
+      - name: Regenerate the bridge code
+        run: just codegen
+      - name: Fail if the committed generated code is out of date
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::Generated code is out of date. Run 'just codegen' and commit the result."
+            git status --porcelain
+            git diff
+            exit 1
+          fi
+          echo "Generated code is up to date."
+
+  ci-ok:
+    name: ci-ok
+    needs: [rust, app, codegen-drift]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All jobs succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "::error::A required job did not succeed ($result)."
+              exit 1
+            fi
+          done

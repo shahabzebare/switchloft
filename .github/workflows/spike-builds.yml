@@ -1,0 +1,80 @@
+name: Spike builds
+
+# Downloadable Windows and Linux builds for the Phase 0 spikes (spec P0-06,
+# R11 and R12). Manual only: Actions → Spike builds → Run workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to build (branch, tag or commit)
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+env:
+  LINUX_PACKAGES: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libx11-dev libxi-dev
+
+jobs:
+  build:
+    name: spike build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            bundle: app/build/windows/x64/runner/Release
+          - os: ubuntu-24.04
+            platform: linux
+            bundle: app/build/linux/x64/release/bundle
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Load version pins
+        run: cat tools/toolchain/versions.env >> "$GITHUB_ENV"
+      - name: Install Linux build packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core
+      - name: Release build with spike pages
+        working-directory: app
+        run: flutter build ${{ matrix.platform }} --release --dart-define=SPIKES=1
+      # ---- spike data ------------------------------------------------------
+      # Spike tasks extend this step to copy their files into spike-data/
+      # (fixtures, test videos, tone samples). Keep README.txt in sync.
+      - name: Spike data
+        run: |
+          mkdir -p "${{ matrix.bundle }}/spike-data"
+          cat > "${{ matrix.bundle }}/spike-data/README.txt" <<'TXT'
+          Switchloft Phase 0 spike data.
+          Each spike task adds a folder here, for example:
+            fixtures/   test payloads and the 10k-message chat (P0-08)
+            video/      sample videos for the video spike (P0-14)
+            voice/      Ogg/Opus samples for the voice spike (P0-15)
+          This build shows the spike pages because it was built with --dart-define=SPIKES=1.
+          TXT
+      # ----------------------------------------------------------------------
+      - name: Short commit id
+        run: echo "SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switchloft-spike-${{ matrix.platform }}-${{ env.SHORT_SHA }}
+          path: ${{ matrix.bundle }}
+          retention-days: 14
+          if-no-files-found: error
