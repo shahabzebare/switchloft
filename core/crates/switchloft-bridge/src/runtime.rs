@@ -126,6 +126,18 @@ impl BridgeState {
     }
 }
 
+/// What `api::ui_events` does, testable without an FRB `StreamSink`.
+/// Before `init` the error has already gone to the stream's listener, so it
+/// returns `Ok`: an `Err` would surface in Dart as an uncaught async error,
+/// because the generated `uiEvents()` doesn't await the call.
+pub(crate) fn ui_events_with<S: BatchSink>(
+    state: &BridgeState,
+    sink: S,
+) -> Result<(), BridgeError> {
+    // Stub for the red step: passes the error through.
+    state.start_ticker(sink)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -326,5 +338,31 @@ mod tests {
             second.received.load(Ordering::SeqCst) > 0,
             "the new stream gets ticks"
         );
+    }
+
+    #[test]
+    fn ui_events_before_init_reports_through_the_stream_only() {
+        let state = BridgeState::new();
+        let sink = TestSink::default();
+        assert_eq!(
+            ui_events_with(&state, sink.clone()),
+            Ok(()),
+            "no Err for Dart to leave uncaught"
+        );
+        assert_eq!(
+            *sink.errors.lock().expect("lock"),
+            vec![BridgeError::NotInitialized]
+        );
+    }
+
+    #[test]
+    fn ui_events_after_init_starts_the_stream() {
+        let state = BridgeState::new();
+        init_paused(&state);
+        let sink = TestSink::default();
+        assert_eq!(ui_events_with(&state, sink.clone()), Ok(()));
+        advance(&state, Duration::from_millis(100));
+        assert!(sink.received.load(Ordering::SeqCst) > 0);
+        assert!(sink.errors.lock().expect("lock").is_empty());
     }
 }
