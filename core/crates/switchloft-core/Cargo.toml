@@ -18,3 +18,7 @@ switchloft-store.workspace = true
 switchloft-media.workspace = true
 switchloft-voice.workspace = true
 switchloft-sys.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "test-util"] }

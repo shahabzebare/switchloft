@@ -23,6 +23,10 @@ publish = false
 # Versions for every crate used by the workspace (Plan §4.1). Member crates use `workspace = true`.
 # switchloft-bridge is deliberately absent: no crate may depend on it (Plan §2).
 [workspace.dependencies]
+# External crates, exact versions from Plan §4.1. Each one has a row in NOTICE.
+tokio = { version = "=1.54.1", default-features = false }
+flutter_rust_bridge = { version = "=2.13.0" }
+# Internal crates
 waha-types = { path = "crates/waha-types" }
 waha-api = { path = "crates/waha-api" }
 waha-ws = { path = "crates/waha-ws" }

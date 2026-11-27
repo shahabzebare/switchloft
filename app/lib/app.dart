@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'src/rust/api.dart' show UiEventBatch;
+
 import 'core/window.dart';
 
 /// The Switchloft application widget.
@@ -7,7 +9,11 @@ import 'core/window.dart';
 /// For now it shows a placeholder home screen (spec P0-04, R9). Theme tokens,
 /// routing and the app shell arrive with M1-17.
 class SwitchloftApp extends StatelessWidget {
-  const SwitchloftApp({super.key});
+  const SwitchloftApp({super.key, this.events});
+
+  /// The push stream from the Rust core (`uiEvents()`); null in tests that
+  /// don't need it. (Stub for the red step: not shown yet.)
+  final Stream<UiEventBatch>? events;
 
   static const Color _seed = Color(0xFF008069); // brand deep teal
 

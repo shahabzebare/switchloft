@@ -1,0 +1,5 @@
+# flutter_rust_bridge 2.13.0 (spec P0-05). Only switchloft-bridge's `api`
+# module is scanned (Plan §4.10). Run `just codegen` after changing it.
+rust_input: crate::api
+rust_root: ../core/crates/switchloft-bridge/
+dart_output: lib/src/rust
