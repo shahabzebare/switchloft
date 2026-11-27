@@ -14,9 +14,22 @@ pub const TICK_PERIOD: Duration = Duration::from_millis(16);
 /// Sends an increasing tick count (1, 2, 3, ...) every `period` until the
 /// receiver is dropped, and returns the number of ticks sent.
 pub async fn run_ticker(tx: mpsc::Sender<i64>, period: Duration) -> i64 {
-    // Stub for the red step: sends nothing.
-    let _ = (tx, period);
-    0
+    let mut timer = tokio::time::interval(period);
+    // After a stall (laptop sleep), skip missed ticks instead of bursting.
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut sent: i64 = 0;
+    loop {
+        tokio::select! {
+            // Stop as soon as the receiver is gone, not at the next tick.
+            () = tx.closed() => return sent,
+            _ = timer.tick() => {
+                if tx.send(sent + 1).await.is_err() {
+                    return sent;
+                }
+                sent += 1;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -36,7 +49,10 @@ mod tests {
         }
         assert_eq!(ticks.len(), 63);
         assert_eq!(ticks.first(), Some(&1));
-        assert!(ticks.windows(2).all(|w| w[1] == w[0] + 1), "ticks increase by one");
+        assert!(
+            ticks.windows(2).all(|w| w[1] == w[0] + 1),
+            "ticks increase by one"
+        );
         ticker.abort();
     }
 
@@ -49,7 +65,10 @@ mod tests {
         while rx.try_recv().is_ok() {
             received += 1;
         }
-        assert!(received > 0, "the ticker was running before the receiver closed");
+        assert!(
+            received > 0,
+            "the ticker was running before the receiver closed"
+        );
         drop(rx);
 
         let sent = tokio::time::timeout(TICK_PERIOD, ticker)

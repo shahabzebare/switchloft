@@ -1,8 +1,9 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
-import 'src/rust/api.dart' show UiEventBatch;
-
 import 'core/window.dart';
+import 'src/rust/api.dart' show BridgeError, UiEventBatch;
 
 /// The Switchloft application widget.
 ///
@@ -11,8 +12,8 @@ import 'core/window.dart';
 class SwitchloftApp extends StatelessWidget {
   const SwitchloftApp({super.key, this.events});
 
-  /// The push stream from the Rust core (`uiEvents()`); null in tests that
-  /// don't need it. (Stub for the red step: not shown yet.)
+  /// The push stream from the Rust core (`uiEvents()`). Null in tests that
+  /// don't need it; the counter is then hidden.
   final Stream<UiEventBatch>? events;
 
   static const Color _seed = Color(0xFF008069); // brand deep teal
@@ -33,7 +34,7 @@ class SwitchloftApp extends StatelessWidget {
         brightness: Brightness.dark,
         fontFamily: 'Inter',
       ),
-      home: const PlaceholderHome(),
+      home: PlaceholderHome(events: events),
     );
   }
 }
@@ -42,7 +43,10 @@ class SwitchloftApp extends StatelessWidget {
 /// light or dark mode. No business logic. Its strings move to ARB files with
 /// localization in M1-18.
 class PlaceholderHome extends StatelessWidget {
-  const PlaceholderHome({super.key});
+  const PlaceholderHome({super.key, this.events});
+
+  /// Demo ticks from the Rust core (spec P0-05). Replaced in M1-16.
+  final Stream<UiEventBatch>? events;
 
   @override
   Widget build(BuildContext context) {
@@ -94,9 +98,99 @@ class PlaceholderHome extends StatelessWidget {
                 color: colors.primary,
               ),
             ),
+            if (events case final stream?) ...[
+              const SizedBox(height: 28),
+              CoreTicker(events: stream),
+            ],
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Shows the demo ticks streamed from the Rust core: the latest tick and how
+/// many batches arrived in the last second (spec P0-05, R8). Shows a bridge
+/// error instead of crashing (R6), and cancels its subscription when removed,
+/// which stops the ticker in Rust (R7).
+class CoreTicker extends StatefulWidget {
+  const CoreTicker({super.key, required this.events});
+
+  final Stream<UiEventBatch> events;
+
+  @override
+  State<CoreTicker> createState() => _CoreTickerState();
+}
+
+class _CoreTickerState extends State<CoreTicker> {
+  late final StreamSubscription<UiEventBatch> _subscription;
+  Timer? _rateTimer;
+  int _lastTick = 0;
+  int _batchesThisSecond = 0;
+  int _batchesPerSecond = 0;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _subscription = widget.events.listen(_onBatch, onError: _onError);
+    _rateTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      setState(() {
+        _batchesPerSecond = _batchesThisSecond;
+        _batchesThisSecond = 0;
+      });
+    });
+  }
+
+  void _onBatch(UiEventBatch batch) {
+    setState(() {
+      // FRB's Int64List holds BigInts (same type on web and native); exact on desktop.
+      if (batch.ticks.isNotEmpty) _lastTick = batch.ticks.last.toInt();
+      _batchesThisSecond++;
+    });
+  }
+
+  void _onError(Object error) {
+    setState(() => _error = error);
+  }
+
+  @override
+  void dispose() {
+    unawaited(_subscription.cancel());
+    _rateTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final mono = TextStyle(
+      fontFamily: 'JetBrainsMono',
+      fontSize: 13,
+      color: colors.onSurfaceVariant,
+    );
+    final error = _error;
+    if (error != null) {
+      final name = error is BridgeError ? error.name : '$error';
+      return Text(
+        'Core error: $name',
+        key: const ValueKey<String>('core-error'),
+        style: mono.copyWith(color: colors.error),
+      );
+    }
+    return Column(
+      children: [
+        Text(
+          'Tick $_lastTick',
+          key: const ValueKey<String>('ticks'),
+          style: mono,
+        ),
+        Text(
+          '$_batchesPerSecond batches/s',
+          key: const ValueKey<String>('rate'),
+          style: mono,
+        ),
+      ],
     );
   }
 }

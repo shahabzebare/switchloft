@@ -1,4 +1,4 @@
-name: rust_lib_switchloft
+name: switchloft_bridge
 description: "Build glue: compiles core/crates/switchloft-bridge with cargokit and bundles it with the app. From flutter_rust_bridge_codegen 2.13.0 `integrate`, trimmed to the desktop platforms."
 version: 0.0.1
 publish_to: none

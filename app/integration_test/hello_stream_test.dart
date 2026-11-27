@@ -6,25 +6,36 @@ import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/main.dart' as app;
 
-int ticksOnScreen(WidgetTester tester) {
-  final finder = find.byKey(const ValueKey<String>('ticks'));
+int numberOnScreen(WidgetTester tester, String key) {
+  final finder = find.byKey(ValueKey<String>(key));
   if (finder.evaluate().isEmpty) return 0;
   final text = tester.widget<Text>(finder).data ?? '';
-  return int.tryParse(text.replaceFirst('Tick ', '')) ?? 0;
+  return int.tryParse(RegExp(r'\d+').firstMatch(text)?.group(0) ?? '') ?? 0;
 }
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('the counter streamed from Rust passes 100', (tester) async {
-    await app.main();
-    final deadline = DateTime.now().add(const Duration(seconds: 15));
-    var ticks = 0;
-    while (ticks <= 100 && DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+  testWidgets(
+    'the counter streamed from Rust passes 100 at about 60 batches/s',
+    (tester) async {
+      await app.main();
+      final deadline = DateTime.now().add(const Duration(seconds: 15));
+      var ticks = 0;
+      while (ticks <= 100 && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await tester.pump();
+        ticks = numberOnScreen(tester, 'ticks');
+      }
+      expect(ticks, greaterThan(100));
+
+      // The rate shown after another full second: about 62 batches/s (one per
+      // 16 ms, spec P0-05 AC2). The range allows for a slow machine or runner.
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
       await tester.pump();
-      ticks = ticksOnScreen(tester);
-    }
-    expect(ticks, greaterThan(100));
-  });
+      final rate = numberOnScreen(tester, 'rate');
+      debugPrint('measured: tick $ticks, $rate batches/s');
+      expect(rate, inInclusiveRange(30, 70));
+    },
+  );
 }

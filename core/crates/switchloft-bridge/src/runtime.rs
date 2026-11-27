@@ -2,9 +2,11 @@
 //! Threading), the [`AppInfo`] from the first `init`, and the running ticker.
 //! A `BridgeState` per test keeps tests independent of the global one.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
+use switchloft_core::demo;
 use tokio::runtime::Runtime;
+use tokio::sync::mpsc;
 
 use crate::api::{AppInfo, BridgeError, InitConfig, UiEventBatch};
 
@@ -30,24 +32,71 @@ pub(crate) static STATE: BridgeState = BridgeState::new();
 
 impl BridgeState {
     pub(crate) const fn new() -> Self {
-        Self { runtime: OnceLock::new(), info: OnceLock::new(), ticker: Mutex::new(None) }
+        Self {
+            runtime: OnceLock::new(),
+            info: OnceLock::new(),
+            ticker: Mutex::new(None),
+        }
     }
 
-    pub(crate) fn init(&self, _cfg: InitConfig) -> Result<AppInfo, BridgeError> {
-        // Stub for the red step.
-        Err(BridgeError::RuntimeFailed)
+    /// Creates the multi-thread runtime on the first call; later calls (a
+    /// Flutter hot restart re-runs `main`) return the same [`AppInfo`].
+    pub(crate) fn init(&self, cfg: InitConfig) -> Result<AppInfo, BridgeError> {
+        self.init_with(cfg, || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("switchloft-core")
+                .build()
+        })
     }
 
-    pub(crate) fn init_with<F>(&self, _cfg: InitConfig, _build: F) -> Result<AppInfo, BridgeError>
+    /// [`Self::init`] with a custom runtime builder (tests use a paused clock).
+    pub(crate) fn init_with<F>(&self, _cfg: InitConfig, build: F) -> Result<AppInfo, BridgeError>
     where
         F: FnOnce() -> std::io::Result<Runtime>,
     {
-        // Stub for the red step.
-        Err(BridgeError::RuntimeFailed)
+        if self.runtime.get().is_none() {
+            let runtime = build().map_err(|_| BridgeError::RuntimeFailed)?;
+            // If another thread won the race, its runtime stays and ours is dropped.
+            let _ = self.runtime.set(runtime);
+        }
+        // `_cfg` (data dir, locale) is used from M1 on.
+        let info = self.info.get_or_init(|| AppInfo {
+            core_version: env!("CARGO_PKG_VERSION").to_owned(),
+            platform: std::env::consts::OS.to_owned(),
+        });
+        Ok(info.clone())
     }
 
-    pub(crate) fn start_ticker<S: BatchSink>(&self, _sink: S) -> Result<(), BridgeError> {
-        // Stub for the red step.
+    /// Starts sending tick batches to `sink`, replacing any previous stream.
+    pub(crate) fn start_ticker<S: BatchSink>(&self, sink: S) -> Result<(), BridgeError> {
+        let runtime = self.runtime.get().ok_or(BridgeError::NotInitialized)?;
+        let (tx, mut rx) = mpsc::channel::<i64>(64);
+        let forward = runtime.spawn(async move {
+            let ticker = tokio::spawn(demo::run_ticker(tx, demo::TICK_PERIOD));
+            let mut seq: i64 = 0;
+            while let Some(tick) = rx.recv().await {
+                seq += 1;
+                if !sink.send(UiEventBatch {
+                    seq,
+                    ticks: vec![tick],
+                }) {
+                    break; // Dart cancelled the stream.
+                }
+            }
+            // Closing the channel stops the ticker within one tick.
+            drop(rx);
+            let _ = ticker.await;
+        });
+        let previous = self
+            .ticker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(forward.abort_handle());
+        if let Some(previous) = previous {
+            // Aborting drops the old receiver, which also stops the old ticker.
+            previous.abort();
+        }
         Ok(())
     }
 }
@@ -61,7 +110,10 @@ mod tests {
     use super::*;
 
     fn cfg(locale: &str) -> InitConfig {
-        InitConfig { data_dir: String::new(), locale: locale.to_owned() }
+        InitConfig {
+            data_dir: String::new(),
+            locale: locale.to_owned(),
+        }
     }
 
     /// Counts batches and can be closed, like a Dart stream being cancelled.
@@ -88,7 +140,8 @@ mod tests {
     /// Advances the paused clock of a current-thread test runtime.
     fn advance(state: &BridgeState, by: Duration) {
         let runtime = state.runtime.get().expect("initialized");
-        runtime.block_on(tokio::time::sleep(by));
+        // Create the sleep inside the runtime: it needs the runtime's timer.
+        runtime.block_on(async move { tokio::time::sleep(by).await });
     }
 
     fn init_paused(state: &BridgeState) -> AppInfo {
@@ -123,7 +176,10 @@ mod tests {
     #[test]
     fn ui_events_before_init_is_an_error() {
         let state = BridgeState::new();
-        assert_eq!(state.start_ticker(TestSink::default()), Err(BridgeError::NotInitialized));
+        assert_eq!(
+            state.start_ticker(TestSink::default()),
+            Err(BridgeError::NotInitialized)
+        );
     }
 
     #[test]
@@ -134,7 +190,10 @@ mod tests {
         state.start_ticker(sink.clone()).expect("ticker starts");
         advance(&state, Duration::from_secs(1));
         let received = sink.received.load(Ordering::SeqCst);
-        assert!((62..=64).contains(&received), "got {received} batches in one second");
+        assert!(
+            (62..=64).contains(&received),
+            "got {received} batches in one second"
+        );
     }
 
     #[test]
@@ -146,7 +205,12 @@ mod tests {
         advance(&state, Duration::from_millis(100));
         sink.closed.store(true, Ordering::SeqCst);
         advance(&state, Duration::from_millis(32));
-        let handle = state.ticker.lock().expect("lock").clone().expect("a ticker ran");
+        let handle = state
+            .ticker
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("a ticker ran");
         assert!(handle.is_finished(), "the forwarding task stopped");
     }
 
@@ -161,7 +225,14 @@ mod tests {
         state.start_ticker(second.clone()).expect("second stream");
         let first_count = first.received.load(Ordering::SeqCst);
         advance(&state, Duration::from_millis(100));
-        assert_eq!(first.received.load(Ordering::SeqCst), first_count, "the old stream got nothing more");
-        assert!(second.received.load(Ordering::SeqCst) > 0, "the new stream gets ticks");
+        assert_eq!(
+            first.received.load(Ordering::SeqCst),
+            first_count,
+            "the old stream got nothing more"
+        );
+        assert!(
+            second.received.load(Ordering::SeqCst) > 0,
+            "the new stream gets ticks"
+        );
     }
 }

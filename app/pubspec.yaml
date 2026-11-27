@@ -17,7 +17,7 @@ dependencies:
   window_manager: 0.7.1
   flutter_rust_bridge: 2.13.0
   # Compiles and bundles the Rust core (core/crates/switchloft-bridge).
-  rust_lib_switchloft:
+  switchloft_bridge:
     path: rust_builder
 
 dev_dependencies:

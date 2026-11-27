@@ -5,18 +5,18 @@
 cmake_minimum_required(VERSION 3.14)
 
 # Project-level configuration.
-set(PROJECT_NAME "rust_lib_switchloft")
+set(PROJECT_NAME "switchloft_bridge")
 project(${PROJECT_NAME} LANGUAGES CXX)
 
 include("../cargokit/cmake/cargokit.cmake")
 # Path to the switchloft-bridge crate. Windows doesn't resolve the plugin symlink, so it is
-# relative to windows/flutter/ephemeral/.plugin_symlinks/rust_lib_switchloft/windows.
+# relative to windows/flutter/ephemeral/.plugin_symlinks/switchloft_bridge/windows.
 apply_cargokit(${PROJECT_NAME} ../../../../../../../core/crates/switchloft-bridge switchloft_bridge "")
 
 # List of absolute paths to libraries that should be bundled with the plugin.
 # This list could contain prebuilt libraries, or libraries created by an
 # external build triggered from this build file.
-set(rust_lib_switchloft_bundled_libraries
+set(switchloft_bridge_bundled_libraries
   "${${PROJECT_NAME}_cargokit_lib}"
   PARENT_SCOPE
 )

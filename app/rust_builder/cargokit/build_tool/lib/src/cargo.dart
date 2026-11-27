@@ -27,6 +27,11 @@ class CrateInfo {
 
   final String packageName;
 
+  /// The library file name Cargo produces: a package name's `-` becomes `_`
+  /// (switchloft-bridge → libswitchloft_bridge.a). Switchloft patch, see
+  /// app/rust_builder/README.md.
+  String get libraryName => packageName.replaceAll('-', '_');
+
   static CrateInfo parseManifest(String manifest, {final String? fileName}) {
     final toml = TomlDocument.parse(manifest);
     final package = toml.toMap()['package'];

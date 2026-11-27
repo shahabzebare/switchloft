@@ -327,13 +327,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.1.1"
-  rust_lib_switchloft:
-    dependency: "direct main"
-    description:
-      path: rust_builder
-      relative: true
-    source: path
-    version: "0.0.1"
   sky_engine:
     dependency: transitive
     description: flutter
@@ -371,6 +364,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.4.1"
+  switchloft_bridge:
+    dependency: "direct main"
+    description:
+      path: rust_builder
+      relative: true
+    source: path
+    version: "0.0.1"
   sync_http:
     dependency: transitive
     description:
