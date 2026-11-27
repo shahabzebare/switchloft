@@ -1,0 +1,51 @@
+name: Spec task
+description: A specification for one pull request
+title: "<KEY>: <short outcome>"
+labels: ["spec"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One spec = one pull request. Be concrete enough that a reviewer can check every acceptance criterion from the diff, CI output or a screenshot.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: 1–2 sentences on the outcome.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Why this exists. Link plan sections (e.g. Plan §4.4), research files and dependency issues.
+    validations:
+      required: true
+  - type: textarea
+    id: requirements
+    attributes:
+      label: Requirements
+      description: Numbered R1, R2, … in EARS style ("When …, the … shall …").
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: "Checkboxes tied to requirements, each with how it's verified. Example: - [ ] AC1 (R1): … verified by …"
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Design notes
+      description: Files, modules, types, data flow, pitfalls.
+  - type: textarea
+    id: tests
+    attributes:
+      label: Test plan
+      description: Unit, integration, golden and manual tests, and where each runs.
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope

@@ -1,0 +1,44 @@
+# macOS / editors
+.DS_Store
+*.swp
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.iml
+
+# Rust
+core/target/
+**/target/
+**/*.rs.bk
+
+# Flutter / Dart
+app/.dart_tool/
+app/build/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/.pub-cache/
+app/.pub/
+app/coverage/
+app/**/Flutter/ephemeral/
+app/macos/Pods/
+app/ios/
+app/android/
+app/web/
+
+# Generated test output
+**/failures/
+tools/perf/out/
+tools/fixtures/generated/
+
+# Local secrets and env
+.env
+.env.*
+*.pem
+*.p12
+*.keystore
+secrets/
+
+# Python helpers (brand tools)
+.venv/
+__pycache__/
