@@ -134,8 +134,10 @@ pub(crate) fn ui_events_with<S: BatchSink>(
     state: &BridgeState,
     sink: S,
 ) -> Result<(), BridgeError> {
-    // Stub for the red step: passes the error through.
-    state.start_ticker(sink)
+    match state.start_ticker(sink) {
+        Err(BridgeError::NotInitialized) => Ok(()),
+        other => other,
+    }
 }
 
 #[cfg(test)]

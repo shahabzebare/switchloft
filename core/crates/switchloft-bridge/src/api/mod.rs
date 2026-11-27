@@ -60,13 +60,7 @@ pub fn init(cfg: InitConfig) -> Result<AppInfo, BridgeError> {
 /// Before [`init`], the stream gets [`BridgeError::NotInitialized`] as its
 /// error (spec P0-05, R6).
 pub fn ui_events(sink: StreamSink<UiEventBatch>) -> Result<(), BridgeError> {
-    match STATE.start_ticker(sink) {
-        // Already delivered through the stream. Returning it as well would
-        // surface in Dart as an uncaught async error: the generated
-        // `uiEvents()` doesn't await this call.
-        Err(BridgeError::NotInitialized) => Ok(()),
-        other => other,
-    }
+    crate::runtime::ui_events_with(&STATE, sink)
 }
 
 /// Runs automatically when Dart calls `RustLib.init()`: FRB's default panic
