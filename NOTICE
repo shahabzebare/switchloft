@@ -14,3 +14,12 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 
 | Component | Version | License | How it is used | Source URL |
 |---|---|---|---|---|
+| Inter (400, 500, 600, 700) | 4.001 | SIL OFL 1.1 | bundled (app/assets/fonts) | https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/inter |
+| Noto Sans Arabic (400, 500, 700) | 2.012 | SIL OFL 1.1 | bundled (app/assets/fonts) | https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/notosansarabic |
+| JetBrains Mono (400) | 2.211 | SIL OFL 1.1 | bundled (app/assets/fonts) | https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/jetbrainsmono |
+| Bricolage Grotesque (800) | 1.001 | SIL OFL 1.1 | bundled (app/assets/fonts) | https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/bricolagegrotesque |
+| Flutter engine and framework | 3.50.1 | BSD-3-Clause | linked | https://github.com/flutter/flutter |
+| material_ui (Dart) | 1.11.1 | BSD-3-Clause | linked | https://github.com/flutter/packages/tree/main/packages/material_ui |
+| cupertino_ui (Dart, via material_ui) | 1.1.7 | BSD-3-Clause | linked | https://github.com/flutter/packages |
+| window_manager (Dart + native plugin) | 0.7.1 | MIT | linked | https://github.com/leanflutter/window_manager |
+| nativeapi, nativeapi_flutter (via window_manager) | 0.6.2 | MIT | linked | https://github.com/libnativeapi/nativeapi |

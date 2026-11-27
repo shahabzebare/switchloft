@@ -10,7 +10,10 @@ void main() {
 
   test('minimum window size is 960 x 600 and fits the default (R8)', () {
     expect(kMinimumWindowSize, const Size(960, 600));
-    expect(kMinimumWindowSize.width, lessThanOrEqualTo(kDefaultWindowSize.width));
+    expect(
+      kMinimumWindowSize.width,
+      lessThanOrEqualTo(kDefaultWindowSize.width),
+    );
     expect(
       kMinimumWindowSize.height,
       lessThanOrEqualTo(kDefaultWindowSize.height),

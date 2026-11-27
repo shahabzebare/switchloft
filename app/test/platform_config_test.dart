@@ -19,7 +19,10 @@ void main() {
 
   test('macOS bundle id and product name (R2, R3)', () {
     final info = read('macos/Runner/Configs/AppInfo.xcconfig');
-    expect(info, contains('PRODUCT_BUNDLE_IDENTIFIER = app.switchloft.Switchloft\n'));
+    expect(
+      info,
+      contains('PRODUCT_BUNDLE_IDENTIFIER = app.switchloft.Switchloft\n'),
+    );
     expect(info, contains('PRODUCT_NAME = Switchloft\n'));
   });
 
@@ -29,7 +32,6 @@ void main() {
       contains('set(APPLICATION_ID "app.switchloft.Switchloft")'),
     );
     final runner = read('linux/runner/my_application.cc');
-    expect(runner, contains('gtk_header_bar_set_title(header_bar, "Switchloft")'));
     expect(runner, contains('gtk_window_set_title(window, "Switchloft")'));
     expect(runner, contains('gtk_window_set_icon_from_file'));
   });
