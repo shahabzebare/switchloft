@@ -81,7 +81,7 @@ Before every commit: run `just fmt`, `just lint`, `just test` and `just check-de
    - If a dependency's PR isn't merged yet, branch from that PR's branch instead (a stacked PR).
    - Set the PR base to that branch, and say so at the top of the PR.
 3. Write tests alongside the code, following the spec's test plan.
-4. Run the four `just` checks above.
+4. Run the four `just` checks above. For Rust changes, also run the review below.
 5. Commit with Conventional Commits, scoped by area:
    - format: `feat(core): …`, `fix(app): …`, `chore(ci): …`;
    - include `Refs #N` in the body.
@@ -92,6 +92,15 @@ Before every commit: run `just fmt`, `just lint`, `just test` and `just check-de
    - a "Deviations from the spec" section.
 7. Set the issue's label to `status:in-review`. Add `blocked` and say why if you're waiting on the owner.
 8. When review comments arrive, fix them in new commits on the same branch. Rebase stacked branches with `--force-with-lease`, and only on your own branches.
+
+## Review before committing Rust changes
+
+This follows the setup in Anthropic's own Rust project, [anthropics/buffa](https://github.com/anthropics/buffa).
+
+Before committing any change under `core/`, run the **`rust-code-reviewer`** subagent ([`.claude/agents/rust-code-reviewer.md`](.claude/agents/rust-code-reviewer.md)) on the branch diff. Give it the issue number, so it also checks the change against the spec.
+- Fix every **Critical**, **High** and **Medium** finding before committing.
+- List the **Low** findings in the PR under "Reviewer notes" for the owner to decide.
+- In the PR, say that the review ran and how many findings were fixed.
 
 ## Rust practices
 
