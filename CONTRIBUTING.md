@@ -1,0 +1,94 @@
+# Contributing to Switchloft
+
+Thanks for helping. Switchloft is a desktop client for WAHA: a Flutter UI on top of a Rust core, connected by flutter_rust_bridge. This guide covers:
+- setting up a machine;
+- how the work is organized;
+- the rules every pull request follows.
+
+The architecture and every decision are in [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) ("the plan").
+
+## Prerequisites
+
+| Tool | Version | Notes |
+|---|---|---|
+| rustup | latest | Installs the toolchain pinned in `rust-toolchain.toml` (stable, edition 2024) |
+| Flutter | 3.50.1 (Dart 3.14) | Stable channel. `just setup` checks the version |
+| flutter_rust_bridge_codegen | 2.13.0 | `cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked` |
+| just | latest | Task runner for every command below |
+
+Desktop build tools for your OS:
+
+- **macOS:** Xcode (from the App Store; open it once to accept the license) and CocoaPods.
+- **Windows:** Visual Studio 2022 with the "Desktop development with C++" workload, and Git for Windows. The `just` recipes run under Git for Windows `sh`, not WSL.
+- **Linux:** Flutter's Linux desktop packages, for example on Ubuntu: `clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev`.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `just setup` | Checks tool versions and fetches Dart and Rust dependencies |
+| `just codegen` | Regenerates the flutter_rust_bridge bindings |
+| `just dev-mock` | Runs the mock WAHA server for UI work without a phone |
+| `just test` | Runs the Rust and Flutter tests |
+| `just fmt` | Formats Rust and Dart code |
+| `just lint` | Runs clippy (warnings as errors) and `flutter analyze` |
+| `just run` | Runs the desktop app in debug mode |
+
+## How work is organized: spec tasks
+
+Every piece of work is a GitHub issue labelled `spec`. The issue is the specification for exactly **one pull request**. Each spec has:
+
+- **Requirements** (R1, R2, …), written as testable statements.
+- **Acceptance criteria** (AC1, AC2, …), each tied to requirements and saying how it is verified.
+- **Design notes**, a **test plan** and **out of scope** items.
+
+Issues are grouped into milestones (Phase 0, M1–M9, v1.x). Each milestone has an `epic` tracking issue. The "Depends on" line at the top of a spec says which issues must land first.
+
+To change what a task does, **edit the spec first** (or comment on the issue), then the code. Reviewers check the pull request against the spec, not against their own idea of the feature.
+
+## Branches, commits and pull requests
+
+- **Branch name:** `<task-key>/<slug>` in lowercase, for example `p0-07/waha-mock`. The task key is the prefix of the issue title.
+- **Commits** follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/), scoped by area:
+  - format: `feat(core): …`, `fix(app): …`, `docs(plan): …`;
+  - scopes: `core`, `protocol`, `store`, `media`, `voice`, `sys`, `bridge`, `mock`, `app`, `i18n`, `ci`, `release`, `perf`, `docs`;
+  - the changelog is generated from these messages (plan §10).
+- **One task per pull request.** The pull request description:
+  - links its issue with a closing keyword (`Closes #12`);
+  - copies every acceptance criterion and ticks it with its evidence (a test name, CI job, command output or screenshot);
+  - lists any deviation from the spec.
+- Keep pull requests reviewable. If a task turns out to be bigger than one pull request, split the spec first.
+
+## Architecture rules (checked in review)
+
+From plan §2:
+
+1. Rust and SQLite are the source of truth. Dart holds view state only.
+2. Secrets never cross the bridge. API keys live in the OS keychain and are used only in Rust.
+3. The UI never calls WAHA directly. Every request goes through the core.
+4. Offline first: paint from SQLite, then sync in the background.
+5. Capability-gated UI: every action asks the core first. Unsupported actions are hidden or explained, never left to fail.
+6. Media by file path: Rust downloads into the cache, and Flutter shows local files.
+7. No polling. Live state comes from the WebSocket.
+8. `switchloft-core` has no UI dependency.
+
+**Generated code is never edited by hand:** `app/lib/src/rust/`, `core/crates/switchloft-bridge/src/frb_generated.rs` and `*.g.dart`. Change the source and run `just codegen`. CI fails if generated code is out of date.
+
+## Dependencies and assets
+
+A pull request that adds a dependency (Rust crate, Dart package), font or other bundled asset must:
+
+- pin its exact version (Rust crates in `[workspace.dependencies]`; also update the pinned tables in plan §4.1 or §5.1);
+- add a row to [`NOTICE`](NOTICE) with its license and how it is used (linked, bundled or dynamically loaded).
+
+## Translations
+
+UI strings live in ARB files under `app/l10n/` (`app_en.arb`, `app_ar.arb`). Every new string needs an English entry and a description for translators. The product name stays **Switchloft** in every language (see [`brand/README.md`](brand/README.md)).
+
+## Reporting security issues
+
+Don't open public issues for security problems. See [`SECURITY.md`](SECURITY.md).
+
+## Code of conduct
+
+This project follows the [Contributor Covenant 2.1](CODE_OF_CONDUCT.md).
