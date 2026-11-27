@@ -67,9 +67,15 @@ case "$(uname -s)" in
       fail "gtk3 headers" "not found" "sudo apt install libgtk-3-dev"; fi
     ;;
   MINGW*|MSYS*|CYGWIN*)
-    if have flutter && flutter doctor 2>/dev/null | grep 'Visual Studio' | grep -q '\[[√✓]\]'; then
-      ok "visual studio c++" "reported OK by flutter doctor"; else
-      fail "visual studio c++" "not reported OK by flutter doctor" "install Visual Studio 2022 with 'Desktop development with C++'"; fi
+    # vswhere is Microsoft's locator (Flutter uses it too): it reports a Visual
+    # Studio install that has the C++ x64 build tools.
+    vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+    vs=""
+    if [ -x "$vswhere" ]; then
+      vs=$("$vswhere" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property displayName 2>/dev/null | tr -d '\r' | head -n 1)
+    fi
+    if [ -n "$vs" ]; then ok "visual studio c++" "$vs"; else
+      fail "visual studio c++" "no Visual Studio with the C++ build tools found" "install Visual Studio 2022 or later with 'Desktop development with C++'"; fi
     ;;
   *) fail "os" "unsupported: $(uname -s)" "use macOS, Linux or Windows (Git for Windows sh)" ;;
 esac
