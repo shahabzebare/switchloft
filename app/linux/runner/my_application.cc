@@ -22,6 +22,8 @@ static void my_application_activate(GApplication* application) {
 
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+  // Must match kDefaultWindowSize in lib/core/window.dart (checked by
+  // test/platform_config_test.dart); initWindow() applies the real sizes.
   gtk_window_set_default_size(window, 1280, 800);
 
   // If you want to use a header bar, uncomment the following lines.

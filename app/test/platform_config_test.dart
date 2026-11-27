@@ -3,9 +3,22 @@
 // Runs from the app/ directory (flutter test's working directory).
 import 'dart:io';
 
+import 'dart:ui' show Size;
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:switchloft/core/window.dart';
 
 String read(String path) => File(path).readAsStringSync();
+
+bool sameBytes(String a, String b) {
+  final x = File(a).readAsBytesSync();
+  final y = File(b).readAsBytesSync();
+  if (x.length != y.length) return false;
+  for (var i = 0; i < x.length; i++) {
+    if (x[i] != y[i]) return false;
+  }
+  return true;
+}
 
 void main() {
   test('only the three desktop platforms exist (R1)', () {
@@ -79,5 +92,53 @@ void main() {
         reason: family,
       );
     }
+  });
+
+  test('native runners open at kDefaultWindowSize (R8)', () {
+    final linux = RegExp(r'gtk_window_set_default_size\(window, (\d+), (\d+)\)')
+        .firstMatch(read('linux/runner/my_application.cc'));
+    final windows = RegExp(r'Win32Window::Size size\((\d+), (\d+)\)')
+        .firstMatch(read('windows/runner/main.cpp'));
+    for (final match in [linux, windows]) {
+      expect(match, isNotNull);
+      final size = Size(
+        double.parse(match!.group(1)!),
+        double.parse(match.group(2)!),
+      );
+      expect(size, kDefaultWindowSize);
+    }
+  });
+
+  test('every icon in the macOS asset catalog exists (R4)', () {
+    const dir = 'macos/Runner/Assets.xcassets/AppIcon.appiconset';
+    final files = RegExp(r'"filename" : "([^"]+)"')
+        .allMatches(read('$dir/Contents.json'))
+        .map((m) => m.group(1)!)
+        .toSet();
+    expect(files, isNotEmpty);
+    for (final file in files) {
+      expect(File('$dir/$file').existsSync(), isTrue, reason: file);
+    }
+  });
+
+  test('Windows and Linux use the brand icons, and Linux installs it (R4)', () {
+    expect(
+      sameBytes(
+        'windows/runner/resources/app_icon.ico',
+        '../brand/icon/switchloft.ico',
+      ),
+      isTrue,
+    );
+    expect(
+      sameBytes(
+        'linux/runner/resources/app_icon.png',
+        '../brand/icon/png/switchloft-256.png',
+      ),
+      isTrue,
+    );
+    expect(
+      read('linux/CMakeLists.txt'),
+      contains('runner/resources/app_icon.png'),
+    );
   });
 }

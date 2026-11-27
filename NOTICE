@@ -22,4 +22,4 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | material_ui (Dart) | 1.11.1 | BSD-3-Clause | linked | https://github.com/flutter/packages/tree/main/packages/material_ui |
 | cupertino_ui (Dart, via material_ui) | 1.1.7 | BSD-3-Clause | linked | https://github.com/flutter/packages |
 | window_manager (Dart + native plugin) | 0.7.1 | MIT | linked | https://github.com/leanflutter/window_manager |
-| nativeapi, nativeapi_flutter (via window_manager) | 0.6.2 | MIT | linked | https://github.com/libnativeapi/nativeapi |
+| nativeapi, nativeapi_flutter, cnativeapi (Dart + native C++ library, via window_manager) | 0.6.2 | MIT | linked | https://github.com/libnativeapi/nativeapi |

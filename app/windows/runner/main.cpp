@@ -26,6 +26,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
+  // Must match kDefaultWindowSize in lib/core/window.dart (checked by
+  // test/platform_config_test.dart); initWindow() applies the real sizes.
   Win32Window::Size size(1280, 800);
   if (!window.Create(L"Switchloft", origin, size)) {
     return EXIT_FAILURE;
