@@ -1,0 +1,11 @@
+[package]
+name = "switchloft-sys"
+description = "Keychain, updater, SSH tunnel and TLS helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

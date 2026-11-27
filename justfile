@@ -48,6 +48,10 @@ fmt:
     @if [ -f core/Cargo.toml ]; then cd core && cargo fmt --all; else echo "skipped: the Cargo workspace arrives with P0-03 (#4)"; fi
     @if [ -f app/pubspec.yaml ]; then cd app && dart format lib test; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
 
+# Check the crate dependency direction (Plan §2)
+check-deps:
+    @if [ -f core/Cargo.toml ]; then sh tools/checks/check-deps.sh; else echo "skipped: the Cargo workspace arrives with P0-03 (#4)"; fi
+
 # Run the desktop app in debug mode on this OS
 run:
     @if [ -f app/pubspec.yaml ]; then cd app && flutter run -d {{os()}}; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
