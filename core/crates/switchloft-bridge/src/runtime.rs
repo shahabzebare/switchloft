@@ -10,6 +10,10 @@ use tokio::sync::mpsc;
 
 use crate::api::{AppInfo, BridgeError, InitConfig, UiEventBatch};
 
+/// Ticks buffered between the core ticker and the forwarder: about one
+/// second's worth. The forwarder drains it continuously, so it stays near empty.
+const TICK_CHANNEL_CAPACITY: usize = 64;
+
 /// Where the bridge sends batches. `send` returns `false` once the receiver
 /// is gone (Dart cancelled the stream), which stops the ticker.
 pub(crate) trait BatchSink: Send + 'static {
@@ -65,10 +69,17 @@ impl BridgeState {
     where
         F: FnOnce() -> std::io::Result<Runtime>,
     {
-        if self.runtime.get().is_none() {
-            let runtime = build().map_err(|_| BridgeError::RuntimeFailed)?;
-            // If another thread won the race, its runtime stays and ours is dropped.
-            let _ = self.runtime.set(runtime);
+        {
+            // Build under a lock, so concurrent calls can't build two runtimes
+            // (and no losing runtime is ever dropped inside an async context).
+            let _guard = self
+                .init_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.runtime.get().is_none() {
+                let runtime = build().map_err(|_| BridgeError::RuntimeFailed)?;
+                let _ = self.runtime.set(runtime);
+            }
         }
         // `_cfg` (data dir, locale) is used from M1 on.
         let info = self.info.get_or_init(|| AppInfo {
@@ -79,9 +90,13 @@ impl BridgeState {
     }
 
     /// Starts sending tick batches to `sink`, replacing any previous stream.
+    /// Before `init`, it tells the sink's listener and returns the error.
     pub(crate) fn start_ticker<S: BatchSink>(&self, sink: S) -> Result<(), BridgeError> {
-        let runtime = self.runtime.get().ok_or(BridgeError::NotInitialized)?;
-        let (tx, mut rx) = mpsc::channel::<i64>(64);
+        let Some(runtime) = self.runtime.get() else {
+            sink.send_error(BridgeError::NotInitialized);
+            return Err(BridgeError::NotInitialized);
+        };
+        let (tx, mut rx) = mpsc::channel::<i64>(TICK_CHANNEL_CAPACITY);
         let forward = runtime.spawn(async move {
             let ticker = tokio::spawn(demo::run_ticker(tx, demo::TICK_PERIOD));
             let mut seq: i64 = 0;
@@ -94,7 +109,7 @@ impl BridgeState {
                     break; // Dart cancelled the stream.
                 }
             }
-            // Closing the channel stops the ticker within one tick.
+            // Closing the channel stops the ticker at once: it waits on `tx.closed()`.
             drop(rx);
             let _ = ticker.await;
         });

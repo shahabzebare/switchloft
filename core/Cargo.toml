@@ -25,7 +25,12 @@ publish = false
 [workspace.dependencies]
 # External crates, exact versions from Plan §4.1. Each one has a row in NOTICE.
 tokio = { version = "=1.54.1", default-features = false }
-flutter_rust_bridge = { version = "=2.13.0" }
+# FRB with only the features its generated code needs (anyhow, dart-opaque and
+# rust-async are required by the boilerplate). Dropped from the defaults: log,
+# portable-atomic (not needed on 64-bit desktop) and wasm-start (no web target).
+# Note: `rust-async` makes FRB start its own Tokio runtime next to ours. Moving
+# FRB's async calls onto bridge::init's runtime is a follow-up for M1-16.
+flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "rust-async", "thread-pool", "user-utils"] }
 # Internal crates
 waha-types = { path = "crates/waha-types" }
 waha-api = { path = "crates/waha-api" }

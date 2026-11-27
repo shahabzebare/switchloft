@@ -12,17 +12,26 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 /// Starts the core once: creates the multi-thread Tokio runtime and returns
 /// the core version and platform. Calling it again (after a Flutter hot
 /// restart) returns the same [`AppInfo`] without a second runtime.
+///
+/// # Errors
+/// [`BridgeError::RuntimeFailed`] if the runtime can't be created.
 Future<AppInfo> init({required InitConfig cfg}) =>
     RustLib.instance.api.crateApiInit(cfg: cfg);
 
 /// The single push stream from the core to Flutter. A new call replaces the
-/// previous stream and stops its task. Fails with
-/// [`BridgeError::NotInitialized`] if [`init`] hasn't run.
+/// previous stream and stops its task.
+///
+/// # Errors
+/// Before [`init`], the stream gets [`BridgeError::NotInitialized`] as its
+/// error (spec P0-05, R6).
 Stream<UiEventBatch> uiEvents() => RustLib.instance.api.crateApiUiEvents();
 
 /// What [`init`] returns: the core version and the platform it runs on.
 class AppInfo {
+  /// The `switchloft-bridge` crate version.
   final String coreVersion;
+
+  /// The OS the core runs on: `macos`, `windows` or `linux`.
   final String platform;
 
   const AppInfo({required this.coreVersion, required this.platform});
@@ -73,7 +82,10 @@ class InitConfig {
 /// One push from the core. In Phase 0 it carries demo ticks; real `UiEvent`s
 /// replace it in M1-16. `i64`, not `u64`: FRB maps `u64` to Dart `BigInt`.
 class UiEventBatch {
+  /// Batch number on this stream, starting at 1.
   final PlatformInt64 seq;
+
+  /// Demo tick counts in this batch, starting at 1 and increasing by one.
   final Int64List ticks;
 
   const UiEventBatch({required this.seq, required this.ticks});

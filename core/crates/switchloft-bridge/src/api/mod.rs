@@ -18,7 +18,9 @@ pub struct InitConfig {
 /// What [`init`] returns: the core version and the platform it runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppInfo {
+    /// The `switchloft-bridge` crate version.
     pub core_version: String,
+    /// The OS the core runs on: `macos`, `windows` or `linux`.
     pub platform: String,
 }
 
@@ -26,7 +28,9 @@ pub struct AppInfo {
 /// replace it in M1-16. `i64`, not `u64`: FRB maps `u64` to Dart `BigInt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiEventBatch {
+    /// Batch number on this stream, starting at 1.
     pub seq: i64,
+    /// Demo tick counts in this batch, starting at 1 and increasing by one.
     pub ticks: Vec<i64>,
 }
 
@@ -42,15 +46,27 @@ pub enum BridgeError {
 /// Starts the core once: creates the multi-thread Tokio runtime and returns
 /// the core version and platform. Calling it again (after a Flutter hot
 /// restart) returns the same [`AppInfo`] without a second runtime.
+///
+/// # Errors
+/// [`BridgeError::RuntimeFailed`] if the runtime can't be created.
 pub fn init(cfg: InitConfig) -> Result<AppInfo, BridgeError> {
     STATE.init(cfg)
 }
 
 /// The single push stream from the core to Flutter. A new call replaces the
-/// previous stream and stops its task. Fails with
-/// [`BridgeError::NotInitialized`] if [`init`] hasn't run.
+/// previous stream and stops its task.
+///
+/// # Errors
+/// Before [`init`], the stream gets [`BridgeError::NotInitialized`] as its
+/// error (spec P0-05, R6).
 pub fn ui_events(sink: StreamSink<UiEventBatch>) -> Result<(), BridgeError> {
-    STATE.start_ticker(sink)
+    match STATE.start_ticker(sink) {
+        // Already delivered through the stream. Returning it as well would
+        // surface in Dart as an uncaught async error: the generated
+        // `uiEvents()` doesn't await this call.
+        Err(BridgeError::NotInitialized) => Ok(()),
+        other => other,
+    }
 }
 
 /// Runs automatically when Dart calls `RustLib.init()`: FRB's default panic

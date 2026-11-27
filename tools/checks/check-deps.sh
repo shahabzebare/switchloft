@@ -23,7 +23,11 @@ failed=0
 for crate in $internal; do
   ok_list=$(allowed "$crate")
   if [ "$ok_list" = "UNKNOWN" ]; then echo "FAIL  $crate: not in the allowed table"; failed=1; continue; fi
-  deps=$(cargo tree -p "$crate" -e normal,build,dev --depth 1 --prefix none --quiet 2>/dev/null | tail -n +2 | cut -d' ' -f1 | sort -u)
+  # Fail closed: if cargo tree itself fails, the check fails.
+  if ! tree=$(cargo tree -p "$crate" -e normal,build,dev --depth 1 --prefix none --quiet 2>&1); then
+    echo "FAIL  cargo tree -p $crate failed: $tree"; failed=1; continue
+  fi
+  deps=$(printf '%s\n' "$tree" | tail -n +2 | cut -d' ' -f1 | sort -u)
   for dep in $deps; do
     case " $internal " in *" $dep "*) ;; *) continue ;; esac   # external crate: ignore
     case " $ok_list " in
@@ -42,7 +46,10 @@ forbidden_external() {
 }
 for crate in $internal; do
   for ext in $(forbidden_external "$crate"); do
-    if cargo tree -p "$crate" -e normal,build --prefix none --quiet 2>/dev/null | cut -d' ' -f1 | grep -qx "$ext"; then
+    if ! full=$(cargo tree -p "$crate" -e normal,build --prefix none --quiet 2>&1); then
+      echo "FAIL  cargo tree -p $crate failed: $full"; failed=1; continue
+    fi
+    if printf '%s\n' "$full" | cut -d' ' -f1 | grep -qx "$ext"; then
       echo "FAIL  $crate depends on $ext (Plan §2, principle 8)"; failed=1
     fi
   done
