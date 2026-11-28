@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/app.dart';
@@ -77,6 +79,21 @@ void main() {
         '$app/Resources/$tenk',
       );
     });
+
+    test('a folder that exists but can\'t be read is skipped (the macOS '
+        'sandbox lets the app see the repo but not read it)', () {
+      final dir = Directory.systemTemp.createTempSync('fixture-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final messages = File('${dir.path}/messages.jsonl')
+        ..writeAsStringSync('{}');
+      Process.runSync('chmod', ['000', messages.path]);
+      addTearDown(() => Process.runSync('chmod', ['644', messages.path]));
+      expect(messages.existsSync(), isTrue);
+      expect(
+        findFixtureDir(define: dir.path, executable: '/nowhere/switchloft'),
+        isNull,
+      );
+    }, testOn: 'mac-os || linux');
 
     test('nothing found gives null', () {
       expect(

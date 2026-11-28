@@ -7,7 +7,8 @@ const List<String> _tenk = ['spike-data', 'fixtures', 'generated', 'tenk'];
 
 /// Finds the 10k fixture chat for the thread spike (spec P0-10), or null.
 ///
-/// Tries, in order, and takes the first folder with a `messages.jsonl`:
+/// Tries, in order, and takes the first folder whose `messages.jsonl` can be
+/// read:
 /// 1. `--dart-define=SPIKE_FIXTURE_DIR=...`. The macOS App Sandbox hides
 ///    folders outside the app, so this works on Windows and Linux only.
 /// 2. `spike-data/fixtures/generated/tenk` next to the executable (the
@@ -20,7 +21,7 @@ String? findFixtureDir({
   bool Function(String path)? exists,
 }) {
   final exe = executable ?? Platform.resolvedExecutable;
-  final fileExists = exists ?? (String path) => File(path).existsSync();
+  final fileExists = exists ?? _canRead;
   final separator = exe.contains(r'\') && !exe.contains('/') ? r'\' : '/';
   String join(String dir, List<String> parts) =>
       [dir, ...parts].join(separator);
@@ -37,4 +38,15 @@ String? findFixtureDir({
     if (fileExists(join(dir, ['messages.jsonl']))) return dir;
   }
   return null;
+}
+
+/// Whether [path] can be opened for reading. Not `existsSync`: the macOS
+/// sandbox lets the app see files outside it but not read them.
+bool _canRead(String path) {
+  try {
+    File(path).openSync().closeSync();
+    return true;
+  } on FileSystemException {
+    return false;
+  }
 }

@@ -157,6 +157,7 @@ class _SenderLabel extends StatelessWidget {
     padding: const EdgeInsets.only(bottom: 2),
     child: Text(
       displaySender(sender),
+      textDirection: TextDirection.ltr, // a number, even in an RTL app
       style: TextStyle(
         fontFamily: 'Inter',
         fontSize: 12.5,
@@ -214,6 +215,7 @@ class ReplyPreview extends StatelessWidget {
         children: [
           Text(
             displaySender(reply.sender),
+            textDirection: TextDirection.ltr, // a number, even in RTL
             style: TextStyle(
               fontFamily: 'Inter',
               fontSize: 12.5,

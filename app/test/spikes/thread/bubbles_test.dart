@@ -281,6 +281,36 @@ void main() {
     expect(find.text('+22222222202'), findsOneWidget);
   });
 
+  testWidgets('phone numbers read left to right in an RTL app', (tester) async {
+    final reply = const SpikeMessageDto(
+      pk: 1,
+      sender: '447700900123@c.us',
+      fromMe: false,
+      ts: 1735603200,
+      body: 'نعم',
+      kind: SpikeMessageKind.text,
+      reply: SpikeReplyDto(
+        sender: '966500000002@c.us',
+        body: 'Coming?',
+        hasMedia: false,
+      ),
+      mediaPath: null,
+      width: null,
+      height: null,
+      durationMs: null,
+    );
+    await tester.pumpWidget(
+      host(
+        MessageBubble(message: reply, maxWidth: 400),
+        direction: TextDirection.rtl,
+      ),
+    );
+    for (final number in ['+447700900123', '+966500000002']) {
+      final text = tester.widget<Text>(find.text(number));
+      expect(text.textDirection, TextDirection.ltr, reason: number);
+    }
+  });
+
   testWidgets('own messages sit at the end, others at the start', (
     tester,
   ) async {
