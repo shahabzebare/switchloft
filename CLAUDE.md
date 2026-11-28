@@ -77,6 +77,7 @@ Before every commit: run `just fmt`, `just lint`, `just test` and `just check-de
   - Never copy the mirror into the repo.
   - CI uses the official crates.io and verifies `Cargo.lock` checksums.
 - **Xcode builds** (`flutter build macos`, `flutter test integration_test -d macos`) fail in Claude Code's sandbox at the very end, with `build.db: disk I/O error`, even though the app was built. Run them with the sandbox disabled. The error never happens in a normal terminal or in CI.
+  - Once, after sandboxed attempts, a build with the sandbox disabled failed the same way. The `.app` was still complete (`codesign --verify` passed), and the next build was clean. If it happens, check the `.app` and build again.
 
 ## Workflow for a task
 
@@ -93,7 +94,11 @@ Before every commit: run `just fmt`, `just lint`, `just test` and `just check-de
    - title `<type>(<scope>): <summary> (<TASK-KEY>)`;
    - `Closes #N` in the body;
    - every acceptance criterion copied and ticked, with its evidence;
-   - a "Deviations from the spec" section.
+   - a "Deviations from the spec" section;
+   - a "Screenshots" section:
+     - for a UI change, the app window only (`screencapture -o -l <window id>`, never the whole desktop), with mock data, light and dark, plus RTL where text or layout changed;
+     - for a change with no UI, a screenshot of something visible, or a labelled real-output example;
+     - the repo is private and the API can't upload attachments, so commit the images to the `pr-assets` branch (never merged) and link them by commit SHA: `https://github.com/shahabzebare/switchloft/blob/<sha>/<path>.png?raw=true`.
 7. Set the issue's label to `status:in-review`. Add `blocked` and say why if you're waiting on the owner.
 8. Wait for the Claude review in CI, then follow "The review loop" below until it passes.
 

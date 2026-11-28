@@ -74,7 +74,8 @@ To change what a task does, **edit the spec first** (or comment on the issue), t
 - **One task per pull request.** The pull request description:
   - links its issue with a closing keyword (`Closes #12`);
   - copies every acceptance criterion and ticks it with its evidence (a test name, CI job, command output or screenshot);
-  - lists any deviation from the spec.
+  - lists any deviation from the spec;
+  - has a **Screenshots** section showing the change: the app window for a UI change (light and dark, plus RTL where text or layout changed), or real output for a change with no UI. Drag images into the description on GitHub.
 - Keep pull requests reviewable. If a task turns out to be bigger than one pull request, split the spec first.
 
 ## Architecture rules (checked in review)

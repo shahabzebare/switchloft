@@ -20,7 +20,7 @@ Research behind this plan: [`docs/research/`](research/)
 | Automation (scheduler, broadcast) | **Later (v1.x), off by default** | Safety rails: random delays, caps, STOP opt-out |
 | License | **Apache-2.0** | Same as WAHA |
 | Languages at launch | **English + Arabic** | Arabic proves RTL from day one; others by community (ARB files) |
-| Platforms | Windows 10 1809+, macOS 12+, Ubuntu 22.04+ / Fedora 40+ (x64; arm64 where Flutter supports it) | Confirm minimums during Phase 0 |
+| Platforms | Windows 10 1809+, macOS 12+, Ubuntu 22.04+ / Fedora 40+ (x64; arm64 where Flutter supports it) | macOS 12.0 confirmed (owner, 2026-11-28; `MACOSX_DEPLOYMENT_TARGET` in the Xcode project). Confirm the Windows and Linux minimums during Phase 0 |
 
 Rejected for now: Tauri/Electron/Wails (webview; user preference and WebKit media bugs), GPUI/Slint/iced/egui (RTL, selectable text or video missing), Qt QML (kept as the fallback shell if Phase 0 fails). Full reasoning: [`research/tech-stack.md`](research/tech-stack.md).
 
@@ -365,6 +365,7 @@ An axum server implementing the MVP endpoint set and `/ws`, with scripted scenar
 
 | Purpose | Package | Version | Note |
 |---|---|---|---|
+| Material widgets | material_ui | 1.11.1 | Flutter 3.50's app template imports `package:material_ui/material_ui.dart`, not `package:flutter/material.dart`; brings `cupertino_ui`. Added 2026-11-27 (#158) |
 | State | flutter_riverpod + riverpod_annotation | 3.5.0 + 4.0.8 | Codegen providers |
 | Routing | go_router | 18.1.4 | Shell route: rail + content |
 | Window | window_manager | 0.7.1 | Size, position, hide-to-tray, title bar |
