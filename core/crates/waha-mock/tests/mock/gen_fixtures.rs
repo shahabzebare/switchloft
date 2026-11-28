@@ -76,3 +76,21 @@ fn bad_input_exits_2_and_names_the_problem() {
         assert!(stderr.contains("Usage"), "{args:?}: usage is printed");
     }
 }
+
+#[test]
+fn parallel_runs_never_share_a_working_folder() {
+    // Tests run as threads of one process. Each `run` must get its own folder,
+    // or one thread deletes it while another starts the binary there (#167).
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            std::thread::spawn(|| {
+                for _ in 0..4 {
+                    assert_eq!(run(&["--bogus"]).status.code(), Some(2));
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().expect("every run starts and exits with 2");
+    }
+}
