@@ -12,3 +12,16 @@ workspace = true
 
 [dependencies]
 waha-types.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+ulid.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+insta.workspace = true
+reqwest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio-tungstenite.workspace = true
