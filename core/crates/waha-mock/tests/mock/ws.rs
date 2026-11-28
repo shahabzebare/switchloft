@@ -8,8 +8,11 @@ use tokio_tungstenite::tungstenite::Message;
 use waha_mock::seed::{ENGLISH_CHAT, ME, SESSION, STOPPED_SESSION};
 use waha_mock::{CLOCK_START_MS, MockError};
 
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
 use crate::common::{
-    KEY, get, incoming_text, next_event, next_frame, post_json, start, ws, ws_connect,
+    KEY, WAIT, client, ends_cleanly, get, incoming_text, next_event, next_frame, post_json, start,
+    ws, ws_connect,
 };
 
 fn status_payload() -> Value {
@@ -229,4 +232,65 @@ async fn the_emit_hook_sends_an_event_over_http() {
     let unknown = json!({ "session": "nobody", "event": "session.status", "payload": {} });
     let (status, _) = post_json(&mock, "/_mock/emit", Some(KEY), &unknown).await;
     assert_eq!(status, 404);
+
+    let no_id =
+        json!({ "session": SESSION, "event": "message.any", "payload": { "fromMe": false } });
+    let (status, body) = post_json(&mock, "/_mock/emit", Some(KEY), &no_id).await;
+    assert_eq!(status, 422);
+    assert_eq!(body["statusCode"], 422);
+}
+
+/// Expects a Close frame with "going away" (1001), then a clean end.
+async fn closed_as_going_away(socket: &mut crate::common::Ws) {
+    match next_frame(socket).await {
+        Message::Close(Some(frame)) => assert_eq!(frame.code, CloseCode::Away),
+        other => panic!("expected a close frame, got {other:?}"),
+    }
+    assert_eq!(ends_cleanly(socket).await, Ok(()));
+}
+
+#[tokio::test]
+async fn a_client_close_gets_a_close_reply() {
+    let mock = start().await;
+    let mut socket = ws(&mock, "x-api-key=dev-key&session=*&events=*").await;
+    socket.close(None).await.expect("close sent");
+    assert_eq!(ends_cleanly(&mut socket).await, Ok(()));
+}
+
+#[tokio::test]
+async fn shutdown_closes_open_sockets_and_waits_for_them() {
+    let mock = start().await;
+    let mut socket = ws(&mock, "x-api-key=dev-key&session=*&events=*").await;
+    let shutdown = tokio::spawn(mock.shutdown());
+    closed_as_going_away(&mut socket).await;
+    tokio::time::timeout(WAIT, shutdown)
+        .await
+        .expect("shutdown finishes in time")
+        .expect("shutdown doesn't panic");
+}
+
+#[tokio::test]
+async fn dropping_the_handle_closes_open_sockets() {
+    let mock = start().await;
+    let mut socket = ws(&mock, "x-api-key=dev-key&session=*&events=*").await;
+    drop(mock);
+    closed_as_going_away(&mut socket).await;
+}
+
+#[tokio::test]
+async fn shutdown_finishes_even_if_a_client_never_answers() {
+    let mock = start().await;
+    // This socket is never read, so it never answers the close.
+    let _silent = ws(&mock, "x-api-key=dev-key&session=*&events=*").await;
+    tokio::time::timeout(WAIT, mock.shutdown())
+        .await
+        .expect("shutdown finishes in time");
+}
+
+#[tokio::test]
+async fn requests_after_shutdown_are_refused() {
+    let mock = start().await;
+    let ping = format!("{}/ping", mock.base_url());
+    mock.shutdown().await;
+    assert!(client().get(ping).send().await.is_err());
 }

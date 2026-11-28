@@ -1,10 +1,15 @@
 //! The `waha-mock` binary: flags, defaults and the built-in seed (R7).
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use reqwest::StatusCode;
 use serde_json::Value;
+
+use crate::common::{WAIT, client};
 
 /// Kills the child process when the test ends, even if it fails.
 struct Running(Child);
@@ -16,20 +21,44 @@ impl Drop for Running {
     }
 }
 
-/// Starts the binary and returns it with the base URL it prints.
+/// Starts the binary and returns it with the base URL from its first stdout
+/// line. Waits at most [`WAIT`]; on failure the panic shows the binary's stderr.
 fn spawn(args: &[&str]) -> (Running, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_waha-mock"))
         .args(args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("the binary starts");
     let stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
     let running = Running(child);
-    let mut line = String::new();
-    BufReader::new(stdout)
-        .read_line(&mut line)
-        .expect("the binary prints a line");
+
+    // Keep draining stderr (request logs), so the child never blocks on a full pipe.
+    let errors = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&errors);
+    thread::spawn(move || {
+        let mut buffer = [0_u8; 4096];
+        while let Ok(read @ 1..) = stderr.read(&mut buffer) {
+            let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            sink.lock().expect("lock").push_str(&text);
+        }
+    });
+    // Read the startup line off the test's thread, and keep the pipe open
+    // afterwards: the binary prints only that line to stdout.
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut lines = BufReader::new(stdout).lines();
+        let _ = tx.send(lines.next());
+        for _ in lines {}
+    });
+    let line = match rx.recv_timeout(WAIT) {
+        Ok(Some(Ok(line))) => line,
+        other => panic!(
+            "no startup line ({other:?}); stderr:\n{}",
+            errors.lock().expect("lock")
+        ),
+    };
     let base = line
         .split_whitespace()
         .find(|word| word.starts_with("http://"))
@@ -39,7 +68,7 @@ fn spawn(args: &[&str]) -> (Running, String) {
 }
 
 async fn get(base: &str, path: &str, key: &str) -> (StatusCode, Value) {
-    let response = reqwest::Client::new()
+    let response = client()
         .get(format!("{base}{path}"))
         .header("X-Api-Key", key)
         .send()

@@ -288,6 +288,14 @@ mod tests {
     }
 
     #[test]
+    fn a_message_without_a_timestamp_is_rejected() {
+        let state = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let payload = json!({ "id": "x", "fromMe": false, "from": crate::seed::ENGLISH_CHAT });
+        let result = state.emit(crate::seed::SESSION, "message.any", payload);
+        assert_eq!(result, Err(MockError::InvalidMessage("timestamp")));
+    }
+
+    #[test]
     fn a_rejected_message_sends_no_event() {
         let state = State::new(&MockConfig::default(), "http://mock".to_owned());
         let mut events = state.events.subscribe();

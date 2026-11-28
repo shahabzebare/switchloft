@@ -40,7 +40,11 @@ async fn run_scenario() -> String {
     let path = format!("/api/{SESSION}/chats/overview?limit=1");
     transcript.push(json!({ "get": path, "body": get(&mock, &path).await.1 }));
 
-    let text = serde_json::to_string_pretty(&Value::Array(transcript)).expect("JSON");
+    // Sorted, so the snapshot doesn't depend on serde_json's `preserve_order`
+    // feature, which any crate in the workspace could turn on.
+    let mut transcript = Value::Array(transcript);
+    transcript.sort_all_objects();
+    let text = serde_json::to_string_pretty(&transcript).expect("JSON");
     text.replace(mock.base_url(), "{base}")
 }
 

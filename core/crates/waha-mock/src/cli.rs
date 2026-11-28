@@ -149,6 +149,24 @@ mod tests {
     }
 
     #[test]
+    fn options_debug_hides_the_key() {
+        let options = Options {
+            api_key: "s3cr3t".to_owned(),
+            ..Options::default()
+        };
+        let printed = format!("{options:?}");
+        assert!(!printed.contains("s3cr3t"), "{printed}");
+        assert!(printed.contains("***"), "{printed}");
+    }
+
+    #[test]
+    fn a_stray_value_is_not_echoed() {
+        // A key typed without `--api-key` in front of it.
+        let error = parse_args(&["s3cr3t"]).expect_err("not a flag");
+        assert!(!error.contains("s3cr3t"), "{error}");
+    }
+
+    #[test]
     fn help_wins() {
         assert_eq!(parse_args(&["--port", "1", "--help"]), Ok(Command::Help));
     }

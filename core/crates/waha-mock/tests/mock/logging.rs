@@ -31,11 +31,15 @@ async fn logs_never_contain_the_key() {
     get_with_key(&mock, "/api/sessions?x-api-key=s3cr3t-wrong-guess", None).await;
     let _socket = ws(&mock, &format!("x-api-key={SECRET}&session=*&events=*")).await;
     let _ = ws_connect(&mock, "x-api-key=s3cr3t-wrong-guess&session=*").await;
+    // The key under a name WAHA doesn't read, and a value with a line break.
+    get_with_key(&mock, &format!("/api/sessions?apiKey={SECRET}"), None).await;
+    get_with_key(&mock, "/api/sessions?note=one%0Atwo", Some(SECRET)).await;
 
     let lines = lines.lock().expect("lock").clone();
-    assert!(lines.len() >= 5, "one line per request: {lines:#?}");
+    assert!(lines.len() >= 7, "one line per request: {lines:#?}");
     for line in &lines {
         assert!(!line.contains("s3cr3t"), "a key leaked: {line}");
+        assert!(!line.contains('\n'), "one line per request: {line:?}");
     }
     assert!(
         lines.iter().any(|line| line.contains("all=true")),

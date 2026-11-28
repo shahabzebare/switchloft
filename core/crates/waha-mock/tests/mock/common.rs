@@ -15,7 +15,7 @@ use waha_mock::{MockConfig, MockHandle, MockServer};
 pub const KEY: &str = "dev-key";
 
 /// Upper bound for one wait in a test, so a bug fails the test instead of hanging it.
-const WAIT: Duration = Duration::from_secs(10);
+pub const WAIT: Duration = Duration::from_secs(10);
 
 pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -27,6 +27,16 @@ pub async fn start_with(config: MockConfig) -> MockHandle {
     MockServer::start(config).await.expect("the mock starts")
 }
 
+/// An HTTP client that gives up after [`WAIT`] and never uses a proxy, so a
+/// stuck handler fails the test and a proxy in the environment can't interfere.
+pub fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(WAIT)
+        .no_proxy()
+        .build()
+        .expect("the client builds")
+}
+
 /// `GET` with the default key in the `X-Api-Key` header.
 pub async fn get(mock: &MockHandle, path: &str) -> (StatusCode, Value) {
     get_with_key(mock, path, Some(KEY)).await
@@ -34,7 +44,7 @@ pub async fn get(mock: &MockHandle, path: &str) -> (StatusCode, Value) {
 
 /// `GET` with `key` in the `X-Api-Key` header, or no header at all.
 pub async fn get_with_key(mock: &MockHandle, path: &str, key: Option<&str>) -> (StatusCode, Value) {
-    let mut request = reqwest::Client::new().get(format!("{}{path}", mock.base_url()));
+    let mut request = client().get(format!("{}{path}", mock.base_url()));
     if let Some(key) = key {
         request = request.header("X-Api-Key", key);
     }
@@ -48,7 +58,7 @@ pub async fn post_json(
     key: Option<&str>,
     body: &Value,
 ) -> (StatusCode, Value) {
-    let mut request = reqwest::Client::new()
+    let mut request = client()
         .post(format!("{}{path}", mock.base_url()))
         .json(body);
     if let Some(key) = key {
@@ -78,7 +88,10 @@ pub async fn ws(mock: &MockHandle, query: &str) -> Ws {
 /// Opens `/ws?{query}`, or returns the HTTP status the server refused it with.
 pub async fn ws_connect(mock: &MockHandle, query: &str) -> Result<Ws, u16> {
     let url = format!("{}/ws?{query}", mock.base_url().replacen("http", "ws", 1));
-    match tokio_tungstenite::connect_async(url).await {
+    let connected = tokio::time::timeout(WAIT, tokio_tungstenite::connect_async(url))
+        .await
+        .unwrap_or_else(|_| panic!("/ws?{query} didn't answer in time"));
+    match connected {
         Ok((socket, _)) => Ok(socket),
         Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
         Err(other) => panic!("/ws?{query} failed: {other}"),
@@ -92,6 +105,19 @@ pub async fn next_frame(socket: &mut Ws) -> Message {
         .expect("a frame arrives in time")
         .expect("the socket is open")
         .expect("the frame is valid")
+}
+
+/// Reads until the server ends the socket. `Ok` if it ended with a proper
+/// close handshake, `Err` with the error if it was cut off.
+pub async fn ends_cleanly(socket: &mut Ws) -> Result<(), String> {
+    loop {
+        match tokio::time::timeout(WAIT, socket.next()).await {
+            Err(_) => return Err("the socket stayed open".to_owned()),
+            Ok(None) => return Ok(()),
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(error))) => return Err(error.to_string()),
+        }
+    }
 }
 
 /// The next text frame, parsed as JSON. Fails on any other frame.
