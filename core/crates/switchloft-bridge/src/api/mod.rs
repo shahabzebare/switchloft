@@ -4,6 +4,8 @@
 //!
 //! These are the Phase 0 demo DTOs (spec P0-05); M1-16 replaces them.
 
+pub mod spike;
+
 use crate::frb_generated::StreamSink;
 use crate::runtime::STATE;
 

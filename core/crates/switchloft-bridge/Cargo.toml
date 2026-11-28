@@ -25,6 +25,10 @@ waha-types.workspace = true
 switchloft-core.workspace = true
 flutter_rust_bridge.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
+# Spike code only (P0-10, #11): reads the fixture chat; #73 removes these uses.
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "sync", "time", "test-util"] }

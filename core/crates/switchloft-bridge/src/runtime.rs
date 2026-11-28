@@ -89,6 +89,11 @@ impl BridgeState {
         Ok(info.clone())
     }
 
+    /// The core runtime, once [`Self::init`] has built it.
+    pub(crate) fn runtime(&self) -> Option<&Runtime> {
+        self.runtime.get()
+    }
+
     /// Starts sending tick batches to `sink`, replacing any previous stream.
     /// Before `init`, it tells the sink's listener and returns the error.
     pub(crate) fn start_ticker<S: BatchSink>(&self, sink: S) -> Result<(), BridgeError> {
