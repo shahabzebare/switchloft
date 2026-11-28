@@ -28,9 +28,9 @@ test: test-rust test-app
 test-rust:
     @if [ -f core/Cargo.toml ]; then cd core && cargo test --workspace; else echo "skipped: the Cargo workspace arrives with P0-03 (#4)"; fi
 
-# Run the Flutter tests
-test-app:
-    @if [ -f app/pubspec.yaml ]; then cd app && flutter test; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
+# Run the Flutter tests (extra args go to `flutter test`, e.g. --exclude-tags golden)
+test-app *ARGS:
+    @if [ -f app/pubspec.yaml ]; then cd app && flutter test {{ARGS}}; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
 
 # Run all linters (Rust, then Flutter)
 lint: lint-rust lint-app

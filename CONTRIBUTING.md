@@ -34,6 +34,21 @@ Desktop build tools for your OS:
 | `just lint` | Runs clippy (warnings as errors) and `flutter analyze` |
 | `just run` | Runs the desktop app in debug mode |
 
+## CI and required checks
+
+Every pull request and every push to `main` runs [`ci.yml`](.github/workflows/ci.yml) on Linux, macOS and Windows:
+
+| Job | What it runs | Reproduce locally |
+|---|---|---|
+| `rust` (3 OSes) | `cargo fmt --check`, clippy with warnings as errors, `cargo test`, the crate dependency check | `just lint-rust && just test-rust && just check-deps` |
+| `app` (3 OSes) | `just setup`, `dart format` check, `flutter analyze`, `flutter test` (golden tests on Linux only), and a debug desktop build that also compiles the Rust core | `just setup && just lint-app && just test-app`, then `flutter build <os> --debug` in `app/` |
+| `codegen drift` (Linux) | Regenerates the flutter_rust_bridge code and fails if it differs from what's committed | `just codegen && git status --porcelain` (must print nothing) |
+| `ci-ok` | Passes only if every job above passed | |
+
+**Required checks on `main`:** `ci-ok`, and `Claude review` from [`claude-pr-review.yml`](.github/workflows/claude-pr-review.yml). A new push cancels the previous run of the same pull request.
+
+**Spike builds:** for downloadable Windows and Linux builds of a branch, open *Actions → Spike builds → Run workflow* and enter the branch, tag or commit. Each build is uploaded as `switchloft-spike-<os>-<commit>` and kept for 14 days. Spike tasks add their files to its "Spike data" step.
+
 ## How work is organized: spec tasks
 
 Every piece of work is a GitHub issue labelled `spec`. The issue is the specification for exactly **one pull request**. Each spec has:

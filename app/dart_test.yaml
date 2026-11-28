@@ -1,0 +1,4 @@
+# Test tags. `golden` tests render pixels and only run on Linux in CI
+# (macOS and Windows runs pass --exclude-tags golden). See spec P0-06, R4.
+tags:
+  golden:
