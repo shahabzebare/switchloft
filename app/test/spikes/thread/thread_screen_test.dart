@@ -39,26 +39,49 @@ void main() {
     }
   }
 
-  testWidgets('the thread is one reversed SliverList keyed by pk (R2)', (
-    tester,
-  ) async {
-    await pumpThread(tester, FakeThreadSource(200));
-    final view = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
-    expect(view.reverse, isTrue);
-    expect(view.slivers, hasLength(1));
-    final list = view.slivers.single as SliverList;
-    final delegate = list.delegate as SliverChildBuilderDelegate;
-    expect(delegate.findChildIndexCallback, isNotNull);
-    expect(delegate.findChildIndexCallback!(const ValueKey<int>(200)), 0);
-    expect(delegate.findChildIndexCallback!(const ValueKey<int>(199)), 1);
-    expect(delegate.findChildIndexCallback!(const ValueKey<int>(5)), isNull);
+  SliverChildBuilderDelegate delegateOf(Widget sliver) =>
+      (sliver as SliverList).delegate as SliverChildBuilderDelegate;
 
-    // Index 0, the newest message, is the lowest bubble on screen.
+  testWidgets('the thread is a reversed list of SliverLists keyed by pk, '
+      'history at the centre (R2, deviation: two slivers)', (tester) async {
+    final state = await pumpThread(tester, FakeThreadSource(200));
+    var view = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
+    expect(view.reverse, isTrue);
+    expect(view.slivers, hasLength(2));
+    final [newer, history] = view.slivers;
+    expect(view.center, history.key);
+
+    final older = delegateOf(history);
+    expect(older.findChildIndexCallback, isNotNull);
+    expect(older.findChildIndexCallback!(const ValueKey<int>(200)), 0);
+    expect(older.findChildIndexCallback!(const ValueKey<int>(199)), 1);
+    expect(older.findChildIndexCallback!(const ValueKey<int>(5)), isNull);
+    expect(delegateOf(newer).childCount, 0);
+
+    // Index 0 of the history, the newest message, is the lowest bubble.
     final places = bubblesOnScreen(tester);
     final lowest = places.entries.reduce(
       (a, b) => a.value.dy > b.value.dy ? a : b,
     );
     expect(lowest.key, 200);
+
+    // Messages added later go below the centre, in order, and never change
+    // the index of anything already in the list.
+    state.controller
+      ..addMessage('a')
+      ..addMessage('b');
+    await tester.pump();
+    view = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
+    final added = delegateOf(view.slivers.first);
+    expect(added.childCount, 2);
+    expect(added.findChildIndexCallback!(const ValueKey<int>(201)), 0);
+    expect(added.findChildIndexCallback!(const ValueKey<int>(202)), 1);
+    expect(added.findChildIndexCallback!(const ValueKey<int>(200)), isNull);
+    expect(
+      delegateOf(view.slivers.last)
+          .findChildIndexCallback!(const ValueKey<int>(200)),
+      0,
+    );
   });
 
   testWidgets('scrolling up loads older pages and stops at the oldest (R3)', (

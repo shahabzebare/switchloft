@@ -108,11 +108,15 @@ void main() {
       );
       final text = body(tester, 1).text;
       expect(text.toPlainText(), 'Hello world old');
+      // visitChildren skips spans without text of their own, such as the
+      // bold wrapper, so walk the whole tree.
       final styles = <TextStyle>[];
-      text.visitChildren((span) {
-        if (span is TextSpan && span.style != null) styles.add(span.style!);
-        return true;
-      });
+      void walk(InlineSpan span) {
+        if (span.style case final style?) styles.add(style);
+        if (span is TextSpan) span.children?.forEach(walk);
+      }
+
+      walk(text);
       expect(styles.any((s) => s.fontWeight == FontWeight.w700), isTrue);
       expect(
         styles.any((s) => s.decoration == TextDecoration.lineThrough),

@@ -87,6 +87,18 @@ void main() {
     expect(controller.messages, hasLength(51));
   });
 
+  test('newCount counts messages added since it opened (R2, R5)', () async {
+    final controller = ThreadController(FakeThreadSource(120));
+    await controller.loadOlder();
+    expect(controller.newCount, 0);
+    controller
+      ..addMessage('a')
+      ..addMessage('b');
+    await controller.loadOlder();
+    expect(controller.newCount, 2);
+    expect(controller.messages.take(2).map((m) => m.body), ['b', 'a']);
+  });
+
   test('indexOfPk finds every loaded message and nothing else (R2)', () async {
     final controller = ThreadController(FakeThreadSource(120));
     await controller.loadOlder();

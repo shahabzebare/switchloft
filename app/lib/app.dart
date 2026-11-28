@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'core/window.dart';
 import 'spikes/spike_flags.dart';
+import 'spikes/spikes_page.dart';
 import 'src/rust/api.dart' show BridgeError, UiEventBatch;
 
 /// The Switchloft application widget.
@@ -106,6 +107,17 @@ class PlaceholderHome extends StatelessWidget {
             if (events case final stream?) ...[
               const SizedBox(height: 28),
               CoreTicker(events: stream),
+            ],
+            if (showSpikes ?? spikesEnabled()) ...[
+              const SizedBox(height: 28),
+              TextButton.icon(
+                key: const ValueKey<String>('spikes'),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const SpikesPage()),
+                ),
+                icon: const Icon(Icons.science_outlined),
+                label: const Text('Spikes'),
+              ),
             ],
           ],
         ),
