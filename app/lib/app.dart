@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'core/window.dart';
+import 'spikes/spike_flags.dart';
 import 'src/rust/api.dart' show BridgeError, UiEventBatch;
 
 /// The Switchloft application widget.
@@ -43,10 +44,14 @@ class SwitchloftApp extends StatelessWidget {
 /// light or dark mode. No business logic. Its strings move to ARB files with
 /// localization in M1-18.
 class PlaceholderHome extends StatelessWidget {
-  const PlaceholderHome({super.key, this.events});
+  const PlaceholderHome({super.key, this.events, this.showSpikes});
 
   /// Demo ticks from the Rust core (spec P0-05). Replaced in M1-16.
   final Stream<UiEventBatch>? events;
+
+  /// Whether to show the Spikes entry (spec P0-10, R10). Null means
+  /// [spikesEnabled].
+  final bool? showSpikes;
 
   @override
   Widget build(BuildContext context) {
