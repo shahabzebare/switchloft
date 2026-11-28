@@ -1,9 +1,11 @@
 //! Request logging that never shows an API key (R9).
 //!
 //! Each line is `METHOD /path?query -> STATUS`. Headers are never logged.
-//! In the query, an `x-api-key` param (any case) and any value equal to the
-//! key are replaced by `***`, and control characters are escaped, so one
-//! request is always one line.
+//! An `x-api-key` query param (any case) is replaced by `***`, and so is every
+//! copy of the key in the path, in query names and in query values. Control
+//! characters are escaped, so one request is always one line. A very short key
+//! also masks matching text that isn't the key; that only affects how the
+//! mock's logs read.
 
 use std::sync::Arc;
 
@@ -54,6 +56,7 @@ pub(crate) fn redacted_target(uri: &Uri, api_key: &str) -> String {
     let query: Vec<String> = pairs
         .iter()
         .map(|(name, value)| {
+            let name = mask(name);
             let name = name.escape_debug();
             if name.to_string().eq_ignore_ascii_case("x-api-key") {
                 format!("{name}=***")
@@ -95,6 +98,11 @@ mod tests {
             "/a?next=/ws?x-api-key=***"
         );
         assert_eq!(target("/api/the-key/chats"), "/api/***/chats");
+    }
+
+    #[test]
+    fn a_key_sent_as_a_param_name_is_masked() {
+        assert_eq!(target("/a?the-key"), "/a?***=");
     }
 
     #[test]

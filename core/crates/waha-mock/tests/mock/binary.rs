@@ -89,9 +89,10 @@ async fn the_binary_serves_the_seed_with_its_flags() {
         "2026.3.1",
     ]
     .map(str::to_owned);
+    // Re-raise a failed start as is, so the binary's stderr prints readably.
     let (_running, base) = tokio::task::spawn_blocking(move || spawn(&args))
         .await
-        .expect("the binary starts and prints its URL");
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
     let (status, ping) = get(&base, "/ping", "").await;
     assert_eq!(
         (status, ping["message"].as_str()),
