@@ -1,0 +1,55 @@
+name: switchloft
+description: "Switchloft: a fast, open-source desktop client for WAHA."
+publish_to: none
+
+version: 0.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+# Exact versions, as pinned in docs/IMPLEMENTATION_PLAN.md §5.1.
+# Every package here also has a row in NOTICE.
+dependencies:
+  flutter:
+    sdk: flutter
+  # Material moved out of the Flutter SDK into this package (Flutter 3.50).
+  material_ui: 1.11.1
+  window_manager: 0.7.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: 6.0.0
+
+flutter:
+  uses-material-design: true
+
+  # Brand fonts (brand/README.md, plan §5.5). Static instances built by
+  # tools/fonts/build_fonts.py from google/fonts; each folder holds its OFL.txt.
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter/Inter-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Inter/Inter-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Inter/Inter-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Inter/Inter-Bold.ttf
+          weight: 700
+    - family: NotoSansArabic
+      fonts:
+        - asset: assets/fonts/NotoSansArabic/NotoSansArabic-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/NotoSansArabic/NotoSansArabic-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/NotoSansArabic/NotoSansArabic-Bold.ttf
+          weight: 700
+    - family: JetBrainsMono
+      fonts:
+        - asset: assets/fonts/JetBrainsMono/JetBrainsMono-Regular.ttf
+          weight: 400
+    - family: BricolageGrotesque
+      fonts:
+        - asset: assets/fonts/BricolageGrotesque/BricolageGrotesque-ExtraBold.ttf
+          weight: 800
