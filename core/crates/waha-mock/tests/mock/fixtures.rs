@@ -446,3 +446,31 @@ fn committed_fixtures_stay_under_one_megabyte() {
     let bytes = total(&repo_root().join("tools/fixtures"));
     assert!(bytes < 1_048_576, "committed fixtures are {bytes} bytes");
 }
+
+/// Generated 10k output belongs only in the git-ignored
+/// `tools/fixtures/generated/` (R9). A stray `gen-fixtures` run with a
+/// relative `--out` once wrote `./tenk` into the crate and it got committed.
+#[test]
+fn no_generated_output_is_tracked_by_git() {
+    let listed = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(repo_root())
+        .output()
+        .expect("git runs (CI checkouts and dev machines have it)");
+    assert!(listed.status.success(), "git ls-files failed");
+    let tracked = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let generated: Vec<&str> = tracked
+        .split('\0')
+        .filter(|path| {
+            path.starts_with("tools/fixtures/generated/")
+                || path.ends_with("/messages.jsonl")
+                || path == &"messages.jsonl"
+                || path.contains("/tenk/")
+                || path.starts_with("tenk/")
+        })
+        .collect();
+    assert!(
+        generated.is_empty(),
+        "generated output is tracked: {generated:?}"
+    );
+}

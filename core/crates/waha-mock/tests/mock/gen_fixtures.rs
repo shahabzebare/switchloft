@@ -2,11 +2,18 @@
 
 use std::process::{Command, Output};
 
+/// Runs the binary in its own temporary folder, so a parsing bug that falls
+/// back to a relative path can never write into the source tree.
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_gen-fixtures"))
+    let cwd = temp_dir("cwd");
+    std::fs::create_dir_all(&cwd).expect("a temp folder");
+    let output = Command::new(env!("CARGO_BIN_EXE_gen-fixtures"))
         .args(args)
+        .current_dir(&cwd)
         .output()
-        .expect("gen-fixtures runs")
+        .expect("gen-fixtures runs");
+    let _ = std::fs::remove_dir_all(&cwd);
+    output
 }
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
