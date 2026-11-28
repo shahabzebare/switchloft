@@ -192,6 +192,22 @@ void main() {
     expect(find.byKey(const ValueKey<int>(122)), findsOneWidget);
   });
 
+  testWidgets('the add button waits for the first page', (tester) async {
+    tester.view.physicalSize = const Size(800, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final source = FakeThreadSource(120, manual: true);
+    await tester.pumpWidget(
+      MaterialApp(home: ThreadSpikeScreen(source: source)),
+    );
+    IconButton add() =>
+        tester.widget<IconButton>(find.byKey(const ValueKey('add-message')));
+    expect(add().onPressed, isNull);
+    source.completeNext();
+    await tester.pump();
+    expect(add().onPressed, isNotNull);
+  });
+
   testWidgets('a failed page shows the error and a retry button', (
     tester,
   ) async {

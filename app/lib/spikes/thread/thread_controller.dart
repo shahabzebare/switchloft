@@ -33,6 +33,11 @@ class ThreadController extends ChangeNotifier {
   /// history, so adding one never changes another item's index.
   int get newCount => _newCount;
 
+  /// Whether [addMessage] can work out the next pk: only once some history
+  /// is loaded. (Before that, pk 1 would break the strictly decreasing pks
+  /// that [indexOfPk] relies on.)
+  bool get canAddMessage => _messages.isNotEmpty;
+
   /// Whether a page request is out.
   bool get loading => _inFlight != null;
 
@@ -84,10 +89,14 @@ class ThreadController extends ChangeNotifier {
     return message;
   }
 
-  /// An own text message with the next pk, not added yet.
+  /// An own text message with the next pk, not added yet. Throws a
+  /// [StateError] unless [canAddMessage].
   SpikeMessageDto draftMessage(String body) {
+    if (!canAddMessage) {
+      throw StateError('no history loaded yet, so the next pk is unknown');
+    }
     return SpikeMessageDto(
-      pk: _messages.isEmpty ? 1 : _messages.first.pk + 1,
+      pk: _messages.first.pk + 1,
       sender: 'me',
       fromMe: true,
       ts: DateTime.now().millisecondsSinceEpoch ~/ 1000,

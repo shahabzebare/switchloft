@@ -197,7 +197,7 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
             key: const ValueKey('add-message'),
             tooltip: 'Add a message (debug)',
             icon: const Icon(Icons.add_comment_outlined),
-            onPressed: _addMessage,
+            onPressed: controller.canAddMessage ? _addMessage : null,
           ),
           IconButton(
             key: const ValueKey('auto-scroll'),

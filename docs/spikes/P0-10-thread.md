@@ -35,7 +35,7 @@ The spec planned one `SliverList.builder` with new messages inserted at index 0.
 - **What works:** two `SliverList.builder`s around a centre key, the layout plan §5.4 already gives for jump-to.
   - **The history** is the centre sliver: newest first, with older pages appended at its end, growing up.
   - **Messages added since the screen opened** are a second sliver below the centre, oldest first, with new ones appended at its end, growing down.
-  - No item ever changes index, so neither older pages nor new messages move anything on screen. If the list was at the bottom, it scrolls to the new bottom after the message is laid out.
+  - No item ever changes index, so neither older pages nor new messages move anything on screen. If the list was at the bottom, it scrolls to the new bottom after the message is laid out. That takes one frame: for that frame the new message is just below the view. #73 could scroll in the same frame.
 - **For #12 and #73:** jump-to fits the same shape. The jump target becomes the centre, with older messages above and newer ones below. Production code should keep "no existing item changes index" as a rule.
 
 ### 2. Outrunning the pages bounces on macOS

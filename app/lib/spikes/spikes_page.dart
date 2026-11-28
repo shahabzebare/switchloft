@@ -23,9 +23,16 @@ class SpikesPage extends StatelessWidget {
             subtitle: const Text(
               'The 10k-message fixture chat: paging, bubbles, frame timings',
             ),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const _ThreadSpike()),
-            ),
+            onTap: () {
+              // Look for the fixtures once, here: it opens a file, which
+              // doesn't belong in build.
+              final dir = findFixtureDir();
+              final page = dir == null
+                  ? const _NoFixture()
+                  : ThreadSpikeScreen(source: BridgeThreadSource(dir));
+              Navigator.of(context)
+                  .push(MaterialPageRoute<void>(builder: (_) => page));
+            },
           ),
         ],
       ),
@@ -33,27 +40,23 @@ class SpikesPage extends StatelessWidget {
   }
 }
 
-class _ThreadSpike extends StatelessWidget {
-  const _ThreadSpike();
+class _NoFixture extends StatelessWidget {
+  const _NoFixture();
 
   @override
   Widget build(BuildContext context) {
-    final dir = findFixtureDir();
-    if (dir == null) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Thread spike')),
-        body: const Center(
-          child: Padding(
-            padding: EdgeInsets.all(24),
-            child: Text(
-              'No fixture chat found. Run `just fixtures`, then '
-              '`just spike-thread`.',
-              key: ValueKey('no-fixture'),
-            ),
+    return Scaffold(
+      appBar: AppBar(title: const Text('Thread spike')),
+      body: const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'No fixture chat found. Run `just fixtures`, then '
+            '`just spike-thread`.',
+            key: ValueKey('no-fixture'),
           ),
         ),
-      );
-    }
-    return ThreadSpikeScreen(source: BridgeThreadSource(dir));
+      ),
+    );
   }
 }

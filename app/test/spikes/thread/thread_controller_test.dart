@@ -87,6 +87,21 @@ void main() {
     expect(controller.messages, hasLength(51));
   });
 
+  test(
+    'a new message needs the history first: its pk would be unknown',
+    () async {
+      final source = FakeThreadSource(120)..failNext = StateError('disk');
+      final controller = ThreadController(source);
+      expect(controller.canAddMessage, isFalse);
+      expect(() => controller.addMessage('too early'), throwsStateError);
+      await controller.loadOlder(); // fails
+      expect(controller.canAddMessage, isFalse);
+      await controller.retry();
+      expect(controller.canAddMessage, isTrue);
+      expect(controller.addMessage('now').pk, 121);
+    },
+  );
+
   test('newCount counts messages added since it opened (R2, R5)', () async {
     final controller = ThreadController(FakeThreadSource(120));
     await controller.loadOlder();
