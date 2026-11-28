@@ -27,8 +27,8 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | flutter_rust_bridge (Rust crate and Dart package) | 2.13.0 | MIT | linked | https://github.com/fzyzcjy/flutter_rust_bridge |
 | Cargokit (build glue in app/rust_builder/cargokit, with a local patch) | as shipped by flutter_rust_bridge 2.13.0 | MIT | build tool, not shipped | https://github.com/irondash/cargokit |
 | tokio (Rust crate) | 1.54.1 | MIT | linked | https://github.com/tokio-rs/tokio |
-| serde (Rust crate) | 1.0.229 | MIT OR Apache-2.0 | waha-mock only for now, not shipped yet | https://github.com/serde-rs/serde |
-| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | waha-mock only for now, not shipped yet | https://github.com/serde-rs/json |
+| serde (Rust crate) | 1.0.229 | MIT OR Apache-2.0 | linked (switchloft-bridge, thread spike code; also waha-mock) | https://github.com/serde-rs/serde |
+| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (switchloft-bridge, thread spike code; also waha-mock) | https://github.com/serde-rs/json |
 | thiserror (Rust crate) | 2.0.21 | MIT OR Apache-2.0 | waha-mock only for now, not shipped yet | https://github.com/dtolnay/thiserror |
 | ulid (Rust crate) | 3.0.0 | MIT | waha-mock only for now, not shipped yet | https://github.com/dylanhart/ulid-rs |
 | axum (Rust crate, waha-mock only) | 0.8.9 | MIT | dev tool (waha-mock), not shipped | https://github.com/tokio-rs/axum |
@@ -36,7 +36,7 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | reqwest (Rust crate, tests only for now) | 0.13.5 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/seanmonstar/reqwest |
 | tokio-tungstenite (Rust crate, tests only for now) | 0.30.0 | MIT | tests only, not shipped | https://github.com/snapview/tokio-tungstenite |
 | futures-util (Rust crate, tests only) | 0.3.34 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/rust-lang/futures-rs |
-| image (Rust crate, JPEG only; waha-mock fixtures) | 0.25.10 | MIT OR Apache-2.0 | dev tool (waha-mock), not shipped | https://github.com/image-rs/image |
+| image (Rust crate, JPEG only; waha-mock fixtures, thread spike image sizes) | 0.25.10 | MIT OR Apache-2.0 | linked (switchloft-bridge, spike code that #73 removes); dev tool in waha-mock | https://github.com/image-rs/image |
 | sha2 (Rust crate; waha-mock fixtures for now) | 0.11.2 | MIT OR Apache-2.0 | dev tool (waha-mock), not shipped yet | https://github.com/RustCrypto/hashes |
 
 Indirect Rust crates (for example those flutter_rust_bridge pulls in) are not

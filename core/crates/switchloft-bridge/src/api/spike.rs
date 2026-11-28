@@ -23,7 +23,8 @@ pub struct SpikeChatInfo {
 pub enum SpikeMessageKind {
     /// Text only.
     Text,
-    /// An image, with `media_path`, `width` and `height` when the file exists.
+    /// An image, with `media_path` when the file exists, and `width` and
+    /// `height` when it is also a JPEG.
     Image,
     /// A voice note, with `media_path` and `duration_ms` when the file exists.
     Voice,
@@ -74,9 +75,10 @@ pub enum SpikeError {
     NotInitialized,
     /// [`spike_page`] was called before [`spike_open_chat`] succeeded.
     NotOpened,
-    /// The folder, `messages.jsonl` or `chat.json` doesn't exist.
+    /// The folder, `messages.jsonl` or `chat.json` doesn't exist or can't be
+    /// read.
     FixtureMissing,
-    /// A fixture file isn't valid JSON of the expected shape.
+    /// A fixture file isn't UTF-8 JSON of the expected shape.
     FixtureInvalid,
     /// The loading task stopped unexpectedly.
     Internal,
@@ -87,16 +89,20 @@ pub enum SpikeError {
 /// Reads every line once, and reads each image's size and each voice note's
 /// length from its file.
 ///
+/// Call it once at a time: if two opens overlap, the one that finishes last
+/// wins.
+///
 /// # Errors
 /// [`SpikeError::FixtureMissing`] or [`SpikeError::FixtureInvalid`] for a
-/// bad folder, and [`SpikeError::NotInitialized`] before `init`.
+/// bad folder, [`SpikeError::NotInitialized`] before `init`, and
+/// [`SpikeError::Internal`] if the loading task stops unexpectedly.
 pub async fn spike_open_chat(dir: String) -> Result<SpikeChatInfo, SpikeError> {
     open_chat_with(&STATE, &SLOT, dir).await
 }
 
 /// Up to `limit` messages older than `before_pk`, newest first. With no
-/// `before_pk`, the newest messages. An empty list means there is nothing
-/// older. `limit` is capped at 500.
+/// `before_pk`, the newest messages. `limit` is capped at 500. For a `limit`
+/// above 0, an empty list means there is nothing older.
 ///
 /// # Errors
 /// [`SpikeError::NotOpened`] before [`spike_open_chat`] succeeded.

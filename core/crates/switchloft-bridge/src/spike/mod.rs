@@ -3,26 +3,59 @@
 
 mod ogg;
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::api::spike::{SpikeChatInfo, SpikeError, SpikeMessageDto};
+use serde::Deserialize;
+
+use crate::api::spike::{
+    SpikeChatInfo, SpikeError, SpikeMessageDto, SpikeMessageKind, SpikeReplyDto,
+};
 
 /// The most messages one page returns.
 pub(crate) const MAX_PAGE: u32 = 500;
 
+/// Media URLs in the fixture chat start with this (see `tools/fixtures/README.md`).
+const MEDIA_URL_PREFIX: &str = "/api/files/default/tenk/";
+
 /// The fixture chat, loaded once. Messages are in file order, so the message
-/// at index `i` has pk `i + 1`.
-#[derive(Debug)]
+/// at index `i` has pk `i + 1`. No `Debug`: it would print every message.
 pub(crate) struct SpikeChat {
     info: SpikeChatInfo,
     messages: Vec<SpikeMessageDto>,
 }
 
 impl SpikeChat {
-    /// Reads `messages.jsonl` and `chat.json` in `dir`.
-    pub(crate) fn open(_dir: &Path) -> Result<Self, SpikeError> {
-        Err(SpikeError::FixtureMissing)
+    /// Reads `messages.jsonl` and `chat.json` in `dir`, a `generated/tenk`
+    /// folder laid out like `tools/fixtures/`. Images are in `dir/media/`
+    /// and voice notes in `dir/../../voice/`. Blocking: run it off the async
+    /// workers.
+    pub(crate) fn open(dir: &Path) -> Result<Self, SpikeError> {
+        let dir = std::fs::canonicalize(dir).map_err(|_| SpikeError::FixtureMissing)?;
+        let chat: RawChat = serde_json::from_str(&read(&dir.join("chat.json"))?)
+            .map_err(|_| SpikeError::FixtureInvalid)?;
+        let mut media = MediaFiles::new(&dir);
+        let mut messages = Vec::new();
+        for line in read(&dir.join("messages.jsonl"))?.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let raw: RawMessage =
+                serde_json::from_str(line).map_err(|_| SpikeError::FixtureInvalid)?;
+            let pk = i64::try_from(messages.len() + 1).map_err(|_| SpikeError::FixtureInvalid)?;
+            messages.push(raw.into_dto(pk, &mut media));
+        }
+        let message_count =
+            i64::try_from(messages.len()).map_err(|_| SpikeError::FixtureInvalid)?;
+        Ok(Self {
+            info: SpikeChatInfo {
+                chat_id: chat.id.unwrap_or_default(),
+                name: chat.name.unwrap_or_default(),
+                message_count,
+            },
+            messages,
+        })
     }
 
     pub(crate) fn info(&self) -> SpikeChatInfo {
@@ -30,10 +63,195 @@ impl SpikeChat {
     }
 
     /// Up to `limit` (at most [`MAX_PAGE`]) messages with a pk below
-    /// `before_pk`, newest first.
-    pub(crate) fn page(&self, _before_pk: Option<i64>, _limit: u32) -> Vec<SpikeMessageDto> {
-        let _ = &self.messages;
-        Vec::new()
+    /// `before_pk`, newest first. With no `before_pk`, the newest messages.
+    pub(crate) fn page(&self, before_pk: Option<i64>, limit: u32) -> Vec<SpikeMessageDto> {
+        let len = self.messages.len();
+        // pk p is at index p - 1, so "pk below p" is "index below p - 1".
+        let end = match before_pk {
+            None => len,
+            Some(pk) => usize::try_from(pk.saturating_sub(1)).map_or(0, |end| end.min(len)),
+        };
+        let limit = usize::try_from(limit.min(MAX_PAGE)).unwrap_or(usize::MAX);
+        let start = end.saturating_sub(limit);
+        self.messages[start..end].iter().rev().cloned().collect()
+    }
+}
+
+/// A path as Dart should see it. On Windows, `canonicalize` returns verbatim
+/// paths (`\\?\C:\...`); the prefix is stripped so they read as usual.
+fn display_path(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+        _ => path.to_owned(),
+    }
+}
+
+fn read(path: &Path) -> Result<String, SpikeError> {
+    std::fs::read_to_string(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidData => SpikeError::FixtureInvalid,
+        _ => SpikeError::FixtureMissing,
+    })
+}
+
+/// Finds media files and reads their size or length, once per file.
+struct MediaFiles {
+    images: PathBuf,
+    voice: Option<PathBuf>,
+    sizes: HashMap<PathBuf, Option<(u32, u32)>>,
+    lengths: HashMap<PathBuf, Option<u32>>,
+}
+
+impl MediaFiles {
+    fn new(dir: &Path) -> Self {
+        Self {
+            voice: dir
+                .parent()
+                .and_then(Path::parent)
+                .map(|root| root.join("voice")),
+            images: dir.join("media"),
+            sizes: HashMap::new(),
+            lengths: HashMap::new(),
+        }
+    }
+
+    /// The file a fixture media URL points at, when it exists. Only plain
+    /// file names in the two fixture folders are accepted, so a URL can't
+    /// reach anything else on disk.
+    fn file(&self, url: &str, kind: SpikeMessageKind) -> Option<PathBuf> {
+        let rest = url.strip_prefix(MEDIA_URL_PREFIX)?;
+        let (folder, name) = match (kind, rest.split_once('/')) {
+            (SpikeMessageKind::Image, None) => (&self.images, rest),
+            (SpikeMessageKind::Voice, Some(("voice", name))) => (self.voice.as_ref()?, name),
+            _ => return None,
+        };
+        let plain = !name.is_empty()
+            && !name.starts_with('.')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        let path = folder.join(name);
+        (plain && path.is_file()).then_some(path)
+    }
+
+    fn image_size(&mut self, path: &Path) -> Option<(u32, u32)> {
+        *self
+            .sizes
+            .entry(path.to_path_buf())
+            .or_insert_with(|| image::image_dimensions(path).ok())
+    }
+
+    fn voice_length(&mut self, path: &Path) -> Option<u32> {
+        *self.lengths.entry(path.to_path_buf()).or_insert_with(|| {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| ogg::opus_duration_ms(&bytes))
+        })
+    }
+}
+
+/// The fields of a WAHA message payload the spike shows. Everything else is
+/// ignored, and missing or null fields get defaults.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMessage {
+    #[serde(default)]
+    timestamp: Option<i64>,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    from_me: Option<bool>,
+    #[serde(default)]
+    participant: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    has_media: Option<bool>,
+    #[serde(default)]
+    media: Option<RawMedia>,
+    #[serde(default)]
+    reply_to: Option<RawReply>,
+}
+
+#[derive(Deserialize)]
+struct RawMedia {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    mimetype: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReply {
+    #[serde(default)]
+    participant: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    has_media: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct RawChat {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+impl RawMessage {
+    fn into_dto(self, pk: i64, files: &mut MediaFiles) -> SpikeMessageDto {
+        let media = self.media.filter(|_| self.has_media.unwrap_or(false));
+        let mimetype = media
+            .as_ref()
+            .and_then(|m| m.mimetype.as_deref())
+            .unwrap_or("");
+        let kind = if mimetype.starts_with("image/") {
+            SpikeMessageKind::Image
+        } else if mimetype.starts_with("audio/") {
+            SpikeMessageKind::Voice
+        } else {
+            SpikeMessageKind::Text
+        };
+        let path = media
+            .as_ref()
+            .and_then(|m| m.url.as_deref())
+            .and_then(|url| files.file(url, kind));
+        let (mut width, mut height, mut duration_ms) = (None, None, None);
+        if let Some(path) = &path {
+            match kind {
+                SpikeMessageKind::Image => {
+                    if let Some((w, h)) = files.image_size(path) {
+                        (width, height) = (Some(w), Some(h));
+                    }
+                }
+                SpikeMessageKind::Voice => duration_ms = files.voice_length(path),
+                SpikeMessageKind::Text => {}
+            }
+        }
+        let from = self.from.unwrap_or_default();
+        SpikeMessageDto {
+            pk,
+            sender: self.participant.unwrap_or(from),
+            from_me: self.from_me.unwrap_or(false),
+            ts: self.timestamp.unwrap_or(0),
+            body: self.body.unwrap_or_default(),
+            kind,
+            reply: self.reply_to.map(|r| SpikeReplyDto {
+                sender: r.participant.unwrap_or_default(),
+                body: r.body.unwrap_or_default(),
+                has_media: r.has_media.unwrap_or(false),
+            }),
+            media_path: path
+                .and_then(|p| p.into_os_string().into_string().ok())
+                .map(|p| display_path(&p)),
+            width,
+            height,
+            duration_ms,
+        }
     }
 }
 
@@ -48,15 +266,29 @@ impl SpikeSlot {
     }
 
     pub(crate) fn set(&self, chat: SpikeChat) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(chat));
+        let old = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(Arc::new(chat));
+        // Free the old chat (10k messages) after the lock is released.
+        drop(old);
     }
 
+    /// [`SpikeChat::page`] on the current chat.
     pub(crate) fn page(
         &self,
-        _before_pk: Option<i64>,
-        _limit: u32,
+        before_pk: Option<i64>,
+        limit: u32,
     ) -> Result<Vec<SpikeMessageDto>, SpikeError> {
-        Ok(Vec::new())
+        // Clone the Arc and let go of the lock before copying the page.
+        let chat = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or(SpikeError::NotOpened)?;
+        Ok(chat.page(before_pk, limit))
     }
 }
 
@@ -70,9 +302,30 @@ mod tests {
 
     static FOLDERS: AtomicUsize = AtomicUsize::new(0);
 
-    /// A fixtures tree like `tools/fixtures/`: returns `<root>/generated/tenk`.
-    /// Each call gets its own folder (tests run as threads of one process).
-    fn fixture_dir() -> PathBuf {
+    /// A `generated/tenk` folder in a temporary fixtures tree. Derefs to the
+    /// folder, and deletes the whole tree when dropped.
+    struct Fixture {
+        root: PathBuf,
+        dir: PathBuf,
+    }
+
+    impl std::ops::Deref for Fixture {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.dir
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// A fixtures tree like `tools/fixtures/`, with `<root>/generated/tenk`
+    /// and `<root>/voice`. Each call gets its own folder (tests run as
+    /// threads of one process).
+    fn fixture_dir() -> Fixture {
         let root = std::env::temp_dir().join(format!(
             "switchloft-spike-{}-{}",
             std::process::id(),
@@ -82,7 +335,7 @@ mod tests {
         let dir = root.join("generated/tenk");
         std::fs::create_dir_all(dir.join("media")).expect("media folder");
         std::fs::create_dir_all(root.join("voice")).expect("voice folder");
-        dir
+        Fixture { root, dir }
     }
 
     fn write_chat(dir: &Path, lines: &[String]) {
@@ -109,7 +362,7 @@ mod tests {
     }
 
     /// Five text messages, pks 1 to 5.
-    fn five() -> (PathBuf, SpikeChat) {
+    fn five() -> (Fixture, SpikeChat) {
         let dir = fixture_dir();
         let lines: Vec<String> = (1..=5)
             .map(|i| text(1000 + i, "22222222201@c.us", &format!("message {i}")))
@@ -374,6 +627,40 @@ mod tests {
     }
 
     #[test]
+    fn null_chat_fields_get_defaults() {
+        let dir = fixture_dir();
+        write_chat(&dir, &[text(1, "a@c.us", "x")]);
+        std::fs::write(dir.join("chat.json"), r#"{"id":null,"name":null}"#).expect("chat.json");
+        let info = SpikeChat::open(&dir).expect("opens").info();
+        assert_eq!((info.chat_id.as_str(), info.name.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn text_that_is_not_utf8_is_fixture_invalid() {
+        let dir = fixture_dir();
+        write_chat(&dir, &[text(1, "a@c.us", "x")]);
+        std::fs::write(dir.join("messages.jsonl"), b"{\"body\":\"\xff\xfe\"}\n").expect("bytes");
+        assert_eq!(
+            SpikeChat::open(&dir).err(),
+            Some(SpikeError::FixtureInvalid)
+        );
+    }
+
+    #[test]
+    fn windows_verbatim_prefixes_are_stripped_from_paths() {
+        assert_eq!(display_path(r"\\?\C:\fx\media\a.jpg"), r"C:\fx\media\a.jpg");
+        assert_eq!(
+            display_path(r"\\?\UNC\server\share\a.jpg"),
+            r"\\server\share\a.jpg"
+        );
+        assert_eq!(
+            display_path("/home/me/fx/media/a.jpg"),
+            "/home/me/fx/media/a.jpg"
+        );
+        assert_eq!(display_path(r"C:\fx\a.jpg"), r"C:\fx\a.jpg");
+    }
+
+    #[test]
     fn missing_folder_or_files_are_fixture_missing() {
         let dir = fixture_dir();
         assert_eq!(
@@ -424,6 +711,49 @@ mod tests {
         write_chat(&dir, &[text(1, "a@c.us", "only")]);
         slot.set(SpikeChat::open(&dir).expect("opens"));
         assert_eq!(pks(&slot.page(None, 50).expect("a page")), [1]);
+    }
+
+    /// The real 10k chat from `just fixtures`. Ignored by default, because
+    /// the generated folder is git-ignored and CI doesn't generate it:
+    /// `cargo test -p switchloft-bridge -- --ignored real_tenk`.
+    #[test]
+    #[ignore = "needs `just fixtures` first"]
+    fn real_tenk_fixture_loads_with_every_media_file() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/fixtures/generated/tenk");
+        let started = std::time::Instant::now();
+        let chat = SpikeChat::open(&dir).expect("run `just fixtures` first");
+        let took = started.elapsed();
+        assert_eq!(chat.info().message_count, 10_000);
+        let all = (1..=20)
+            .scan(None, |before, _| {
+                let page = chat.page(*before, MAX_PAGE);
+                *before = page.last().map(|m| m.pk);
+                Some(page)
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(all.len(), 10_000);
+        let images = all.iter().filter(|m| m.kind == SpikeMessageKind::Image);
+        let voices = all.iter().filter(|m| m.kind == SpikeMessageKind::Voice);
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json"),
+        )
+        .expect("JSON");
+        let count = |kind: &str| manifest["counts"][kind].as_u64().expect("a count");
+        assert_eq!(images.clone().count() as u64, count("image"));
+        assert_eq!(voices.clone().count() as u64, count("voice"));
+        assert!(
+            images
+                .clone()
+                .all(|m| m.media_path.is_some() && m.width.is_some())
+        );
+        assert!(
+            voices
+                .clone()
+                .all(|m| m.media_path.is_some() && m.duration_ms.is_some())
+        );
+        eprintln!("opened 10k messages in {took:?}");
     }
 
     mod api {
