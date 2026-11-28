@@ -334,6 +334,27 @@ mod tests {
     }
 
     #[test]
+    fn stop_refuses_new_sockets_and_the_drain_ends_with_the_last_guard() {
+        let (state, mut done) = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let (guard, stop) = state.open_socket().expect("open before stop");
+        assert!(!*stop.borrow());
+        state.stop();
+        assert!(state.open_socket().is_none(), "no new sockets after stop");
+        assert!(*stop.borrow(), "open sockets see the stop");
+        assert_eq!(
+            done.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty),
+            "a socket is still open"
+        );
+        drop(guard);
+        assert_eq!(
+            done.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected),
+            "the last socket is gone"
+        );
+    }
+
+    #[test]
     fn a_rejected_message_sends_no_event() {
         let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned());
         let mut events = state.events.subscribe();

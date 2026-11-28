@@ -5,10 +5,9 @@ use std::time::Duration;
 use futures_util::SinkExt;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use waha_mock::seed::{ENGLISH_CHAT, ME, SESSION, STOPPED_SESSION};
 use waha_mock::{CLOCK_START_MS, MockError};
-
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::common::{
     KEY, WAIT, client, ends_cleanly, get, incoming_text, next_event, next_frame, post_json, start,
@@ -159,10 +158,13 @@ async fn a_bad_key_is_refused_before_the_upgrade() {
 async fn the_socket_answers_pings() {
     let mock = start().await;
     let mut socket = ws(&mock, "x-api-key=dev-key&session=*&events=*").await;
-    socket
-        .send(Message::Ping(b"are you there".to_vec().into()))
-        .await
-        .expect("ping sent");
+    tokio::time::timeout(
+        WAIT,
+        socket.send(Message::Ping(b"are you there".to_vec().into())),
+    )
+    .await
+    .expect("ping sent in time")
+    .expect("ping sent");
     match next_frame(&mut socket).await {
         Message::Pong(data) => assert_eq!(data.as_ref(), b"are you there"),
         other => panic!("expected a pong, got {other:?}"),
@@ -253,8 +255,31 @@ async fn closed_as_going_away(socket: &mut crate::common::Ws) {
 async fn a_client_close_gets_a_close_reply() {
     let mock = start().await;
     let mut socket = ws(&mock, "x-api-key=dev-key&session=*&events=*").await;
-    socket.close(None).await.expect("close sent");
+    close(&mut socket).await;
     assert_eq!(ends_cleanly(&mut socket).await, Ok(()));
+}
+
+async fn close(socket: &mut crate::common::Ws) {
+    tokio::time::timeout(WAIT, socket.close(None))
+        .await
+        .expect("close sent in time")
+        .expect("close sent");
+}
+
+/// The close reply must not be lost when events are still queued for the
+/// socket. Repeated, because which branch the server polls first is random.
+#[tokio::test]
+async fn a_client_close_gets_a_reply_while_events_are_queued() {
+    let mock = start().await;
+    for round in 0..20 {
+        let mut socket = ws(&mock, "x-api-key=dev-key&session=*&events=*").await;
+        for _ in 0..200 {
+            mock.emit(SESSION, "session.status", status_payload())
+                .expect("emit");
+        }
+        close(&mut socket).await;
+        assert_eq!(ends_cleanly(&mut socket).await, Ok(()), "round {round}");
+    }
 }
 
 #[tokio::test]
@@ -277,6 +302,52 @@ async fn dropping_the_handle_closes_open_sockets() {
     closed_as_going_away(&mut socket).await;
 }
 
+/// On a multi-thread runtime the server can finish (and drop the event
+/// channel) before the socket task sees the stop signal. Repeated, because
+/// that ordering is a race.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropping_the_handle_closes_sockets_on_a_multi_thread_runtime() {
+    for round in 0..20 {
+        let mock = start().await;
+        let mut socket = ws(&mock, "x-api-key=dev-key&session=*&events=*").await;
+        drop(mock);
+        match next_frame(&mut socket).await {
+            Message::Close(Some(frame)) => assert_eq!(frame.code, CloseCode::Away, "round {round}"),
+            other => panic!("round {round}: expected a close frame, got {other:?}"),
+        }
+    }
+}
+
+/// Envelopes reach a socket in id order even when several threads emit at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_emits_arrive_in_id_order() {
+    let mock = std::sync::Arc::new(start().await);
+    let mut socket = ws(&mock, "x-api-key=dev-key&session=*&events=session.status").await;
+    let emitters: Vec<_> = (0..4)
+        .map(|_| {
+            let mock = std::sync::Arc::clone(&mock);
+            std::thread::spawn(move || {
+                for _ in 0..100 {
+                    mock.emit(SESSION, "session.status", status_payload())
+                        .expect("emit");
+                }
+            })
+        })
+        .collect();
+    for emitter in emitters {
+        emitter.join().expect("the emitter finishes");
+    }
+    let mut previous = String::new();
+    for _ in 0..400 {
+        let id = next_event(&mut socket).await["id"]
+            .as_str()
+            .expect("an id")
+            .to_owned();
+        assert!(id > previous, "{id} arrived after {previous}");
+        previous = id;
+    }
+}
+
 #[tokio::test]
 async fn shutdown_finishes_even_if_a_client_never_answers() {
     let mock = start().await;
@@ -291,6 +362,8 @@ async fn shutdown_finishes_even_if_a_client_never_answers() {
 async fn requests_after_shutdown_are_refused() {
     let mock = start().await;
     let ping = format!("{}/ping", mock.base_url());
-    mock.shutdown().await;
+    tokio::time::timeout(WAIT, mock.shutdown())
+        .await
+        .expect("shutdown finishes in time");
     assert!(client().get(ping).send().await.is_err());
 }
