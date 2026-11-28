@@ -34,6 +34,19 @@ Future<void> pumpUntil(
   }
 }
 
+/// Pumps frames for [time] in real time, for example to let a page
+/// transition finish before tapping something on the new page.
+Future<void> pumpFor(
+  WidgetTester tester, [
+  Duration time = const Duration(seconds: 1),
+]) async {
+  final end = DateTime.now().add(time);
+  while (DateTime.now().isBefore(end)) {
+    await Future<void>.delayed(const Duration(milliseconds: 16));
+    await tester.pump();
+  }
+}
+
 /// The top-left corner of every bubble on screen, by pk.
 Map<int, Offset> bubblesOnScreen(WidgetTester tester) => {
   for (final element in find.byType(MessageBubble).evaluate())

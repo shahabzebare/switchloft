@@ -19,11 +19,13 @@ void main() {
       await startApp(tester); // Rust core and the 1280×800 window
       // The same app without the demo ticker, so it adds no rebuilds.
       await tester.pumpWidget(const SwitchloftApp());
+      await pumpFor(tester);
       await tester.tap(find.byKey(const ValueKey('spikes')));
       await pumpUntil(
         tester,
         () => find.byKey(const ValueKey('spike-thread')).evaluate().isNotEmpty,
       );
+      await pumpFor(tester); // let the page slide in before tapping
       await tester.tap(find.byKey(const ValueKey('spike-thread')));
       await pumpUntil(
         tester,
@@ -33,7 +35,7 @@ void main() {
         find.byType(ThreadSpikeScreen),
       );
       await pumpUntil(tester, () => state.controller.messages.isNotEmpty);
-      await Future<void>.delayed(const Duration(seconds: 1));
+      await pumpFor(tester);
 
       // Real frames from here: the engine schedules them, not the test.
       binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
