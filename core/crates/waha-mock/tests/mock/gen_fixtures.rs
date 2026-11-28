@@ -1,6 +1,11 @@
 //! The `gen-fixtures` binary (P0-08, R4): output folder, seed and errors.
 
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Numbers every temp folder, so parallel tests (threads of one process, so
+/// one pid) never share or delete each other's folders (#167).
+static FOLDERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Runs the binary in its own temporary folder, so a parsing bug that falls
 /// back to a relative path can never write into the source tree.
@@ -16,8 +21,15 @@ fn run(args: &[&str]) -> Output {
     output
 }
 
+/// A fresh path in the system temp folder, unique to this process and call.
+/// Deletes anything already there (a leftover from an earlier process that
+/// had the same pid).
 fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("waha-mock-gen-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "waha-mock-gen-{name}-{}-{}",
+        std::process::id(),
+        FOLDERS.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
@@ -78,19 +90,20 @@ fn bad_input_exits_2_and_names_the_problem() {
 }
 
 #[test]
-fn parallel_runs_never_share_a_working_folder() {
+fn parallel_runs_all_start_and_exit_2() {
     // Tests run as threads of one process. Each `run` must get its own folder,
     // or one thread deletes it while another starts the binary there (#167).
-    let threads: Vec<_> = (0..8)
-        .map(|_| {
-            std::thread::spawn(|| {
+    // The barrier starts all threads at once, to make any overlap likely.
+    const THREADS: usize = 8;
+    let start = std::sync::Barrier::new(THREADS);
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| {
+                start.wait();
                 for _ in 0..4 {
                     assert_eq!(run(&["--bogus"]).status.code(), Some(2));
                 }
-            })
-        })
-        .collect();
-    for thread in threads {
-        thread.join().expect("every run starts and exits with 2");
-    }
+            });
+        }
+    });
 }
