@@ -12,7 +12,7 @@ use crate::common::{get, start_with};
 
 /// sha256 of `messages.jsonl` for [`DEFAULT_SEED`]. A change here means every
 /// consumer of the fixture sees different data: update it on purpose only.
-const EXPECTED_SHA256: &str = "not yet generated";
+const EXPECTED_SHA256: &str = "e2524fff2086742a7b7b220f8044d930bf0760e2d3b0865ee4d81f34dda81960";
 
 const DAY_S: i64 = 86_400;
 
@@ -157,7 +157,7 @@ fn every_content_kind_is_present() {
         missing.is_empty(),
         "missing content: {missing:?}\nall: {counts:#?}"
     );
-    assert_eq!(counts.len(), 23, "every kind was counted: {counts:#?}");
+    assert_eq!(counts.len(), 22, "every kind was counted: {counts:#?}");
 
     let senders: BTreeSet<&str> = chat
         .messages

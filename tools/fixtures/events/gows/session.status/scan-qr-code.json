@@ -1,0 +1,40 @@
+{
+  "id": "evt_01kdvdpttg1gejgt468kdwdjhb",
+  "timestamp": 1767225650000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": null,
+  "payload": {
+    "name": "default",
+    "status": "SCAN_QR_CODE",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225648000
+      },
+      {
+        "status": "STARTING",
+        "timestamp": 1767225649000
+      },
+      {
+        "status": "SCAN_QR_CODE",
+        "timestamp": 1767225650000
+      }
+    ],
+    "data": null
+  },
+  "engine": "GOWS",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "GOWS",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

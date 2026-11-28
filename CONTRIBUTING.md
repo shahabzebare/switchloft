@@ -28,7 +28,8 @@ Desktop build tools for your OS:
 |---|---|
 | `just setup` | Checks tool versions and fetches Dart and Rust dependencies |
 | `just codegen` | Regenerates the flutter_rust_bridge bindings |
-| `just dev-mock` | Runs the mock WAHA server for UI work without a phone |
+| `just dev-mock` | Runs the mock WAHA server for UI work without a phone. `just dev-mock --seed tenk` adds a 10,000-message Arabic/English group chat |
+| `just fixtures` | Generates the 10k test chat (messages, images) into `tools/fixtures/generated/` (git-ignored). See `tools/fixtures/README.md` |
 | `just test` | Runs the Rust and Flutter tests |
 | `just fmt` | Formats Rust and Dart code |
 | `just lint` | Runs clippy (warnings as errors) and `flutter analyze` |

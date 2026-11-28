@@ -1,0 +1,50 @@
+{
+  "id": "evt_01kdvdnxh06f18xc62t6ycy9dp",
+  "timestamp": 1767225620000,
+  "event": "message.any",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": {
+    "id": "11111111111@c.us",
+    "lid": "100000000000001@lid",
+    "jid": "11111111111:1@s.whatsapp.net",
+    "pushName": "Switchloft Fixture",
+    "reachoutTimelock": null,
+    "messageCapping": null
+  },
+  "payload": {
+    "id": "false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA2",
+    "timestamp": 1767225620,
+    "from": "22222222222@c.us",
+    "fromMe": false,
+    "to": "11111111111@c.us",
+    "participant": null,
+    "body": "Sounds good",
+    "hasMedia": false,
+    "media": null,
+    "ack": 2,
+    "ackName": "DEVICE",
+    "replyTo": {
+      "id": "AAAAAAAAAAAAAAAAAAA9",
+      "participant": "11111111111@c.us",
+      "body": "Check this out!",
+      "hasMedia": false,
+      "media": null,
+      "_data": {}
+    },
+    "_data": {}
+  },
+  "engine": "NOWEB",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "NOWEB",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

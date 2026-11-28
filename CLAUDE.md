@@ -62,7 +62,8 @@ just lint        # cargo fmt --check, clippy -D warnings, dart format check, flu
 just test        # cargo test + flutter test
 just check-deps  # crate dependency direction
 just codegen     # regenerate flutter_rust_bridge bindings after changing the bridge API
-just dev-mock    # mock WAHA server for UI work
+just dev-mock    # mock WAHA server for UI work (`just dev-mock --seed tenk` adds the 10k chat)
+just fixtures    # generate the 10k-message test chat into tools/fixtures/generated/
 just run         # run the app on this OS
 ```
 

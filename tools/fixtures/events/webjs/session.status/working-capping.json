@@ -1,0 +1,65 @@
+{
+  "id": "evt_01kdvdntk8zb8dqrbzy67jxde3",
+  "timestamp": 1767225617000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": {
+    "id": "11111111111@c.us",
+    "lid": "100000000000001@lid",
+    "jid": "11111111111:1@s.whatsapp.net",
+    "pushName": "Switchloft Fixture",
+    "reachoutTimelock": null,
+    "messageCapping": {
+      "cappingStatus": "FIRST_WARNING",
+      "totalQuota": 1000,
+      "usedQuota": 640,
+      "cycleStart": 1782874800,
+      "cycleEnd": 1785553199,
+      "mvStatus": "NOT_ELIGIBLE",
+      "oteStatus": "NOT_ELIGIBLE"
+    }
+  },
+  "payload": {
+    "name": "default",
+    "status": "WORKING",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225615000
+      },
+      {
+        "status": "STARTING",
+        "timestamp": 1767225616000
+      },
+      {
+        "status": "WORKING",
+        "timestamp": 1767225617000
+      }
+    ],
+    "data": {
+      "messageCapping": {
+        "cappingStatus": "FIRST_WARNING",
+        "totalQuota": 1000,
+        "usedQuota": 640,
+        "cycleStart": 1782874800,
+        "cycleEnd": 1785553199,
+        "mvStatus": "NOT_ELIGIBLE",
+        "oteStatus": "NOT_ELIGIBLE"
+      }
+    }
+  },
+  "engine": "WEBJS",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "WEBJS",
+    "tier": "CORE",
+    "browser": "/usr/bin/chromium",
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

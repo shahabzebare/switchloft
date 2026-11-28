@@ -1,0 +1,56 @@
+{
+  "id": "evt_01kdvdpzpr36qfr1fdtqcxvgv8",
+  "timestamp": 1767225655000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": null,
+  "payload": {
+    "name": "default",
+    "status": "PASSKEY_REQUIRED",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225653000
+      },
+      {
+        "status": "STARTING",
+        "timestamp": 1767225654000
+      },
+      {
+        "status": "PASSKEY_REQUIRED",
+        "timestamp": 1767225655000
+      }
+    ],
+    "data": {
+      "challenge": "9WVUYm9AsQ",
+      "timeout": 60000,
+      "rpId": "web.whatsapp.com",
+      "allowCredentials": [
+        {
+          "id": "AX8bTgH2",
+          "type": "public-key",
+          "transports": [
+            "internal",
+            "hybrid"
+          ]
+        }
+      ],
+      "userVerification": "required",
+      "extensions": {}
+    }
+  },
+  "engine": "GOWS",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "GOWS",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

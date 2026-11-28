@@ -12,6 +12,8 @@ A mock WAHA server with a small built-in seed, for tests and UI work.
   --api-key KEY    the key clients must send (default dev-key)
   --engine ENGINE  GOWS (default), NOWEB, WEBJS or WPP
   --version V      the WAHA version to report (default 2026.10.1)
+  --seed SEED      builtin (default): three small chats; tenk: also the
+                   10,000-message Arabic/English group chat
   -h, --help       show this help
 
 Send an event to open /ws sockets (the key is required):
@@ -99,6 +101,13 @@ pub(crate) fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, 
                 options.engine = value()?.parse().map_err(|e| format!("--engine: {e}"))?
             }
             "--version" => options.version = value()?,
+            "--seed" => {
+                let name = value()?;
+                options.seed = [Seed::Builtin, Seed::TenK]
+                    .into_iter()
+                    .find(|seed| seed.as_str() == name)
+                    .ok_or_else(|| format!("--seed: {name:?} isn't builtin or tenk"))?;
+            }
             // Echo only flag-like tokens: a bare word could be a mistyped key.
             unknown if unknown.starts_with('-') => {
                 return Err(format!("unknown argument {unknown:?}"));

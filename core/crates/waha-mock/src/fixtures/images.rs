@@ -1,5 +1,13 @@
-//! Procedural JPEGs for the 10k chat (R6): gradients and shapes drawn from a
-//! seed, with no third-party content.
+//! Procedural JPEGs for the 10k chat (R6): a two-colour gradient with a few
+//! discs and bands, all drawn from a seed. No third-party content.
+
+use image::codecs::jpeg::JpegEncoder;
+use image::{Rgb, RgbImage};
+
+use super::prng::SplitMix64;
+
+/// Bump this when the drawing changes, so cached files get new names.
+pub(crate) const RENDER_VERSION: u32 = 1;
 
 /// One image to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,9 +18,68 @@ pub(crate) struct ImageSpec {
     pub(crate) variant: u64,
 }
 
-/// Renders `spec` as JPEG bytes.
-pub(crate) fn render(_spec: ImageSpec) -> Vec<u8> {
-    Vec::new()
+/// Renders `spec` as JPEG bytes (quality 80). The same spec always gives the
+/// same bytes.
+pub(crate) fn render(spec: ImageSpec) -> Vec<u8> {
+    let mut rng = SplitMix64::new(spec.variant ^ 0x1A6E_5EED_0000_0000);
+    let mut colour = || {
+        let [r, g, b, ..] = rng.next_u64().to_le_bytes();
+        [r, g, b]
+    };
+    let (from, to, accent) = (colour(), colour(), colour());
+    let discs: Vec<(f32, f32, f32)> = (0..5)
+        .map(|_| {
+            let [x, y, r, ..] = rng.next_u64().to_le_bytes();
+            (
+                f32::from(x) / 255.0,
+                f32::from(y) / 255.0,
+                0.05 + f32::from(r) / 255.0 * 0.2,
+            )
+        })
+        .collect();
+    let band_every = 8 + rng.below(24);
+
+    let (w, h) = (spec.width.max(1), spec.height.max(1));
+    let short_side = f32::from(u16::try_from(w.min(h)).unwrap_or(u16::MAX));
+    let image = RgbImage::from_fn(w, h, |x, y| {
+        let fx = x as f32 / w as f32;
+        let fy = y as f32 / h as f32;
+        let t = (fx + fy) / 2.0;
+        let mut pixel = mix(from, to, t);
+        let px = x as f32 / short_side;
+        let py = y as f32 / short_side;
+        for (cx, cy, radius) in &discs {
+            let dx = px - cx * w as f32 / short_side;
+            let dy = py - cy * h as f32 / short_side;
+            if dx * dx + dy * dy < radius * radius {
+                pixel = mix(pixel, accent, 0.65);
+            }
+        }
+        if (u64::from(y) / band_every).is_multiple_of(7) {
+            pixel = mix(pixel, [255, 255, 255], 0.12);
+        }
+        Rgb(pixel)
+    });
+
+    let mut bytes = Vec::new();
+    // Encoding into a Vec can't fail on I/O, and the image is plain RGB8.
+    JpegEncoder::new_with_quality(&mut bytes, 80)
+        .encode_image(&image)
+        .expect("an RGB8 image encodes into memory");
+    bytes
+}
+
+fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let channel = |x: u8, y: u8| {
+        let value = f32::from(x) + (f32::from(y) - f32::from(x)) * t.clamp(0.0, 1.0);
+        // In 0.0..=255.0 by construction.
+        value.round() as u8
+    };
+    [
+        channel(a[0], b[0]),
+        channel(a[1], b[1]),
+        channel(a[2], b[2]),
+    ]
 }
 
 #[cfg(test)]

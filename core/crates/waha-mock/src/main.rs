@@ -27,10 +27,11 @@ async fn main() -> ExitCode {
         api_key: options.api_key,
         engine: options.engine,
         version: options.version,
+        seed: options.seed,
         log: Some(Arc::new(|line: &str| eprintln!("{line}"))),
         ..MockConfig::default()
     };
-    let (engine, version) = (config.engine, config.version.clone());
+    let (engine, version, seed) = (config.engine, config.version.clone(), config.seed);
     let mock = match MockServer::start(config).await {
         Ok(mock) => mock,
         Err(error) => {
@@ -41,7 +42,7 @@ async fn main() -> ExitCode {
     // The only stdout line: tests and scripts read the URL from it. Request
     // logs go to stderr, so a reader may stop reading stdout after this.
     println!(
-        "waha-mock listening on {} (engine {engine}, version {version}). Ctrl-C stops it.",
+        "waha-mock listening on {} (engine {engine}, version {version}, seed {seed}). Ctrl-C stops it.",
         mock.base_url()
     );
     if let Err(error) = tokio::signal::ctrl_c().await {

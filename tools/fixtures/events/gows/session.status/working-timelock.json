@@ -1,0 +1,57 @@
+{
+  "id": "evt_01kdvdpws0emnp8tjcp2djgwbd",
+  "timestamp": 1767225652000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": {
+    "id": "11111111111@c.us",
+    "lid": "100000000000001@lid",
+    "jid": "11111111111:1@s.whatsapp.net",
+    "pushName": "Switchloft Fixture",
+    "reachoutTimelock": {
+      "enforcementType": "RESTRICT_ALL_COMPANIONS",
+      "isActive": true,
+      "timeEnforcementEnds": 1784477333
+    },
+    "messageCapping": null
+  },
+  "payload": {
+    "name": "default",
+    "status": "WORKING",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225650000
+      },
+      {
+        "status": "STARTING",
+        "timestamp": 1767225651000
+      },
+      {
+        "status": "WORKING",
+        "timestamp": 1767225652000
+      }
+    ],
+    "data": {
+      "reachoutTimelock": {
+        "enforcementType": "RESTRICT_ALL_COMPANIONS",
+        "isActive": true,
+        "timeEnforcementEnds": 1784477333
+      }
+    }
+  },
+  "engine": "GOWS",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "GOWS",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

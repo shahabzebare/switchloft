@@ -4,3 +4,4 @@
 pub(crate) mod images;
 pub(crate) mod prng;
 pub mod tenk;
+mod words;

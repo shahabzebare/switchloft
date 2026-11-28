@@ -11,16 +11,26 @@ impl SplitMix64 {
         Self { state: seed }
     }
 
-    /// The next 64 random bits.
+    /// The next 64 random bits (Vigna's splitmix64).
     pub(crate) fn next_u64(&mut self) -> u64 {
-        let _ = self.state;
-        0
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
     }
 
-    /// A number in `0..bound`. `bound` must not be 0.
+    /// A number in `0..bound` (multiply-shift; the bias is negligible for
+    /// test data). Returns 0 when `bound` is 0.
     pub(crate) fn below(&mut self, bound: u64) -> u64 {
-        let _ = bound;
-        0
+        let wide = u128::from(self.next_u64()) * u128::from(bound);
+        // The high half of a 64×64 product is always below `bound`.
+        u64::try_from(wide >> 64).unwrap_or(0)
+    }
+
+    /// A number in `low..=high`.
+    pub(crate) fn between(&mut self, low: u64, high: u64) -> u64 {
+        low + self.below(high - low + 1)
     }
 
     /// True with probability `percent` / 100.

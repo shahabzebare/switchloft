@@ -1,0 +1,46 @@
+{
+  "id": "evt_01kdvdq1n85gdq7hz45ym0b5nj",
+  "timestamp": 1767225657000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": null,
+  "payload": {
+    "name": "default",
+    "status": "FAILED",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225655000
+      },
+      {
+        "status": "STARTING",
+        "timestamp": 1767225656000
+      },
+      {
+        "status": "FAILED",
+        "timestamp": 1767225657000
+      }
+    ],
+    "data": {
+      "reason": {
+        "event": "TemporaryBan",
+        "Code": 101,
+        "Expire": 1767312000000000000
+      }
+    }
+  },
+  "engine": "GOWS",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "GOWS",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

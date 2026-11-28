@@ -77,6 +77,22 @@ pub enum Seed {
     TenK,
 }
 
+impl Seed {
+    /// The name `--seed` takes: `builtin` or `tenk`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::TenK => "tenk",
+        }
+    }
+}
+
+impl fmt::Display for Seed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Settings for [`crate::MockServer::start`].
 #[derive(Clone)]
 pub struct MockConfig {

@@ -1,0 +1,42 @@
+{
+  "id": "evt_01kdvdq0p087n0nm8j7276gv5w",
+  "timestamp": 1767225656000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": null,
+  "payload": {
+    "name": "default",
+    "status": "PASSKEY_CONFIRMATION_REQUIRED",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225654000
+      },
+      {
+        "status": "STARTING",
+        "timestamp": 1767225655000
+      },
+      {
+        "status": "PASSKEY_CONFIRMATION_REQUIRED",
+        "timestamp": 1767225656000
+      }
+    ],
+    "data": {
+      "code": "1234"
+    }
+  },
+  "engine": "GOWS",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "GOWS",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

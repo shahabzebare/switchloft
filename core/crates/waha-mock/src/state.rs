@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::MockError;
 use crate::clock::Clock;
-use crate::config::{Engine, LogSink, MockConfig};
+use crate::config::{Engine, LogSink, MockConfig, Seed};
 
 /// Events kept for slow sockets before they start missing some.
 const EVENT_BUFFER: usize = 1024;
@@ -79,6 +79,23 @@ impl Chat {
     }
 }
 
+/// Adds the 10,000-message group chat (P0-08, R10) to the WORKING seed session.
+fn add_tenk_chat(sessions: &mut [Session]) {
+    use crate::fixtures::tenk;
+    let generated = tenk::generate(tenk::DEFAULT_SEED);
+    if let Some(session) = sessions
+        .iter_mut()
+        .find(|session| session.name == crate::seed::SESSION)
+    {
+        // Generated oldest first with unique ids, so no sorting or dedupe is needed.
+        session.chats.push(Chat {
+            id: tenk::CHAT_ID.to_owned(),
+            name: Some(tenk::CHAT_NAME.to_owned()),
+            messages: generated.messages,
+        });
+    }
+}
+
 /// A message's `timestamp` in seconds; 0 if missing.
 pub(crate) fn message_timestamp(message: &Value) -> i64 {
     message
@@ -108,7 +125,10 @@ impl State {
     /// every socket task has finished after [`State::stop`].
     pub(crate) fn new(config: &MockConfig, base_url: String) -> (Self, mpsc::Receiver<()>) {
         let mut clock = Clock::new(config.id_seed);
-        let sessions = crate::seed::sessions(&mut clock);
+        let mut sessions = crate::seed::sessions(&mut clock);
+        if config.seed == Seed::TenK {
+            add_tenk_chat(&mut sessions);
+        }
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (sockets, sockets_done) = mpsc::channel(1);
         let state = Self {

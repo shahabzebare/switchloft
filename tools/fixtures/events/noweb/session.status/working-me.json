@@ -1,0 +1,47 @@
+{
+  "id": "evt_01kdvdpa78awc83qxdtzmt629p",
+  "timestamp": 1767225633000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": {
+    "id": "11111111111@c.us",
+    "lid": "100000000000001@lid",
+    "jid": "11111111111:1@s.whatsapp.net",
+    "pushName": "Switchloft Fixture",
+    "reachoutTimelock": null,
+    "messageCapping": null
+  },
+  "payload": {
+    "name": "default",
+    "status": "WORKING",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225631000
+      },
+      {
+        "status": "STARTING",
+        "timestamp": 1767225632000
+      },
+      {
+        "status": "WORKING",
+        "timestamp": 1767225633000
+      }
+    ],
+    "data": null
+  },
+  "engine": "NOWEB",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "NOWEB",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

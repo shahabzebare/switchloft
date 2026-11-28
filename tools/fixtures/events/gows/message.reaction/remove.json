@@ -1,0 +1,40 @@
+{
+  "id": "evt_01kdvdpny8meeecehw3qyh5z33",
+  "timestamp": 1767225645000,
+  "event": "message.reaction",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": {
+    "id": "11111111111@c.us",
+    "lid": "100000000000001@lid",
+    "jid": "11111111111:1@s.whatsapp.net",
+    "pushName": "Switchloft Fixture",
+    "reachoutTimelock": null,
+    "messageCapping": null
+  },
+  "payload": {
+    "id": "false_22222222222@c.us_AAAAAAAAAAAAAAAAAA20",
+    "from": "22222222222@c.us",
+    "fromMe": false,
+    "participant": "22222222222@c.us",
+    "to": "11111111111@c.us",
+    "timestamp": 1767225645.853,
+    "reaction": {
+      "text": "",
+      "messageId": "true_22222222222@c.us_AAAAAAAAAAAAAAAAAA10"
+    }
+  },
+  "engine": "GOWS",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "GOWS",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}
