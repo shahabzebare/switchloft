@@ -50,6 +50,11 @@ void main() {
         rtl,
       ),
       ('a PDI with no initiator is ignored', '\u{2069}hello', ltr),
+      (
+        'a first paragraph with no strong character defers to the next',
+        '123\nمرحبا',
+        rtl,
+      ),
     ];
     for (final (name, input, expected) in cases) {
       test(name, () => expect(firstStrongDirection(input), expected));

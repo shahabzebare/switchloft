@@ -22,6 +22,10 @@ enum StrongDirection {
 /// matching PDI (U+2069) are skipped. An initiator with no matching PDI skips
 /// to the end of its paragraph. When this returns null, the caller falls back
 /// to the app's `Directionality`.
+///
+/// Strict P2 looks at one paragraph at a time. This reads the whole text,
+/// because a bubble gets one direction: if the first paragraph has no strong
+/// character, the next one decides, so `123\nمرحبا` is rtl.
 StrongDirection? firstStrongDirection(String text) {
   var isolateDepth = 0;
   for (final rune in text.runes) {
