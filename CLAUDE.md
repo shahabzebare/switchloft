@@ -77,7 +77,7 @@ Before every commit: run `just fmt`, `just lint`, `just test` and `just check-de
   - Never copy the mirror into the repo.
   - CI uses the official crates.io and verifies `Cargo.lock` checksums.
 - **Xcode builds** (`flutter build macos`, `flutter test integration_test -d macos`) fail in Claude Code's sandbox at the very end, with `build.db: disk I/O error`, even though the app was built. Run them with the sandbox disabled. The error never happens in a normal terminal or in CI.
-  - Once, after sandboxed attempts, a build with the sandbox disabled failed the same way. The `.app` was still complete (`codesign --verify` passed), and the next build was clean. If it happens, check the `.app` and build again.
+  - With the sandbox disabled, builds still sometimes fail with the same error, at the start or at the end. The likely cause: the repo is under `~/Desktop`, which this Mac syncs to iCloud Drive (every file there has a second hard link), and SQLite databases don't cope with that. On 2026-11-29 it happened three times; deleting `app/build/macos/Build/Intermediates.noindex/XCBuildData` (only Xcode's build database) and building again fixed it each time. (Once on 2026-11-28 that didn't help, but the `.app` was still complete.) A lasting fix is to keep the repo outside iCloud-synced folders.
 
 ## Workflow for a task
 
