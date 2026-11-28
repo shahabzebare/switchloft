@@ -7,6 +7,14 @@ import 'spikes/spike_flags.dart';
 import 'spikes/spikes_page.dart';
 import 'src/rust/api.dart' show BridgeError, UiEventBatch;
 
+/// The app theme: brand teal seed and Inter (spec P0-04). Theme tokens
+/// replace it in M1-17.
+ThemeData switchloftTheme(Brightness brightness) => ThemeData(
+  colorSchemeSeed: const Color(0xFF008069), // brand deep teal
+  brightness: brightness,
+  fontFamily: 'Inter',
+);
+
 /// The Switchloft application widget.
 ///
 /// For now it shows a placeholder home screen (spec P0-04, R9). Theme tokens,
@@ -18,24 +26,14 @@ class SwitchloftApp extends StatelessWidget {
   /// don't need it; the counter is then hidden.
   final Stream<UiEventBatch>? events;
 
-  static const Color _seed = Color(0xFF008069); // brand deep teal
-
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: kWindowTitle,
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.system,
-      theme: ThemeData(
-        colorSchemeSeed: _seed,
-        brightness: Brightness.light,
-        fontFamily: 'Inter',
-      ),
-      darkTheme: ThemeData(
-        colorSchemeSeed: _seed,
-        brightness: Brightness.dark,
-        fontFamily: 'Inter',
-      ),
+      theme: switchloftTheme(Brightness.light),
+      darkTheme: switchloftTheme(Brightness.dark),
       home: PlaceholderHome(events: events),
     );
   }

@@ -242,6 +242,7 @@
 				33CC10E92044A3C60003C045 /* Sources */,
 				33CC10EA2044A3C60003C045 /* Frameworks */,
 				33CC10EB2044A3C60003C045 /* Resources */,
+				5B1D0A0E2F3C4D5E6F708192 /* Copy spike data (P0-10) */,
 				33CC110E2044A8840003C045 /* Bundle Framework */,
 				3399D490228B24CF009A79C7 /* ShellScript */,
 				782538F03B85234DC6965263 /* [CP] Embed Pods Frameworks */,
@@ -333,6 +334,25 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		5B1D0A0E2F3C4D5E6F708192 /* Copy spike data (P0-10) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Copy spike data (P0-10)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Spike code (P0-10, #11); #73 removes this phase.\n\"$SRCROOT/../../tools/spikes/copy-spike-data.sh\"\n";
+		};
 		1EF353650F78E96B4B478831 /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
