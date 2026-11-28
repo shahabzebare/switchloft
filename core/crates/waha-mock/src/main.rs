@@ -38,7 +38,8 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // The first line is read by tests and scripts: keep the URL in it.
+    // The only stdout line: tests and scripts read the URL from it. Request
+    // logs go to stderr, so a reader may stop reading stdout after this.
     println!(
         "waha-mock listening on {} (engine {engine}, version {version}). Ctrl-C stops it.",
         mock.base_url()

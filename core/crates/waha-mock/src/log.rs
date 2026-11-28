@@ -1,7 +1,9 @@
 //! Request logging that never shows an API key (R9).
 //!
-//! Each line is `METHOD /path?query -> STATUS`. Headers are never logged, and
-//! an `x-api-key` query value (in any case) is replaced by `***`.
+//! Each line is `METHOD /path?query -> STATUS`. Headers are never logged.
+//! In the query, an `x-api-key` param (any case) and any value equal to the
+//! key are replaced by `***`, and control characters are escaped, so one
+//! request is always one line.
 
 use std::sync::Arc;
 
@@ -22,7 +24,7 @@ pub(crate) async fn requests(
         return next.run(request).await;
     };
     let method = request.method().clone();
-    let target = redacted_target(request.uri());
+    let target = redacted_target(request.uri(), &state.api_key);
     let response = next.run(request).await;
     sink(&format!(
         "{method} {target} -> {}",
@@ -33,7 +35,7 @@ pub(crate) async fn requests(
 
 /// The path and query, with the key masked. A query that can't be parsed is
 /// left out entirely rather than risk printing a key.
-pub(crate) fn redacted_target(uri: &Uri) -> String {
+pub(crate) fn redacted_target(uri: &Uri, api_key: &str) -> String {
     let path = uri.path();
     if uri.query().is_none_or(str::is_empty) {
         return path.to_owned();
@@ -44,10 +46,11 @@ pub(crate) fn redacted_target(uri: &Uri) -> String {
     let query: Vec<String> = pairs
         .iter()
         .map(|(name, value)| {
-            if name.eq_ignore_ascii_case("x-api-key") {
+            let name = name.escape_debug();
+            if name.to_string().eq_ignore_ascii_case("x-api-key") || value == api_key {
                 format!("{name}=***")
             } else {
-                format!("{name}={value}")
+                format!("{name}={}", value.escape_debug())
             }
         })
         .collect();
@@ -59,7 +62,7 @@ mod tests {
     use super::*;
 
     fn target(text: &str) -> String {
-        redacted_target(&text.parse().expect("a URI"))
+        redacted_target(&text.parse().expect("a URI"), "the-key")
     }
 
     #[test]
@@ -70,6 +73,16 @@ mod tests {
         );
         assert_eq!(target("/a?X-API-KEY=abc"), "/a?X-API-KEY=***");
         assert_eq!(target("/a?x%2Dapi%2Dkey=abc"), "/a?x-api-key=***");
+    }
+
+    #[test]
+    fn the_key_is_masked_under_any_name() {
+        assert_eq!(target("/a?apiKey=the-key&b=1"), "/a?apiKey=***&b=1");
+    }
+
+    #[test]
+    fn line_breaks_are_escaped() {
+        assert_eq!(target("/a?note=one%0Atwo"), "/a?note=one\\ntwo");
     }
 
     #[test]

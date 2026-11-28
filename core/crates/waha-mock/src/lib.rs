@@ -25,7 +25,7 @@ use std::time::Duration;
 pub use clock::CLOCK_START_MS;
 pub use config::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine, LogSink, MockConfig, UnknownEngine};
 use serde_json::Value;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 /// Errors from [`MockHandle`] calls.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -45,11 +45,16 @@ pub struct MockServer;
 impl MockServer {
     /// Binds `config.addr` (a free localhost port by default) and serves the
     /// mock in the background until the handle is dropped or shut down (R1).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the address can't be bound, for example a port in use.
     pub async fn start(config: MockConfig) -> std::io::Result<MockHandle> {
         let listener = tokio::net::TcpListener::bind(config.addr).await?;
         let addr = listener.local_addr()?;
         let base_url = format!("http://{addr}");
-        let state = Arc::new(state::State::new(&config, base_url.clone()));
+        let (state, sockets_done) = state::State::new(&config, base_url.clone());
+        let state = Arc::new(state);
         let app = routes::router(Arc::clone(&state));
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
@@ -65,17 +70,31 @@ impl MockServer {
             state,
             stop: Some(stop),
             task: Some(task),
+            sockets_done,
         })
     }
 }
 
-/// A running mock. Dropping it stops the server.
+/// A running mock. Dropping it stops the server and closes its sockets;
+/// [`MockHandle::shutdown`] does the same and waits for both.
+#[must_use = "dropping the handle stops the server"]
 pub struct MockHandle {
     addr: SocketAddr,
     base_url: String,
     state: Arc<state::State>,
     stop: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
+    /// Ends once every socket task has finished after a stop.
+    sockets_done: mpsc::Receiver<()>,
+}
+
+impl std::fmt::Debug for MockHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockHandle")
+            .field("base_url", &self.base_url)
+            .field("now_ms", &self.now_ms())
+            .finish_non_exhaustive()
+    }
 }
 
 impl MockHandle {
@@ -103,26 +122,40 @@ impl MockHandle {
     /// Sends an event envelope to every subscribed socket and returns its id.
     /// A `message.any` payload is also stored first, so later REST calls
     /// return it (R6).
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::UnknownSession`] if no session has this name, and
+    /// [`MockError::InvalidMessage`] if a `message.any` payload lacks `id`,
+    /// `timestamp`, `fromMe`, or the chat field (`from`, or `to` for own
+    /// messages). Nothing is sent in either case.
     pub fn emit(&self, session: &str, event: &str, payload: Value) -> Result<String, MockError> {
         self.state.emit(session, event, payload)
     }
 
-    /// Stops the server and waits for it to finish.
+    /// Stops the server: open sockets get a "going away" close frame, new
+    /// connections are refused, and this returns once the server and every
+    /// socket task have finished.
     pub async fn shutdown(mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+        self.stop_all();
         if let Some(task) = self.task.take() {
             let _ = task.await;
+        }
+        // `None` once every socket task has dropped its guard.
+        let _ = self.sockets_done.recv().await;
+    }
+
+    fn stop_all(&mut self) {
+        self.state.stop();
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
         }
     }
 }
 
 impl Drop for MockHandle {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+        self.stop_all();
     }
 }
 

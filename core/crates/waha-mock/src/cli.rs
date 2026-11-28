@@ -4,8 +4,7 @@ use waha_mock::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine};
 
 pub(crate) const DEFAULT_PORT: u16 = 3000;
 
-pub(crate) const USAGE: &str = "\
-Usage: waha-mock [--port N] [--api-key KEY] [--engine ENGINE] [--version V]
+pub(crate) const USAGE: &str = r#"Usage: waha-mock [--port N] [--api-key KEY] [--engine ENGINE] [--version V]
 
 A mock WAHA server with a small built-in seed, for tests and UI work.
 
@@ -13,9 +12,18 @@ A mock WAHA server with a small built-in seed, for tests and UI work.
   --api-key KEY    the key clients must send (default dev-key)
   --engine ENGINE  GOWS (default), NOWEB, WEBJS or WPP
   --version V      the WAHA version to report (default 2026.10.1)
-  -h, --help       show this help";
+  -h, --help       show this help
 
-#[derive(Debug, PartialEq, Eq)]
+Send an event to open /ws sockets (the key is required):
+  curl -X POST localhost:3000/_mock/emit -H 'X-Api-Key: dev-key' \
+    -H 'Content-Type: application/json' \
+    -d '{"session":"default","event":"session.status","payload":{"status":"WORKING"}}'
+
+Watch events: websocat 'ws://localhost:3000/ws?x-api-key=dev-key&session=*&events=*'
+
+Only the startup line goes to stdout; request logs go to stderr."#;
+
+#[derive(PartialEq, Eq)]
 pub(crate) struct Options {
     pub(crate) port: u16,
     pub(crate) api_key: String,
@@ -31,6 +39,18 @@ impl Default for Options {
             engine: Engine::default(),
             version: DEFAULT_VERSION.to_owned(),
         }
+    }
+}
+
+/// Prints `***` for the key, like `MockConfig`.
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Options")
+            .field("port", &self.port)
+            .field("api_key", &"***")
+            .field("engine", &self.engine)
+            .field("version", &self.version)
+            .finish()
     }
 }
 
@@ -76,7 +96,11 @@ pub(crate) fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, 
                 options.engine = value()?.parse().map_err(|e| format!("--engine: {e}"))?
             }
             "--version" => options.version = value()?,
-            _ => return Err(format!("unknown argument {flag:?}")),
+            // Echo only flag-like tokens: a bare word could be a mistyped key.
+            unknown if unknown.starts_with('-') => {
+                return Err(format!("unknown argument {unknown:?}"));
+            }
+            _ => return Err("unexpected value; flags start with --".to_owned()),
         }
     }
     Ok(Command::Run(options))

@@ -7,8 +7,9 @@
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
+use axum::extract::ws::Utf8Bytes;
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::MockError;
 use crate::clock::Clock;
@@ -20,13 +21,17 @@ const EVENT_BUFFER: usize = 1024;
 /// The worker id the mock reports in `/api/server/version` and `assignedWorker`.
 pub(crate) const WORKER_ID: &str = "waha-mock";
 
-/// One serialized envelope, with what sockets filter on.
+/// One serialized envelope, with what sockets filter on. `json` is cheap to
+/// clone, so each socket shares the same bytes.
 #[derive(Debug)]
 pub(crate) struct Frame {
     pub(crate) session: String,
     pub(crate) event: String,
-    pub(crate) json: String,
+    pub(crate) json: Utf8Bytes,
 }
+
+/// Held by each open socket task. Shutdown waits until every guard is gone.
+pub(crate) type SocketGuard = mpsc::Sender<()>;
 
 pub(crate) struct Session {
     pub(crate) name: String,
@@ -91,15 +96,22 @@ pub(crate) struct State {
     pub(crate) clock: Mutex<Clock>,
     pub(crate) sessions: RwLock<Vec<Session>>,
     pub(crate) events: broadcast::Sender<Arc<Frame>>,
+    /// Becomes `true` when the server stops; open sockets then close.
+    stop: watch::Sender<bool>,
+    /// Cloned into each socket task. Dropped at shutdown, so the receiver
+    /// ends once the last socket task has finished.
+    sockets: Mutex<Option<SocketGuard>>,
 }
 
 impl State {
-    /// A state with the built-in seed (R7).
-    pub(crate) fn new(config: &MockConfig, base_url: String) -> Self {
+    /// A state with the built-in seed (R7), and the receiver that ends once
+    /// every socket task has finished after [`State::stop`].
+    pub(crate) fn new(config: &MockConfig, base_url: String) -> (Self, mpsc::Receiver<()>) {
         let mut clock = Clock::new(config.id_seed);
         let sessions = crate::seed::sessions(&mut clock);
         let (events, _) = broadcast::channel(EVENT_BUFFER);
-        Self {
+        let (sockets, sockets_done) = mpsc::channel(1);
+        let state = Self {
             api_key: config.api_key.clone(),
             engine: config.engine,
             version: config.version.clone(),
@@ -108,7 +120,27 @@ impl State {
             clock: Mutex::new(clock),
             sessions: RwLock::new(sessions),
             events,
-        }
+            stop: watch::Sender::new(false),
+            sockets: Mutex::new(Some(sockets)),
+        };
+        (state, sockets_done)
+    }
+
+    /// What a new socket task needs: a guard that shutdown waits for, and the
+    /// stop signal. `None` once the server is stopping.
+    pub(crate) fn open_socket(&self) -> Option<(SocketGuard, watch::Receiver<bool>)> {
+        let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = sockets.as_ref()?.clone();
+        Some((guard, self.stop.subscribe()))
+    }
+
+    /// Tells open sockets to close and refuses new ones. Safe to call twice.
+    pub(crate) fn stop(&self) {
+        self.stop.send_replace(true);
+        self.sockets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 
     pub(crate) fn clock(&self) -> std::sync::MutexGuard<'_, Clock> {
@@ -173,10 +205,10 @@ impl State {
         if event == "message.any" {
             self.store_message(session, payload.clone())?;
         }
-        let (id, timestamp) = {
-            let mut clock = self.clock();
-            (clock.next_event_id(), clock.now_ms())
-        };
+        // Hold the clock until the frame is sent, so concurrent emits reach
+        // sockets in id order.
+        let mut clock = self.clock();
+        let (id, timestamp) = (clock.next_event_id(), clock.now_ms());
         let envelope = json!({
             "id": id,
             "timestamp": timestamp,
@@ -191,10 +223,11 @@ impl State {
         let frame = Frame {
             session: session.to_owned(),
             event: event.to_owned(),
-            json: envelope.to_string(),
+            json: envelope.to_string().into(),
         };
         // No subscribers is fine: WAHA's /ws has no replay either.
         let _ = self.events.send(Arc::new(frame));
+        drop(clock);
         Ok(id)
     }
 
@@ -219,6 +252,11 @@ impl State {
             .get("id")
             .and_then(Value::as_str)
             .ok_or(MockError::InvalidMessage("id"))?;
+        // Without it the message would sort as the oldest in its chat.
+        message
+            .get("timestamp")
+            .and_then(Value::as_i64)
+            .ok_or(MockError::InvalidMessage("timestamp"))?;
 
         let mut sessions = self.write_sessions();
         let found = sessions
@@ -274,14 +312,14 @@ mod tests {
 
     #[test]
     fn a_message_without_from_me_is_rejected() {
-        let state = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned());
         let result = state.emit(crate::seed::SESSION, "message.any", json!({ "id": "x" }));
         assert_eq!(result, Err(MockError::InvalidMessage("fromMe")));
     }
 
     #[test]
     fn an_own_message_without_to_is_rejected() {
-        let state = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned());
         let payload = json!({ "id": "x", "fromMe": true, "from": crate::seed::ME });
         let result = state.emit(crate::seed::SESSION, "message.any", payload);
         assert_eq!(result, Err(MockError::InvalidMessage("to")));
@@ -289,7 +327,7 @@ mod tests {
 
     #[test]
     fn a_message_without_a_timestamp_is_rejected() {
-        let state = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned());
         let payload = json!({ "id": "x", "fromMe": false, "from": crate::seed::ENGLISH_CHAT });
         let result = state.emit(crate::seed::SESSION, "message.any", payload);
         assert_eq!(result, Err(MockError::InvalidMessage("timestamp")));
@@ -297,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_rejected_message_sends_no_event() {
-        let state = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned());
         let mut events = state.events.subscribe();
         let _ = state.emit(crate::seed::SESSION, "message.any", json!({}));
         assert!(events.try_recv().is_err());

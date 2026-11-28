@@ -6,11 +6,15 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Query, State as Shared};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::watch;
+use tokio::time::timeout;
 
 use super::auth::{KEY_PARAM, unauthorized};
 use crate::state::{Frame, State};
@@ -75,39 +79,81 @@ pub(crate) async fn upgrade(
         Ok(upgrade) => upgrade,
         Err(rejection) => return rejection.into_response(),
     };
+    let Some((guard, stop)) = state.open_socket() else {
+        return super::error(StatusCode::SERVICE_UNAVAILABLE, "Server is shutting down");
+    };
     let subscription = Subscription::from_params(&params);
     // Subscribe before answering, so no event emitted after the handshake is missed.
     let events = state.events.subscribe();
-    upgrade.on_upgrade(move |socket| forward(socket, events, subscription))
+    upgrade.on_upgrade(move |socket| async move {
+        forward(socket, events, stop, subscription).await;
+        // Shutdown waits until every socket task has dropped its guard.
+        drop(guard);
+    })
 }
 
-/// Sends matching envelopes until either side goes away. Reading the socket
-/// also lets the WebSocket layer answer the client's pings.
+/// How long one frame may take to reach a client before the mock gives up on it.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the mock waits for a client to answer its close frame.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Sends matching envelopes until either side goes away or the server stops.
+/// Reading the socket lets the WebSocket layer answer pings and close frames.
 async fn forward(
     mut socket: WebSocket,
     mut events: broadcast::Receiver<Arc<Frame>>,
+    mut stop: watch::Receiver<bool>,
     subscription: Subscription,
 ) {
     loop {
         tokio::select! {
+            // The async block drops the watch `Ref` (not `Send`) right away.
+            () = async { let _ = stop.wait_for(|stopping| *stopping).await; } => {
+                close_going_away(&mut socket).await;
+                return;
+            }
             frame = events.recv() => match frame {
                 Ok(frame) => {
-                    if subscription.matches(&frame.session, &frame.event)
-                        && socket.send(Message::Text(frame.json.clone().into())).await.is_err()
-                    {
-                        break;
+                    if subscription.matches(&frame.session, &frame.event) {
+                        let text = Message::Text(frame.json.clone());
+                        // A client that stopped reading must not hold the task forever.
+                        match timeout(SEND_TIMEOUT, socket.send(text)).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(_)) | Err(_) => return,
+                        }
                     }
                 }
                 // Like WAHA, no replay: a socket that falls behind misses events.
                 Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
+                Err(RecvError::Closed) => return,
             },
             incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                // On a close frame, keep reading: the next read sends the
+                // reply and then ends the stream, completing the handshake.
                 Some(Ok(_)) => {}
+                Some(Err(_)) | None => return,
             },
         }
     }
+}
+
+/// Sends "going away" (1001), then waits briefly for the client's reply so
+/// the close handshake completes.
+async fn close_going_away(socket: &mut WebSocket) {
+    let frame = CloseFrame {
+        code: close_code::AWAY,
+        reason: "waha-mock is shutting down".into(),
+    };
+    if !matches!(
+        timeout(SEND_TIMEOUT, socket.send(Message::Close(Some(frame)))).await,
+        Ok(Ok(()))
+    ) {
+        return;
+    }
+    let _ = timeout(CLOSE_TIMEOUT, async {
+        while let Some(Ok(_)) = socket.recv().await {}
+    })
+    .await;
 }
 
 #[cfg(test)]
