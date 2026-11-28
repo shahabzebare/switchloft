@@ -18,6 +18,7 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | Noto Sans Arabic (400, 500, 700) | 2.012 | SIL OFL 1.1 | bundled (app/assets/fonts) | https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/notosansarabic |
 | JetBrains Mono (400) | 2.211 | SIL OFL 1.1 | bundled (app/assets/fonts) | https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/jetbrainsmono |
 | Bricolage Grotesque (800) | 1.001 | SIL OFL 1.1 | bundled (app/assets/fonts) | https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/bricolagegrotesque |
+| Unicode Character Database: DerivedBidiClass.txt (strong bidi ranges, generated into app/lib/core/text/text_direction_table.g.dart) | 18.0.0 | Unicode License v3 (app/lib/core/text/UNICODE-LICENSE.txt) | bundled (generated table) | https://www.unicode.org/Public/18.0.0/ucd/extracted/DerivedBidiClass.txt |
 | Flutter engine and framework | 3.50.1 | BSD-3-Clause | linked | https://github.com/flutter/flutter |
 | material_ui (Dart) | 1.11.1 | BSD-3-Clause | linked | https://github.com/flutter/packages/tree/main/packages/material_ui |
 | cupertino_ui (Dart, via material_ui) | 1.1.7 | BSD-3-Clause | linked | https://github.com/flutter/packages |

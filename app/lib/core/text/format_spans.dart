@@ -58,9 +58,64 @@ typedef LinkRecognizerFactory = GestureRecognizer Function(String url);
 typedef MentionRecognizerFactory = GestureRecognizer Function(String number);
 
 /// Builds the span tree for [nodes].
+///
+/// The root span has no style, so it takes the bubble's. Styled nodes nest, so
+/// `*_both_*` is a bold span around an italic one. Bullet items start with
+/// `• ` and numbered items with `<number>. `.
+///
+/// Links and mentions get their recognizers from [linkRecognizer] and
+/// [mentionRecognizer]; this function never creates one. Without a factory
+/// they get none. The caller owns the recognizers and disposes them.
 TextSpan buildFormattedSpan(
   List<FormatNode> nodes,
   FormatStyles styles, {
   LinkRecognizerFactory? linkRecognizer,
   MentionRecognizerFactory? mentionRecognizer,
-}) => const TextSpan();
+}) => _SpanBuilder(
+  styles,
+  linkRecognizer,
+  mentionRecognizer,
+).spanFor(nodes, null);
+
+final class _SpanBuilder {
+  _SpanBuilder(this.styles, this.linkRecognizer, this.mentionRecognizer);
+
+  final FormatStyles styles;
+  final LinkRecognizerFactory? linkRecognizer;
+  final MentionRecognizerFactory? mentionRecognizer;
+
+  TextSpan spanFor(
+    List<FormatNode> children,
+    TextStyle? style, [
+    String? lead,
+  ]) => TextSpan(
+    text: lead,
+    style: style,
+    children: [for (final child in children) _span(child)],
+  );
+
+  InlineSpan _span(FormatNode node) => switch (node) {
+    TextNode(:final text) => TextSpan(text: text),
+    BoldNode(:final children) => spanFor(children, styles.bold),
+    ItalicNode(:final children) => spanFor(children, styles.italic),
+    StrikeNode(:final children) => spanFor(children, styles.strike),
+    QuoteNode(:final children) => spanFor(children, styles.quote),
+    ListItemNode(:final children, :final ordered, :final number) => spanFor(
+      children,
+      null,
+      ordered ? '$number. ' : '• ',
+    ),
+    InlineCodeNode(:final text) => TextSpan(text: text, style: styles.code),
+    CodeBlockNode(:final text) => TextSpan(text: text, style: styles.codeBlock),
+    LinkNode(:final url, :final text) => TextSpan(
+      text: text,
+      style: styles.link,
+      recognizer: linkRecognizer?.call(url),
+    ),
+    MentionNode(:final number) => TextSpan(
+      text: '@$number',
+      style: styles.mention,
+      recognizer: mentionRecognizer?.call(number),
+    ),
+  };
+}

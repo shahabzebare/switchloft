@@ -307,6 +307,8 @@ void main() {
     ('a code block, Arabic', '```سطر *أول*```', [block('سطر *أول*')]),
     ('an unclosed code block', '```abc', [t('```abc')]),
     ('an empty code block stays text', '``````', [t('``````')]),
+    ('doubled backticks are not inline code', '``code``', [t('``code``')]),
+    ('a doubled opener is not inline code', '``a` b', [t('``a` b')]),
   ]);
 
   cases('lines', [
