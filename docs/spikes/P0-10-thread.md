@@ -4,26 +4,40 @@ Spec: [#11](https://github.com/shahabzebare/switchloft/issues/11). Plan: §5.4 (
 
 The question: can a Flutter thread scroll a 10,000-message Arabic and English chat smoothly, with formatted mixed-direction bubbles, images and voice notes, and load older pages without a visible jump?
 
-## Results so far
+## Results
 
 - **Older pages never move the screen.** The integration test (AC1) loaded all 200 pages of 50 messages from the real 10k chat through the Rust spike API. Before each page landed it recorded where every bubble on screen was. The largest move was **0.0 px**.
 - **New messages never move the screen.** When the list is at the bottom, a new message shows there. When the user is scrolled up, nothing on screen moves (AC2). This needed a change to the planned layout: see "Findings" below.
 - **Opening the chat is fast.** Rust reads and indexes the 10k chat, with every image size and voice length, in 28 ms in a release build (94 ms in debug).
-- **Frame timings: pending.** See the next section.
+- **Scrolling is smooth with room to spare.** The run scrolled all 10,000 messages (loading 200 pages on the way) and back, at 80 px a frame on a 75 Hz display. Over 32,769 frames, p99 build time was 4.6 ms and p99 raster time 3.0 ms. No frame took longer than a 75 Hz frame (13.3 ms), let alone the 16.7 ms budget at 60 Hz.
+- **One open point:** the run drew 68 frames a second, not 75. No frame was slow, so frame cost isn't the cause. It could be the integration-test harness or the window server, and P0-17's perf harness (#18) should measure outside `flutter drive` to tell.
 
 ## Frame timings
 
 <!-- frame-timings:begin -->
-Pending: this needs a profile run on the dev Mac with the screen awake.
 
-Two runs on 2026-11-28 were not valid. The screen was locked and the display was off (`CGSSessionScreenIsLocked`, `pmset -g log`), and macOS barely draws then:
-- the first run drew about 10 frames a second on a 75 Hz display;
-- the second didn't finish within its 20-minute limit.
+- Machine: Mac16,10, Apple M4
+- OS: macOS 27.2.1
+- Display refresh rate: 75 Hz
+- Window: 1087×655 logical px at 2.0×
+- Build: profile (`just spike-thread-perf`), 2026-11-28, with the screen awake. The code is that of 552129e: the run used a local copy of that commit before its amend, which changed only a test comment. Later commits up to b52bd47 don't touch scrolling or rendering (the add button's enabled state and where the Spikes page looks for fixtures).
+- Run: newest → oldest (loading 200 pages of 50) → newest, moving 80 px every frame (6,000 px/s at 75 Hz), 481 s
+- Frames drawn: 68.0 per second (the display refreshes 75 times a second)
 
-Their numbers are not used. Run `just spike-thread-perf` with the screen on; it rewrites this section.
+| Phase | p50 (ms) | p90 (ms) | p99 (ms) |
+|---|---|---|---|
+| Build | 1.2 | 2.2 | 4.6 |
+| Raster | 1.3 | 1.9 | 3.0 |
+
+- Frames measured: 32769
+- Frames with build or raster time over 16.7 ms: 0.0 %
+- Frames with build or raster time over 13.3 ms (one frame at 75 Hz): 0.0 %
+
 <!-- frame-timings:end -->
 
 The run moves the list the same distance every frame (6,000 px/s divided by the display's refresh rate), from the newest message to the oldest and back. It reports the frames actually drawn per second, so a throttled run shows up in the numbers.
+
+Two earlier runs on 2026-11-28 were not valid. The screen was locked and the display off, and macOS barely draws then: one run drew about 10 frames a second, and the other didn't finish within its 20-minute limit. Their numbers are not used. Keep the screen awake while `just spike-thread-perf` runs.
 
 ## Findings
 
