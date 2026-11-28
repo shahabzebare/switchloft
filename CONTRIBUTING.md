@@ -36,16 +36,18 @@ Desktop build tools for your OS:
 
 ## CI and required checks
 
-Every pull request and every push to `main` runs [`ci.yml`](.github/workflows/ci.yml) on Linux, macOS and Windows:
+[`ci.yml`](.github/workflows/ci.yml) runs on Linux and Windows for every pull request. Every push to `main`, and every manual run, adds macOS. The repo is private, so Actions minutes are billed, and macOS minutes cost ten times as much.
 
 | Job | What it runs | Reproduce locally |
 |---|---|---|
-| `rust` (3 OSes) | `cargo fmt --check`, clippy with warnings as errors, `cargo test`, the crate dependency check | `just lint-rust && just test-rust && just check-deps` |
-| `app` (3 OSes) | `just setup`, `dart format` check, `flutter analyze`, `flutter test` (golden tests on Linux only), and a debug desktop build that also compiles the Rust core | `just setup && just lint-app && just test-app`, then `flutter build <os> --debug` in `app/` |
+| `rust` (one per OS) | `cargo fmt --check`, clippy with warnings as errors, `cargo test`, the crate dependency check | `just lint-rust && just test-rust && just check-deps` |
+| `app` (one per OS) | `just setup`, `dart format` check, `flutter analyze`, `flutter test` (golden tests on Linux only), and a debug desktop build that also compiles the Rust core | `just setup && just lint-app && just test-app`, then `flutter build <os> --debug` in `app/` |
 | `codegen drift` (Linux) | Regenerates the flutter_rust_bridge code and fails if it differs from what's committed | `just codegen && git status --porcelain` (must print nothing) |
 | `ci-ok` | Passes only if every job above passed | |
 
-**Required checks on `main`:** `ci-ok`, and `Claude review` from [`claude-pr-review.yml`](.github/workflows/claude-pr-review.yml). A new push cancels the previous run of the same pull request.
+**Required checks on `main`:** `ci-ok`, and `Claude review` from [`claude-pr-review.yml`](.github/workflows/claude-pr-review.yml). A new push cancels the previous run of the same pull request. Every push to `main` runs to the end.
+
+**macOS before merging:** pull request CI has no macOS job, so on a Mac run `just lint` and `just test` before you push. To run the full three-OS matrix on a branch, open *Actions → CI → Run workflow* and pick the branch, or run `gh workflow run ci.yml --ref <branch>`. Do this before merging anything that could break only on macOS, such as changes to the Xcode project, cargokit or a macOS plugin.
 
 **Spike builds:** for downloadable Windows and Linux builds of a branch, open *Actions → Spike builds → Run workflow* and enter the branch, tag or commit. Each build is uploaded as `switchloft-spike-<os>-<commit>` and kept for 14 days. Spike tasks add their files to its "Spike data" step.
 
