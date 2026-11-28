@@ -67,6 +67,16 @@ impl FromStr for Engine {
     }
 }
 
+/// What the mock serves besides its sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Seed {
+    /// Three small chats in `default` (R7 of P0-07).
+    #[default]
+    Builtin,
+    /// The built-in chats plus the 10,000-message group chat (P0-08, R10).
+    TenK,
+}
+
 /// Settings for [`crate::MockServer::start`].
 #[derive(Clone)]
 pub struct MockConfig {
@@ -81,6 +91,8 @@ pub struct MockConfig {
     pub version: String,
     /// Where the id counter starts (R5). Same seed, same ids.
     pub id_seed: u64,
+    /// Which chats to load.
+    pub seed: Seed,
     /// Gets one line per request, if set.
     pub log: Option<LogSink>,
 }
@@ -93,6 +105,7 @@ impl Default for MockConfig {
             engine: Engine::default(),
             version: DEFAULT_VERSION.to_owned(),
             id_seed: 0,
+            seed: Seed::default(),
             log: None,
         }
     }
@@ -106,6 +119,7 @@ impl fmt::Debug for MockConfig {
             .field("engine", &self.engine)
             .field("version", &self.version)
             .field("id_seed", &self.id_seed)
+            .field("seed", &self.seed)
             .field("log", &self.log.is_some())
             .finish()
     }

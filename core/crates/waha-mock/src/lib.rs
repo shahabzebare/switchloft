@@ -13,6 +13,7 @@
 
 mod clock;
 mod config;
+pub mod fixtures;
 mod log;
 mod routes;
 pub mod seed;
@@ -23,7 +24,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use clock::CLOCK_START_MS;
-pub use config::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine, LogSink, MockConfig, UnknownEngine};
+pub use config::{
+    DEFAULT_API_KEY, DEFAULT_VERSION, Engine, LogSink, MockConfig, Seed, UnknownEngine,
+};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 

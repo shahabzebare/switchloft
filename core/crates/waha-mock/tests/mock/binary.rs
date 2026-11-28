@@ -109,6 +109,20 @@ async fn the_binary_serves_the_seed_with_its_flags() {
     assert_eq!(sessions.as_array().map(Vec::len), Some(2));
 }
 
+#[tokio::test]
+async fn seed_tenk_serves_the_10k_chat() {
+    let args = ["--port", "0", "--seed", "tenk"].map(str::to_owned);
+    // Re-raise a failed start as is, so the binary's stderr prints readably.
+    let (_running, base) = tokio::task::spawn_blocking(move || spawn(&args))
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
+    let chat = waha_mock::fixtures::tenk::CHAT_ID.replace('@', "%40");
+    let path = format!("/api/default/chats/{chat}/messages?limit=50");
+    let (status, page) = get(&base, &path, "dev-key").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page.as_array().map(Vec::len), Some(50));
+}
+
 #[test]
 fn a_bad_flag_exits_with_usage() {
     let output = Command::new(env!("CARGO_BIN_EXE_waha-mock"))

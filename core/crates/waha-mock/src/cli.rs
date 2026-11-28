@@ -1,6 +1,6 @@
 //! The binary's flags (R7): `--port`, `--api-key`, `--engine`, `--version`.
 
-use waha_mock::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine};
+use waha_mock::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine, Seed};
 
 pub(crate) const DEFAULT_PORT: u16 = 3000;
 
@@ -29,6 +29,7 @@ pub(crate) struct Options {
     pub(crate) api_key: String,
     pub(crate) engine: Engine,
     pub(crate) version: String,
+    pub(crate) seed: Seed,
 }
 
 impl Default for Options {
@@ -38,6 +39,7 @@ impl Default for Options {
             api_key: DEFAULT_API_KEY.to_owned(),
             engine: Engine::default(),
             version: DEFAULT_VERSION.to_owned(),
+            seed: Seed::Builtin,
         }
     }
 }
@@ -50,6 +52,7 @@ impl std::fmt::Debug for Options {
             .field("api_key", &"***")
             .field("engine", &self.engine)
             .field("version", &self.version)
+            .field("seed", &self.seed)
             .finish()
     }
 }
@@ -123,6 +126,7 @@ mod tests {
                 api_key: "dev-key".to_owned(),
                 engine: Engine::Gows,
                 version: "2026.10.1".to_owned(),
+                seed: Seed::Builtin,
             }))
         );
     }
@@ -134,6 +138,7 @@ mod tests {
             api_key: "k".to_owned(),
             engine: Engine::Wpp,
             version: "2026.3.1".to_owned(),
+            seed: Seed::Builtin,
         });
         let separate = [
             "--port",
@@ -188,6 +193,19 @@ mod tests {
         // A key typed without `--api-key` in front of it.
         let error = parse_args(&["s3cr3t"]).expect_err("not a flag");
         assert!(!error.contains("s3cr3t"), "{error}");
+    }
+
+    #[test]
+    fn seed_picks_the_data_set() {
+        let seed = |value: &str| match parse_args(&["--seed", value]) {
+            Ok(Command::Run(options)) => Ok(options.seed),
+            Ok(Command::Help) => Err("help".to_owned()),
+            Err(error) => Err(error),
+        };
+        assert_eq!(seed("tenk"), Ok(Seed::TenK));
+        assert_eq!(seed("builtin"), Ok(Seed::Builtin));
+        assert!(seed("huge").is_err());
+        assert!(matches!(parse_args(&[]), Ok(Command::Run(o)) if o.seed == Seed::Builtin));
     }
 
     #[test]
