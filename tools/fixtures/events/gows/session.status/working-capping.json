@@ -1,0 +1,65 @@
+{
+  "id": "evt_01kdvdpxr8v1x22ewsetjxgv89",
+  "timestamp": 1767225653000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": {
+    "id": "11111111111@c.us",
+    "lid": "100000000000001@lid",
+    "jid": "11111111111:1@s.whatsapp.net",
+    "pushName": "Switchloft Fixture",
+    "reachoutTimelock": null,
+    "messageCapping": {
+      "cappingStatus": "FIRST_WARNING",
+      "totalQuota": 1000,
+      "usedQuota": 640,
+      "cycleStart": 1782874800,
+      "cycleEnd": 1785553199,
+      "mvStatus": "NOT_ELIGIBLE",
+      "oteStatus": "NOT_ELIGIBLE"
+    }
+  },
+  "payload": {
+    "name": "default",
+    "status": "WORKING",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225651000
+      },
+      {
+        "status": "STARTING",
+        "timestamp": 1767225652000
+      },
+      {
+        "status": "WORKING",
+        "timestamp": 1767225653000
+      }
+    ],
+    "data": {
+      "messageCapping": {
+        "cappingStatus": "FIRST_WARNING",
+        "totalQuota": 1000,
+        "usedQuota": 640,
+        "cycleStart": 1782874800,
+        "cycleEnd": 1785553199,
+        "mvStatus": "NOT_ELIGIBLE",
+        "oteStatus": "NOT_ELIGIBLE"
+      }
+    }
+  },
+  "engine": "GOWS",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "GOWS",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

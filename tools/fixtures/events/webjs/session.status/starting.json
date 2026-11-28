@@ -1,0 +1,40 @@
+{
+  "id": "evt_01kdvdnpp8hs5wa5qeawd8850r",
+  "timestamp": 1767225613000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": null,
+  "payload": {
+    "name": "default",
+    "status": "STARTING",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225611000
+      },
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225612000
+      },
+      {
+        "status": "STARTING",
+        "timestamp": 1767225613000
+      }
+    ],
+    "data": null
+  },
+  "engine": "WEBJS",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "WEBJS",
+    "tier": "CORE",
+    "browser": "/usr/bin/chromium",
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

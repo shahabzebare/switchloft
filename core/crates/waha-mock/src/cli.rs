@@ -1,6 +1,7 @@
-//! The binary's flags (R7): `--port`, `--api-key`, `--engine`, `--version`.
+//! The binary's flags: `--port`, `--api-key`, `--engine`, `--version` (P0-07, R7)
+//! and `--seed` (P0-08, R10).
 
-use waha_mock::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine};
+use waha_mock::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine, Seed};
 
 pub(crate) const DEFAULT_PORT: u16 = 3000;
 
@@ -12,6 +13,8 @@ A mock WAHA server with a small built-in seed, for tests and UI work.
   --api-key KEY    the key clients must send (default dev-key)
   --engine ENGINE  GOWS (default), NOWEB, WEBJS or WPP
   --version V      the WAHA version to report (default 2026.10.1)
+  --seed SEED      builtin (default): three small chats; tenk: also the
+                   10,000-message Arabic/English group chat
   -h, --help       show this help
 
 Send an event to open /ws sockets (the key is required):
@@ -29,6 +32,7 @@ pub(crate) struct Options {
     pub(crate) api_key: String,
     pub(crate) engine: Engine,
     pub(crate) version: String,
+    pub(crate) seed: Seed,
 }
 
 impl Default for Options {
@@ -38,6 +42,7 @@ impl Default for Options {
             api_key: DEFAULT_API_KEY.to_owned(),
             engine: Engine::default(),
             version: DEFAULT_VERSION.to_owned(),
+            seed: Seed::Builtin,
         }
     }
 }
@@ -50,6 +55,7 @@ impl std::fmt::Debug for Options {
             .field("api_key", &"***")
             .field("engine", &self.engine)
             .field("version", &self.version)
+            .field("seed", &self.seed)
             .finish()
     }
 }
@@ -96,6 +102,9 @@ pub(crate) fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, 
                 options.engine = value()?.parse().map_err(|e| format!("--engine: {e}"))?
             }
             "--version" => options.version = value()?,
+            "--seed" => {
+                options.seed = value()?.parse().map_err(|e| format!("--seed: {e}"))?;
+            }
             // Echo only flag-like tokens: a bare word could be a mistyped key.
             unknown if unknown.starts_with('-') => {
                 return Err(format!("unknown argument {unknown:?}"));
@@ -123,6 +132,7 @@ mod tests {
                 api_key: "dev-key".to_owned(),
                 engine: Engine::Gows,
                 version: "2026.10.1".to_owned(),
+                seed: Seed::Builtin,
             }))
         );
     }
@@ -134,6 +144,7 @@ mod tests {
             api_key: "k".to_owned(),
             engine: Engine::Wpp,
             version: "2026.3.1".to_owned(),
+            seed: Seed::Builtin,
         });
         let separate = [
             "--port",
@@ -188,6 +199,24 @@ mod tests {
         // A key typed without `--api-key` in front of it.
         let error = parse_args(&["s3cr3t"]).expect_err("not a flag");
         assert!(!error.contains("s3cr3t"), "{error}");
+    }
+
+    #[test]
+    fn seed_picks_the_data_set() {
+        let seed = |value: &str| match parse_args(&["--seed", value]) {
+            Ok(Command::Run(options)) => Ok(options.seed),
+            Ok(Command::Help) => Err("help".to_owned()),
+            Err(error) => Err(error),
+        };
+        assert_eq!(seed("tenk"), Ok(Seed::TenK));
+        assert_eq!(seed("builtin"), Ok(Seed::Builtin));
+        assert_eq!(
+            seed("TenK"),
+            Ok(Seed::TenK),
+            "case doesn't matter, like --engine"
+        );
+        assert!(seed("huge").is_err());
+        assert!(matches!(parse_args(&[]), Ok(Command::Run(o)) if o.seed == Seed::Builtin));
     }
 
     #[test]

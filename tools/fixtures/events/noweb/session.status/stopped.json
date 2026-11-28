@@ -1,0 +1,40 @@
+{
+  "id": "evt_01kdvdp79gaz51gdpsrfjs3f93",
+  "timestamp": 1767225630000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": null,
+  "payload": {
+    "name": "default",
+    "status": "STOPPED",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225628000
+      },
+      {
+        "status": "WORKING",
+        "timestamp": 1767225629000
+      },
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225630000
+      }
+    ],
+    "data": null
+  },
+  "engine": "NOWEB",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "NOWEB",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

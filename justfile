@@ -3,6 +3,8 @@
 # While a target doesn't exist yet, its recipe prints "skipped: ..." and exits 0.
 
 set dotenv-load
+# Recipe arguments are also passed as "$@", so quoted values stay whole.
+set positional-arguments
 set dotenv-path := "tools/toolchain/versions.env"
 
 # List the recipes
@@ -17,9 +19,13 @@ setup:
 codegen:
     @if [ -f app/flutter_rust_bridge.yaml ]; then cd app && flutter_rust_bridge_codegen generate; else echo "skipped: codegen config arrives with P0-05 (#6)"; fi
 
-# Run the mock WAHA server with its defaults
-dev-mock:
-    @if [ -f core/Cargo.toml ]; then cd core && cargo run -p waha-mock; else echo "skipped: waha-mock arrives with P0-03 (#4) and P0-07 (#8)"; fi
+# Run the mock WAHA server (defaults, or flags such as `just dev-mock --seed tenk`)
+dev-mock *ARGS:
+    @if [ -f core/Cargo.toml ]; then cd core && cargo run -p waha-mock -- "$@"; else echo "skipped: waha-mock arrives with P0-03 (#4) and P0-07 (#8)"; fi
+
+# Generate the 10k-message test chat into tools/fixtures/generated/ (git-ignored)
+fixtures:
+    @if [ -f core/Cargo.toml ]; then cd core && cargo run --release -p waha-mock --bin gen-fixtures; else echo "skipped: the Cargo workspace arrives with P0-03 (#4)"; fi
 
 # Run all tests (Rust, then Flutter)
 test: test-rust test-app

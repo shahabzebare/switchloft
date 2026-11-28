@@ -1,0 +1,40 @@
+{
+  "id": "evt_01kdvdpyqgc3prepjmkmvq2ahh",
+  "timestamp": 1767225654000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": null,
+  "payload": {
+    "name": "default",
+    "status": "FAILED",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225652000
+      },
+      {
+        "status": "STARTING",
+        "timestamp": 1767225653000
+      },
+      {
+        "status": "FAILED",
+        "timestamp": 1767225654000
+      }
+    ],
+    "data": null
+  },
+  "engine": "GOWS",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "GOWS",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

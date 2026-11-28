@@ -1,0 +1,40 @@
+{
+  "id": "evt_01kdvdpd500cmryr69vt6n067x",
+  "timestamp": 1767225636000,
+  "event": "session.status",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": null,
+  "payload": {
+    "name": "default",
+    "status": "FAILED",
+    "statuses": [
+      {
+        "status": "STOPPED",
+        "timestamp": 1767225634000
+      },
+      {
+        "status": "STARTING",
+        "timestamp": 1767225635000
+      },
+      {
+        "status": "FAILED",
+        "timestamp": 1767225636000
+      }
+    ],
+    "data": null
+  },
+  "engine": "NOWEB",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "NOWEB",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}

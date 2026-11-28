@@ -67,6 +67,49 @@ impl FromStr for Engine {
     }
 }
 
+/// What the mock serves besides its sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Seed {
+    /// Three small chats in `default` (R7 of P0-07).
+    #[default]
+    Builtin,
+    /// The built-in chats plus the 10,000-message group chat (P0-08, R10).
+    TenK,
+}
+
+impl Seed {
+    /// The name `--seed` takes: `builtin` or `tenk`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::TenK => "tenk",
+        }
+    }
+}
+
+impl fmt::Display for Seed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A seed name that isn't `builtin` or `tenk`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown seed {0:?}: use builtin or tenk")]
+pub struct UnknownSeed(pub String);
+
+impl FromStr for Seed {
+    type Err = UnknownSeed;
+
+    /// Parses a seed name, ignoring case.
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        [Self::Builtin, Self::TenK]
+            .into_iter()
+            .find(|seed| seed.as_str().eq_ignore_ascii_case(name))
+            .ok_or_else(|| UnknownSeed(name.to_owned()))
+    }
+}
+
 /// Settings for [`crate::MockServer::start`].
 #[derive(Clone)]
 pub struct MockConfig {
@@ -81,6 +124,8 @@ pub struct MockConfig {
     pub version: String,
     /// Where the id counter starts (R5). Same seed, same ids.
     pub id_seed: u64,
+    /// Which chats to load.
+    pub seed: Seed,
     /// Gets one line per request, if set.
     pub log: Option<LogSink>,
 }
@@ -93,6 +138,7 @@ impl Default for MockConfig {
             engine: Engine::default(),
             version: DEFAULT_VERSION.to_owned(),
             id_seed: 0,
+            seed: Seed::default(),
             log: None,
         }
     }
@@ -106,6 +152,7 @@ impl fmt::Debug for MockConfig {
             .field("engine", &self.engine)
             .field("version", &self.version)
             .field("id_seed", &self.id_seed)
+            .field("seed", &self.seed)
             .field("log", &self.log.is_some())
             .finish()
     }
@@ -125,6 +172,16 @@ mod tests {
             "chrome".parse::<Engine>(),
             Err(UnknownEngine("chrome".to_owned()))
         );
+    }
+
+    #[test]
+    fn seeds_parse_ignoring_case_and_round_trip() {
+        for seed in [Seed::Builtin, Seed::TenK] {
+            assert_eq!(seed.as_str().parse::<Seed>(), Ok(seed));
+            assert_eq!(seed.as_str().to_uppercase().parse::<Seed>(), Ok(seed));
+            assert_eq!(seed.to_string(), seed.as_str());
+        }
+        assert_eq!("huge".parse::<Seed>(), Err(UnknownSeed("huge".to_owned())));
     }
 
     #[test]
