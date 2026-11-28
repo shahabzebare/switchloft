@@ -73,6 +73,7 @@ Before every commit: run `just fmt`, `just lint`, `just test` and `just check-de
 - crates.io and static.rust-lang.org are blocked on this network. Rust and crates come from the USTC mirror, configured in `~/.cargo/config.toml` and `~/.zshenv`.
   - Never copy the mirror into the repo.
   - CI uses the official crates.io and verifies `Cargo.lock` checksums.
+- **Xcode builds** (`flutter build macos`, `flutter test integration_test -d macos`) fail in Claude Code's sandbox at the very end, with `build.db: disk I/O error`, even though the app was built. Run them with the sandbox disabled. The error never happens in a normal terminal or in CI.
 
 ## Workflow for a task
 

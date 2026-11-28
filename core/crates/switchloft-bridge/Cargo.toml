@@ -7,9 +7,24 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+# Not `workspace = true`: the generated FRB code needs `unsafe`, and a crate can't
+# relax the workspace's `forbid`. Same clippy settings; `unsafe_code` is `deny`
+# here and allowed only on `mod frb_generated` (see lib.rs).
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
 
 [dependencies]
 waha-types.workspace = true
 switchloft-core.workspace = true
+flutter_rust_bridge.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "sync", "time", "test-util"] }

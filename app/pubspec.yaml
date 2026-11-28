@@ -15,11 +15,17 @@ dependencies:
   # Material moved out of the Flutter SDK into this package (Flutter 3.50).
   material_ui: 1.11.1
   window_manager: 0.7.1
+  flutter_rust_bridge: 2.13.0
+  # Compiles and bundles the Rust core (core/crates/switchloft-bridge).
+  switchloft_bridge:
+    path: rust_builder
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: 6.0.0
+  integration_test:
+    sdk: flutter
 
 flutter:
   uses-material-design: true

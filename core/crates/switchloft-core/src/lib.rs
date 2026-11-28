@@ -2,6 +2,8 @@
 //!
 //! Part of Switchloft, the desktop client for WAHA. See `docs/IMPLEMENTATION_PLAN.md` §3 and §4.
 
+pub mod demo;
+
 /// The crate's package name, used by the workspace smoke tests.
 pub fn crate_name() -> &'static str {
     env!("CARGO_PKG_NAME")

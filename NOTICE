@@ -23,3 +23,10 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | cupertino_ui (Dart, via material_ui) | 1.1.7 | BSD-3-Clause | linked | https://github.com/flutter/packages |
 | window_manager (Dart + native plugin) | 0.7.1 | MIT | linked | https://github.com/leanflutter/window_manager |
 | nativeapi, nativeapi_flutter, cnativeapi (Dart + native C++ library, via window_manager) | 0.6.2 | MIT | linked | https://github.com/libnativeapi/nativeapi |
+| flutter_rust_bridge (Rust crate and Dart package) | 2.13.0 | MIT | linked | https://github.com/fzyzcjy/flutter_rust_bridge |
+| Cargokit (build glue in app/rust_builder/cargokit, with a local patch) | as shipped by flutter_rust_bridge 2.13.0 | MIT | build tool, not shipped | https://github.com/irondash/cargokit |
+| tokio (Rust crate) | 1.54.1 | MIT | linked | https://github.com/tokio-rs/tokio |
+
+Indirect Rust crates (for example those flutter_rust_bridge pulls in) are not
+listed one by one yet. A generated third-party license list is decided with the
+release builds (spec M2-15, issue #58).
