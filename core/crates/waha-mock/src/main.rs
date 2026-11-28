@@ -1,5 +1,51 @@
-//! `waha-mock` binary: prints its version for now. The server arrives with P0-07.
+//! `waha-mock` binary: serves the mock with the built-in seed until Ctrl-C.
+//! `just dev-mock` runs it with the defaults (R10).
 
-fn main() {
-    println!("{} {}", waha_mock::crate_name(), env!("CARGO_PKG_VERSION"));
+mod cli;
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use waha_mock::{MockConfig, MockServer};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let options = match cli::parse(std::env::args().skip(1)) {
+        Ok(cli::Command::Run(options)) => options,
+        Ok(cli::Command::Help) => {
+            println!("{}", cli::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            eprintln!("waha-mock: {error}\n\n{}", cli::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    let config = MockConfig {
+        addr: SocketAddr::from((Ipv4Addr::LOCALHOST, options.port)),
+        api_key: options.api_key,
+        engine: options.engine,
+        version: options.version,
+        log: Some(Arc::new(|line: &str| eprintln!("{line}"))),
+        ..MockConfig::default()
+    };
+    let (engine, version) = (config.engine, config.version.clone());
+    let mock = match MockServer::start(config).await {
+        Ok(mock) => mock,
+        Err(error) => {
+            eprintln!("waha-mock: can't listen on port {}: {error}", options.port);
+            return ExitCode::FAILURE;
+        }
+    };
+    // The first line is read by tests and scripts: keep the URL in it.
+    println!(
+        "waha-mock listening on {} (engine {engine}, version {version}). Ctrl-C stops it.",
+        mock.base_url()
+    );
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        eprintln!("waha-mock: can't wait for Ctrl-C: {error}");
+    }
+    mock.shutdown().await;
+    ExitCode::SUCCESS
 }

@@ -1,0 +1,80 @@
+//! Request logging that never shows an API key (R9).
+//!
+//! Each line is `METHOD /path?query -> STATUS`. Headers are never logged, and
+//! an `x-api-key` query value (in any case) is replaced by `***`.
+
+use std::sync::Arc;
+
+use axum::extract::{Query, Request, State as Shared};
+use axum::http::Uri;
+use axum::middleware::Next;
+use axum::response::Response;
+
+use crate::state::State;
+
+/// Logs one line per request to the configured sink, if there is one.
+pub(crate) async fn requests(
+    Shared(state): Shared<Arc<State>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(sink) = state.log.clone() else {
+        return next.run(request).await;
+    };
+    let method = request.method().clone();
+    let target = redacted_target(request.uri());
+    let response = next.run(request).await;
+    sink(&format!(
+        "{method} {target} -> {}",
+        response.status().as_u16()
+    ));
+    response
+}
+
+/// The path and query, with the key masked. A query that can't be parsed is
+/// left out entirely rather than risk printing a key.
+pub(crate) fn redacted_target(uri: &Uri) -> String {
+    let path = uri.path();
+    if uri.query().is_none_or(str::is_empty) {
+        return path.to_owned();
+    }
+    let Ok(Query(pairs)) = Query::<Vec<(String, String)>>::try_from_uri(uri) else {
+        return format!("{path}?<unparsed>");
+    };
+    let query: Vec<String> = pairs
+        .iter()
+        .map(|(name, value)| {
+            if name.eq_ignore_ascii_case("x-api-key") {
+                format!("{name}=***")
+            } else {
+                format!("{name}={value}")
+            }
+        })
+        .collect();
+    format!("{path}?{}", query.join("&"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(text: &str) -> String {
+        redacted_target(&text.parse().expect("a URI"))
+    }
+
+    #[test]
+    fn the_key_is_masked_in_any_case_and_encoding() {
+        assert_eq!(
+            target("/ws?x-api-key=abc&session=*"),
+            "/ws?x-api-key=***&session=*"
+        );
+        assert_eq!(target("/a?X-API-KEY=abc"), "/a?X-API-KEY=***");
+        assert_eq!(target("/a?x%2Dapi%2Dkey=abc"), "/a?x-api-key=***");
+    }
+
+    #[test]
+    fn other_params_and_plain_paths_are_kept() {
+        assert_eq!(target("/api/sessions?all=true"), "/api/sessions?all=true");
+        assert_eq!(target("/ping"), "/ping");
+    }
+}

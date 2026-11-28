@@ -1,0 +1,297 @@
+//! The mock's in-memory WAHA data and its event fan-out.
+//!
+//! Data is stored as `serde_json::Value` shaped like WAHA's output; typed
+//! models arrive with `waha-types` (#21). Locks are `std` locks and are never
+//! held across an `.await`.
+
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+use crate::MockError;
+use crate::clock::Clock;
+use crate::config::{Engine, LogSink, MockConfig};
+
+/// Events kept for slow sockets before they start missing some.
+const EVENT_BUFFER: usize = 1024;
+
+/// The worker id the mock reports in `/api/server/version` and `assignedWorker`.
+pub(crate) const WORKER_ID: &str = "waha-mock";
+
+/// One serialized envelope, with what sockets filter on.
+#[derive(Debug)]
+pub(crate) struct Frame {
+    pub(crate) session: String,
+    pub(crate) event: String,
+    pub(crate) json: String,
+}
+
+pub(crate) struct Session {
+    pub(crate) name: String,
+    pub(crate) status: &'static str,
+    /// `MeInfo` while logged in, otherwise `None`.
+    pub(crate) me: Option<Value>,
+    /// `SessionConfig`; its `metadata` is echoed in every envelope.
+    pub(crate) config: Value,
+    /// `timestamps.activity`, in ms.
+    pub(crate) activity_ms: Option<i64>,
+    pub(crate) chats: Vec<Chat>,
+}
+
+pub(crate) struct Chat {
+    pub(crate) id: String,
+    pub(crate) name: Option<String>,
+    /// Oldest first. Messages with equal timestamps keep their arrival order.
+    pub(crate) messages: Vec<Value>,
+}
+
+impl Chat {
+    pub(crate) fn new(id: &str, name: Option<&str>) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: name.map(str::to_owned),
+            messages: Vec::new(),
+        }
+    }
+
+    /// Adds a message in timestamp order, replacing one with the same id.
+    pub(crate) fn insert(&mut self, message: Value) {
+        if let Some(id) = message.get("id").and_then(Value::as_str) {
+            self.messages
+                .retain(|existing| existing.get("id").and_then(Value::as_str) != Some(id));
+        }
+        let at = message_timestamp(&message);
+        let index = self
+            .messages
+            .partition_point(|existing| message_timestamp(existing) <= at);
+        self.messages.insert(index, message);
+    }
+
+    pub(crate) fn last_timestamp(&self) -> Option<i64> {
+        self.messages.last().map(message_timestamp)
+    }
+}
+
+/// A message's `timestamp` in seconds; 0 if missing.
+pub(crate) fn message_timestamp(message: &Value) -> i64 {
+    message
+        .get("timestamp")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+}
+
+pub(crate) struct State {
+    pub(crate) api_key: String,
+    pub(crate) engine: Engine,
+    pub(crate) version: String,
+    pub(crate) base_url: String,
+    pub(crate) log: Option<LogSink>,
+    pub(crate) clock: Mutex<Clock>,
+    pub(crate) sessions: RwLock<Vec<Session>>,
+    pub(crate) events: broadcast::Sender<Arc<Frame>>,
+}
+
+impl State {
+    /// A state with the built-in seed (R7).
+    pub(crate) fn new(config: &MockConfig, base_url: String) -> Self {
+        let mut clock = Clock::new(config.id_seed);
+        let sessions = crate::seed::sessions(&mut clock);
+        let (events, _) = broadcast::channel(EVENT_BUFFER);
+        Self {
+            api_key: config.api_key.clone(),
+            engine: config.engine,
+            version: config.version.clone(),
+            base_url,
+            log: config.log.clone(),
+            clock: Mutex::new(clock),
+            sessions: RwLock::new(sessions),
+            events,
+        }
+    }
+
+    pub(crate) fn clock(&self) -> std::sync::MutexGuard<'_, Clock> {
+        self.clock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn read_sessions(&self) -> std::sync::RwLockReadGuard<'_, Vec<Session>> {
+        self.sessions.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_sessions(&self) -> std::sync::RwLockWriteGuard<'_, Vec<Session>> {
+        self.sessions
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn now_ms(&self) -> i64 {
+        self.clock().now_ms()
+    }
+
+    pub(crate) fn advance_clock(&self, by: Duration) {
+        self.clock().advance(by);
+    }
+
+    /// `WAHAEnvironment`, as `/api/server/version` and envelopes report it.
+    pub(crate) fn environment(&self) -> Value {
+        // Browser engines report the browser they drive; GOWS and NOWEB have none.
+        let browser = match self.engine {
+            Engine::Webjs | Engine::Wpp => json!("/usr/bin/chromium"),
+            Engine::Gows | Engine::Noweb => Value::Null,
+        };
+        json!({
+            "version": self.version,
+            "engine": self.engine.as_str(),
+            "tier": "CORE",
+            "browser": browser,
+            "platform": "linux/x86",
+            "worker": { "id": WORKER_ID },
+        })
+    }
+
+    /// Sends an envelope to subscribed sockets and returns its id. A
+    /// `message.any` payload is stored first, so a client that reacts to the
+    /// event with a REST call finds the message (R6).
+    pub(crate) fn emit(
+        &self,
+        session: &str,
+        event: &str,
+        payload: Value,
+    ) -> Result<String, MockError> {
+        let (metadata, me) = {
+            let sessions = self.read_sessions();
+            let found = sessions
+                .iter()
+                .find(|candidate| candidate.name == session)
+                .ok_or_else(|| MockError::UnknownSession(session.to_owned()))?;
+            (
+                found.config.get("metadata").cloned().unwrap_or(Value::Null),
+                found.me.clone().unwrap_or(Value::Null),
+            )
+        };
+        if event == "message.any" {
+            self.store_message(session, payload.clone())?;
+        }
+        let (id, timestamp) = {
+            let mut clock = self.clock();
+            (clock.next_event_id(), clock.now_ms())
+        };
+        let envelope = json!({
+            "id": id,
+            "timestamp": timestamp,
+            "event": event,
+            "session": session,
+            "metadata": metadata,
+            "me": me,
+            "payload": payload,
+            "engine": self.engine.as_str(),
+            "environment": self.environment(),
+        });
+        let frame = Frame {
+            session: session.to_owned(),
+            event: event.to_owned(),
+            json: envelope.to_string(),
+        };
+        // No subscribers is fine: WAHA's /ws has no replay either.
+        let _ = self.events.send(Arc::new(frame));
+        Ok(id)
+    }
+
+    /// Files a `WAMessage` under its chat: `to` for own messages, `from` otherwise.
+    /// A chat that doesn't exist yet is created.
+    fn store_message(&self, session: &str, message: Value) -> Result<(), MockError> {
+        let from_me = message
+            .get("fromMe")
+            .and_then(Value::as_bool)
+            .ok_or(MockError::InvalidMessage("fromMe"))?;
+        let chat_field = if from_me { "to" } else { "from" };
+        let chat_id = message
+            .get(chat_field)
+            .and_then(Value::as_str)
+            .ok_or(MockError::InvalidMessage(if from_me {
+                "to"
+            } else {
+                "from"
+            }))?
+            .to_owned();
+        message
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or(MockError::InvalidMessage("id"))?;
+
+        let mut sessions = self.write_sessions();
+        let found = sessions
+            .iter_mut()
+            .find(|candidate| candidate.name == session)
+            .ok_or_else(|| MockError::UnknownSession(session.to_owned()))?;
+        let index = match found.chats.iter().position(|chat| chat.id == chat_id) {
+            Some(index) => index,
+            None => {
+                found.chats.push(Chat::new(&chat_id, None));
+                found.chats.len() - 1
+            }
+        };
+        found.chats[index].insert(message);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(id: &str, timestamp: i64) -> Value {
+        json!({ "id": id, "timestamp": timestamp })
+    }
+
+    fn ids(chat: &Chat) -> Vec<&str> {
+        chat.messages
+            .iter()
+            .map(|m| m["id"].as_str().expect("id"))
+            .collect()
+    }
+
+    #[test]
+    fn insert_keeps_timestamp_order_and_arrival_order_for_ties() {
+        let mut chat = Chat::new("1@c.us", None);
+        chat.insert(message("b", 20));
+        chat.insert(message("a", 10));
+        chat.insert(message("c", 20));
+        chat.insert(message("d", 15));
+        assert_eq!(ids(&chat), ["a", "d", "b", "c"]);
+        assert_eq!(chat.last_timestamp(), Some(20));
+    }
+
+    #[test]
+    fn insert_replaces_a_message_with_the_same_id() {
+        let mut chat = Chat::new("1@c.us", None);
+        chat.insert(message("a", 10));
+        chat.insert(json!({ "id": "a", "timestamp": 30, "body": "edited" }));
+        assert_eq!(chat.messages.len(), 1);
+        assert_eq!(chat.messages[0]["body"], "edited");
+    }
+
+    #[test]
+    fn a_message_without_from_me_is_rejected() {
+        let state = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let result = state.emit(crate::seed::SESSION, "message.any", json!({ "id": "x" }));
+        assert_eq!(result, Err(MockError::InvalidMessage("fromMe")));
+    }
+
+    #[test]
+    fn an_own_message_without_to_is_rejected() {
+        let state = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let payload = json!({ "id": "x", "fromMe": true, "from": crate::seed::ME });
+        let result = state.emit(crate::seed::SESSION, "message.any", payload);
+        assert_eq!(result, Err(MockError::InvalidMessage("to")));
+    }
+
+    #[test]
+    fn a_rejected_message_sends_no_event() {
+        let state = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let mut events = state.events.subscribe();
+        let _ = state.emit(crate::seed::SESSION, "message.any", json!({}));
+        assert!(events.try_recv().is_err());
+    }
+}

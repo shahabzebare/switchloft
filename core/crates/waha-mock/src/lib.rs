@@ -11,18 +11,21 @@
 //! # Ok(()) }
 //! ```
 
+mod clock;
 mod config;
+mod log;
+mod routes;
 pub mod seed;
+mod state;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
+pub use clock::CLOCK_START_MS;
 pub use config::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine, LogSink, MockConfig, UnknownEngine};
 use serde_json::Value;
 use tokio::sync::oneshot;
-
-/// The mock clock's start: 2026-01-01T00:00:00Z, in milliseconds (R5).
-pub const CLOCK_START_MS: i64 = 1_767_225_600_000;
 
 /// Errors from [`MockHandle`] calls.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -30,7 +33,8 @@ pub enum MockError {
     /// No session with this name exists.
     #[error("session {0:?} does not exist")]
     UnknownSession(String),
-    /// A `message.any` payload without the fields the mock needs to store it.
+    /// A `message.any` payload without a field the mock needs to file it
+    /// (`id`, `fromMe`, and `from` or `to`).
     #[error("message payload is missing {0}")]
     InvalidMessage(&'static str),
 }
@@ -39,14 +43,17 @@ pub enum MockError {
 pub struct MockServer;
 
 impl MockServer {
-    /// Binds `config.addr` and serves the mock in the background until the
-    /// returned handle is dropped or shut down.
+    /// Binds `config.addr` (a free localhost port by default) and serves the
+    /// mock in the background until the handle is dropped or shut down (R1).
     pub async fn start(config: MockConfig) -> std::io::Result<MockHandle> {
         let listener = tokio::net::TcpListener::bind(config.addr).await?;
         let addr = listener.local_addr()?;
+        let base_url = format!("http://{addr}");
+        let state = Arc::new(state::State::new(&config, base_url.clone()));
+        let app = routes::router(Arc::clone(&state));
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, axum::Router::new())
+            let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
                     let _ = stopped.await;
                 })
@@ -54,7 +61,8 @@ impl MockServer {
         });
         Ok(MockHandle {
             addr,
-            base_url: format!("http://{addr}"),
+            base_url,
+            state,
             stop: Some(stop),
             task: Some(task),
         })
@@ -65,6 +73,7 @@ impl MockServer {
 pub struct MockHandle {
     addr: SocketAddr,
     base_url: String,
+    state: Arc<state::State>,
     stop: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -80,18 +89,22 @@ impl MockHandle {
         &self.base_url
     }
 
-    /// The mock clock, in milliseconds since the Unix epoch.
+    /// The mock clock, in milliseconds since the Unix epoch. It starts at
+    /// [`CLOCK_START_MS`].
     pub fn now_ms(&self) -> i64 {
-        0
+        self.state.now_ms()
     }
 
     /// Moves the mock clock forward. Nothing else moves it (R5).
-    pub fn advance_clock(&self, _by: Duration) {}
+    pub fn advance_clock(&self, by: Duration) {
+        self.state.advance_clock(by);
+    }
 
     /// Sends an event envelope to every subscribed socket and returns its id.
-    /// A `message.any` payload is also stored, so later REST calls return it (R6).
-    pub fn emit(&self, session: &str, _event: &str, _payload: Value) -> Result<String, MockError> {
-        Err(MockError::UnknownSession(session.to_owned()))
+    /// A `message.any` payload is also stored first, so later REST calls
+    /// return it (R6).
+    pub fn emit(&self, session: &str, event: &str, payload: Value) -> Result<String, MockError> {
+        self.state.emit(session, event, payload)
     }
 
     /// Stops the server and waits for it to finish.

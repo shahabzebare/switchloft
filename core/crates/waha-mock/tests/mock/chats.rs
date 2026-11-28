@@ -173,6 +173,12 @@ async fn offset_applies_after_filtering() {
     );
     let (_, page) = get(&mock, &messages_path(ENGLISH_CHAT, &query)).await;
     assert_eq!(timestamps(&page), all[3..5]);
+
+    // Newest first with `lte`: skipping before the filter would drop a
+    // message the filter keeps, so this tells the two orders apart.
+    let query = format!("filter.timestamp.lte={}&offset=1&limit=2", all[5]);
+    let (_, page) = get(&mock, &messages_path(ENGLISH_CHAT, &query)).await;
+    assert_eq!(timestamps(&page), [all[4], all[3]]);
 }
 
 #[tokio::test]
