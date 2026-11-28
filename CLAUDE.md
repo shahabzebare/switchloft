@@ -76,8 +76,9 @@ Before every commit: run `just fmt`, `just lint`, `just test` and `just check-de
 - crates.io and static.rust-lang.org are blocked on this network. Rust and crates come from the USTC mirror, configured in `~/.cargo/config.toml` and `~/.zshenv`.
   - Never copy the mirror into the repo.
   - CI uses the official crates.io and verifies `Cargo.lock` checksums.
-- **Xcode builds** (`flutter build macos`, `flutter test integration_test -d macos`) fail in Claude Code's sandbox at the very end, with `build.db: disk I/O error`, even though the app was built. Run them with the sandbox disabled. The error never happens in a normal terminal or in CI.
-  - With the sandbox disabled, builds still sometimes fail with the same error, at the start or at the end. The likely cause: the repo is under `~/Desktop`, which this Mac syncs to iCloud Drive (every file there has a second hard link), and SQLite databases don't cope with that. On 2026-11-29 it happened three times; deleting `app/build/macos/Build/Intermediates.noindex/XCBuildData` (only Xcode's build database) and building again fixed it each time. (Once on 2026-11-28 that didn't help, but the `.app` was still complete.) A lasting fix is to keep the repo outside iCloud-synced folders.
+- **Xcode builds** (`flutter build macos`, `flutter test integration_test -d macos`, `flutter drive -d macos`) can fail with `build.db: disk I/O error`. It hasn't been seen in CI.
+  - In Claude Code's sandbox they fail at the very end, even though the app was built. Run them with the sandbox disabled.
+  - With the sandbox disabled, they still sometimes fail the same way, at the start or at the end of a build. The likely cause: the repo is under `~/Desktop`, which this Mac syncs to iCloud Drive (every file there has a second hard link), and SQLite databases don't cope with that. While P0-10 was built it happened four times. Deleting `app/build/macos/Build/Intermediates.noindex/XCBuildData` (only Xcode's build database) and building again fixed it three times; a long profile build failed again even so. Building from a git worktree outside `~/Desktop` (for example in `/tmp`, with any git-ignored inputs such as generated fixtures copied in) worked both times it was tried. The lasting fix is to keep the repo outside iCloud-synced folders.
 
 ## Workflow for a task
 
