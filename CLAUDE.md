@@ -69,6 +69,8 @@ just run         # run the app on this OS
 
 Before every commit: run `just fmt`, `just lint`, `just test` and `just check-deps`. All must pass with zero warnings.
 
+**Pull request CI has no macOS job.** It runs Linux and Windows; pushes to `main` and manual runs add macOS. This dev machine is a Mac, so run `just lint` and `just test` here before every push, and say so in the pull request under "How it was tested". For a change that could break only on macOS, also start a manual run of the full matrix: `gh workflow run ci.yml --ref <branch>`, or *Actions → CI → Run workflow*.
+
 ### This dev machine (macOS arm64)
 - Load the toolchains in each shell: `. ~/.cargo/env`, plus `~/development/flutter/bin` on `PATH`.
 - crates.io and static.rust-lang.org are blocked on this network. Rust and crates come from the USTC mirror, configured in `~/.cargo/config.toml` and `~/.zshenv`.

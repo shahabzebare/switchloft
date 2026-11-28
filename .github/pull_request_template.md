@@ -18,7 +18,7 @@ Closes #<!-- issue number -->
 
 - [ ] Red: tests written first and seen failing (output or commit):
 - [ ] Green: locally on macOS
-- [ ] CI on Linux, macOS and Windows
+- [ ] CI on Linux and Windows (pull request CI has no macOS job; for a change that could break only on macOS, link a manual full run too)
 - [ ] Needs an owner check (what and where):
 
 ## Deviations from the spec

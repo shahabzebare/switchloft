@@ -68,10 +68,16 @@ case "$(uname -s)" in
     ;;
   MINGW*|MSYS*|CYGWIN*)
     # vswhere is Microsoft's locator (Flutter uses it too): it reports a Visual
-    # Studio install that has the C++ x64 build tools.
-    vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+    # Studio install that has the C++ x64 build tools. It sits under
+    # %ProgramFiles(x86)%, and cygpath turns that into a path this shell can run
+    # (Git Bash, MSYS2 and Cygwin all have cygpath).
+    vswhere=""
+    pf86=$(printenv 'ProgramFiles(x86)')
+    if [ -n "$pf86" ] && have cygpath; then
+      vswhere="$(cygpath -u "$pf86")/Microsoft Visual Studio/Installer/vswhere.exe"
+    fi
     vs=""
-    if [ -x "$vswhere" ]; then
+    if [ -n "$vswhere" ] && [ -x "$vswhere" ]; then
       vs=$("$vswhere" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property displayName 2>/dev/null | tr -d '\r' | head -n 1)
     fi
     if [ -n "$vs" ]; then ok "visual studio c++" "$vs"; else

@@ -1,19 +1,26 @@
 name: CI
 
-# Formatting, lints, tests, desktop builds and an FRB drift check on Linux,
-# macOS and Windows (plan §10, spec P0-06). `ci-ok` is the single required check.
+# Formatting, lints, tests, desktop builds and an FRB drift check (plan §10,
+# spec P0-06). `ci-ok` is the single required CI check.
+#
+# The repo is private, so Actions minutes are billed, and macOS minutes count
+# ten times. Pull requests run Linux and Windows; pushes to main and manual runs
+# add macOS (spec P0-06b). Run the full matrix on any branch with
+# Actions → CI → Run workflow.
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Cancel superseded runs on pull requests only; every push to main runs to the end.
+  # Pull requests group by ref, so a new push cancels the old run. Pushes and
+  # manual runs group by commit, so every push to main runs to the end.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -28,6 +35,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-latest, windows-latest]
+        # No macOS on pull requests (see the top of this file).
+        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest"}]') || fromJSON('[]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -50,17 +59,12 @@ jobs:
     name: app (${{ matrix.os }})
     strategy:
       fail-fast: false
+      # A plain `os` list, not `include` entries: `include` is applied after
+      # `exclude` and would add the macOS entry back.
       matrix:
-        include:
-          - os: ubuntu-24.04
-            platform: linux
-            test-args: ""
-          - os: macos-latest
-            platform: macos
-            test-args: --exclude-tags golden
-          - os: windows-latest
-            platform: windows
-            test-args: --exclude-tags golden
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        # No macOS on pull requests (see the top of this file).
+        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest"}]') || fromJSON('[]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -93,10 +97,12 @@ jobs:
       - name: Lint (dart format check, flutter analyze)
         run: just lint-app
       - name: Test
-        run: just test-app ${{ matrix.test-args }}
+        # Golden tests render pixels and only run on Linux (spec P0-06, R4).
+        run: just test-app ${{ runner.os != 'Linux' && '--exclude-tags golden' || '' }}
       - name: Debug desktop build (also compiles the Rust core through cargokit)
         working-directory: app
-        run: flutter build ${{ matrix.platform }} --debug
+        # RUNNER_OS is Linux, macOS or Windows; flutter build takes it in lower case.
+        run: flutter build "$(printf '%s' "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')" --debug
 
   codegen-drift:
     name: codegen drift
@@ -133,6 +139,8 @@ jobs:
           fi
           echo "Generated code is up to date."
 
+  # A matrix job's result covers only the entries that ran, so on pull requests
+  # (no macOS entries) `ci-ok` still passes when Linux and Windows pass.
   ci-ok:
     name: ci-ok
     needs: [rust, app, codegen-drift]
