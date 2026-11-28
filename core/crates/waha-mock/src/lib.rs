@@ -53,7 +53,8 @@ impl MockServer {
     ///
     /// # Errors
     ///
-    /// Fails if the address can't be bound, for example a port in use.
+    /// Fails if the address can't be bound (for example a port in use), or if
+    /// generating the 10k chat panicked.
     pub async fn start(config: MockConfig) -> std::io::Result<MockHandle> {
         let tenk = match config.seed {
             // CPU-heavy: keep it off the async runtime.

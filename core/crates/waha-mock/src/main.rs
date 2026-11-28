@@ -35,7 +35,7 @@ async fn main() -> ExitCode {
     let mock = match MockServer::start(config).await {
         Ok(mock) => mock,
         Err(error) => {
-            eprintln!("waha-mock: can't listen on port {}: {error}", options.port);
+            eprintln!("waha-mock: can't start on port {}: {error}", options.port);
             return ExitCode::FAILURE;
         }
     };

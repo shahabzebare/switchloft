@@ -62,10 +62,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<(PathBuf, u64)>, S
             Some((flag, value)) => (flag.to_owned(), Some(value.to_owned())),
             None => (arg, None),
         };
+        // A value is required, can't be empty, and can't be the next flag.
         let mut value = || {
             inline
                 .clone()
                 .or_else(|| args.next())
+                .filter(|value| !value.is_empty() && !value.starts_with("--"))
                 .ok_or_else(|| format!("{flag} needs a value"))
         };
         match flag.as_str() {

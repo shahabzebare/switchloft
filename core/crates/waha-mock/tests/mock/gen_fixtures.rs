@@ -56,7 +56,11 @@ fn bad_input_exits_2_and_names_the_problem() {
     for (args, expected) in [
         (&["--seed", "banana"][..], "banana"),
         (&["--bogus"][..], "--bogus"),
-        (&["--out"][..], "--out"),
+        (&["--out"][..], "--out needs a value"),
+        // An empty value would write ./tenk wherever the command runs.
+        (&["--out="][..], "--out needs a value"),
+        // A missing value must not swallow the next flag as a folder name.
+        (&["--out", "--seed", "5"][..], "--out needs a value"),
     ] {
         let result = run(args);
         assert_eq!(result.status.code(), Some(2), "{args:?}");

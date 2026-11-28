@@ -113,6 +113,28 @@ mod tests {
         assert_eq!((image.width(), image.height()), (48, 96));
     }
 
+    /// If this fails after a change to the drawing, the quality or the `image`
+    /// crate, bump RENDER_VERSION so cached files get new names, then pin the
+    /// new hash.
+    #[test]
+    fn a_render_change_is_noticed() {
+        use sha2::{Digest, Sha256};
+        let bytes = render(ImageSpec {
+            width: 16,
+            height: 16,
+            variant: 7,
+        })
+        .expect("renders");
+        let hash: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            hash, "413507e56add221884da56807087e2af7efd00606e0ac384881a2f6d31882b5c",
+            "bump RENDER_VERSION, then pin this"
+        );
+    }
+
     #[test]
     fn the_same_spec_gives_the_same_bytes_and_variants_differ() {
         let spec = ImageSpec {

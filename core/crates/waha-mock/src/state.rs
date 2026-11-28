@@ -128,6 +128,11 @@ impl State {
         base_url: String,
         tenk: Option<Vec<Value>>,
     ) -> (Self, mpsc::Receiver<()>) {
+        debug_assert_eq!(
+            tenk.is_some(),
+            config.seed == crate::config::Seed::TenK,
+            "the 10k messages come with Seed::TenK and only then"
+        );
         let mut clock = Clock::new(config.id_seed);
         let mut sessions = crate::seed::sessions(&mut clock);
         if let Some(messages) = tenk {

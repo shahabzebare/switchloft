@@ -338,5 +338,14 @@ fn a_truncated_cached_image_is_rendered_again() {
         "only the broken image is rendered again"
     );
     assert_eq!(std::fs::read(&path).expect("the image"), whole);
+    let leftovers: Vec<_> = std::fs::read_dir(dir.join("media"))
+        .expect("media")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".partial"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "no temp files are left: {leftovers:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

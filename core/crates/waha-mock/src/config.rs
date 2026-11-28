@@ -175,6 +175,16 @@ mod tests {
     }
 
     #[test]
+    fn seeds_parse_ignoring_case_and_round_trip() {
+        for seed in [Seed::Builtin, Seed::TenK] {
+            assert_eq!(seed.as_str().parse::<Seed>(), Ok(seed));
+            assert_eq!(seed.as_str().to_uppercase().parse::<Seed>(), Ok(seed));
+            assert_eq!(seed.to_string(), seed.as_str());
+        }
+        assert_eq!("huge".parse::<Seed>(), Err(UnknownSeed("huge".to_owned())));
+    }
+
+    #[test]
     fn defaults_match_the_spec() {
         let config = MockConfig::default();
         assert_eq!(config.addr, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));

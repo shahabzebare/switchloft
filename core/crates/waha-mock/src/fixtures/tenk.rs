@@ -246,7 +246,7 @@ fn image_pool() -> Vec<ImageSpec> {
 }
 
 /// The file name of an image: its shape, variant and a hash of everything
-/// that decides its pixels, so a changed renderer gets new files.
+/// that decides its bytes, so a changed renderer or encoder gets new files.
 fn image_file(spec: ImageSpec) -> String {
     let key = format!(
         "waha-mock image v{RENDER_VERSION} q{JPEG_QUALITY} {}x{} {}",
@@ -532,7 +532,8 @@ pub fn write(dir: &Path, seed: u64) -> io::Result<WriteReport> {
         let reusable = fs::read(&path).is_ok_and(|bytes| images::is_complete_jpeg(&bytes));
         if !reusable {
             let bytes = images::render(*spec).map_err(io::Error::other)?;
-            let partial = media_dir.join(format!("{file}.partial"));
+            // Per process, so two runs into one folder never share a temp file.
+            let partial = media_dir.join(format!("{file}.{}.partial", std::process::id()));
             fs::write(&partial, bytes)?;
             fs::rename(&partial, &path)?;
             images_written += 1;
@@ -614,6 +615,11 @@ mod tests {
                 text.chars().count()
             );
         }
+    }
+
+    #[test]
+    fn the_mock_serves_the_same_messages_as_the_files() {
+        assert_eq!(messages(DEFAULT_SEED), generate(DEFAULT_SEED).messages);
     }
 
     #[test]
