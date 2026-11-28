@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::common::repo_root;
+
 const ENGINES: [&str; 3] = ["webjs", "noweb", "gows"];
 
 /// Cases every engine has (R2).
@@ -49,6 +51,25 @@ const GOWS_CASES: &[(&str, &[&str])] = &[(
     ],
 )];
 
+/// The `status` each session.status case must carry.
+const COMMON_STATUSES: &[(&str, &str)] = &[
+    ("stopped", "STOPPED"),
+    ("starting", "STARTING"),
+    ("scan-qr-code", "SCAN_QR_CODE"),
+    ("working-me", "WORKING"),
+    ("working-timelock", "WORKING"),
+    ("working-capping", "WORKING"),
+    ("failed", "FAILED"),
+];
+const GOWS_STATUSES: &[(&str, &str)] = &[
+    ("passkey-required", "PASSKEY_REQUIRED"),
+    (
+        "passkey-confirmation-required",
+        "PASSKEY_CONFIRMATION_REQUIRED",
+    ),
+    ("failed-temporary-ban", "FAILED"),
+];
+
 const ENVELOPE_FIELDS: [&str; 9] = [
     "engine",
     "environment",
@@ -62,7 +83,7 @@ const ENVELOPE_FIELDS: [&str; 9] = [
 ];
 
 fn events_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/fixtures/events")
+    repo_root().join("tools/fixtures/events")
 }
 
 struct Fixture {
@@ -83,6 +104,9 @@ fn names_in(dir: &Path) -> Vec<String> {
                 .to_string_lossy()
                 .into_owned()
         })
+        // Skip dotfiles such as Finder's .DS_Store.
+        .filter(|name| !name.starts_with('.'))
+        .map(|name| name)
         .collect();
     names.sort();
     names
@@ -323,6 +347,23 @@ fn each_case_shows_what_its_name_says() {
             "{engine}: the reader"
         );
 
+        let text = &any("text");
+        assert!(
+            text["body"].as_str().is_some_and(|b| !b.is_empty()),
+            "{engine}: text has a body"
+        );
+        assert!(
+            any("group-text")["from"]
+                .as_str()
+                .is_some_and(|from| from.ends_with("@g.us")),
+            "{engine}: a group message comes from the group"
+        );
+        assert_eq!(
+            (group_read["ack"].as_i64(), group_read["ackName"].as_str()),
+            (Some(3), Some("READ")),
+            "{engine}"
+        );
+
         let status = |case| find(&all, engine, "session.status", case);
         assert!(
             status("working-me")["me"]["id"].is_string(),
@@ -330,8 +371,17 @@ fn each_case_shows_what_its_name_says() {
         );
         assert!(status("working-timelock")["payload"]["data"]["reachoutTimelock"].is_object());
         assert!(status("working-capping")["payload"]["data"]["messageCapping"].is_object());
-        assert_eq!(status("stopped")["payload"]["status"], "STOPPED");
-        assert_eq!(status("failed")["payload"]["status"], "FAILED");
+        let extra: &[(&str, &str)] = if engine == "gows" { GOWS_STATUSES } else { &[] };
+        for (case, label) in COMMON_STATUSES.iter().chain(extra) {
+            let payload = &status(case)["payload"];
+            assert_eq!(payload["status"], *label, "{engine}/{case}");
+            let statuses = payload["statuses"].as_array().expect("statuses");
+            assert_eq!(
+                statuses.last().map(|s| &s["status"]),
+                Some(&Value::from(*label)),
+                "{engine}/{case}: the newest entry is the current status"
+            );
+        }
     }
     let ban = &find(&all, "gows", "session.status", "failed-temporary-ban")["payload"]["data"];
     assert_eq!(ban["reason"]["event"], "TemporaryBan");
@@ -357,8 +407,43 @@ fn the_manifest_lists_every_fixture_with_its_source() {
             .unwrap_or_else(|| panic!("MANIFEST.md has no row for {relative}"));
         assert!(row.contains("2026.10.1"), "{relative}: the WAHA version");
     }
+    for row in manifest.lines().filter(|line| line.starts_with("| `")) {
+        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+        let file = cells[1].trim_matches('`');
+        assert!(
+            events_dir().join(file).is_file(),
+            "MANIFEST.md lists a missing file: {file}"
+        );
+        assert!(cells[2].len() > "synthetic".len(), "{file}: a source");
+    }
     assert!(
         manifest.contains("`_data`"),
         "MANIFEST.md says engine _data isn't recorded yet"
     );
+}
+
+/// Everything committed under `tools/fixtures/` stays under 1 MB (R9). The
+/// generated folder is git-ignored and doesn't count.
+#[test]
+fn committed_fixtures_stay_under_one_megabyte() {
+    fn total(dir: &Path) -> u64 {
+        let mut sum = 0;
+        for entry in fs::read_dir(dir).expect("a readable folder") {
+            let entry = entry.expect("a folder entry");
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || name == "generated" {
+                continue;
+            }
+            let path = entry.path();
+            sum += if path.is_dir() {
+                total(&path)
+            } else {
+                entry.metadata().expect("metadata").len()
+            };
+        }
+        sum
+    }
+    let bytes = total(&repo_root().join("tools/fixtures"));
+    assert!(bytes < 1_048_576, "committed fixtures are {bytes} bytes");
 }

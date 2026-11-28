@@ -60,6 +60,18 @@ mod tests {
     }
 
     #[test]
+    fn edge_bounds_are_safe() {
+        let mut rng = SplitMix64::new(9);
+        assert_eq!(rng.below(0), 0);
+        assert_eq!(rng.below(1), 0);
+        assert_eq!(rng.between(5, 5), 5);
+        // The full range must not overflow.
+        let _ = rng.between(0, u64::MAX);
+        let ends: Vec<u64> = (0..200).map(|_| rng.between(3, 4)).collect();
+        assert!(ends.contains(&3) && ends.contains(&4), "both ends come up");
+    }
+
+    #[test]
     fn below_stays_in_range_and_covers_it() {
         let mut rng = SplitMix64::new(42);
         let mut seen = [false; 7];

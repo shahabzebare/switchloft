@@ -213,6 +213,11 @@ mod tests {
         };
         assert_eq!(seed("tenk"), Ok(Seed::TenK));
         assert_eq!(seed("builtin"), Ok(Seed::Builtin));
+        assert_eq!(
+            seed("TenK"),
+            Ok(Seed::TenK),
+            "case doesn't matter, like --engine"
+        );
         assert!(seed("huge").is_err());
         assert!(matches!(parse_args(&[]), Ok(Command::Run(o)) if o.seed == Seed::Builtin));
     }

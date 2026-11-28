@@ -1,14 +1,13 @@
 //! The 10,000-message chat: determinism, content and loading (P0-08: R4–R10, AC3, AC4, AC6).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::Path;
 
 use serde_json::Value;
 use waha_mock::fixtures::tenk::{self, CHAT_ID, DEFAULT_SEED, MESSAGE_COUNT};
 use waha_mock::seed::{ENGLISH_CHAT, SESSION};
 use waha_mock::{MockConfig, Seed};
 
-use crate::common::{get, start_with};
+use crate::common::{get, repo_root, start_with};
 
 /// sha256 of `messages.jsonl` for [`DEFAULT_SEED`]. A change here means every
 /// consumer of the fixture sees different data: update it on purpose only.
@@ -135,7 +134,12 @@ fn messages_jsonl_has_one_message_per_line_oldest_first() {
         assert!(id.contains(CHAT_ID), "{id}");
         if message["fromMe"] == true {
             assert!(id.starts_with("true_"), "{id}");
+            assert_eq!(message["to"], CHAT_ID, "{id}: own messages go to the group");
         } else {
+            assert_eq!(
+                message["from"], CHAT_ID,
+                "{id}: others' messages come from the group"
+            );
             let participant = message["participant"].as_str().expect("a sender");
             assert!(
                 id.starts_with("false_") && id.ends_with(participant),
@@ -204,7 +208,7 @@ fn replies_point_at_earlier_messages_by_bare_id() {
 
 #[test]
 fn every_voice_note_points_at_a_committed_tone() {
-    let voice_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/fixtures/voice");
+    let voice_dir = repo_root().join("tools/fixtures/voice");
     let chat = tenk::generate(DEFAULT_SEED);
     let files: BTreeSet<&str> = chat
         .messages
@@ -244,10 +248,14 @@ fn write_creates_the_files_and_reuses_images() {
     .expect("JSON");
     assert_eq!(manifest, report.manifest);
     assert_eq!(manifest["messages"], MESSAGE_COUNT);
-    assert_eq!(manifest["seed"], DEFAULT_SEED);
+    // As a hex string: a JSON number this big loses precision in JavaScript or jq.
+    assert_eq!(manifest["seed"], format!("{DEFAULT_SEED:#018x}"));
     assert_eq!(manifest["sha256"], tenk::generate(DEFAULT_SEED).sha256());
     assert_eq!(jsonl, tenk::generate(DEFAULT_SEED).messages_jsonl());
-    assert!(dir.join("chat.json").is_file());
+    let chat_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("chat.json")).expect("chat.json"))
+            .expect("JSON");
+    assert_eq!(chat_json, tenk::generate(DEFAULT_SEED).chat);
     assert!(report.images_written > 0);
     for image in manifest["images"].as_array().expect("images") {
         let file = dir
@@ -307,4 +315,28 @@ async fn the_builtin_seed_has_no_tenk_chat() {
             .iter()
             .all(|chat| chat["id"] != CHAT_ID)
     );
+}
+
+/// A crash or a full disk mid-write must not leave a broken image that later
+/// runs reuse forever.
+#[test]
+fn a_truncated_cached_image_is_rendered_again() {
+    let dir = std::env::temp_dir().join(format!("waha-mock-tenk-cut-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let report = tenk::write(&dir, DEFAULT_SEED).expect("the first write");
+    let first = report.manifest["images"][0]["file"]
+        .as_str()
+        .expect("an image")
+        .to_owned();
+    let path = dir.join("media").join(&first);
+    let whole = std::fs::read(&path).expect("the image");
+    std::fs::write(&path, &whole[..whole.len() / 2]).expect("cut it in half");
+
+    let again = tenk::write(&dir, DEFAULT_SEED).expect("the second write");
+    assert_eq!(
+        again.images_written, 1,
+        "only the broken image is rendered again"
+    );
+    assert_eq!(std::fs::read(&path).expect("the image"), whole);
+    let _ = std::fs::remove_dir_all(&dir);
 }

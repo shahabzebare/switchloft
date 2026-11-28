@@ -1,6 +1,7 @@
 //! Helpers shared by the integration tests: start a mock, call it over HTTP,
 //! and open WebSockets to it.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -10,6 +11,16 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use waha_mock::{MockConfig, MockHandle, MockServer};
+
+/// The repository root: `core/crates/waha-mock` is three levels down.
+/// `ancestors` is lexical, so it also works for Windows `\\?\` paths.
+pub fn repo_root() -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(3)
+        .expect("the crate sits at core/crates/waha-mock")
+        .to_path_buf()
+}
 
 /// The default key of the mock.
 pub const KEY: &str = "dev-key";

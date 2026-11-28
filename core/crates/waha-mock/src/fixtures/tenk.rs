@@ -567,6 +567,24 @@ mod tests {
     }
 
     #[test]
+    fn long_text_is_always_over_1000_characters() {
+        for seed in 0..300 {
+            let text = long_text(&mut SplitMix64::new(seed));
+            assert!(
+                text.chars().count() > 1_000,
+                "seed {seed}: {} chars",
+                text.chars().count()
+            );
+        }
+    }
+
+    #[test]
+    fn debug_output_stays_short() {
+        let printed = format!("{:?}", generate(DEFAULT_SEED));
+        assert!(printed.len() < 500, "{} bytes", printed.len());
+    }
+
+    #[test]
     fn bare_id_is_the_third_part() {
         assert_eq!(bare_id("false_1@g.us_ABC_2@c.us"), "ABC");
         assert_eq!(bare_id("true_1@g.us_ABC"), "ABC");

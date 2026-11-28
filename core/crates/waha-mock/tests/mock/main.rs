@@ -8,6 +8,7 @@ mod binary;
 mod chats;
 mod determinism;
 mod fixtures;
+mod gen_fixtures;
 mod logging;
 mod server;
 mod sessions;
