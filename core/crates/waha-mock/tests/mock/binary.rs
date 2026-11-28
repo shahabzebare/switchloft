@@ -3,7 +3,6 @@
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::thread;
 
 use reqwest::StatusCode;
@@ -23,7 +22,8 @@ impl Drop for Running {
 
 /// Starts the binary and returns it with the base URL from its first stdout
 /// line. Waits at most [`WAIT`]; on failure the panic shows the binary's stderr.
-fn spawn(args: &[&str]) -> (Running, String) {
+/// Blocking: call it through `spawn_blocking` from async tests.
+fn spawn(args: &[String]) -> (Running, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_waha-mock"))
         .args(args)
         .stdout(Stdio::piped())
@@ -35,16 +35,12 @@ fn spawn(args: &[&str]) -> (Running, String) {
     let running = Running(child);
 
     // Keep draining stderr (request logs), so the child never blocks on a full pipe.
-    let errors = Arc::new(Mutex::new(String::new()));
-    let sink = Arc::clone(&errors);
-    thread::spawn(move || {
-        let mut buffer = [0_u8; 4096];
-        while let Ok(read @ 1..) = stderr.read(&mut buffer) {
-            let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
-            sink.lock().expect("lock").push_str(&text);
-        }
+    let errors = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
     });
-    // Read the startup line off the test's thread, and keep the pipe open
+    // Read the startup line on its own thread, and keep the pipe open
     // afterwards: the binary prints only that line to stdout.
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -54,10 +50,12 @@ fn spawn(args: &[&str]) -> (Running, String) {
     });
     let line = match rx.recv_timeout(WAIT) {
         Ok(Some(Ok(line))) => line,
-        other => panic!(
-            "no startup line ({other:?}); stderr:\n{}",
-            errors.lock().expect("lock")
-        ),
+        other => {
+            // Stop the child first, so its stderr is complete.
+            drop(running);
+            let stderr = errors.join().unwrap_or_default();
+            panic!("no startup line ({other:?}); stderr:\n{stderr}");
+        }
     };
     let base = line
         .split_whitespace()
@@ -80,7 +78,7 @@ async fn get(base: &str, path: &str, key: &str) -> (StatusCode, Value) {
 
 #[tokio::test]
 async fn the_binary_serves_the_seed_with_its_flags() {
-    let (_running, base) = spawn(&[
+    let args = [
         "--port",
         "0",
         "--api-key",
@@ -89,7 +87,11 @@ async fn the_binary_serves_the_seed_with_its_flags() {
         "noweb",
         "--version",
         "2026.3.1",
-    ]);
+    ]
+    .map(str::to_owned);
+    let (_running, base) = tokio::task::spawn_blocking(move || spawn(&args))
+        .await
+        .expect("the binary starts and prints its URL");
     let (status, ping) = get(&base, "/ping", "").await;
     assert_eq!(
         (status, ping["message"].as_str()),

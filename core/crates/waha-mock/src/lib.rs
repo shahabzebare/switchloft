@@ -34,7 +34,7 @@ pub enum MockError {
     #[error("session {0:?} does not exist")]
     UnknownSession(String),
     /// A `message.any` payload without a field the mock needs to file it
-    /// (`id`, `fromMe`, and `from` or `to`).
+    /// (`id`, `timestamp`, `fromMe`, and `from` or `to`).
     #[error("message payload is missing {0}")]
     InvalidMessage(&'static str),
 }

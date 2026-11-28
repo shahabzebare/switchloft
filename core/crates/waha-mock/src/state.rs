@@ -97,7 +97,7 @@ pub(crate) struct State {
     pub(crate) sessions: RwLock<Vec<Session>>,
     pub(crate) events: broadcast::Sender<Arc<Frame>>,
     /// Becomes `true` when the server stops; open sockets then close.
-    stop: watch::Sender<bool>,
+    stopping: watch::Sender<bool>,
     /// Cloned into each socket task. Dropped at shutdown, so the receiver
     /// ends once the last socket task has finished.
     sockets: Mutex<Option<SocketGuard>>,
@@ -120,7 +120,7 @@ impl State {
             clock: Mutex::new(clock),
             sessions: RwLock::new(sessions),
             events,
-            stop: watch::Sender::new(false),
+            stopping: watch::Sender::new(false),
             sockets: Mutex::new(Some(sockets)),
         };
         (state, sockets_done)
@@ -131,12 +131,12 @@ impl State {
     pub(crate) fn open_socket(&self) -> Option<(SocketGuard, watch::Receiver<bool>)> {
         let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
         let guard = sockets.as_ref()?.clone();
-        Some((guard, self.stop.subscribe()))
+        Some((guard, self.stopping.subscribe()))
     }
 
     /// Tells open sockets to close and refuses new ones. Safe to call twice.
     pub(crate) fn stop(&self) {
-        self.stop.send_replace(true);
+        self.stopping.send_replace(true);
         self.sockets
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

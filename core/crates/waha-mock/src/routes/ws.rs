@@ -125,11 +125,22 @@ async fn forward(
                 }
                 // Like WAHA, no replay: a socket that falls behind misses events.
                 Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return,
+                // The server is gone (on a multi-thread runtime this can win
+                // the race against the stop signal): still say goodbye.
+                Err(RecvError::Closed) => {
+                    close_going_away(&mut socket).await;
+                    return;
+                }
             },
             incoming = socket.recv() => match incoming {
-                // On a close frame, keep reading: the next read sends the
-                // reply and then ends the stream, completing the handshake.
+                // The client is closing. Read once more right away: that read
+                // sends the reply and ends the stream. Going back to the
+                // loop could pick an event instead, whose send fails after a
+                // close and would drop the socket without a reply.
+                Some(Ok(Message::Close(_))) => {
+                    finish_close(&mut socket).await;
+                    return;
+                }
                 Some(Ok(_)) => {}
                 Some(Err(_)) | None => return,
             },
@@ -144,12 +155,15 @@ async fn close_going_away(socket: &mut WebSocket) {
         code: close_code::AWAY,
         reason: "waha-mock is shutting down".into(),
     };
-    if !matches!(
-        timeout(SEND_TIMEOUT, socket.send(Message::Close(Some(frame)))).await,
-        Ok(Ok(()))
-    ) {
-        return;
-    }
+    // If the client closed at the same moment, this send fails; the reads
+    // below still send the reply to its close.
+    let _ = timeout(CLOSE_TIMEOUT, socket.send(Message::Close(Some(frame)))).await;
+    finish_close(socket).await;
+}
+
+/// Reads until the stream ends (at most [`CLOSE_TIMEOUT`]). Reading is what
+/// makes the WebSocket layer send a pending close reply.
+async fn finish_close(socket: &mut WebSocket) {
     let _ = timeout(CLOSE_TIMEOUT, async {
         while let Some(Ok(_)) = socket.recv().await {}
     })

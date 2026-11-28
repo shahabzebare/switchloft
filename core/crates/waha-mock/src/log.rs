@@ -36,9 +36,17 @@ pub(crate) async fn requests(
 /// The path and query, with the key masked. A query that can't be parsed is
 /// left out entirely rather than risk printing a key.
 pub(crate) fn redacted_target(uri: &Uri, api_key: &str) -> String {
-    let path = uri.path();
+    // A key can hide anywhere, even in the path: mask every copy of it.
+    let mask = |text: &str| {
+        if api_key.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(api_key, "***")
+        }
+    };
+    let path = mask(uri.path());
     if uri.query().is_none_or(str::is_empty) {
-        return path.to_owned();
+        return path;
     }
     let Ok(Query(pairs)) = Query::<Vec<(String, String)>>::try_from_uri(uri) else {
         return format!("{path}?<unparsed>");
@@ -47,10 +55,10 @@ pub(crate) fn redacted_target(uri: &Uri, api_key: &str) -> String {
         .iter()
         .map(|(name, value)| {
             let name = name.escape_debug();
-            if name.to_string().eq_ignore_ascii_case("x-api-key") || value == api_key {
+            if name.to_string().eq_ignore_ascii_case("x-api-key") {
                 format!("{name}=***")
             } else {
-                format!("{name}={}", value.escape_debug())
+                format!("{name}={}", mask(value).escape_debug())
             }
         })
         .collect();
@@ -78,6 +86,15 @@ mod tests {
     #[test]
     fn the_key_is_masked_under_any_name() {
         assert_eq!(target("/a?apiKey=the-key&b=1"), "/a?apiKey=***&b=1");
+    }
+
+    #[test]
+    fn a_key_inside_a_value_or_the_path_is_masked() {
+        assert_eq!(
+            target("/a?next=%2Fws%3Fx-api-key%3Dthe-key"),
+            "/a?next=/ws?x-api-key=***"
+        );
+        assert_eq!(target("/api/the-key/chats"), "/api/***/chats");
     }
 
     #[test]
