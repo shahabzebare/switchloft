@@ -23,7 +23,7 @@ Closes #<!-- issue number -->
 
 ## Screenshots
 
-<!-- UI change: the app window only, with mock data, light and dark, plus RTL where text or layout changed. No UI: a screenshot of something visible (a CI run, the mock server), or a labelled real-output example. -->
+<!-- UI change: the app window only, with mock data, light and dark, plus RTL where text or layout changed. No UI: a screenshot of something visible (a CI run, the mock server), or a labelled real-output example in a code block instead of the table. -->
 
 | Light | Dark |
 |---|---|
