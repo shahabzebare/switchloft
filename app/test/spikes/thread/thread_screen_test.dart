@@ -205,6 +205,33 @@ void main() {
     expect(find.byKey(const ValueKey<int>(120)), findsOneWidget);
   });
 
+  testWidgets('auto-scroll moves the same distance every frame (R11)', (
+    tester,
+  ) async {
+    final state = await pumpThread(tester, FakeThreadSource(300));
+    final scroll = state.scrollController;
+    var done = false;
+    unawaited(
+      state.runAutoScroll(pixelsPerSecond: 1200).then((_) => done = true),
+    );
+    final refresh = tester.view.display.refreshRate;
+    final start = scroll.position.pixels;
+    final steps = <double>[];
+    var last = start;
+    for (var i = 0; i < 5; i++) {
+      // A long pump is still one frame: the step doesn't depend on time.
+      await tester.pump(const Duration(milliseconds: 100));
+      steps.add(scroll.position.pixels - last);
+      last = scroll.position.pixels;
+    }
+    expect(steps.skip(1), everyElement(closeTo(1200 / refresh, 0.001)));
+    // Let it finish, so no frame callback or timer outlives the test.
+    for (var i = 0; i < 20000 && !done; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(done, isTrue);
+  });
+
   testWidgets('auto-scroll goes to the oldest message and back (R11)', (
     tester,
   ) async {

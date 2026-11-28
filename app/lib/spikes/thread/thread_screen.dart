@@ -101,14 +101,30 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
 
   /// R11: scrolls by itself from the newest message to the oldest (loading
   /// pages on the way) and back, while collecting the engine's frame timings.
+  ///
+  /// It moves the same distance every frame, [pixelsPerSecond] divided by
+  /// the display's refresh rate, so each frame does the work of smooth
+  /// scrolling at that speed even if the system draws fewer frames (a hidden
+  /// window, for example). [FrameReport.frames] over the run time tells how
+  /// many frames were actually drawn.
   Future<FrameReport> runAutoScroll({double pixelsPerSecond = 6000}) async {
+    final refreshRate = View.of(context).display.refreshRate;
+    final step = pixelsPerSecond / (refreshRate > 0 ? refreshRate : 60);
     final timings = <FrameTiming>[];
     void collect(List<FrameTiming> batch) => timings.addAll(batch);
     SchedulerBinding.instance.addTimingsCallback(collect);
     setState(() => _measuring = true);
     try {
-      await _scrollToOldest(pixelsPerSecond);
-      await _scrollToNewest(pixelsPerSecond);
+      await _scrollEachFrame(step, () {
+        final position = scrollController.position;
+        return controller.error != null ||
+            (controller.reachedOldest &&
+                position.pixels >= position.maxScrollExtent - 1);
+      });
+      await _scrollEachFrame(-step, () {
+        final position = scrollController.position;
+        return position.pixels <= position.minScrollExtent + 1;
+      });
       // Timings arrive in batches; wait for the last one.
       await Future<void>.delayed(const Duration(milliseconds: 500));
     } finally {
@@ -118,54 +134,43 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
     return FrameReport.fromTimings(timings);
   }
 
-  static const double _chunk = 3000;
-
-  Future<void> _scrollBy(double distance, double pixelsPerSecond) {
-    final position = scrollController.position;
-    final target = (position.pixels + distance).clamp(
-      position.minScrollExtent,
-      position.maxScrollExtent,
-    );
-    final micros = ((target - position.pixels).abs() / pixelsPerSecond * 1e6)
-        .round();
-    if (micros < 1000) {
-      scrollController.jumpTo(target);
-      return Future.value();
-    }
-    return scrollController.animateTo(
-      target,
-      duration: Duration(microseconds: micros),
-      curve: Curves.linear,
-    );
-  }
-
-  Future<void> _scrollToOldest(double pixelsPerSecond) async {
-    while (mounted && controller.error == null) {
-      final position = scrollController.position;
-      if (position.pixels >= position.maxScrollExtent - 1) {
-        if (controller.reachedOldest) return;
-        // Waiting for the next page at the very top.
-        _maybeLoadOlder();
-        await Future<void>.delayed(const Duration(milliseconds: 16));
-        continue;
+  /// Moves the list by [step] pixels at the start of every frame until
+  /// [done]. At the top it waits for the next page.
+  Future<void> _scrollEachFrame(double step, bool Function() done) {
+    final finished = Completer<void>();
+    void onFrame(Duration _) {
+      if (!mounted || !scrollController.hasClients || done()) {
+        finished.complete();
+        return;
       }
-      await _scrollBy(_chunk, pixelsPerSecond);
-    }
-  }
-
-  Future<void> _scrollToNewest(double pixelsPerSecond) async {
-    while (mounted) {
       final position = scrollController.position;
-      if (position.pixels <= position.minScrollExtent + 1) return;
-      await _scrollBy(-_chunk, pixelsPerSecond);
+      final target = (position.pixels + step).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      if (target != position.pixels) {
+        scrollController.jumpTo(target);
+      } else {
+        _maybeLoadOlder(); // at the top, waiting for a page
+      }
+      SchedulerBinding.instance.scheduleFrameCallback(onFrame);
     }
+
+    SchedulerBinding.instance.scheduleFrameCallback(onFrame);
+    return finished.future;
   }
 
   Future<void> _measureAndShow() async {
     final refreshRate = View.of(context).display.refreshRate;
+    final watch = Stopwatch()..start();
     final report = await runAutoScroll();
+    final seconds = watch.elapsedMilliseconds / 1000;
     final markdown = report.toMarkdown(refreshRate: refreshRate);
-    debugPrint('P0-10 frame timings (${refreshRate.round()} Hz):\n$markdown');
+    final fps = (report.frames / seconds).toStringAsFixed(1);
+    debugPrint(
+      'P0-10 frame timings (${refreshRate.round()} Hz, $fps frames/s drawn):'
+      '\n$markdown',
+    );
     if (!mounted) return;
     await showDialog<void>(
       context: context,

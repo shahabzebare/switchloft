@@ -7,6 +7,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/app.dart';
 import 'package:switchloft/spikes/thread/thread_screen.dart';
+import 'package:window_manager/window_manager.dart';
 
 import 'spike_support.dart';
 
@@ -37,6 +38,17 @@ void main() {
       await pumpUntil(tester, () => state.controller.messages.isNotEmpty);
       await pumpFor(tester);
 
+      // macOS draws far fewer frames for covered windows, and almost none
+      // while the display is off or the screen is locked. Keep this window
+      // on top, and run this with the screen awake.
+      final window = WindowManager.instance.getCurrent();
+      window
+        ?..isAlwaysOnTop = true
+        ..show()
+        ..focus();
+      addTearDown(() => window?.isAlwaysOnTop = false);
+      await pumpFor(tester);
+
       // Real frames from here: the engine schedules them, not the test.
       binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
       final view = tester.view;
@@ -57,6 +69,7 @@ void main() {
             '×${view.physicalSize.height ~/ view.devicePixelRatio} logical '
             'px at ${view.devicePixelRatio}× ',
         'seconds': took.inSeconds,
+        'frames_per_second': report.frames * 1000 / took.inMilliseconds,
       };
     },
     timeout: const Timeout(Duration(minutes: 20)),

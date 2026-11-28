@@ -68,8 +68,12 @@ Future<void> _writeReport(String table, Map<String, dynamic> data) async {
     '- Window: ${data['window']}',
     '- Build: profile (`just spike-thread-perf`), commit $commit, '
         '${DateTime.now().toUtc().toIso8601String().substring(0, 10)}',
-    '- Run: newest → oldest (loading 200 pages of 50) → newest, at 6,000 px/s, '
+    '- Run: newest → oldest (loading 200 pages of 50) → newest, moving '
+        '${(6000 / rate).round()} px every frame (6,000 px/s at $rate Hz), '
         '${data['seconds']} s',
+    '- Frames drawn: '
+        '${(data['frames_per_second'] as num).toStringAsFixed(1)} per second '
+        '(the display refreshes $rate times a second)',
     '',
     table,
     '',
