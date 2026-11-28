@@ -556,15 +556,23 @@ void main() {
 
   group('robustness (R6)', () {
     test('20,000 alternating markers parse in under 50 ms', () {
-      parseWhatsApp('*_~`' * 10); // warm up
-      for (final input in ['*_' * 10000, '*_~`' * 5000, '_*' * 10000]) {
-        final watch = Stopwatch()..start();
-        parseWhatsApp(input);
-        watch.stop();
+      // Tests run in JIT debug mode on shared CI machines, where one run can
+      // stall on garbage collection or a busy core (218 ms once on Windows
+      // for a parse that takes under 1 ms). So: warm up on the real inputs,
+      // then check the best of five runs. A slow algorithm fails every run.
+      final inputs = ['*_' * 10000, '*_~`' * 5000, '_*' * 10000];
+      inputs.forEach(parseWhatsApp);
+      for (final input in inputs) {
+        final runs = <int>[];
+        for (var k = 0; k < 5; k++) {
+          final watch = Stopwatch()..start();
+          parseWhatsApp(input);
+          runs.add(watch.elapsedMilliseconds);
+        }
         expect(
-          watch.elapsedMilliseconds,
+          runs.reduce(min),
           lessThan(50),
-          reason: 'input starting ${input.substring(0, 8)}',
+          reason: 'input starting ${input.substring(0, 8)}: runs $runs ms',
         );
       }
     });
