@@ -1,0 +1,713 @@
+---
+source: crates/waha-mock/tests/mock/determinism.rs
+assertion_line: 52
+expression: first
+---
+[
+  {
+    "body": {
+      "browser": null,
+      "engine": "GOWS",
+      "platform": "linux/x86",
+      "tier": "CORE",
+      "version": "2026.10.1",
+      "worker": {
+        "id": "waha-mock"
+      }
+    },
+    "get": "/api/server/version"
+  },
+  {
+    "body": [
+      {
+        "assignedWorker": "waha-mock",
+        "config": {
+          "debug": false,
+          "metadata": {
+            "switchloft.seed": "builtin"
+          }
+        },
+        "me": {
+          "id": "11111111111@c.us",
+          "jid": "11111111111:1@s.whatsapp.net",
+          "lid": "100000000000001@lid",
+          "messageCapping": null,
+          "pushName": "Switchloft Mock",
+          "reachoutTimelock": null
+        },
+        "name": "default",
+        "presence": {},
+        "status": "WORKING",
+        "timestamps": {
+          "activity": 1767225600000
+        }
+      },
+      {
+        "assignedWorker": "waha-mock",
+        "config": {
+          "debug": false,
+          "metadata": {
+            "team": "sales"
+          }
+        },
+        "me": null,
+        "name": "sales",
+        "presence": {},
+        "status": "STOPPED",
+        "timestamps": {
+          "activity": null
+        }
+      }
+    ],
+    "get": "/api/sessions?all=true"
+  },
+  {
+    "body": [
+      {
+        "_chat": {},
+        "id": "33333333333@c.us",
+        "lastMessage": {
+          "_data": {},
+          "ack": 2,
+          "ackName": "DEVICE",
+          "body": "",
+          "from": "33333333333@c.us",
+          "fromMe": false,
+          "hasMedia": true,
+          "id": "false_33333333333@c.us_3EB0000000000000001D",
+          "media": null,
+          "participant": null,
+          "replyTo": null,
+          "timestamp": 1767225420,
+          "to": "11111111111@c.us"
+        },
+        "name": "ليلى حسن",
+        "picture": null
+      },
+      {
+        "_chat": {},
+        "id": "120363000000000001@g.us",
+        "lastMessage": {
+          "_data": {},
+          "ack": 2,
+          "ackName": "DEVICE",
+          "body": "Lunch after?",
+          "from": "120363000000000001@g.us",
+          "fromMe": false,
+          "hasMedia": false,
+          "id": "false_120363000000000001@g.us_3EB0000000000000001C_22222222222@c.us",
+          "media": null,
+          "participant": "22222222222@c.us",
+          "replyTo": null,
+          "timestamp": 1767225240,
+          "to": "11111111111@c.us"
+        },
+        "name": "Switchloft Team",
+        "picture": null
+      },
+      {
+        "_chat": {},
+        "id": "22222222222@c.us",
+        "lastMessage": {
+          "_data": {},
+          "ack": 2,
+          "ackName": "DEVICE",
+          "body": "See you!",
+          "from": "22222222222@c.us",
+          "fromMe": false,
+          "hasMedia": false,
+          "id": "false_22222222222@c.us_3EB00000000000000014",
+          "media": null,
+          "participant": null,
+          "replyTo": null,
+          "timestamp": 1767223800,
+          "to": "11111111111@c.us"
+        },
+        "name": "Alex Rivera",
+        "picture": null
+      }
+    ],
+    "get": "/api/default/chats/overview"
+  },
+  {
+    "body": [
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "See you!",
+        "from": "22222222222@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_22222222222@c.us_3EB00000000000000014",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767223800,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "See you tomorrow.",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_22222222222@c.us_3EB00000000000000013",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767223620,
+        "to": "22222222222@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Will do.",
+        "from": "22222222222@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_22222222222@c.us_3EB00000000000000012",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767223440,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "Ha, tell her hi back!",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_22222222222@c.us_3EB00000000000000011",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767223260,
+        "to": "22222222222@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Ok. Layla says مرحبا 👋",
+        "from": "22222222222@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_22222222222@c.us_3EB00000000000000010",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767223080,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "Just your laptop.",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_22222222222@c.us_3EB0000000000000000F",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767222900,
+        "to": "22222222222@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Do we need to bring anything?",
+        "from": "22222222222@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_22222222222@c.us_3EB00000000000000005",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767221100,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Perfect, thanks 🙏",
+        "from": "22222222222@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_22222222222@c.us_3EB00000000000000004",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767220920,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "Here it is",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": true,
+        "id": "true_22222222222@c.us_3EB00000000000000003",
+        "media": {
+          "error": null,
+          "filename": null,
+          "mimetype": "image/jpeg",
+          "url": "{base}/api/files/default/3EB00000000000000003.jpg"
+        },
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767220740,
+        "to": "22222222222@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Great. Can you send the floor plan?",
+        "from": "22222222222@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_22222222222@c.us_3EB00000000000000002",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767220560,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "Yes, 10am at the office.",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_22222222222@c.us_3EB00000000000000001",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767220380,
+        "to": "22222222222@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Hi! Are we still on for tomorrow?",
+        "from": "22222222222@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_22222222222@c.us_3EB00000000000000000",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767220200,
+        "to": "11111111111@c.us"
+      }
+    ],
+    "get": "/api/default/chats/22222222222%40c.us/messages?limit=100"
+  },
+  {
+    "body": [
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "",
+        "from": "33333333333@c.us",
+        "fromMe": false,
+        "hasMedia": true,
+        "id": "false_33333333333@c.us_3EB0000000000000001D",
+        "media": {
+          "error": null,
+          "filename": null,
+          "mimetype": "audio/ogg; codecs=opus",
+          "url": "{base}/api/files/default/3EB0000000000000001D.ogg"
+        },
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767225420,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "تمام، بانتظارها",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_33333333333@c.us_3EB0000000000000001A",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767224880,
+        "to": "33333333333@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "سأرسل لك رسالة صوتية الآن",
+        "from": "33333333333@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_33333333333@c.us_3EB00000000000000019",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767224700,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "ممتاز 👍",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_33333333333@c.us_3EB00000000000000018",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767224520,
+        "to": "33333333333@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "سأرسل لك ملاحظاتي اليوم",
+        "from": "33333333333@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_33333333333@c.us_3EB00000000000000017",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767224340,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "نعم وصل، شكراً جزيلاً",
+        "from": "33333333333@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_33333333333@c.us_3EB0000000000000000A",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767222000,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "بخير، شكراً. هل وصلك الملف؟",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_33333333333@c.us_3EB00000000000000009",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767221820,
+        "to": "33333333333@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "الحمد لله بخير، وأنت؟",
+        "from": "33333333333@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_33333333333@c.us_3EB00000000000000008",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767221640,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "وعليكم السلام، كيف حالك؟",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_33333333333@c.us_3EB00000000000000007",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767221460,
+        "to": "33333333333@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "السلام عليكم",
+        "from": "33333333333@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_33333333333@c.us_3EB00000000000000006",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767221280,
+        "to": "11111111111@c.us"
+      }
+    ],
+    "get": "/api/default/chats/33333333333%40c.us/messages?limit=100"
+  },
+  {
+    "body": [
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Lunch after?",
+        "from": "120363000000000001@g.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_120363000000000001@g.us_3EB0000000000000001C_22222222222@c.us",
+        "media": null,
+        "participant": "22222222222@c.us",
+        "replyTo": null,
+        "timestamp": 1767225240,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "شكراً!",
+        "from": "120363000000000001@g.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_120363000000000001@g.us_3EB0000000000000001B_44444444444@c.us",
+        "media": null,
+        "participant": "44444444444@c.us",
+        "replyTo": null,
+        "timestamp": 1767225060,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "I'll book the room.",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_120363000000000001@g.us_3EB00000000000000016",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767224160,
+        "to": "120363000000000001@g.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Looks good.",
+        "from": "120363000000000001@g.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_120363000000000001@g.us_3EB00000000000000015_22222222222@c.us",
+        "media": null,
+        "participant": "22222222222@c.us",
+        "replyTo": null,
+        "timestamp": 1767223980,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Agenda",
+        "from": "120363000000000001@g.us",
+        "fromMe": false,
+        "hasMedia": true,
+        "id": "false_120363000000000001@g.us_3EB0000000000000000E_44444444444@c.us",
+        "media": {
+          "error": null,
+          "filename": "agenda.pdf",
+          "mimetype": "application/pdf",
+          "url": "{base}/api/files/default/3EB0000000000000000E.pdf"
+        },
+        "participant": "44444444444@c.us",
+        "replyTo": null,
+        "timestamp": 1767222720,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "The agenda for Monday is attached.",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_120363000000000001@g.us_3EB0000000000000000D",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767222540,
+        "to": "120363000000000001@g.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Thanks! 🎉",
+        "from": "120363000000000001@g.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_120363000000000001@g.us_3EB0000000000000000C_44444444444@c.us",
+        "media": null,
+        "participant": "44444444444@c.us",
+        "replyTo": null,
+        "timestamp": 1767222360,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Welcome to the team chat!",
+        "from": "120363000000000001@g.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_120363000000000001@g.us_3EB0000000000000000B_22222222222@c.us",
+        "media": null,
+        "participant": "22222222222@c.us",
+        "replyTo": null,
+        "timestamp": 1767222180,
+        "to": "11111111111@c.us"
+      }
+    ],
+    "get": "/api/default/chats/120363000000000001%40g.us/messages?limit=100"
+  },
+  {
+    "frame": {
+      "engine": "GOWS",
+      "environment": {
+        "browser": null,
+        "engine": "GOWS",
+        "platform": "linux/x86",
+        "tier": "CORE",
+        "version": "2026.10.1",
+        "worker": {
+          "id": "waha-mock"
+        }
+      },
+      "event": "message.any",
+      "id": "evt_01kdvdna00000000000000000y",
+      "me": {
+        "id": "11111111111@c.us",
+        "jid": "11111111111:1@s.whatsapp.net",
+        "lid": "100000000000001@lid",
+        "messageCapping": null,
+        "pushName": "Switchloft Mock",
+        "reachoutTimelock": null
+      },
+      "metadata": {
+        "switchloft.seed": "builtin"
+      },
+      "payload": {
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "scenario",
+        "from": "22222222222@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_22222222222@c.us_SCENARIO",
+        "media": null,
+        "timestamp": 1767225600,
+        "to": "11111111111@c.us"
+      },
+      "session": "default",
+      "timestamp": 1767225600000
+    }
+  },
+  {
+    "frame": {
+      "engine": "GOWS",
+      "environment": {
+        "browser": null,
+        "engine": "GOWS",
+        "platform": "linux/x86",
+        "tier": "CORE",
+        "version": "2026.10.1",
+        "worker": {
+          "id": "waha-mock"
+        }
+      },
+      "event": "session.status",
+      "id": "evt_01kdvdna7t000000000000000z",
+      "me": {
+        "id": "11111111111@c.us",
+        "jid": "11111111111:1@s.whatsapp.net",
+        "lid": "100000000000001@lid",
+        "messageCapping": null,
+        "pushName": "Switchloft Mock",
+        "reachoutTimelock": null
+      },
+      "metadata": {
+        "switchloft.seed": "builtin"
+      },
+      "payload": {
+        "data": null,
+        "name": "default",
+        "status": "WORKING",
+        "statuses": []
+      },
+      "session": "default",
+      "timestamp": 1767225600250
+    }
+  },
+  {
+    "body": [
+      {
+        "_chat": {},
+        "id": "22222222222@c.us",
+        "lastMessage": {
+          "ack": 2,
+          "ackName": "DEVICE",
+          "body": "scenario",
+          "from": "22222222222@c.us",
+          "fromMe": false,
+          "hasMedia": false,
+          "id": "false_22222222222@c.us_SCENARIO",
+          "media": null,
+          "timestamp": 1767225600,
+          "to": "11111111111@c.us"
+        },
+        "name": "Alex Rivera",
+        "picture": null
+      }
+    ],
+    "get": "/api/default/chats/overview?limit=1"
+  }
+]

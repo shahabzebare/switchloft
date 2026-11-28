@@ -1,0 +1,118 @@
+//! Request logging that never shows an API key (R9).
+//!
+//! Each line is `METHOD /path?query -> STATUS`. Headers are never logged.
+//! An `x-api-key` query param (any case) is replaced by `***`, and so is every
+//! copy of the key in the path, in query names and in query values. Control
+//! characters are escaped, so one request is always one line. A very short key
+//! also masks matching text that isn't the key; that only affects how the
+//! mock's logs read.
+
+use std::sync::Arc;
+
+use axum::extract::{Query, Request, State as Shared};
+use axum::http::Uri;
+use axum::middleware::Next;
+use axum::response::Response;
+
+use crate::state::State;
+
+/// Logs one line per request to the configured sink, if there is one.
+pub(crate) async fn requests(
+    Shared(state): Shared<Arc<State>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(sink) = state.log.clone() else {
+        return next.run(request).await;
+    };
+    let method = request.method().clone();
+    let target = redacted_target(request.uri(), &state.api_key);
+    let response = next.run(request).await;
+    sink(&format!(
+        "{method} {target} -> {}",
+        response.status().as_u16()
+    ));
+    response
+}
+
+/// The path and query, with the key masked. A query that can't be parsed is
+/// left out entirely rather than risk printing a key.
+pub(crate) fn redacted_target(uri: &Uri, api_key: &str) -> String {
+    // A key can hide anywhere, even in the path: mask every copy of it.
+    let mask = |text: &str| {
+        if api_key.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(api_key, "***")
+        }
+    };
+    let path = mask(uri.path());
+    if uri.query().is_none_or(str::is_empty) {
+        return path;
+    }
+    let Ok(Query(pairs)) = Query::<Vec<(String, String)>>::try_from_uri(uri) else {
+        return format!("{path}?<unparsed>");
+    };
+    let query: Vec<String> = pairs
+        .iter()
+        .map(|(name, value)| {
+            let name = mask(name);
+            let name = name.escape_debug();
+            if name.to_string().eq_ignore_ascii_case("x-api-key") {
+                format!("{name}=***")
+            } else {
+                format!("{name}={}", mask(value).escape_debug())
+            }
+        })
+        .collect();
+    format!("{path}?{}", query.join("&"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(text: &str) -> String {
+        redacted_target(&text.parse().expect("a URI"), "the-key")
+    }
+
+    #[test]
+    fn the_key_is_masked_in_any_case_and_encoding() {
+        assert_eq!(
+            target("/ws?x-api-key=abc&session=*"),
+            "/ws?x-api-key=***&session=*"
+        );
+        assert_eq!(target("/a?X-API-KEY=abc"), "/a?X-API-KEY=***");
+        assert_eq!(target("/a?x%2Dapi%2Dkey=abc"), "/a?x-api-key=***");
+    }
+
+    #[test]
+    fn the_key_is_masked_under_any_name() {
+        assert_eq!(target("/a?apiKey=the-key&b=1"), "/a?apiKey=***&b=1");
+    }
+
+    #[test]
+    fn a_key_inside_a_value_or_the_path_is_masked() {
+        assert_eq!(
+            target("/a?next=%2Fws%3Fx-api-key%3Dthe-key"),
+            "/a?next=/ws?x-api-key=***"
+        );
+        assert_eq!(target("/api/the-key/chats"), "/api/***/chats");
+    }
+
+    #[test]
+    fn a_key_sent_as_a_param_name_is_masked() {
+        assert_eq!(target("/a?the-key"), "/a?***=");
+    }
+
+    #[test]
+    fn line_breaks_are_escaped() {
+        assert_eq!(target("/a?note=one%0Atwo"), "/a?note=one\\ntwo");
+    }
+
+    #[test]
+    fn other_params_and_plain_paths_are_kept() {
+        assert_eq!(target("/api/sessions?all=true"), "/api/sessions?all=true");
+        assert_eq!(target("/ping"), "/ping");
+    }
+}

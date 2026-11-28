@@ -168,7 +168,7 @@ switchloft/
 | HTTP | reqwest (rustls) | 0.13.5 |
 | TLS | rustls | 0.23.46 |
 | WebSocket | tokio-tungstenite | 0.30.0 |
-| JSON | serde / serde_json | 1.0.154 |
+| JSON | serde · serde_json | 1.0.229 · 1.0.154 |
 | SQLite | rusqlite (bundled, FTS5) + rusqlite_migration | 0.43.0 + 2.9.0 |
 | Keychain | keyring | 4.2.0 |
 | Updates | velopack | 1.2.161 |
@@ -179,7 +179,7 @@ switchloft/
 | IDs / hashing | ulid 3.0.0 · sha2 0.11.2 | |
 | Errors / retry / logs | thiserror 2.0.21 · backon 1.6.0 · tracing 0.1.44 | |
 | Text | unicode-normalization 0.1.26 | |
-| Tests | axum 0.8.9 (mock) · insta 1.49.0 · wiremock 0.6.5 | |
+| Tests | axum 0.8.9 (mock) · insta 1.49.0 · wiremock 0.6.5 · futures-util 0.3.34 (WebSocket test client) | |
 
 Crate naming: `waha-*` crates model the WAHA protocol (`waha-types`, `waha-api`, `waha-ws`, `waha-mock`). `switchloft-*` crates are the app.
 

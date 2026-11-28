@@ -1,0 +1,197 @@
+//! The binary's flags (R7): `--port`, `--api-key`, `--engine`, `--version`.
+
+use waha_mock::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine};
+
+pub(crate) const DEFAULT_PORT: u16 = 3000;
+
+pub(crate) const USAGE: &str = r#"Usage: waha-mock [--port N] [--api-key KEY] [--engine ENGINE] [--version V]
+
+A mock WAHA server with a small built-in seed, for tests and UI work.
+
+  --port N         port on 127.0.0.1 (default 3000; 0 picks a free one)
+  --api-key KEY    the key clients must send (default dev-key)
+  --engine ENGINE  GOWS (default), NOWEB, WEBJS or WPP
+  --version V      the WAHA version to report (default 2026.10.1)
+  -h, --help       show this help
+
+Send an event to open /ws sockets (the key is required):
+  curl -X POST localhost:3000/_mock/emit -H 'X-Api-Key: dev-key' \
+    -H 'Content-Type: application/json' \
+    -d '{"session":"default","event":"session.status","payload":{"status":"WORKING"}}'
+
+Watch events: websocat 'ws://localhost:3000/ws?x-api-key=dev-key&session=*&events=*'
+
+Only the startup line goes to stdout; request logs go to stderr."#;
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct Options {
+    pub(crate) port: u16,
+    pub(crate) api_key: String,
+    pub(crate) engine: Engine,
+    pub(crate) version: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            port: DEFAULT_PORT,
+            api_key: DEFAULT_API_KEY.to_owned(),
+            engine: Engine::default(),
+            version: DEFAULT_VERSION.to_owned(),
+        }
+    }
+}
+
+/// Prints `***` for the key, like `MockConfig`.
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Options")
+            .field("port", &self.port)
+            .field("api_key", &"***")
+            .field("engine", &self.engine)
+            .field("version", &self.version)
+            .finish()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Command {
+    Run(Options),
+    Help,
+}
+
+/// Parses the arguments after the program name. Flags take their value as
+/// the next argument or after `=`. The error never repeats the key.
+pub(crate) fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
+    let mut options = Options::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "-h" || arg == "--help" {
+            return Ok(Command::Help);
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) => (flag.to_owned(), Some(value.to_owned())),
+            None => (arg, None),
+        };
+        let mut value = || {
+            inline
+                .clone()
+                .or_else(|| args.next())
+                .ok_or_else(|| format!("{flag} needs a value"))
+        };
+        match flag.as_str() {
+            "--port" => {
+                let text = value()?;
+                options.port = text
+                    .parse()
+                    .map_err(|_| format!("--port: {text:?} is not a port number"))?;
+            }
+            "--api-key" => {
+                options.api_key = value()?;
+                if options.api_key.is_empty() {
+                    return Err("--api-key can't be empty".to_owned());
+                }
+            }
+            "--engine" => {
+                options.engine = value()?.parse().map_err(|e| format!("--engine: {e}"))?
+            }
+            "--version" => options.version = value()?,
+            // Echo only flag-like tokens: a bare word could be a mistyped key.
+            unknown if unknown.starts_with('-') => {
+                return Err(format!("unknown argument {unknown:?}"));
+            }
+            _ => return Err("unexpected value; flags start with --".to_owned()),
+        }
+    }
+    Ok(Command::Run(options))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_args(args: &[&str]) -> Result<Command, String> {
+        parse(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn no_flags_give_the_spec_defaults() {
+        assert_eq!(
+            parse_args(&[]),
+            Ok(Command::Run(Options {
+                port: 3000,
+                api_key: "dev-key".to_owned(),
+                engine: Engine::Gows,
+                version: "2026.10.1".to_owned(),
+            }))
+        );
+    }
+
+    #[test]
+    fn every_flag_takes_a_separate_or_inline_value() {
+        let expected = Command::Run(Options {
+            port: 8080,
+            api_key: "k".to_owned(),
+            engine: Engine::Wpp,
+            version: "2026.3.1".to_owned(),
+        });
+        let separate = [
+            "--port",
+            "8080",
+            "--api-key",
+            "k",
+            "--engine",
+            "WPP",
+            "--version",
+            "2026.3.1",
+        ];
+        assert_eq!(parse_args(&separate), Ok(expected));
+        let inline = [
+            "--port=8080",
+            "--api-key=k",
+            "--engine=wpp",
+            "--version=2026.3.1",
+        ];
+        assert!(
+            matches!(parse_args(&inline), Ok(Command::Run(o)) if o.engine == Engine::Wpp && o.port == 8080)
+        );
+    }
+
+    #[test]
+    fn bad_input_is_an_error() {
+        assert!(parse_args(&["--port", "99999"]).is_err());
+        assert!(parse_args(&["--engine", "chrome"]).is_err());
+        assert!(parse_args(&["--port"]).is_err());
+        assert!(parse_args(&["--api-key="]).is_err());
+        assert!(parse_args(&["--verbose"]).is_err());
+    }
+
+    #[test]
+    fn errors_never_repeat_the_key() {
+        let error = parse_args(&["--api-key", "s3cr3t", "--bogus"]).expect_err("bogus flag");
+        assert!(!error.contains("s3cr3t"), "{error}");
+    }
+
+    #[test]
+    fn options_debug_hides_the_key() {
+        let options = Options {
+            api_key: "s3cr3t".to_owned(),
+            ..Options::default()
+        };
+        let printed = format!("{options:?}");
+        assert!(!printed.contains("s3cr3t"), "{printed}");
+        assert!(printed.contains("***"), "{printed}");
+    }
+
+    #[test]
+    fn a_stray_value_is_not_echoed() {
+        // A key typed without `--api-key` in front of it.
+        let error = parse_args(&["s3cr3t"]).expect_err("not a flag");
+        assert!(!error.contains("s3cr3t"), "{error}");
+    }
+
+    #[test]
+    fn help_wins() {
+        assert_eq!(parse_args(&["--port", "1", "--help"]), Ok(Command::Help));
+    }
+}

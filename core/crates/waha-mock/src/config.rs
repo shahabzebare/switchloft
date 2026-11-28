@@ -1,0 +1,149 @@
+//! How a mock server is set up: address, API key, engine and version (spec P0-07, R1 and R7).
+
+use std::fmt;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::str::FromStr;
+use std::sync::Arc;
+
+/// The API key the mock accepts unless told otherwise.
+pub const DEFAULT_API_KEY: &str = "dev-key";
+
+/// The WAHA version the mock reports unless told otherwise.
+pub const DEFAULT_VERSION: &str = "2026.10.1";
+
+/// Receives one line per request. Lines never contain the API key (R9).
+pub type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The WAHA engine the mock pretends to run. It shows in `/api/server/version`
+/// and in every event envelope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Engine {
+    /// The Go engine (the mock's default).
+    #[default]
+    Gows,
+    /// The Node.js websocket engine.
+    Noweb,
+    /// The whatsapp-web.js browser engine.
+    Webjs,
+    /// The WPPConnect browser engine.
+    Wpp,
+}
+
+impl Engine {
+    /// The name WAHA uses on the wire, for example `GOWS`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Gows => "GOWS",
+            Self::Noweb => "NOWEB",
+            Self::Webjs => "WEBJS",
+            Self::Wpp => "WPP",
+        }
+    }
+}
+
+impl fmt::Display for Engine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// An engine name that isn't `GOWS`, `NOWEB`, `WEBJS` or `WPP`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown engine {0:?}: use GOWS, NOWEB, WEBJS or WPP")]
+pub struct UnknownEngine(pub String);
+
+impl FromStr for Engine {
+    type Err = UnknownEngine;
+
+    /// Parses an engine name, ignoring case.
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name.to_ascii_uppercase().as_str() {
+            "GOWS" => Ok(Self::Gows),
+            "NOWEB" => Ok(Self::Noweb),
+            "WEBJS" => Ok(Self::Webjs),
+            "WPP" => Ok(Self::Wpp),
+            _ => Err(UnknownEngine(name.to_owned())),
+        }
+    }
+}
+
+/// Settings for [`crate::MockServer::start`].
+#[derive(Clone)]
+pub struct MockConfig {
+    /// Where to listen. Defaults to `127.0.0.1:0`, a free port, so tests can
+    /// run many mocks in parallel.
+    pub addr: SocketAddr,
+    /// The only key `/api/*`, `/ws` and `/_mock/*` accept.
+    pub api_key: String,
+    /// The engine to report.
+    pub engine: Engine,
+    /// The WAHA version to report, for example `2026.10.1`.
+    pub version: String,
+    /// Where the id counter starts (R5). Same seed, same ids.
+    pub id_seed: u64,
+    /// Gets one line per request, if set.
+    pub log: Option<LogSink>,
+}
+
+impl Default for MockConfig {
+    fn default() -> Self {
+        Self {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            api_key: DEFAULT_API_KEY.to_owned(),
+            engine: Engine::default(),
+            version: DEFAULT_VERSION.to_owned(),
+            id_seed: 0,
+            log: None,
+        }
+    }
+}
+
+impl fmt::Debug for MockConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MockConfig")
+            .field("addr", &self.addr)
+            .field("api_key", &"***")
+            .field("engine", &self.engine)
+            .field("version", &self.version)
+            .field("id_seed", &self.id_seed)
+            .field("log", &self.log.is_some())
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engines_parse_ignoring_case_and_round_trip() {
+        for engine in [Engine::Gows, Engine::Noweb, Engine::Webjs, Engine::Wpp] {
+            assert_eq!(engine.as_str().parse::<Engine>(), Ok(engine));
+            assert_eq!(engine.as_str().to_lowercase().parse::<Engine>(), Ok(engine));
+        }
+        assert_eq!(
+            "chrome".parse::<Engine>(),
+            Err(UnknownEngine("chrome".to_owned()))
+        );
+    }
+
+    #[test]
+    fn defaults_match_the_spec() {
+        let config = MockConfig::default();
+        assert_eq!(config.addr, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+        assert_eq!(config.api_key, "dev-key");
+        assert_eq!(config.engine, Engine::Gows);
+        assert_eq!(config.version, "2026.10.1");
+    }
+
+    #[test]
+    fn debug_hides_the_api_key() {
+        let config = MockConfig {
+            api_key: "s3cr3t".to_owned(),
+            ..MockConfig::default()
+        };
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("s3cr3t"), "{printed}");
+        assert!(printed.contains("***"));
+    }
+}
