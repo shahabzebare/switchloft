@@ -93,6 +93,23 @@ impl fmt::Display for Seed {
     }
 }
 
+/// A seed name that isn't `builtin` or `tenk`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown seed {0:?}: use builtin or tenk")]
+pub struct UnknownSeed(pub String);
+
+impl FromStr for Seed {
+    type Err = UnknownSeed;
+
+    /// Parses a seed name, ignoring case.
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        [Self::Builtin, Self::TenK]
+            .into_iter()
+            .find(|seed| seed.as_str().eq_ignore_ascii_case(name))
+            .ok_or_else(|| UnknownSeed(name.to_owned()))
+    }
+}
+
 /// Settings for [`crate::MockServer::start`].
 #[derive(Clone)]
 pub struct MockConfig {

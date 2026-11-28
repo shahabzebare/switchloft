@@ -6,8 +6,12 @@ use image::{Rgb, RgbImage};
 
 use super::prng::SplitMix64;
 
-/// Bump this when the drawing changes, so cached files get new names.
+/// Bump this when the drawing, the encoder settings or the `image` crate
+/// version changes, so cached files get new names.
 pub(crate) const RENDER_VERSION: u32 = 1;
+
+/// JPEG quality. Part of every cached image's name.
+pub(crate) const JPEG_QUALITY: u8 = 80;
 
 /// One image to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,9 +22,12 @@ pub(crate) struct ImageSpec {
     pub(crate) variant: u64,
 }
 
-/// Renders `spec` as JPEG bytes (quality 80). The same spec always gives the
-/// same bytes.
-pub(crate) fn render(spec: ImageSpec) -> Vec<u8> {
+/// Renders `spec` as JPEG bytes. The same spec always gives the same bytes.
+///
+/// # Errors
+///
+/// The JPEG encoder refuses sides over 65,535 pixels.
+pub(crate) fn render(spec: ImageSpec) -> Result<Vec<u8>, image::ImageError> {
     let mut rng = SplitMix64::new(spec.variant ^ 0x1A6E_5EED_0000_0000);
     let mut colour = || {
         let [r, g, b, ..] = rng.next_u64().to_le_bytes();
@@ -62,11 +69,14 @@ pub(crate) fn render(spec: ImageSpec) -> Vec<u8> {
     });
 
     let mut bytes = Vec::new();
-    // Encoding into a Vec can't fail on I/O, and the image is plain RGB8.
-    JpegEncoder::new_with_quality(&mut bytes, 80)
-        .encode_image(&image)
-        .expect("an RGB8 image encodes into memory");
-    bytes
+    JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY).encode_image(&image)?;
+    Ok(bytes)
+}
+
+/// True if `bytes` is a whole JPEG: it starts with SOI and ends with EOI. A
+/// file cut short by a crash or a full disk fails this.
+pub(crate) fn is_complete_jpeg(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8]) && bytes.ends_with(&[0xFF, 0xD9])
 }
 
 fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
@@ -93,8 +103,12 @@ mod tests {
             height: 96,
             variant: 3,
         };
-        let bytes = render(spec);
-        assert_eq!(bytes.get(..3), Some(&[0xFF, 0xD8, 0xFF][..]), "JPEG magic");
+        let bytes = render(spec).expect("renders");
+        assert!(is_complete_jpeg(&bytes));
+        assert!(
+            !is_complete_jpeg(&bytes[..bytes.len() - 1]),
+            "a cut file isn't complete"
+        );
         let image = image::load_from_memory(&bytes).expect("a decodable JPEG");
         assert_eq!((image.width(), image.height()), (48, 96));
     }
@@ -106,6 +120,7 @@ mod tests {
             height: 32,
             variant: 1,
         };
+        let render = |spec| render(spec).expect("renders");
         assert_eq!(render(spec), render(spec));
         assert_ne!(render(spec), render(ImageSpec { variant: 2, ..spec }));
     }

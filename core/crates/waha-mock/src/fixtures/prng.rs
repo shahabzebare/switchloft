@@ -28,9 +28,17 @@ impl SplitMix64 {
         u64::try_from(wide >> 64).unwrap_or(0)
     }
 
-    /// A number in `low..=high`.
+    /// A number in `low..=high`, including the full `0..=u64::MAX` range.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if `low > high`.
     pub(crate) fn between(&mut self, low: u64, high: u64) -> u64 {
-        low + self.below(high - low + 1)
+        debug_assert!(low <= high, "between({low}, {high})");
+        match (high - low).checked_add(1) {
+            Some(width) => low + self.below(width),
+            None => self.next_u64(),
+        }
     }
 
     /// True with probability `percent` / 100.
@@ -38,7 +46,11 @@ impl SplitMix64 {
         self.below(100) < percent
     }
 
-    /// A random element of `items`, which must not be empty.
+    /// A random element of `items`.
+    ///
+    /// # Panics
+    ///
+    /// If `items` is empty. Every caller passes a non-empty constant.
     pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         let len = u64::try_from(items.len()).unwrap_or(u64::MAX);
         let index = usize::try_from(self.below(len)).unwrap_or(0);

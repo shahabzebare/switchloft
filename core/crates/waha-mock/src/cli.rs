@@ -1,4 +1,5 @@
-//! The binary's flags (R7): `--port`, `--api-key`, `--engine`, `--version`.
+//! The binary's flags: `--port`, `--api-key`, `--engine`, `--version` (P0-07, R7)
+//! and `--seed` (P0-08, R10).
 
 use waha_mock::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine, Seed};
 
@@ -102,11 +103,7 @@ pub(crate) fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, 
             }
             "--version" => options.version = value()?,
             "--seed" => {
-                let name = value()?;
-                options.seed = [Seed::Builtin, Seed::TenK]
-                    .into_iter()
-                    .find(|seed| seed.as_str() == name)
-                    .ok_or_else(|| format!("--seed: {name:?} isn't builtin or tenk"))?;
+                options.seed = value()?.parse().map_err(|e| format!("--seed: {e}"))?;
             }
             // Echo only flag-like tokens: a bare word could be a mistyped key.
             unknown if unknown.starts_with('-') => {

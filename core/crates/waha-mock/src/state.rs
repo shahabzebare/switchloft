@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::MockError;
 use crate::clock::Clock;
-use crate::config::{Engine, LogSink, MockConfig, Seed};
+use crate::config::{Engine, LogSink, MockConfig};
 
 /// Events kept for slow sockets before they start missing some.
 const EVENT_BUFFER: usize = 1024;
@@ -80,9 +80,8 @@ impl Chat {
 }
 
 /// Adds the 10,000-message group chat (P0-08, R10) to the WORKING seed session.
-fn add_tenk_chat(sessions: &mut [Session]) {
+fn add_tenk_chat(sessions: &mut [Session], messages: Vec<Value>) {
     use crate::fixtures::tenk;
-    let generated = tenk::generate(tenk::DEFAULT_SEED);
     if let Some(session) = sessions
         .iter_mut()
         .find(|session| session.name == crate::seed::SESSION)
@@ -91,7 +90,7 @@ fn add_tenk_chat(sessions: &mut [Session]) {
         session.chats.push(Chat {
             id: tenk::CHAT_ID.to_owned(),
             name: Some(tenk::CHAT_NAME.to_owned()),
-            messages: generated.messages,
+            messages,
         });
     }
 }
@@ -121,13 +120,18 @@ pub(crate) struct State {
 }
 
 impl State {
-    /// A state with the built-in seed (R7), and the receiver that ends once
-    /// every socket task has finished after [`State::stop`].
-    pub(crate) fn new(config: &MockConfig, base_url: String) -> (Self, mpsc::Receiver<()>) {
+    /// A state with the built-in seed (P0-07, R7), plus the 10k chat when
+    /// `tenk` holds its messages (P0-08, R10). Also returns the receiver that
+    /// ends once every socket task has finished after [`State::stop`].
+    pub(crate) fn new(
+        config: &MockConfig,
+        base_url: String,
+        tenk: Option<Vec<Value>>,
+    ) -> (Self, mpsc::Receiver<()>) {
         let mut clock = Clock::new(config.id_seed);
         let mut sessions = crate::seed::sessions(&mut clock);
-        if config.seed == Seed::TenK {
-            add_tenk_chat(&mut sessions);
+        if let Some(messages) = tenk {
+            add_tenk_chat(&mut sessions, messages);
         }
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (sockets, sockets_done) = mpsc::channel(1);
@@ -332,14 +336,14 @@ mod tests {
 
     #[test]
     fn a_message_without_from_me_is_rejected() {
-        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned(), None);
         let result = state.emit(crate::seed::SESSION, "message.any", json!({ "id": "x" }));
         assert_eq!(result, Err(MockError::InvalidMessage("fromMe")));
     }
 
     #[test]
     fn an_own_message_without_to_is_rejected() {
-        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned(), None);
         let payload = json!({ "id": "x", "fromMe": true, "from": crate::seed::ME });
         let result = state.emit(crate::seed::SESSION, "message.any", payload);
         assert_eq!(result, Err(MockError::InvalidMessage("to")));
@@ -347,7 +351,7 @@ mod tests {
 
     #[test]
     fn a_message_without_a_timestamp_is_rejected() {
-        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned(), None);
         let payload = json!({ "id": "x", "fromMe": false, "from": crate::seed::ENGLISH_CHAT });
         let result = state.emit(crate::seed::SESSION, "message.any", payload);
         assert_eq!(result, Err(MockError::InvalidMessage("timestamp")));
@@ -355,7 +359,7 @@ mod tests {
 
     #[test]
     fn stop_refuses_new_sockets_and_the_drain_ends_with_the_last_guard() {
-        let (state, mut done) = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let (state, mut done) = State::new(&MockConfig::default(), "http://mock".to_owned(), None);
         let (guard, stop) = state.open_socket().expect("open before stop");
         assert!(!*stop.borrow());
         state.stop();
@@ -376,7 +380,7 @@ mod tests {
 
     #[test]
     fn a_rejected_message_sends_no_event() {
-        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned());
+        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned(), None);
         let mut events = state.events.subscribe();
         let _ = state.emit(crate::seed::SESSION, "message.any", json!({}));
         assert!(events.try_recv().is_err());

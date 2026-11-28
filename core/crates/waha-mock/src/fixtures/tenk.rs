@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::images::{self, ImageSpec, RENDER_VERSION};
+use super::images::{self, ImageSpec, JPEG_QUALITY, RENDER_VERSION};
 use super::prng::SplitMix64;
 use super::words;
 use crate::clock::CLOCK_START_MS;
@@ -70,7 +70,7 @@ const IMAGE_MIMETYPE: &str = "image/jpeg";
 const VOICE_MIMETYPE: &str = "audio/ogg; codecs=opus";
 
 /// A generated chat.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TenK {
     /// `WAMessage` objects, oldest first.
     pub messages: Vec<Value>,
@@ -78,6 +78,16 @@ pub struct TenK {
     pub chat: Value,
     jsonl: String,
     images: Vec<ImageSpec>,
+}
+
+/// Shows counts and the hash, not 10 MB of messages.
+impl std::fmt::Debug for TenK {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TenK")
+            .field("messages", &self.messages.len())
+            .field("sha256", &self.sha256())
+            .finish_non_exhaustive()
+    }
 }
 
 impl TenK {
@@ -138,15 +148,7 @@ struct Message {
 
 /// Generates the chat. The same seed always gives the same bytes.
 pub fn generate(seed: u64) -> TenK {
-    let mut rng = SplitMix64::new(seed);
-    let times = timestamps(&mut rng);
-    let images = image_pool();
-    let mut messages: Vec<Message> = Vec::with_capacity(MESSAGE_COUNT);
-    for timestamp in times {
-        let message = next_message(&mut rng, &messages, &images, timestamp);
-        messages.push(message);
-    }
-
+    let (messages, images) = build(seed);
     let mut jsonl = String::with_capacity(MESSAGE_COUNT * 400);
     let mut values = Vec::with_capacity(MESSAGE_COUNT);
     for message in &messages {
@@ -174,6 +176,29 @@ pub fn generate(seed: u64) -> TenK {
         jsonl,
         images,
     }
+}
+
+/// Only the messages, as JSON values: what the mock serves. Skips building
+/// the 4 MB JSONL text that [`generate`] makes for files and hashing.
+pub(crate) fn messages(seed: u64) -> Vec<Value> {
+    build(seed)
+        .0
+        .iter()
+        // Plain structs of strings, numbers and options always serialize.
+        .map(|message| serde_json::to_value(message).expect("a message serializes"))
+        .collect()
+}
+
+fn build(seed: u64) -> (Vec<Message>, Vec<ImageSpec>) {
+    let mut rng = SplitMix64::new(seed);
+    let times = timestamps(&mut rng);
+    let images = image_pool();
+    let mut messages: Vec<Message> = Vec::with_capacity(MESSAGE_COUNT);
+    for timestamp in times {
+        let message = next_message(&mut rng, &messages, &images, timestamp);
+        messages.push(message);
+    }
+    (messages, images)
 }
 
 /// Timestamps in seconds, oldest first, spanning exactly 365 days and ending
@@ -224,7 +249,7 @@ fn image_pool() -> Vec<ImageSpec> {
 /// that decides its pixels, so a changed renderer gets new files.
 fn image_file(spec: ImageSpec) -> String {
     let key = format!(
-        "waha-mock image v{RENDER_VERSION} {}x{} {}",
+        "waha-mock image v{RENDER_VERSION} q{JPEG_QUALITY} {}x{} {}",
         spec.width, spec.height, spec.variant
     );
     let hash = hex(&Sha256::digest(key.as_bytes()));
@@ -241,6 +266,11 @@ fn media_path(file: &str) -> String {
     format!("/api/files/{SESSION}/tenk/{file}")
 }
 
+/// An item picked in proportion to its weight.
+///
+/// # Panics
+///
+/// If `items` is empty. Every caller passes a non-empty constant.
 fn weighted<'a, T>(rng: &mut SplitMix64, items: &'a [(T, u64)]) -> &'a T {
     let total: u64 = items.iter().map(|(_, weight)| weight).sum();
     let mut roll = rng.below(total);
@@ -445,7 +475,8 @@ fn text_body(rng: &mut SplitMix64) -> String {
     }
 }
 
-/// Several paragraphs, alternating languages: well over 1,000 characters.
+/// Several paragraphs, alternating languages: about 2,000 characters. A test
+/// checks that 300 seeds all stay over 1,000.
 fn long_text(rng: &mut SplitMix64) -> String {
     let paragraphs = 6 + rng.below(4);
     let mut out = Vec::new();
@@ -480,12 +511,14 @@ pub struct WriteReport {
 }
 
 /// Writes `messages.jsonl`, `chat.json`, `manifest.json` and the images
-/// (`media/*.jpg`) to `dir`. An image whose file already exists is reused:
-/// its name hashes everything that decides its pixels.
+/// (`media/*.jpg`) to `dir`. An existing image is reused when it is a whole
+/// JPEG: its name hashes everything that decides its bytes. New images are
+/// written to a temporary file and renamed, so a crash never leaves a cut file
+/// under the real name.
 ///
 /// # Errors
 ///
-/// Fails if a folder or file can't be written.
+/// Fails if a folder or file can't be written, or an image can't be encoded.
 pub fn write(dir: &Path, seed: u64) -> io::Result<WriteReport> {
     let chat = generate(seed);
     let media_dir = dir.join("media");
@@ -496,8 +529,12 @@ pub fn write(dir: &Path, seed: u64) -> io::Result<WriteReport> {
     for spec in &chat.images {
         let file = image_file(*spec);
         let path = media_dir.join(&file);
-        if !path.is_file() {
-            fs::write(&path, images::render(*spec))?;
+        let reusable = fs::read(&path).is_ok_and(|bytes| images::is_complete_jpeg(&bytes));
+        if !reusable {
+            let bytes = images::render(*spec).map_err(io::Error::other)?;
+            let partial = media_dir.join(format!("{file}.partial"));
+            fs::write(&partial, bytes)?;
+            fs::rename(&partial, &path)?;
             images_written += 1;
         }
         image_list.push(json!({ "file": file, "width": spec.width, "height": spec.height }));
@@ -506,7 +543,8 @@ pub fn write(dir: &Path, seed: u64) -> io::Result<WriteReport> {
     let count = |test: &dyn Fn(&Value) -> bool| chat.messages.iter().filter(|m| test(m)).count();
     let manifest = json!({
         "generator": "waha-mock gen-fixtures (spec P0-08)",
-        "seed": seed,
+        // Hex text: a JSON number this big loses precision in JavaScript or jq.
+        "seed": format!("{seed:#018x}"),
         "chat": CHAT_ID,
         "messages": chat.messages.len(),
         "sha256": chat.sha256(),

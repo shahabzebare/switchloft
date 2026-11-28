@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub use clock::CLOCK_START_MS;
 pub use config::{
-    DEFAULT_API_KEY, DEFAULT_VERSION, Engine, LogSink, MockConfig, Seed, UnknownEngine,
+    DEFAULT_API_KEY, DEFAULT_VERSION, Engine, LogSink, MockConfig, Seed, UnknownEngine, UnknownSeed,
 };
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -48,15 +48,28 @@ pub struct MockServer;
 impl MockServer {
     /// Binds `config.addr` (a free localhost port by default) and serves the
     /// mock in the background until the handle is dropped or shut down (R1).
+    /// With [`Seed::TenK`] it first generates the 10k chat on a blocking
+    /// thread, which takes a moment (well under a second in release builds).
     ///
     /// # Errors
     ///
     /// Fails if the address can't be bound, for example a port in use.
     pub async fn start(config: MockConfig) -> std::io::Result<MockHandle> {
+        let tenk = match config.seed {
+            // CPU-heavy: keep it off the async runtime.
+            Seed::TenK => Some(
+                tokio::task::spawn_blocking(|| {
+                    fixtures::tenk::messages(fixtures::tenk::DEFAULT_SEED)
+                })
+                .await
+                .map_err(std::io::Error::other)?,
+            ),
+            Seed::Builtin => None,
+        };
         let listener = tokio::net::TcpListener::bind(config.addr).await?;
         let addr = listener.local_addr()?;
         let base_url = format!("http://{addr}");
-        let (state, sockets_done) = state::State::new(&config, base_url.clone());
+        let (state, sockets_done) = state::State::new(&config, base_url.clone(), tenk);
         let state = Arc::new(state);
         let app = routes::router(Arc::clone(&state));
         let (stop, stopped) = oneshot::channel::<()>();

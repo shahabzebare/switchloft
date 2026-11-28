@@ -294,13 +294,18 @@ def all_fixtures():
     return out
 
 
+def write(path, text):
+    # newline="\n": the same bytes on every OS, Windows included.
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
 def main():
     rows = []
     for engine, event, case, envelope, source in all_fixtures():
         path = HERE / engine / event / f"{case}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(envelope, ensure_ascii=False, indent=2) + "\n",
-                        encoding="utf-8")
+        write(path, json.dumps(envelope, ensure_ascii=False, indent=2) + "\n")
         rows.append(f"| `{engine}/{event}/{case}.json` | {source}; synthetic | {VERSION} |")
     manifest = "\n".join([
         "# Event fixtures",
@@ -318,7 +323,7 @@ def main():
         *rows,
         "",
     ])
-    (HERE / "MANIFEST.md").write_text(manifest, encoding="utf-8")
+    write(HERE / "MANIFEST.md", manifest)
     print(f"wrote {len(rows)} fixtures and MANIFEST.md")
 
 

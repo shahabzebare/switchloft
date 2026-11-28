@@ -106,7 +106,6 @@ fn names_in(dir: &Path) -> Vec<String> {
         })
         // Skip dotfiles such as Finder's .DS_Store.
         .filter(|name| !name.starts_with('.'))
-        .map(|name| name)
         .collect();
     names.sort();
     names

@@ -16,4 +16,13 @@ run time and reused on later runs.
 To serve the chat from the mock: `just dev-mock --seed tenk`. It's chat
 `120363000000000002@g.us` in session `default`.
 
+Media URLs in the chat are paths on the mock, mapped to files like this:
+
+| URL | File |
+|---|---|
+| `/api/files/default/tenk/<name>.jpg` | `generated/tenk/media/<name>.jpg` |
+| `/api/files/default/tenk/voice/tone-<n>s.ogg` | `voice/tone-<n>s.ogg` |
+
+The mock doesn't serve `/api/files` yet; that arrives with media serving (#75).
+
 Everything committed under `tools/fixtures/` stays under 1 MB.

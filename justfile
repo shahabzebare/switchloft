@@ -3,6 +3,8 @@
 # While a target doesn't exist yet, its recipe prints "skipped: ..." and exits 0.
 
 set dotenv-load
+# Recipe arguments are also passed as "$@", so quoted values stay whole.
+set positional-arguments
 set dotenv-path := "tools/toolchain/versions.env"
 
 # List the recipes
@@ -19,7 +21,7 @@ codegen:
 
 # Run the mock WAHA server (defaults, or flags such as `just dev-mock --seed tenk`)
 dev-mock *ARGS:
-    @if [ -f core/Cargo.toml ]; then cd core && cargo run -p waha-mock -- {{ARGS}}; else echo "skipped: waha-mock arrives with P0-03 (#4) and P0-07 (#8)"; fi
+    @if [ -f core/Cargo.toml ]; then cd core && cargo run -p waha-mock -- "$@"; else echo "skipped: waha-mock arrives with P0-03 (#4) and P0-07 (#8)"; fi
 
 # Generate the 10k-message test chat into tools/fixtures/generated/ (git-ignored)
 fixtures:

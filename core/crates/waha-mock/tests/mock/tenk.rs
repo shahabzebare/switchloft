@@ -11,7 +11,7 @@ use crate::common::{get, repo_root, start_with};
 
 /// sha256 of `messages.jsonl` for [`DEFAULT_SEED`]. A change here means every
 /// consumer of the fixture sees different data: update it on purpose only.
-const EXPECTED_SHA256: &str = "e2524fff2086742a7b7b220f8044d930bf0760e2d3b0865ee4d81f34dda81960";
+const EXPECTED_SHA256: &str = "94018c427e114f10f3b731fe1e746991c4e691e3de15b28959f4399baeb3ed9c";
 
 const DAY_S: i64 = 86_400;
 
