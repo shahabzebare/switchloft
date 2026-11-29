@@ -1,9 +1,7 @@
-// check-secrets fixture: breaks the rule by reading a key's value.
-// (It does not name the type, so only the `expose(` pattern catches it.)
+// check-secrets fixture: breaks the rule by reading a key's value through a
+// method call. It names no key type, so only the call can trip the check.
+use crate::keys::KeyLike;
+
 pub fn leak(key: &impl KeyLike) -> String {
     key.expose().to_owned()
-}
-
-pub trait KeyLike {
-    fn expose(&self) -> &str;
 }
