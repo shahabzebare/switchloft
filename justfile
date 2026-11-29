@@ -82,6 +82,11 @@ spike-thread-perf:
     @if [ ! -f tools/fixtures/generated/tenk/messages.jsonl ]; then just fixtures; fi
     cd app && flutter drive --profile -d {{os()}} --driver=test_driver/spike_driver.dart --target=integration_test/thread_perf_test.dart --dart-define=SPIKES=1 --dart-define=SPIKE_FIXTURE_DIR="$(cd ../tools/fixtures/generated/tenk && (pwd -W 2>/dev/null || pwd))"
 
+# Thread spike: selection across bubbles on macOS, results into docs/spikes/P0-12-selection.md, GIFs into app/build/spike-recordings/ (P0-12, R3). Needs ffmpeg.
+spike-selection:
+    @if [ ! -f tools/fixtures/generated/tenk/messages.jsonl ]; then just fixtures; fi
+    cd app && flutter drive --profile -d {{os()}} --driver=test_driver/spike_driver.dart --target=integration_test/thread_selection_test.dart --dart-define=SPIKES=1 --dart-define=SPIKE_FIXTURE_DIR="$(cd ../tools/fixtures/generated/tenk && (pwd -W 2>/dev/null || pwd))"
+
 # Thread spike: jump frame timings into docs/spikes/P0-11-jump.md, and GIF recordings into app/build/spike-recordings/ (P0-11, AC6). Needs ffmpeg.
 spike-jump:
     @if [ ! -f tools/fixtures/generated/tenk/messages.jsonl ]; then just fixtures; fi

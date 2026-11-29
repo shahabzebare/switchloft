@@ -1,9 +1,11 @@
-// Host side of the spike runs (`flutter drive`, specs P0-10 and P0-11). The
+// Host side of the spike runs (`flutter drive`, specs P0-10 to P0-12). The
 // app runs sandboxed, so it sends its results here, and this writes them:
 // - `frame_report`: into docs/spikes/P0-10-thread.md, between the
 //   frame-timings markers, with the machine and display it ran on;
 // - `jump_report`: into docs/spikes/P0-11-jump.md, between the
 //   jump-timings markers;
+// - `selection_report`: into docs/spikes/P0-12-selection.md, between the
+//   selection-results markers;
 // - `screenshots`: PNGs into app/build/spike-screenshots/;
 // - `recordings`: frames with their times, made into GIFs in
 //   app/build/spike-recordings/ with ffmpeg.
@@ -19,6 +21,10 @@ const _end = '<!-- frame-timings:end -->';
 const _jumpReport = '../docs/spikes/P0-11-jump.md';
 const _jumpBegin = '<!-- jump-timings:begin -->';
 const _jumpEnd = '<!-- jump-timings:end -->';
+
+const _selectionReport = '../docs/spikes/P0-12-selection.md';
+const _selectionBegin = '<!-- selection-results:begin -->';
+const _selectionEnd = '<!-- selection-results:end -->';
 
 Future<void> main() => integrationDriver(
   responseDataCallback: (data) async {
@@ -39,6 +45,9 @@ Future<void> main() => integrationDriver(
     }
     if (data['jump_report'] case final String table) {
       await _writeJumpReport(table, data);
+    }
+    if (data['selection_report'] case final String table) {
+      await _writeSelectionReport(table, data);
     }
     if (data['recordings'] case final Map<String, dynamic> recordings) {
       for (final MapEntry(:key, :value) in recordings.entries) {
@@ -140,6 +149,25 @@ void _replaceSection(
     text.replaceRange(from, to + end.length, [begin, ...lines, end].join('\n')),
   );
   stdout.writeln('Wrote the frame timings to ${file.absolute.path}');
+}
+
+Future<void> _writeSelectionReport(
+  String table,
+  Map<String, dynamic> data,
+) async {
+  final host = await _host();
+  _replaceSection(_selectionReport, _selectionBegin, _selectionEnd, [
+    '',
+    '- Machine: ${host.machine}',
+    '- OS: ${host.os}',
+    '- Display refresh rate: ${(data['refresh_rate'] as num).round()} Hz',
+    '- Window: ${data['window']}',
+    '- Build: profile (`just spike-selection`), commit ${host.commit}, '
+        '${_today()}',
+    '',
+    table,
+    '',
+  ]);
 }
 
 String _today() => DateTime.now().toUtc().toIso8601String().substring(0, 10);
