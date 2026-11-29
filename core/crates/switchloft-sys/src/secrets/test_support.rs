@@ -126,3 +126,35 @@ impl Subscriber for LogCapture {
 
     fn exit(&self, _: &span::Id) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LogCapture;
+
+    /// A callsite that only the test below hits, so its first hit is the
+    /// one the test controls.
+    fn first_hit_elsewhere_callsite() {
+        tracing::warn!(marker = "first-hit-elsewhere", "an event");
+    }
+
+    /// `tracing` caches each callsite's interest the first time it fires.
+    /// Here another thread, logging into no capture, fires the callsite
+    /// first while this thread's capture runs. The capture must still see
+    /// this thread's event: secrets tests run in parallel, and their log
+    /// assertions must not depend on which thread logged first.
+    #[test]
+    fn capture_sees_events_from_a_callsite_another_thread_hit_first() {
+        let logs = LogCapture::default();
+        logs.run(|| {
+            std::thread::spawn(first_hit_elsewhere_callsite)
+                .join()
+                .expect("the other thread does not panic");
+            first_hit_elsewhere_callsite();
+        });
+        assert!(
+            logs.text().contains("first-hit-elsewhere"),
+            "captured: {:?}",
+            logs.text()
+        );
+    }
+}
