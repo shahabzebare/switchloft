@@ -656,6 +656,39 @@ mod tests {
         assert!(!store.path().exists(), "no secrets file is created");
     }
 
+    /// If the file is created again under a new salt (deleted, then another
+    /// store unlocked the folder, maybe with another passphrase), the session
+    /// key can't read it. The store locks itself; it must neither serve its
+    /// old entries nor write them over the new file.
+    #[test]
+    fn file_created_again_under_new_salt_locks_the_store() {
+        let dir = TestDir::new("file-recreated");
+        let store = unlocked_store(&dir);
+        let key_ref = KeyRef::for_server(&"srv");
+        store.put(&key_ref, &pass("old")).expect("put");
+
+        std::fs::remove_file(store.path()).expect("remove the file");
+        let other = FileStore::with_kdf_params(dir.path(), TEST_KDF);
+        other
+            .unlock(&pass("another passphrase"))
+            .expect("creates a new file");
+        other.put(&key_ref, &pass("new")).expect("put");
+
+        let got = store
+            .get(&key_ref)
+            .map(|s| s.map(|s| s.expose().to_owned()));
+        assert!(matches!(got, Err(SecretError::Locked)), "{got:?}");
+        assert!(store.is_locked());
+        assert!(matches!(
+            store.put(&key_ref, &pass("old again")),
+            Err(SecretError::Locked)
+        ));
+        store
+            .unlock(&pass("another passphrase"))
+            .expect("unlock the new file");
+        assert_eq!(read(&store, &key_ref).as_deref(), Some("new"));
+    }
+
     /// `Debug` must not wait for the state lock: an unlock (Argon2) on
     /// another thread holds it for a long time, and formatting the store on
     /// a thread that holds it would deadlock.
