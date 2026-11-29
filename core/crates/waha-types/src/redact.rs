@@ -464,6 +464,35 @@ mod tests {
     }
 
     #[test]
+    fn query_value_inside_a_debug_string_ends_before_the_escaping_backslash() {
+        // tracing renders a &str field with Debug, so the quotes around a URL
+        // inside that field are escaped. The backslash belongs to the quote.
+        assert_eq!(
+            s(r#"body="..url=\"h?x-api-key=SECRET\" n=1""#),
+            r#"body="..url=\"h?x-api-key=***\" n=1""#
+        );
+        // The same built with Debug, at one and two levels.
+        let field = format!("url={:?}", "h?x-api-key=SECRET");
+        let masked = format!("url={:?}", "h?x-api-key=***");
+        assert_eq!(
+            s(&format!("body={field:?} n=1")),
+            format!("body={masked:?} n=1")
+        );
+        assert_eq!(
+            s(&format!("outer={:?}", format!("body={field:?}"))),
+            format!("outer={:?}", format!("body={masked:?}"))
+        );
+        // A backslash inside the key is still masked with it.
+        let field = format!("url={:?}", r"h?x-api-key=SE\CRET");
+        assert_eq!(
+            s(&format!("body={field:?} n=1")),
+            format!("body={masked:?} n=1")
+        );
+        assert_eq!(s(r"x-api-key=SE\CRET&a=1"), "x-api-key=***&a=1");
+        assert_eq!(s(r"x-api-key=SECRET\ tail"), "x-api-key=*** tail");
+    }
+
+    #[test]
     fn quoted_values_after_header_and_query_markers_are_scrubbed() {
         // A quoted value after the header marker.
         assert_eq!(s(r#"x-api-key: "SECRET" n=1"#), r#"x-api-key: "***" n=1"#);
@@ -605,6 +634,33 @@ mod tests {
             prop_assert_eq!(&out, &format!("{prefix}{name}={REDACTED}{suffix}"));
             prop_assume!(!prefix.contains(&key) && !suffix.contains(&key));
             prop_assert!(!out.contains(&key));
+        }
+
+        #[test]
+        fn no_key_survives_in_query_form_inside_a_debug_string(
+            prefix in filler(),
+            name in pattern_casing(),
+            // As in the query form, and the last character is not `\` (it
+            // would read as the escaping of the closing quote).
+            key in "[!#-%(-~][!#-%(-~]{6,62}[!#-%(-\\[\\]-~]",
+            depth in 1usize..=2,
+            suffix in filler(),
+        ) {
+            let mut field = format!("url=\"h?{name}={key}\"");
+            let mut masked = format!("url=\"h?{name}={REDACTED}\"");
+            // The key as it reads after the same escaping.
+            let mut shown = key.clone();
+            for _ in 0..depth {
+                field = format!("{field:?}");
+                masked = format!("{masked:?}");
+                let debug = format!("{shown:?}");
+                shown = debug[1..debug.len() - 1].to_owned();
+            }
+            let text = format!("{prefix} body={field}{suffix}");
+            let out = s(&text);
+            prop_assert_eq!(&out, &format!("{prefix} body={masked}{suffix}"));
+            prop_assume!(!prefix.contains(&shown) && !suffix.contains(&shown));
+            prop_assert!(!out.contains(&shown));
         }
 
         #[test]
