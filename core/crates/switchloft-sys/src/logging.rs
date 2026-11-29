@@ -737,7 +737,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
     use tracing_subscriber::Registry;
     use tracing_subscriber::layer::SubscriberExt;
 
@@ -928,6 +928,58 @@ mod tests {
         );
         // One event reaches the sink as one write.
         assert_eq!(sink.writes().len(), 1);
+    }
+
+    /// A writer whose first write tells the test it has started, then waits
+    /// until the test opens the gate.
+    struct Gated {
+        inner: Capture,
+        entered: Option<mpsc::Sender<()>>,
+        gate: Option<mpsc::Receiver<()>>,
+    }
+
+    impl Write for Gated {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if let Some(entered) = self.entered.take() {
+                let _ = entered.send(());
+            }
+            if let Some(gate) = self.gate.take() {
+                let _ = gate.recv();
+            }
+            self.inner.write(data)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn dropping_a_writer_guard_writes_every_queued_line_first() {
+        const LINES: usize = 1_000;
+        let sink = Capture::default();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (gate_tx, gate_rx) = mpsc::channel();
+        let (mut writer, guard) = non_blocking(Gated {
+            inner: sink.clone(),
+            entered: Some(entered_tx),
+            gate: Some(gate_rx),
+        });
+        writer.write_all(b"line 0\n").unwrap();
+        // The writer thread is now held inside that first write, so every
+        // later line waits in the queue.
+        entered_rx.recv().unwrap();
+        for n in 1..LINES {
+            writer.write_all(format!("line {n}\n").as_bytes()).unwrap();
+        }
+        assert!(sink.writes().is_empty());
+        gate_tx.send(()).unwrap();
+        // Draining memory takes far less than the guard's 1 s wait.
+        drop(guard);
+        let expected: Vec<Vec<u8>> = (0..LINES)
+            .map(|n| format!("line {n}\n").into_bytes())
+            .collect();
+        assert_eq!(sink.writes(), expected);
     }
 
     // ---- R6: line format -----------------------------------------------------
@@ -1468,6 +1520,53 @@ mod tests {
                 other.map(|(_, w)| w)
             ),
         }
+    }
+
+    /// Makes a folder writable again on drop, so `TempDir` can remove it
+    /// even when a test fails while it is read-only.
+    #[cfg(unix)]
+    struct Writable<'a>(&'a Path);
+
+    #[cfg(unix)]
+    impl Drop for Writable<'_> {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_startup_prune_keeps_file_logging_with_a_warning() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new("prune-failed");
+        let dir = &tmp.0;
+        // The file the appender opens (today's, or tomorrow's if UTC midnight
+        // passes), so it needs no new file, and an old file to delete.
+        let now = SystemClock.now_secs();
+        for at in [now, now + SECS_PER_DAY] {
+            touch(dir, &LogRotation::Daily.file_name(at));
+        }
+        touch(dir, &day(1));
+        let _writable = Writable(dir);
+        // Files in it can still be written, but none can be deleted.
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        // Root ignores permissions; skip rather than pass vacuously.
+        if fs::write(dir.join("probe"), b"").is_ok() {
+            eprintln!("skipped: this user can write to a read-only folder (root?)");
+            return;
+        }
+        let mut config = LogConfig::new(dir);
+        config.max_files = NonZeroUsize::MIN;
+        match open_file_sink(&config, SystemClock) {
+            Ok((mut writer, Some(LogWarning::PruneFailed { logs_dir, reason }))) => {
+                assert_eq!(&logs_dir, dir);
+                assert!(!reason.is_empty());
+                writer.write_all(b"still logging\n").unwrap();
+            }
+            other => panic!("expected PruneFailed, got {:?}", other.map(|(_, w)| w)),
+        }
+        assert!(dir.join(day(1)).exists());
     }
 
     #[cfg(unix)]

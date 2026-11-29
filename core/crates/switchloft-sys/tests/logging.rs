@@ -574,13 +574,14 @@ fn non_utf8_switchloft_log_starts_with_the_default_filter_and_a_warning() {
     assert!(!text.contains("core-debug-marker"), "{text}");
 }
 
-/// The flush test logs from this many threads at once, so lines queue up
-/// faster than the one writer thread writes them.
+/// The flush test logs from this many threads at once.
 const LOGGING_THREADS: usize = 4;
 /// How many lines each of those threads logs.
-const LINES_PER_THREAD: usize = 1_000;
-/// How many lines the flush test queues before it drops the guard. Small
-/// enough that the writer drains them well within the guard's 1 s wait.
+const LINES_PER_THREAD: usize = 25;
+/// How many lines the flush test logs before it drops the guard. Few enough
+/// that even a slow disk writes them well within the guard's 1 s wait; the
+/// unit test `dropping_a_writer_guard_writes_every_queued_line_first` proves
+/// queued lines are written, with the writer held until they are queued.
 const QUEUED_LINES: usize = LOGGING_THREADS * LINES_PER_THREAD;
 
 #[test]
