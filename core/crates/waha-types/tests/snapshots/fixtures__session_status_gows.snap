@@ -145,7 +145,7 @@ expression: decoded
                 },
             ],
             data: PasskeyConfirmation {
-                code: "1234",
+                code: ***,
             },
         },
         me: None,
@@ -196,7 +196,7 @@ expression: decoded
             ],
             data: PasskeyChallenge(
                 PasskeyChallenge {
-                    challenge: "9WVUYm9AsQ",
+                    challenge: ***,
                     timeout: Some(
                         60000,
                     ),

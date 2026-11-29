@@ -17,7 +17,9 @@
 //!
 //! **Privacy:** chat and message ids, [`MeInfo`], [`GroupParticipant`] and
 //! [`WaMessage`] contain phone numbers or message text. Never log their
-//! `Debug` or `Display` output at `info` or above.
+//! `Debug` or `Display` output at `info` or above. [`StatusData`] can hold
+//! passkey secrets and the engine's raw text: log `status.as_str()` and the
+//! [`FailedEvent`] instead.
 
 #![warn(missing_docs)]
 

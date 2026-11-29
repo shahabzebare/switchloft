@@ -5,6 +5,12 @@
 //!
 //! Units are mixed (research receiving gotcha 11), so every timestamp field
 //! names its unit.
+//!
+//! **Privacy:** a status's data can hold passkey secrets and the engine's raw
+//! text. Log `status.as_str()` and, on `FAILED`, the [`FailedEvent`] at
+//! `info`; never the `Debug` of [`StatusData`] or of a body that holds it.
+
+use std::fmt;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
@@ -93,6 +99,10 @@ pub struct StatusEntry {
 /// receiving §4.1, sessions §4.11).
 ///
 /// `data` is decoded with the status as context, by [`StatusData::from_parts`].
+///
+/// **Privacy:** `data` can hold passkey data and the engine's raw text (see
+/// [`StatusData`]). Log `status.as_str()` and, on `FAILED`, the
+/// [`FailedEvent`] at `info`; never the `Debug` of the body or its data.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(from = "SessionStatusBodyWire")]
 pub struct SessionStatusBody {
@@ -143,7 +153,13 @@ impl From<SessionStatusBodyWire> for SessionStatusBody {
 /// Once a part is typed, the rest is treated like any unknown field and
 /// dropped: unknown keys, and on `WORKING` a malformed `reachoutTimelock` or
 /// `messageCapping` next to one that decodes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// **Privacy:** log `status.as_str()` and, on `FAILED`, the [`FailedEvent`]
+/// at `info`; never the `Debug` of the data. `Debug` prints the
+/// `PASSKEY_CONFIRMATION_REQUIRED` code and the WebAuthn challenge as `***`,
+/// but [`StatusData::Raw`] and a [`FailedReason`] print what the engine sent,
+/// which can hold anything.
+#[derive(Clone, PartialEq, Eq)]
 pub enum StatusData {
     /// `data` was `null` or missing.
     None,
@@ -235,6 +251,44 @@ impl StatusData {
     }
 }
 
+impl fmt::Debug for StatusData {
+    /// Like a derived `Debug`, but the passkey confirmation code prints as
+    /// `***`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StatusData::None => f.write_str("None"),
+            StatusData::PasskeyChallenge(challenge) => {
+                f.debug_tuple("PasskeyChallenge").field(challenge).finish()
+            }
+            StatusData::PasskeyConfirmation { code: _ } => f
+                .debug_struct("PasskeyConfirmation")
+                .field("code", &Redacted)
+                .finish(),
+            StatusData::Working {
+                reachout_timelock,
+                message_capping,
+            } => f
+                .debug_struct("Working")
+                .field("reachout_timelock", reachout_timelock)
+                .field("message_capping", message_capping)
+                .finish(),
+            StatusData::Failed { reason } => {
+                f.debug_struct("Failed").field("reason", reason).finish()
+            }
+            StatusData::Raw(value) => f.debug_tuple("Raw").field(value).finish(),
+        }
+    }
+}
+
+/// Stands in for a secret in `Debug` output: it prints `***`.
+struct Redacted;
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("***")
+    }
+}
+
 /// One optional key of a `data` object.
 enum Field<T> {
     /// The key is missing.
@@ -265,7 +319,10 @@ impl<T: DeserializeOwned> Field<T> {
 }
 
 /// The WebAuthn request options of `PASSKEY_REQUIRED` (research sessions §4.8).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+///
+/// **Privacy:** the challenge is a one-time secret for the passkey sign-in.
+/// `Debug` prints it as `***`; never log the field itself.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PasskeyChallenge {
     /// The base64url challenge.
@@ -281,6 +338,29 @@ pub struct PasskeyChallenge {
     pub user_verification: Option<String>,
     /// WebAuthn extensions, passed through as sent.
     pub extensions: Option<Value>,
+}
+
+impl fmt::Debug for PasskeyChallenge {
+    /// Like a derived `Debug`, but the challenge prints as `***`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured, so a new field can't be left out by accident.
+        let Self {
+            challenge: _,
+            timeout,
+            rp_id,
+            allow_credentials,
+            user_verification,
+            extensions,
+        } = self;
+        f.debug_struct("PasskeyChallenge")
+            .field("challenge", &Redacted)
+            .field("timeout", timeout)
+            .field("rp_id", rp_id)
+            .field("allow_credentials", allow_credentials)
+            .field("user_verification", user_verification)
+            .field("extensions", extensions)
+            .finish()
+    }
 }
 
 /// One entry of `allowCredentials`.
@@ -303,6 +383,10 @@ pub struct PasskeyCredential {
 /// `event` is camelCase on the wire and every other field is PascalCase:
 /// `Reason`, `Code`, `Expire` and `Message`. Which fields are present depends
 /// on the event. The whole object, including `Raw`, is kept in `raw`.
+///
+/// **Privacy:** `message` and `raw` are the engine's text as sent, and
+/// `Debug` prints them. Log only [`FailedReason::event`] at `info`, never the
+/// `Debug` of the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedReason {
     /// What happened.
