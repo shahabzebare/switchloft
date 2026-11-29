@@ -95,9 +95,23 @@ pub enum LogRotation {
     Hourly,
 }
 
-/// Settings for [`init`]. Start from [`LogConfig::new`] and change the
-/// fields you need; the struct is `#[non_exhaustive]`, so adding a setting
-/// later doesn't break callers.
+/// Settings for [`init`]. Start from [`LogConfig::new`] and chain the
+/// `with_*` methods for the settings you need (or set the fields). The struct
+/// is `#[non_exhaustive]`, so other crates can't write it as a struct
+/// literal, and adding a setting later doesn't break callers.
+///
+/// # Examples
+///
+/// ```
+/// use switchloft_sys::logging::LogConfig;
+/// use tracing::Level;
+///
+/// let config = LogConfig::new("/path/to/logs")
+///     .with_level(Level::DEBUG)
+///     .with_stderr(true);
+/// assert_eq!(config.level, Level::DEBUG);
+/// assert!(config.stderr);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LogConfig {
@@ -129,25 +143,29 @@ impl LogConfig {
 
     /// Returns these settings with [`LogConfig::level`] set to `level`.
     #[must_use]
-    pub fn with_level(self, _level: Level) -> Self {
+    pub fn with_level(mut self, level: Level) -> Self {
+        self.level = level;
         self
     }
 
     /// Returns these settings with [`LogConfig::stderr`] set to `stderr`.
     #[must_use]
-    pub fn with_stderr(self, _stderr: bool) -> Self {
+    pub fn with_stderr(mut self, stderr: bool) -> Self {
+        self.stderr = stderr;
         self
     }
 
     /// Returns these settings with [`LogConfig::rotation`] set to `rotation`.
     #[must_use]
-    pub fn with_rotation(self, _rotation: LogRotation) -> Self {
+    pub fn with_rotation(mut self, rotation: LogRotation) -> Self {
+        self.rotation = rotation;
         self
     }
 
     /// Returns these settings with [`LogConfig::max_files`] set to `max_files`.
     #[must_use]
-    pub fn with_max_files(self, _max_files: NonZeroUsize) -> Self {
+    pub fn with_max_files(mut self, max_files: NonZeroUsize) -> Self {
+        self.max_files = max_files;
         self
     }
 }

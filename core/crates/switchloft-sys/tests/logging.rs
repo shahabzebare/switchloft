@@ -181,9 +181,7 @@ fn init_writes_scrubbed_lines_to_a_dated_file() {
 #[test]
 fn stderr_flag_mirrors_scrubbed_lines_to_stderr() {
     if let Some(dir) = child_dir() {
-        let mut config = LogConfig::new(&dir);
-        config.stderr = true;
-        let guard = logging::init(config).expect("init");
+        let guard = logging::init(LogConfig::new(&dir).with_stderr(true)).expect("init");
         tracing::info!(target: "switchloft_core", "mirrored x-api-key=SECRET");
         drop(guard);
         return;
@@ -330,9 +328,8 @@ fn startup_leaves_the_newest_seven_of_ten_dated_files() {
 
 /// The child body for the unwritable-folder tests.
 fn log_with_unwritable_dir(logs_dir: &Path, stderr: bool) {
-    let mut config = LogConfig::new(logs_dir);
-    config.stderr = stderr;
-    let guard = logging::init(config).expect("init never fails on a bad folder");
+    let guard = logging::init(LogConfig::new(logs_dir).with_stderr(stderr))
+        .expect("init never fails on a bad folder");
     assert!(
         matches!(
             guard.warnings(),
