@@ -46,6 +46,7 @@ use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing::{Level, Metadata, Subscriber};
@@ -77,8 +78,8 @@ const SECS_PER_HOUR: u64 = 3_600;
 const SECS_PER_DAY: u64 = 86_400;
 
 /// Set by an [`init`] call before it does anything else, and kept once that
-/// call installs logging. Cleared again when the call finds another global
-/// subscriber, because Switchloft logging was then never installed.
+/// call installs logging. Cleared again when another global subscriber is
+/// already installed, because Switchloft logging was then never installed.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// How often a new log file starts. Periods are UTC.
@@ -194,26 +195,34 @@ pub enum LogInitError {
 /// - [`LogInitError::AlreadyInitialized`] if `init` already installed logging
 ///   in this process, or another call is running. It touches nothing.
 /// - [`LogInitError::GlobalSubscriberAlreadySet`] if other code installed a
-///   global subscriber first. A later call returns the same error. Usually
-///   it touches nothing, but if other code installs its subscriber while
-///   `init` runs, `init` may already have created the logs folder and
-///   deleted old log files.
+///   global subscriber first. It touches nothing, and a later call returns
+///   the same error. A scoped subscriber (`tracing::subscriber::with_default`
+///   or `set_default`) is not a global one and doesn't stop `init`.
 ///
 /// Neither error replaces the subscriber already in place.
+///
+/// The subscriber is installed before the sinks open, so that a failure to
+/// install it leaves the logs folder alone. Lines that other threads log in
+/// the moment between the two are dropped.
 pub fn init(config: LogConfig) -> Result<LogGuard, LogInitError> {
     // First, so a second call has no side effects at all.
     if INITIALIZED.swap(true, Ordering::SeqCst) {
         return Err(LogInitError::AlreadyInitialized);
     }
-    if tracing::dispatcher::has_been_set() {
+
+    let (filter, filter_warning) = filter_from_env(config.level);
+    let sinks = Arc::new(OnceLock::new());
+    let subscriber = Registry::default()
+        .with(filter)
+        .with(fmt_layer(ScrubMakeWriter::new(LateSinks(Arc::clone(
+            &sinks,
+        )))));
+    if tracing::subscriber::set_global_default(subscriber).is_err() {
         INITIALIZED.store(false, Ordering::SeqCst);
         return Err(LogInitError::GlobalSubscriberAlreadySet);
     }
 
-    let mut warnings = Vec::new();
-    let (filter, filter_warning) = filter_from_env(config.level);
-    warnings.extend(filter_warning);
-
+    let mut warnings: Vec<LogWarning> = filter_warning.into_iter().collect();
     let mut workers = Vec::new();
     let file = match open_file_sink(&config, SystemClock) {
         Ok((writer, prune_warning)) => {
@@ -234,15 +243,9 @@ pub fn init(config: LogConfig) -> Result<LogGuard, LogInitError> {
         writer
     });
 
-    let subscriber = Registry::default()
-        .with(filter)
-        .with(file.map(|w| fmt_layer(ScrubMakeWriter::new(w))))
-        .with(stderr.map(|w| fmt_layer(ScrubMakeWriter::new(w))));
-    if tracing::subscriber::set_global_default(subscriber).is_err() {
-        // Other code won a race. The writer threads stop as `workers` drops.
-        INITIALIZED.store(false, Ordering::SeqCst);
-        return Err(LogInitError::GlobalSubscriberAlreadySet);
-    }
+    // Only this call fills the slot (`INITIALIZED` admits one), so `set`
+    // can't find it full.
+    let _ = sinks.set(Sinks { file, stderr });
 
     for warning in &warnings {
         tracing::warn!(warning = %warning, "logging setup degraded");
@@ -294,9 +297,10 @@ fn default_directives(level: Level) -> String {
     format!("warn,switchloft_={level},waha_={level}")
 }
 
-/// The formatting layer shared by the file and stderr sinks: the default full
-/// format with UTC timestamps and targets, never ANSI colours (set explicitly,
-/// in case another crate turns on tracing-subscriber's `ansi` feature).
+/// The formatting layer: the default full format with UTC timestamps and
+/// targets, never ANSI colours (set explicitly, in case another crate turns on
+/// tracing-subscriber's `ansi` feature). Each event is formatted and scrubbed
+/// once, then written to every sink.
 fn fmt_layer<S, W>(writer: W) -> fmt::Layer<S, fmt::format::DefaultFields, fmt::format::Format, W>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
@@ -361,6 +365,61 @@ fn open_file_sink<C: Clock>(
         config.max_files,
     );
     Ok((writer, warning))
+}
+
+/// Where formatted lines go. [`init`] fills it once, right after it installs
+/// the subscriber.
+struct Sinks {
+    file: Option<NonBlocking>,
+    stderr: Option<NonBlocking>,
+}
+
+/// A `MakeWriter` for sinks that open after the subscriber is installed.
+/// Until they do, lines go nowhere.
+struct LateSinks(Arc<OnceLock<Sinks>>);
+
+impl<'a> MakeWriter<'a> for LateSinks {
+    type Writer = SinkWriter<'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        SinkWriter(self.0.get())
+    }
+}
+
+/// Writes each line to every open sink.
+struct SinkWriter<'a>(Option<&'a Sinks>);
+
+impl SinkWriter<'_> {
+    fn sinks(&self) -> impl Iterator<Item = &NonBlocking> {
+        self.0
+            .into_iter()
+            .flat_map(|sinks| [&sinks.file, &sinks.stderr])
+            .flatten()
+    }
+}
+
+impl Write for SinkWriter<'_> {
+    /// Every sink gets the whole line, even if another one failed; the first
+    /// error is returned.
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let mut first_error = None;
+        for sink in self.sinks() {
+            if let Err(error) = sink.make_writer().write_all(data) {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(data.len()), Err)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut first_error = None;
+        for sink in self.sinks() {
+            if let Err(error) = sink.make_writer().flush() {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
 }
 
 /// A `MakeWriter` whose writers scrub each event before passing it on.
