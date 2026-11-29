@@ -400,6 +400,41 @@ mod tests {
         assert_eq!(null_version.tier, Tier::Unknown);
     }
 
+    /// Review finding: a non-string engine or tier (research sessions §4.1
+    /// has `"engine": {"engine": "NOWEB"}` on session info) gives `Unknown`
+    /// instead of failing the envelope.
+    #[test]
+    fn engine_and_tier_of_any_other_json_type_decode_to_unknown() {
+        for value in [
+            serde_json::json!({ "engine": "NOWEB" }),
+            serde_json::json!(5),
+            serde_json::json!(true),
+            serde_json::json!(["GOWS"]),
+            serde_json::json!(null),
+        ] {
+            let engine = serde_json::from_value::<Engine>(value.clone());
+            assert_eq!(engine.ok(), Some(Engine::Unknown), "{value}");
+            let tier = serde_json::from_value::<Tier>(value.clone());
+            assert_eq!(tier.ok(), Some(Tier::Unknown), "{value}");
+        }
+    }
+
+    /// Review finding: `environment` is on every envelope, so odd value
+    /// types must not fail it.
+    #[test]
+    fn waha_environment_survives_non_string_fields() {
+        let env: WahaEnvironment = serde_json::from_value(serde_json::json!({
+            "version": "2026.10.1", "engine": { "engine": "NOWEB" }, "tier": 1,
+            "browser": { "path": "/usr/bin/chromium" }, "platform": 64
+        }))
+        .expect("environment with odd value types decodes");
+        assert_eq!(
+            (env.engine, env.tier, env.browser, env.platform),
+            (Engine::Unknown, Tier::Unknown, None, None)
+        );
+        assert_eq!(env.version.as_deref(), Some("2026.10.1"));
+    }
+
     #[test]
     fn waha_environment_decodes_research_examples() {
         // receiving §2 / sessions §4.10, as in the fixtures (worker, null browser).

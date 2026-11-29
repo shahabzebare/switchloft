@@ -424,7 +424,7 @@ mod tests {
             "id": "false_1@c.us_A", "timestamp": 1, "from": "1@c.us", "fromMe": false,
             "body": "still here", "hasMedia": true,
             "media": { "url": "u", "mimetype": "image/jpeg", "filename": 123 },
-            "location": { "latitude": "1", "longitude": "2", "live": "false" },
+            "location": { "latitude": "1", "longitude": "2", "name": 5 },
             "vCards": [null],
             "replyTo": { "id": "B", "body": "quoted", "media": { "url": 5 } },
             "_data": {}
@@ -439,6 +439,30 @@ mod tests {
         let broken_reply =
             message(json!({ "id": "false_1@c.us_A", "timestamp": 1, "replyTo": "B" }));
         assert_eq!(broken_reply.reply_to, None);
+    }
+
+    /// Review finding: a non-bool `fromMe` or `live` drops that flag, not
+    /// the whole message or location.
+    #[test]
+    fn non_bool_flags_decode_to_none() {
+        for from_me in [json!("true"), json!(1), json!({})] {
+            let decoded = serde_json::from_value::<WaMessage>(json!({
+                "id": "true_1@c.us_A", "timestamp": 1, "fromMe": from_me, "body": "kept"
+            }));
+            let decoded = decoded.map(|m| (m.from_me, m.body));
+            assert_eq!(
+                decoded.ok(),
+                Some((None, Some("kept".to_owned()))),
+                "{from_me}"
+            );
+        }
+        let location = message(json!({ "id": "true_1@c.us_A", "timestamp": 1,
+            "location": { "latitude": "1", "longitude": "2", "live": "false", "name": "Place" } }))
+        .location;
+        assert_eq!(
+            location.map(|l| (l.live, l.name)),
+            Some((None, Some("Place".to_owned())))
+        );
     }
 
     #[test]

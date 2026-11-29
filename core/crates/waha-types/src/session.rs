@@ -1006,6 +1006,39 @@ mod tests {
         );
     }
 
+    /// Review finding: a malformed restriction next to a `null` one must not
+    /// look like "no restriction" (the 475 banner would never show). With
+    /// nothing typed, the data is kept whole.
+    #[test]
+    fn working_keeps_data_raw_when_a_key_is_malformed_and_none_decodes() {
+        for data in [
+            json!({ "reachoutTimelock": null, "messageCapping": { "cappingStatus": 1 } }),
+            json!({ "reachoutTimelock": { "isActive": "yes" }, "messageCapping": null }),
+            json!({ "messageCapping": { "cappingStatus": "CAPPED" } }),
+        ] {
+            assert_eq!(
+                StatusData::from_parts(&SessionStatus::Working, Some(data.clone())),
+                StatusData::Raw(data.clone()),
+                "{data}"
+            );
+        }
+        // Only nulls, or an empty object, fit the shape: no restriction.
+        for data in [
+            json!({ "reachoutTimelock": null, "messageCapping": null }),
+            json!({ "messageCapping": null }),
+            json!({}),
+        ] {
+            assert_eq!(
+                StatusData::from_parts(&SessionStatus::Working, Some(data.clone())),
+                StatusData::Working {
+                    reachout_timelock: None,
+                    message_capping: None
+                },
+                "{data}"
+            );
+        }
+    }
+
     /// Review finding: one odd `statuses` entry must not fail the event.
     #[test]
     fn odd_statuses_entries_are_skipped_or_kept_leniently() {
