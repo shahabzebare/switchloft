@@ -1228,6 +1228,61 @@ mod tests {
         assert_eq!(names(dir).len(), 8);
     }
 
+    /// A clock whose first reading is `first` and every later one `later`.
+    struct TwoStepClock {
+        first: u64,
+        later: u64,
+        read: AtomicBool,
+    }
+
+    impl TwoStepClock {
+        fn new(first: u64, later: u64) -> Self {
+            Self {
+                first,
+                later,
+                read: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl Clock for TwoStepClock {
+        fn now_secs(&self) -> u64 {
+            if self.read.swap(true, Ordering::SeqCst) {
+                self.later
+            } else {
+                self.first
+            }
+        }
+    }
+
+    /// 2100-01-02T00:00:00Z, far from the real date, so the file the real
+    /// appender opens is never the "current" one in this test.
+    const JAN_2_2100: u64 = 4_102_531_200;
+
+    #[test]
+    fn startup_prune_and_first_rotation_share_one_clock_reading() {
+        let tmp = TempDir::new("one-reading");
+        let dir = &tmp.0;
+        let mut config = LogConfig::new(dir);
+        config.max_files = NonZeroUsize::new(2).unwrap();
+        // Startup reads 23:59:59 UTC, and midnight passes right after.
+        let clock = TwoStepClock::new(JAN_2_2100 - 1, JAN_2_2100);
+        let (mut writer, warning) = open_file_sink(&config, clock).expect("file sink opens");
+        assert_eq!(warning, None);
+        for d in 1..=3 {
+            touch(dir, &day(d));
+        }
+        // The first write is at the first boundary after the startup reading,
+        // so it prunes to 2 files: the new period's (not created here) and the
+        // newest other one (the real appender's file, or 2001-01-03).
+        writer.write_all(b"line\n").unwrap();
+        let files = names(dir);
+        assert!(
+            !files.contains(&day(1)) && !files.contains(&day(2)),
+            "{files:?}"
+        );
+    }
+
     // ---- R7: fallback --------------------------------------------------------
 
     #[test]
