@@ -155,6 +155,6 @@ void main() {
     ], styles);
     expect(child(root, 0).recognizer, isNull);
     expect(child(root, 1).recognizer, isNull);
-    expect(flat(root), 'https://example.com@1');
+    expect(flat(root), 'https://example.com\u2066@1\u2069');
   });
 }
