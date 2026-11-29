@@ -8,10 +8,10 @@ import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../core/text/emoji_font.dart';
 import '../../core/text/format_spans.dart';
 import '../../core/text/text_direction.dart';
 import '../../core/text/whatsapp_format.dart';
+import '../../core/theme/emoji_font.dart';
 import '../../src/rust/api/spike.dart';
 import 'selection/thread_selection.dart';
 

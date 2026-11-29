@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import 'core/text/emoji_font.dart';
+import 'core/theme/emoji_font.dart';
 import 'core/window.dart';
 import 'spikes/spike_flags.dart';
 import 'spikes/spikes_page.dart';
