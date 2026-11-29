@@ -1250,21 +1250,77 @@ mod tests {
         }
     }
 
+    /// The target `init` logs its setup warnings under, and nothing else does.
+    const SETUP: &str = "switchloft_sys::logging::setup";
+
+    /// What got through `filter` of a `warn!` and an `info!` on [`SETUP`].
+    fn setup_events_through(filter: EnvFilter) -> String {
+        capture(filter, || {
+            tracing::warn!(target: SETUP, "setup-warning");
+            tracing::info!(target: SETUP, "setup-info");
+        })
+    }
+
     #[test]
     fn setup_warnings_pass_any_switchloft_log_filter() {
-        // `init` logs its setup warnings from this module. A filter that
-        // leaves the module out must not hide why file logging is missing.
-        for value in ["hyper=info", "off", "switchloft_sys=error", "debug"] {
+        // A filter that leaves the setup target out must not hide why file
+        // logging is missing. Only warnings are let through, whatever the
+        // value says about that target's parents.
+        for value in [
+            "hyper=info",
+            "off",
+            "switchloft_sys=error",
+            "switchloft_sys::logging=error",
+            "debug",
+            "trace",
+        ] {
+            let (filter, warning) = build_filter(Some(value), Level::INFO);
+            assert_eq!(warning, None, "{value}");
+            let out = setup_events_through(filter);
+            assert!(out.contains("setup-warning"), "{value}: {out:?}");
+            assert!(!out.contains("setup-info"), "{value}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn setup_warnings_pass_the_default_filter_at_every_level() {
+        for level in [
+            Level::TRACE,
+            Level::DEBUG,
+            Level::INFO,
+            Level::WARN,
+            Level::ERROR,
+        ] {
+            let out = setup_events_through(default_filter(level));
+            assert!(out.contains("setup-warning"), "{level}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn setup_warnings_pass_the_fallback_for_an_invalid_switchloft_log() {
+        for level in [Level::INFO, Level::ERROR] {
+            let (filter, warning) = build_filter(Some("switchloft_core=bogus"), level);
+            assert!(
+                matches!(warning, Some(LogWarning::InvalidFilter { .. })),
+                "{level}: {warning:?}"
+            );
+            let out = setup_events_through(filter);
+            assert!(out.contains("setup-warning"), "{level}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn switchloft_log_can_turn_on_debug_for_the_logging_module() {
+        // The setup directive must not cap the module it sits in.
+        for value in ["switchloft_sys::logging=debug", "debug", "trace"] {
             let (filter, warning) = build_filter(Some(value), Level::INFO);
             assert_eq!(warning, None, "{value}");
             let out = capture(filter, || {
-                tracing::warn!(target: "switchloft_sys::logging", "setup-warning");
-                tracing::info!(target: "switchloft_sys::logging", "setup-info");
+                tracing::debug!(target: "switchloft_sys::logging", "module-debug");
+                tracing::debug!(target: "switchloft_sys::logging::rotation", "child-debug");
             });
-            assert!(out.contains("setup-warning"), "{value}: {out:?}");
-            if value != "debug" {
-                assert!(!out.contains("setup-info"), "{value}: {out:?}");
-            }
+            assert!(out.contains("module-debug"), "{value}: {out:?}");
+            assert!(out.contains("child-debug"), "{value}: {out:?}");
         }
     }
 

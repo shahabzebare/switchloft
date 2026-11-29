@@ -14,9 +14,15 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use switchloft_sys::logging::{self, LOG_ENV_VAR, LogConfig, LogInitError, LogWarning};
+use tracing::Level;
 
 /// Set in the child: the folder the parent prepared.
 const CHILD_DIR: &str = "SWITCHLOFT_LOGGING_TEST_DIR";
+
+/// The start of the line `init` logs when the logs folder can't be used. Setup
+/// warnings have a target of their own that every filter lets through.
+const FOLDER_WARNING: &str =
+    "WARN switchloft_sys::logging::setup: logging setup degraded warning=cannot write log files in";
 
 /// In the child process, the folder to log into; `None` in the parent.
 fn child_dir() -> Option<PathBuf> {
@@ -276,7 +282,7 @@ fn invalid_switchloft_log_starts_with_the_default_filter_and_a_warning() {
     // page (#104) can find these lines.
     assert!(
         text.contains(
-            "WARN switchloft_sys::logging: logging setup degraded warning=SWITCHLOFT_LOG is not a valid filter"
+            "WARN switchloft_sys::logging::setup: logging setup degraded warning=SWITCHLOFT_LOG is not a valid filter"
         ),
         "{text}"
     );
@@ -362,12 +368,7 @@ fn check_fallback_stderr(output: &Output) {
         1,
         "{stderr}"
     );
-    assert!(
-        stderr.contains(
-            "WARN switchloft_sys::logging: logging setup degraded warning=cannot write log files in"
-        ),
-        "{stderr}"
-    );
+    assert!(stderr.contains(FOLDER_WARNING), "{stderr}");
     assert!(!stderr.contains("SECRET"), "{stderr}");
 }
 
@@ -415,12 +416,35 @@ fn setup_warning_reaches_stderr_when_switchloft_log_leaves_it_out() {
         Some(OsStr::new("hyper=info")),
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(
-            "WARN switchloft_sys::logging: logging setup degraded warning=cannot write log files in"
-        ),
-        "{stderr}"
+    assert!(stderr.contains(FOLDER_WARNING), "{stderr}");
+}
+
+#[test]
+fn setup_warning_reaches_stderr_when_the_level_is_error() {
+    if let Some(dir) = child_dir() {
+        let config = LogConfig::new(dir.join("file").join("logs")).with_level(Level::ERROR);
+        let guard = logging::init(config).expect("init");
+        assert!(
+            matches!(
+                guard.warnings(),
+                [LogWarning::FileLoggingUnavailable { .. }]
+            ),
+            "{:?}",
+            guard.warnings()
+        );
+        drop(guard);
+        return;
+    }
+    let tmp = TempDir::new("setup-warning-error");
+    let dir = &tmp.0;
+    fs::write(dir.join("file"), b"not a folder\n").expect("seed");
+    let output = run_child(
+        "setup_warning_reaches_stderr_when_the_level_is_error",
+        dir,
+        None,
     );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(FOLDER_WARNING), "{stderr}");
 }
 
 #[test]
@@ -563,7 +587,7 @@ fn non_utf8_switchloft_log_starts_with_the_default_filter_and_a_warning() {
     let text = log_text(dir);
     assert!(
         text.contains(
-            "logging setup degraded warning=SWITCHLOFT_LOG is not a valid filter (the value is not valid UTF-8)"
+            "WARN switchloft_sys::logging::setup: logging setup degraded warning=SWITCHLOFT_LOG is not a valid filter (the value is not valid UTF-8)"
         ),
         "{text}"
     );
