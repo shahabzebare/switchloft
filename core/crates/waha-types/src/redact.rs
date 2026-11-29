@@ -351,9 +351,36 @@ mod tests {
             "/x-api-key/abc",
             r#""x-api-key" is required"#,
             r#""x-api-key": null"#,
+            r#"{"x-api-key":null}"#,
+            r#"{"x-api-key": true, "s": 1}"#,
+            r#"{"x-api-key": false}"#,
+            r#""x-api-key": ***"#,
         ] {
             assert_borrowed(text);
         }
+    }
+
+    #[test]
+    fn bare_json_value_after_a_quoted_name_is_scrubbed() {
+        // A number, or a value written without quotes.
+        assert_eq!(
+            s(r#"{"x-api-key": 12345, "s": 1}"#),
+            r#"{"x-api-key": ***, "s": 1}"#
+        );
+        assert_eq!(s(r#"{"X-API-KEY":abc123}"#), r#"{"X-API-KEY":***}"#);
+        assert_eq!(s(r#"[{"x-api-key": 7]"#), r#"[{"x-api-key": ***]"#);
+        // End of the text, and the end of a line.
+        assert_eq!(s(r#""x-api-key": abc"#), r#""x-api-key": ***"#);
+        assert_eq!(s("\"x-api-key\": abc\nnext"), "\"x-api-key\": ***\nnext");
+        // JSON inside a Debug string, where the quotes are escaped.
+        assert_eq!(
+            s(r#"body="{\"x-api-key\": 12345}""#),
+            r#"body="{\"x-api-key\": ***}""#
+        );
+        assert_eq!(
+            s(r#"body="{\"x-api-key\":12345,\"s\":1}""#),
+            r#"body="{\"x-api-key\":***,\"s\":1}""#
+        );
     }
 
     #[test]
