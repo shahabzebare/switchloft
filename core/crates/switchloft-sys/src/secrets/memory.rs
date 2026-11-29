@@ -10,6 +10,10 @@ use super::{KeyRef, Secret, SecretError, SecretStore};
 
 /// Secrets in a map in memory, for tests. Nothing is persisted; values are
 /// wiped from memory when they are replaced or the store is dropped.
+///
+/// Never use it in the app: every key would be lost when the app quits.
+/// The app's store comes from [`open`](super::open).
+#[doc(hidden)]
 #[derive(Default)]
 pub struct MemoryStore {
     entries: Mutex<HashMap<KeyRef, Zeroizing<String>>>,

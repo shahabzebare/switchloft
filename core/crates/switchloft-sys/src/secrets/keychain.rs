@@ -20,7 +20,9 @@ pub struct KeychainStore {
 impl KeychainStore {
     /// The platform keychain, if one is reachable. On Linux this connects to
     /// the Secret Service over D-Bus, so it can block. The platform store is
-    /// chosen once per process; later calls return the same answer.
+    /// chosen once per process; later calls return the same answer, a
+    /// failure included: a Secret Service that starts later is not used
+    /// until the app restarts.
     ///
     /// # Errors
     ///

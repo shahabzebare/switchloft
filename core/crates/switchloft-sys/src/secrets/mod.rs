@@ -63,10 +63,10 @@ pub trait SecretStore: Send + Sync {
     /// - [`SecretError::Keychain`]: the OS keychain refused the write.
     /// - [`SecretError::Locked`]: the secrets file is not unlocked, or was
     ///   created again under a passphrase this session doesn't have.
-    /// - [`SecretError::WrongPassphrase`] or [`SecretError::Corrupt`]: the
-    ///   secrets file on disk was changed and no longer decrypts or parses.
-    /// - [`SecretError::Io`]: the secrets file can't be read or written, or
-    ///   would grow over 1 MiB (`FileTooLarge`).
+    /// - [`SecretError::Corrupt`]: the secrets file on disk was changed and
+    ///   no longer decrypts or parses.
+    /// - [`SecretError::TooLarge`]: the secrets file would grow over 1 MiB.
+    /// - [`SecretError::Io`]: the secrets file can't be read or written.
     /// - [`SecretError::Crypto`]: the random number generator or the cipher
     ///   failed.
     fn put(&self, key_ref: &KeyRef, secret: &Secret) -> Result<(), SecretError>;
@@ -76,10 +76,9 @@ pub trait SecretStore: Send + Sync {
     ///
     /// - [`SecretError::Keychain`]: the OS keychain refused the read, or the
     ///   stored value is not valid UTF-8.
-    /// - [`SecretError::Locked`], [`SecretError::WrongPassphrase`],
-    ///   [`SecretError::Corrupt`], [`SecretError::Io`],
-    ///   [`SecretError::Crypto`]: the secrets file can't be read, as for
-    ///   [`SecretStore::put`].
+    /// - [`SecretError::Locked`], [`SecretError::Corrupt`],
+    ///   [`SecretError::Io`], [`SecretError::Crypto`]: the secrets file can't
+    ///   be read, as for [`SecretStore::put`].
     fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError>;
     /// Deletes the secret under `key_ref`. Deleting a missing entry succeeds.
     ///
@@ -97,12 +96,14 @@ pub struct Secret(Zeroizing<String>);
 
 impl Secret {
     /// Wraps a secret value. The `String` is moved, not copied.
+    #[must_use]
     pub fn new(value: String) -> Self {
         Self(Zeroizing::new(value))
     }
 
     /// The secret value. Use it only where the key is sent (the HTTP header)
     /// or stored; never log or display it.
+    #[must_use]
     pub fn expose(&self) -> &str {
         self.0.as_str()
     }
@@ -131,6 +132,7 @@ impl KeyRef {
     // TODO(#21): take `&waha_types::ServerId` once it exists, so the types
     // enforce R3 ("never derived from the key"). Until then any `Display`
     // value compiles here, `secret.expose()` included.
+    #[must_use]
     pub fn for_server(server_id: &impl fmt::Display) -> Self {
         Self(format!("{}{server_id}", Self::PREFIX))
     }
@@ -156,12 +158,15 @@ pub enum SecretError {
     /// was created again under a passphrase this session doesn't have.
     #[error("the secrets file is locked; unlock it with the passphrase first")]
     Locked,
-    /// The secrets file did not decrypt: the passphrase is wrong, or the file
-    /// was changed. The cipher cannot tell these two apart.
+    /// The passphrase given to unlock the secrets file did not decrypt it:
+    /// the passphrase is wrong, or the file was changed. The cipher cannot
+    /// tell these two apart. Only unlocking returns it.
     #[error("wrong passphrase, or the secrets file was changed")]
     WrongPassphrase,
     /// The secrets file has an unknown format, version or KDF setting, is
-    /// too large, or its decrypted contents are not valid.
+    /// too large, or its decrypted contents are not valid. Also returned
+    /// when the file no longer decrypts under the key the store was
+    /// unlocked with: the file was changed.
     #[error("the secrets file is corrupt or has an unknown format")]
     Corrupt,
     /// No OS keychain is reachable (and no fallback applies).
@@ -242,9 +247,9 @@ impl fmt::Display for KeychainErrorKind {
 
 /// The store [`open`] picked: the OS keychain, or the encrypted secrets file
 /// (Linux without a Secret Service). Either way it is a [`SecretStore`]. Keep
-/// this one handle; when [`OpenedStore::needs_unlock`] says so, unlock the
-/// file through `OpenedStore::file_store` (Linux builds) with the user's
-/// passphrase.
+/// this one handle; when [`OpenedStore::needs_unlock`] says so, call
+/// [`OpenedStore::unlock`] with the user's passphrase. Both exist on every
+/// platform, so callers need no `cfg`.
 #[derive(Debug)]
 pub struct OpenedStore {
     backend: Backend,
@@ -259,10 +264,9 @@ enum Backend {
 }
 
 impl OpenedStore {
-    /// The encrypted secrets file, when [`open`] fell back to it. Unlock it
-    /// with [`FileStore::unlock`] before use.
-    #[cfg(any(test, all(target_os = "linux", feature = "file-fallback")))]
-    pub fn file_store(&self) -> Option<&FileStore> {
+    /// The encrypted secrets file, when [`open`] fell back to it (tests).
+    #[cfg(test)]
+    pub(crate) fn file_store(&self) -> Option<&FileStore> {
         match &self.backend {
             Backend::File(store) => Some(store),
             Backend::Keychain(_) => None,
@@ -272,6 +276,10 @@ impl OpenedStore {
     /// True while the store can't be used until the user's passphrase
     /// unlocks it: it is the secrets file, and it is locked. Always false for
     /// the OS keychain.
+    ///
+    /// For the secrets file it waits while another call on the store runs:
+    /// an unlock holds the store for its whole Argon2 run.
+    #[must_use]
     pub fn needs_unlock(&self) -> bool {
         match &self.backend {
             Backend::Keychain(_) => false,
@@ -286,17 +294,37 @@ impl OpenedStore {
     /// saved in the file then. The keys in the file are not read, so the
     /// caller should offer to move them into the keychain, or warn the user,
     /// rather than let those servers look as if their keys were lost.
+    #[must_use = "keys in an ignored secrets.enc look lost: offer to move them into the keychain, or warn the user"]
     pub fn ignored_secrets_file(&self) -> bool {
         self.ignored_secrets_file
     }
 
-    /// Unlocks the secrets file with the user's passphrase. Not built yet.
+    /// Unlocks the secrets file with the user's passphrase, when [`open`]
+    /// fell back to it (see `FileStore::unlock`). The OS keychain has
+    /// nothing to unlock: it returns `Ok(())` and ignores the passphrase.
+    ///
+    /// Blocks while Argon2 runs; use `spawn_blocking` in async code.
     ///
     /// # Errors
     ///
-    /// None yet.
-    pub fn unlock(&self, _passphrase: &Secret) -> Result<(), SecretError> {
-        Ok(())
+    /// Only for the secrets file, which keeps its state on any error:
+    /// - [`SecretError::WrongPassphrase`]: the passphrase does not decrypt
+    ///   the file, or the file was changed.
+    /// - [`SecretError::Corrupt`]: the file has an unknown format, version
+    ///   or KDF setting, is over 1 MiB, or its contents are not valid.
+    /// - [`SecretError::Io`]: the data folder, the lock file or the secrets
+    ///   file can't be read or written.
+    /// - [`SecretError::Crypto`]: the random number generator, the key
+    ///   derivation or the cipher failed.
+    pub fn unlock(&self, passphrase: &Secret) -> Result<(), SecretError> {
+        match &self.backend {
+            Backend::Keychain(_) => {
+                let _ = passphrase;
+                Ok(())
+            }
+            #[cfg(any(test, all(target_os = "linux", feature = "file-fallback")))]
+            Backend::File(store) => store.unlock(passphrase),
+        }
     }
 
     fn inner(&self) -> &dyn SecretStore {
@@ -332,8 +360,14 @@ const FILE_FALLBACK_ALLOWED: bool = cfg!(all(target_os = "linux", feature = "fil
 /// Service, returns the secrets file at `<data_dir>/secrets.enc`, locked (see
 /// [`OpenedStore::needs_unlock`]).
 ///
-/// The keychain is detected once per process. This call blocks (it may talk
-/// to D-Bus on Linux); use `spawn_blocking` in async code.
+/// The OS keychain is detected once per process, on the first call, and the
+/// answer holds for the rest of the process, a failure included. If no
+/// Secret Service was reachable then (for example, it was still starting at
+/// login), later calls fall back to the secrets file too, even once one is
+/// running; the user must restart the app to use the keychain.
+///
+/// This call blocks (it may talk to D-Bus on Linux); use `spawn_blocking` in
+/// async code.
 ///
 /// # Errors
 ///

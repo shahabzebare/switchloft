@@ -65,6 +65,9 @@ pub(crate) const HEADER_LEN: usize = OFFSET_NONCE + NONCE_LEN;
 /// keys. A bigger file is not one this app wrote.
 const MAX_FILE_LEN: usize = 1024 * 1024;
 
+/// The largest plaintext a file of [`MAX_FILE_LEN`] bytes can hold.
+const MAX_PLAINTEXT_LEN: usize = MAX_FILE_LEN - HEADER_LEN - TAG_LEN;
+
 /// Argon2id settings, stored in the file header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KdfParams {
@@ -177,6 +180,10 @@ impl FileStore {
 
     /// True until [`FileStore::unlock`] succeeds, and again if the file is
     /// replaced by one the session key can't read.
+    ///
+    /// Waits while another call on this store runs: an unlock holds the
+    /// store for its whole Argon2 run, which can take a second.
+    #[must_use]
     pub fn is_locked(&self) -> bool {
         matches!(*self.state(), State::Locked)
     }
@@ -271,7 +278,14 @@ impl FileStore {
             return Err(SecretError::Locked);
         }
         if header.nonce != unlocked.nonce {
-            unlocked.entries = decrypt(&unlocked.key, &header, &bytes)?;
+            // Same salt and KDF settings, so the session key is the right
+            // one for any file a store wrote: a failure means the file was
+            // changed, not that a passphrase is wrong.
+            unlocked.entries =
+                decrypt(&unlocked.key, &header, &bytes).map_err(|err| match err {
+                    SecretError::WrongPassphrase => SecretError::Corrupt,
+                    other => other,
+                })?;
             unlocked.nonce = header.nonce;
         }
         Ok(())
@@ -402,7 +416,10 @@ impl SecretStore for FileStore {
 
 /// Ends an operation: [`SecretError::Locked`] from an unlocked store means
 /// the file was created again under a new salt, so the store locks itself.
-/// A failure is logged with the key reference and the error kind only.
+/// A failure is logged with the key reference and the error kind only: at
+/// debug level when the store was locked already (expected until the user
+/// unlocks it, and it would warn once per key at startup), as a warning
+/// otherwise.
 fn finish<T>(
     state: &mut State,
     key_ref: &KeyRef,
@@ -410,10 +427,23 @@ fn finish<T>(
     result: Result<T, SecretError>,
 ) -> Result<T, SecretError> {
     if let Err(err) = &result {
-        if matches!(err, SecretError::Locked) {
-            *state = State::Locked;
+        match (err, &*state) {
+            (SecretError::Locked, State::Locked) => {
+                tracing::debug!(key_ref = %key_ref, kind = %err, op, "secrets file operation failed");
+            }
+            (SecretError::Locked, State::Unlocked(_)) => {
+                *state = State::Locked;
+                tracing::warn!(
+                    key_ref = %key_ref,
+                    kind = %err,
+                    op,
+                    "the secrets file was created again under another key; the store is locked"
+                );
+            }
+            _ => {
+                tracing::warn!(key_ref = %key_ref, kind = %err, op, "secrets file operation failed");
+            }
         }
-        tracing::warn!(key_ref = %key_ref, kind = %err, op, "secrets file operation failed");
     }
     result
 }
@@ -508,7 +538,7 @@ fn parse_header(bytes: &[u8]) -> Result<Header, SecretError> {
 /// Encrypts `entries` into the full file bytes (header and ciphertext), under
 /// a fresh random nonce, which it also returns. The header is the associated
 /// data. A file over 1 MiB could not be read back, so it is refused with
-/// [`io::ErrorKind::FileTooLarge`].
+/// [`SecretError::TooLarge`].
 fn seal(
     key: &[u8; KEY_LEN],
     salt: &[u8; SALT_LEN],
@@ -516,11 +546,6 @@ fn seal(
     entries: &Entries,
 ) -> Result<(Vec<u8>, [u8; NONCE_LEN]), SecretError> {
     let plaintext = encode_entries(entries)?;
-    if HEADER_LEN + plaintext.len() + TAG_LEN > MAX_FILE_LEN {
-        return Err(SecretError::Io {
-            kind: io::ErrorKind::FileTooLarge,
-        });
-    }
     let mut nonce = [0u8; NONCE_LEN];
     fill_random(&mut nonce)?;
     let mut bytes = encode_header(kdf, salt, &nonce);
@@ -567,25 +592,72 @@ fn decrypt(key: &[u8; KEY_LEN], header: &Header, bytes: &[u8]) -> Result<Entries
     decode_entries(&plaintext)
 }
 
-/// The plaintext: a JSON object from key reference to secret. It is written
-/// into a buffer sized up front and wiped on drop, to limit copies.
+/// The plaintext: a JSON object from key reference to secret, at most
+/// [`MAX_PLAINTEXT_LEN`] bytes ([`SecretError::TooLarge`] otherwise). It is
+/// written into a buffer sized up front that never grows, so no unwiped copy
+/// of the plaintext is freed, and that is wiped on drop.
 fn encode_entries(entries: &Entries) -> Result<Zeroizing<Vec<u8>>, SecretError> {
+    // Every byte of every key and value is written at least once, so a map
+    // that can't fit is refused before a buffer is sized from it: a huge
+    // pasted value must not make the app ask for gigabytes.
+    let raw = entries.iter().fold(0usize, |sum, (key_ref, secret)| {
+        sum.saturating_add(key_ref.len())
+            .saturating_add(secret.len())
+    });
+    if raw > MAX_PLAINTEXT_LEN {
+        return Err(SecretError::TooLarge);
+    }
+    // serde_json writes each byte of a string as at most 6 bytes (`\u001f`),
+    // plus 6 bytes of quotes, colon and comma per entry and 2 for the braces.
+    // With `raw` under 1 MiB this is a few MiB at most, and the buffer is
+    // capped at the largest plaintext a file can hold.
+    let worst = entries.iter().fold(2usize, |sum, (key_ref, secret)| {
+        sum.saturating_add(6 * (key_ref.len() + secret.len()) + 6)
+    });
+    let mut out = Zeroizing::new(Vec::with_capacity(worst.min(MAX_PLAINTEXT_LEN)));
     let view: BTreeMap<&str, &str> = entries
         .iter()
         .map(|(key_ref, secret)| (key_ref.as_str(), secret.as_str()))
         .collect();
-    // serde_json writes each byte of a string as at most 6 bytes (`\u001f`),
-    // plus 6 bytes of quotes, colon and comma per entry and 2 for the braces.
-    // The buffer never grows, so no unwiped copy of the plaintext is freed.
-    let capacity = 2 + entries
-        .iter()
-        .map(|(key_ref, secret)| 6 * (key_ref.len() + secret.len()) + 6)
-        .sum::<usize>();
-    let mut out = Zeroizing::new(Vec::with_capacity(capacity));
-    // Serializing a map of strings into a Vec can't fail; if it ever did,
-    // the file would not be to blame, so it is not `Corrupt`.
-    serde_json::to_writer(&mut *out, &view).map_err(|_| SecretError::Crypto)?;
+    // Serializing a map of strings fails only when the writer refuses a
+    // write: the escaped plaintext does not fit. Anything else would not be
+    // the file's fault, so it is not `Corrupt`.
+    serde_json::to_writer(Bounded::new(&mut out), &view).map_err(|err| {
+        if err.is_io() {
+            SecretError::TooLarge
+        } else {
+            SecretError::Crypto
+        }
+    })?;
     Ok(out)
+}
+
+/// Appends to a buffer without ever growing it: a write that does not fit
+/// in its capacity, or would pass [`MAX_PLAINTEXT_LEN`], fails instead.
+struct Bounded<'a> {
+    out: &'a mut Vec<u8>,
+    limit: usize,
+}
+
+impl<'a> Bounded<'a> {
+    fn new(out: &'a mut Vec<u8>) -> Self {
+        let limit = out.capacity().min(MAX_PLAINTEXT_LEN);
+        Self { out, limit }
+    }
+}
+
+impl io::Write for Bounded<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > self.limit.saturating_sub(self.out.len()) {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn decode_entries(plaintext: &[u8]) -> Result<Entries, SecretError> {
