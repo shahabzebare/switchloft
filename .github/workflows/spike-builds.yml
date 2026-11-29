@@ -52,6 +52,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
+      # The 10k fixture chat for the thread spike (P0-10), copied into
+      # spike-data/ below. Generated, not committed.
+      - name: Generate fixtures
+        working-directory: core
+        run: cargo run --release --locked -p waha-mock --bin gen-fixtures
       - name: Release build with spike pages
         working-directory: app
         run: flutter build ${{ matrix.platform }} --release --dart-define=SPIKES=1
@@ -60,11 +65,15 @@ jobs:
       # (fixtures, test videos, tone samples). Keep README.txt in sync.
       - name: Spike data
         run: |
-          mkdir -p "${{ matrix.bundle }}/spike-data"
+          mkdir -p "${{ matrix.bundle }}/spike-data/fixtures/generated" "${{ matrix.bundle }}/spike-data/fixtures/voice"
+          # P0-10 thread spike: the 10k chat and its voice notes, laid out
+          # like tools/fixtures/ so voice notes resolve to ../../voice/.
+          cp -R tools/fixtures/generated/tenk "${{ matrix.bundle }}/spike-data/fixtures/generated/"
+          cp tools/fixtures/voice/*.ogg "${{ matrix.bundle }}/spike-data/fixtures/voice/"
           cat > "${{ matrix.bundle }}/spike-data/README.txt" <<'TXT'
           Switchloft Phase 0 spike data.
           Each spike task adds a folder here, for example:
-            fixtures/   test payloads and the 10k-message chat (P0-08)
+            fixtures/   the 10k-message chat and voice tones (P0-08), for the thread spike (P0-10)
             video/      sample videos for the video spike (P0-14)
             voice/      Ogg/Opus samples for the voice spike (P0-15)
           This build shows the spike pages because it was built with --dart-define=SPIKES=1.

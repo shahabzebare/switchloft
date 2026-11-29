@@ -3,7 +3,17 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'core/window.dart';
+import 'spikes/spike_flags.dart';
+import 'spikes/spikes_page.dart';
 import 'src/rust/api.dart' show BridgeError, UiEventBatch;
+
+/// The app theme: brand teal seed and Inter (spec P0-04). Theme tokens
+/// replace it in M1-17.
+ThemeData switchloftTheme(Brightness brightness) => ThemeData(
+  colorSchemeSeed: const Color(0xFF008069), // brand deep teal
+  brightness: brightness,
+  fontFamily: 'Inter',
+);
 
 /// The Switchloft application widget.
 ///
@@ -16,24 +26,14 @@ class SwitchloftApp extends StatelessWidget {
   /// don't need it; the counter is then hidden.
   final Stream<UiEventBatch>? events;
 
-  static const Color _seed = Color(0xFF008069); // brand deep teal
-
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: kWindowTitle,
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.system,
-      theme: ThemeData(
-        colorSchemeSeed: _seed,
-        brightness: Brightness.light,
-        fontFamily: 'Inter',
-      ),
-      darkTheme: ThemeData(
-        colorSchemeSeed: _seed,
-        brightness: Brightness.dark,
-        fontFamily: 'Inter',
-      ),
+      theme: switchloftTheme(Brightness.light),
+      darkTheme: switchloftTheme(Brightness.dark),
       home: PlaceholderHome(events: events),
     );
   }
@@ -43,10 +43,14 @@ class SwitchloftApp extends StatelessWidget {
 /// light or dark mode. No business logic. Its strings move to ARB files with
 /// localization in M1-18.
 class PlaceholderHome extends StatelessWidget {
-  const PlaceholderHome({super.key, this.events});
+  const PlaceholderHome({super.key, this.events, this.showSpikes});
 
   /// Demo ticks from the Rust core (spec P0-05). Replaced in M1-16.
   final Stream<UiEventBatch>? events;
+
+  /// Whether to show the Spikes entry (spec P0-10, R10). Null means
+  /// [spikesEnabled].
+  final bool? showSpikes;
 
   @override
   Widget build(BuildContext context) {
@@ -101,6 +105,17 @@ class PlaceholderHome extends StatelessWidget {
             if (events case final stream?) ...[
               const SizedBox(height: 28),
               CoreTicker(events: stream),
+            ],
+            if (showSpikes ?? spikesEnabled()) ...[
+              const SizedBox(height: 28),
+              TextButton.icon(
+                key: const ValueKey<String>('spikes'),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const SpikesPage()),
+                ),
+                icon: const Icon(Icons.science_outlined),
+                label: const Text('Spikes'),
+              ),
             ],
           ],
         ),

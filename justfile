@@ -61,3 +61,28 @@ check-deps:
 # Run the desktop app in debug mode on this OS
 run:
     @if [ -f app/pubspec.yaml ]; then cd app && flutter run -d {{os()}}; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
+
+# ---- Phase 0 spikes (spike code; #73 removes these recipes) -----------------
+# SPIKE_FIXTURE_DIR is the repo's fixture folder, as a Windows path in Git
+# Bash. The sandboxed macOS app can't read it; its debug and profile builds
+# get a copy inside the app bundle instead (tools/spikes/copy-spike-data.sh).
+
+# Thread spike (P0-10): make the 10k fixture chat if missing, then run the app in profile mode
+spike-thread:
+    @if [ ! -f tools/fixtures/generated/tenk/messages.jsonl ]; then just fixtures; fi
+    cd app && flutter run --profile -d {{os()}} --dart-define=SPIKES=1 --dart-define=SPIKE_FIXTURE_DIR="$(cd ../tools/fixtures/generated/tenk && (pwd -W 2>/dev/null || pwd))"
+
+# Thread spike: the paging integration test against the 10k chat (P0-10, AC1)
+spike-thread-test:
+    @if [ ! -f tools/fixtures/generated/tenk/messages.jsonl ]; then just fixtures; fi
+    cd app && flutter test integration_test/thread_paging_test.dart -d {{os()}} --dart-define=SPIKE_FIXTURE_DIR="$(cd ../tools/fixtures/generated/tenk && (pwd -W 2>/dev/null || pwd))"
+
+# Thread spike: frame timings in a profile build, written to docs/spikes/P0-10-thread.md (P0-10, R11)
+spike-thread-perf:
+    @if [ ! -f tools/fixtures/generated/tenk/messages.jsonl ]; then just fixtures; fi
+    cd app && flutter drive --profile -d {{os()}} --driver=test_driver/spike_driver.dart --target=integration_test/thread_perf_test.dart --dart-define=SPIKES=1 --dart-define=SPIKE_FIXTURE_DIR="$(cd ../tools/fixtures/generated/tenk && (pwd -W 2>/dev/null || pwd))"
+
+# Thread spike: screenshots into app/build/spike-screenshots/ (P0-10, AC4)
+spike-thread-shots:
+    @if [ ! -f tools/fixtures/generated/tenk/messages.jsonl ]; then just fixtures; fi
+    cd app && flutter drive -d {{os()}} --driver=test_driver/spike_driver.dart --target=integration_test/thread_shots_test.dart --dart-define=SPIKE_FIXTURE_DIR="$(cd ../tools/fixtures/generated/tenk && (pwd -W 2>/dev/null || pwd))"

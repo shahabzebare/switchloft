@@ -1363,6 +1363,9 @@ name = "switchloft-bridge"
 version = "0.0.0"
 dependencies = [
  "flutter_rust_bridge",
+ "image",
+ "serde",
+ "serde_json",
  "switchloft-core",
  "tokio",
  "waha-types",
