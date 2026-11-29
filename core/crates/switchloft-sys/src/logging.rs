@@ -860,6 +860,36 @@ mod tests {
         assert!(!out.contains('\r'), "{out:?}");
     }
 
+    /// Characters other than LF and CR that terminals, `less` or Python's
+    /// `str.splitlines` treat as a line break: VT, FF, the file, group and
+    /// record separators, NEL, and the Unicode line and paragraph separators.
+    const OTHER_LINE_BREAKS: [char; 8] = [
+        '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+
+    #[test]
+    fn other_line_break_characters_are_escaped_too() {
+        // Straight through `one_line`, as text from any formatter reaches it.
+        for c in OTHER_LINE_BREAKS {
+            let text = format!("a{c}b\n");
+            assert_eq!(
+                one_line(&text),
+                format!("a{}b\n", c.escape_unicode()),
+                "{c:?}"
+            );
+        }
+        // End to end, in the message and in a field: none reaches the sink.
+        let message: String = OTHER_LINE_BREAKS.iter().map(|c| format!("{c}x")).collect();
+        let out = capture(default_filter(Level::INFO), || {
+            tracing::info!(target: "switchloft_core", field = %message, "{message}");
+        });
+        for c in OTHER_LINE_BREAKS {
+            assert!(!out.contains(c), "{c:?} in {out:?}");
+        }
+        assert_eq!(out.matches('\n').count(), 1, "{out:?}");
+        assert!(out.ends_with('\n'), "{out:?}");
+    }
+
     #[test]
     fn header_value_ends_at_the_real_line_break_before_escaping() {
         let out = capture(default_filter(Level::INFO), || {
