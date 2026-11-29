@@ -49,7 +49,7 @@ class ThreadSpikeScreen extends StatefulWidget {
     this.pickDate,
     this.pageSize = 50,
     this.radius = 50,
-    this.selectionMode = SelectionMode.area,
+    this.selectionMode = SelectionMode.perBubble,
   });
 
   final ThreadSource source;
@@ -68,7 +68,9 @@ class ThreadSpikeScreen extends StatefulWidget {
   final int radius;
 
   /// How text is selected when the screen opens (P0-12 R1). The toolbar
-  /// toggles it.
+  /// toggles it. Per bubble by default: selection across bubbles drops
+  /// text from mixed Arabic and English messages (P0-12 R5, see
+  /// docs/spikes/P0-12-selection.md).
   final SelectionMode selectionMode;
 
   @override
