@@ -12,6 +12,14 @@ use serde_json::Value;
 
 /// The WhatsApp engine a server or session runs. Unknown names from a newer
 /// WAHA decode to [`Engine::Unknown`].
+///
+/// **Only the string form decodes**, as in `WAHAEnvironment.engine` and the
+/// event envelope's `engine` (research receiving §2). The docs show session
+/// info with an object instead, `"engine": {"engine": "NOWEB"}` (research
+/// sessions §1 and §4.1), and that decodes to `Unknown` with no warning. So
+/// #25 must unwrap `SessionInfo.engine` before decoding it, or take the
+/// engine from [`WahaEnvironment`] (`GET /api/server/version`) or the event
+/// envelope, as research advises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Engine {
     /// `WEBJS`: whatsapp-web.js in a browser.
