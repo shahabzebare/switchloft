@@ -29,7 +29,7 @@ use crate::ack::Ack;
 ///
 /// **Privacy:** `Debug` prints the message body and phone numbers. Never log
 /// it at `info` or above.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaMessage {
     /// The full id, `{fromMe}_{chatId}_{msgId}[_{participant}]`.
@@ -66,7 +66,7 @@ pub struct WaMessage {
     /// The ack. `null`, a code WAHA doesn't define, or a non-integer decodes
     /// to `None`, so a newer WAHA never fails the message; `ack_name` keeps
     /// the name.
-    #[serde(default, deserialize_with = "crate::ack::deserialize_lenient")]
+    #[serde(default, deserialize_with = "Ack::deserialize_lenient")]
     pub ack: Option<Ack>,
     /// The ack name, for example `READ`, or `UNKNOWN` with a `null` ack.
     pub ack_name: Option<String>,
@@ -91,7 +91,7 @@ pub struct WaMessage {
 }
 
 /// `WAMessage.media`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaMedia {
     /// Where to download it. `null` when the server doesn't download media.
@@ -136,7 +136,7 @@ pub struct WaLocation {
 /// `WAMessage.replyTo`: the quoted message.
 ///
 /// **Privacy:** `Debug` prints the quoted body. Never log it at `info` or above.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaReplyTo {
     /// The **bare** id of the quoted message, not the full id. May be missing.

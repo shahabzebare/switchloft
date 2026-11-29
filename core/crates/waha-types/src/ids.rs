@@ -247,6 +247,11 @@ fn percent_encode_into(out: &mut String, text: &str) {
 /// Equality and hashing use the parsed parts, like [`ChatId`]: the
 /// `@s.whatsapp.net` and `@c.us` forms of one id are equal, even though each
 /// displays as it came.
+///
+/// **Which text to use:** [`MessageId::canonical_string`] agrees with `==`
+/// and `Hash`, so use it for persistence and dedupe keys.
+/// [`MessageId::as_str`] and `Display` only echo what WAHA sent, for showing
+/// it or sending it back as is.
 #[derive(Debug, Clone)]
 pub struct MessageId {
     raw: String,
@@ -324,9 +329,23 @@ impl MessageId {
         self.participant.as_ref()
     }
 
-    /// The id exactly as parsed.
+    /// The id exactly as parsed. Use it to show or echo what WAHA sent; use
+    /// [`MessageId::canonical_string`] for keys.
     pub fn as_str(&self) -> &str {
         &self.raw
+    }
+
+    /// The canonical text form, built from the parts: an `@s.whatsapp.net`
+    /// chat or participant is written as `@c.us`, and nothing is
+    /// percent-encoded. `false_123@s.whatsapp.net_AAA` and
+    /// `false_123@c.us_AAA` both give `false_123@c.us_AAA`.
+    ///
+    /// Two ids are `==` exactly when their canonical strings are equal, and
+    /// the string parses back to an equal id, so use it for persistence and
+    /// dedupe keys.
+    #[must_use]
+    pub fn canonical_string(&self) -> String {
+        self.render(false)
     }
 
     /// The id for a URL path segment, built from the canonical parts (so an
@@ -334,14 +353,33 @@ impl MessageId {
     /// [`ChatId::path_encoded`]: `true_123@c.us_AAA` becomes
     /// `true_123%40c.us_AAA`.
     pub fn path_encoded(&self) -> String {
+        self.render(true)
+    }
+
+    /// `{fromMe}_{chat}_{bare}[_{participant}]` from the canonical parts,
+    /// with every part percent-encoded when `encode` is set.
+    fn render(&self, encode: bool) -> String {
+        let push = |out: &mut String, text: &str| {
+            if encode {
+                percent_encode_into(out, text);
+            } else {
+                out.push_str(text);
+            }
+        };
+        let push_chat = |out: &mut String, chat: &ChatId| {
+            let (user, suffix) = chat.parts();
+            push(out, user);
+            push(out, "@");
+            push(out, suffix);
+        };
         let mut out = String::with_capacity(self.raw.len() + 8);
         out.push_str(if self.from_me { "true_" } else { "false_" });
-        out.push_str(&self.chat.path_encoded());
+        push_chat(&mut out, &self.chat);
         out.push('_');
-        percent_encode_into(&mut out, &self.bare);
+        push(&mut out, &self.bare);
         if let Some(participant) = &self.participant {
             out.push('_');
-            out.push_str(&participant.path_encoded());
+            push_chat(&mut out, participant);
         }
         out
     }

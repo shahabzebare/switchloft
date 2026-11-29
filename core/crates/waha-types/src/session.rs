@@ -93,7 +93,7 @@ pub struct StatusEntry {
 /// receiving §4.1, sessions §4.11).
 ///
 /// `data` is decoded with the status as context, by [`StatusData::from_parts`].
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(from = "SessionStatusBodyWire")]
 pub struct SessionStatusBody {
     /// The session name. Some examples leave it out.
@@ -143,7 +143,7 @@ impl From<SessionStatusBodyWire> for SessionStatusBody {
 /// Once a part is typed, the rest is treated like any unknown field and
 /// dropped: unknown keys, and on `WORKING` a malformed `reachoutTimelock` or
 /// `messageCapping` next to one that decodes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusData {
     /// `data` was `null` or missing.
     None,
@@ -264,7 +264,7 @@ impl<T: DeserializeOwned> Field<T> {
 }
 
 /// The WebAuthn request options of `PASSKEY_REQUIRED` (research sessions §4.8).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PasskeyChallenge {
     /// The base64url challenge.
@@ -302,7 +302,7 @@ pub struct PasskeyCredential {
 /// `event` is camelCase on the wire and every other field is PascalCase:
 /// `Reason`, `Code`, `Expire` and `Message`. Which fields are present depends
 /// on the event. The whole object, including `Raw`, is kept in `raw`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedReason {
     /// What happened.
     pub event: FailedEvent,

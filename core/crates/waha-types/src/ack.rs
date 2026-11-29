@@ -7,6 +7,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 ///
 /// A `null` ack (incoming channel posts, research channels §3.5) is decoded as
 /// `Option<Ack>::None`.
+///
+/// **In a payload, decode it with [`Ack::deserialize_lenient`]:**
+/// `#[serde(default, deserialize_with = "Ack::deserialize_lenient")]` on an
+/// `Option<Ack>` field. The plain `Deserialize` impl is strict: a code WAHA
+/// doesn't define is an error, which fails the whole payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ack {
     /// `-1`, `ERROR`: sending failed.
@@ -42,6 +47,33 @@ impl Ack {
         }
     }
 
+    /// Decodes an optional ack leniently: `null`, a missing field, a code
+    /// WAHA doesn't define or a non-integer all give `None`, so a newer WAHA
+    /// never fails the payload. This is the decoder for every `Option<Ack>`
+    /// payload field:
+    ///
+    /// ```
+    /// # use waha_types::Ack;
+    /// #[derive(serde::Deserialize)]
+    /// struct AckBody {
+    ///     #[serde(default, deserialize_with = "Ack::deserialize_lenient")]
+    ///     ack: Option<Ack>,
+    /// }
+    /// let body: AckBody = serde_json::from_str(r#"{"ack": 9}"#)?;
+    /// assert_eq!(body.ack, None);
+    /// # Ok::<(), serde_json::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Only when the input isn't valid JSON.
+    pub fn deserialize_lenient<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Ack>, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_i64().and_then(Ack::from_code))
+    }
+
     /// Combines the stored ack with a newly received one.
     ///
     /// Acks never move backwards, and `Error` replaces only `Pending` (spec
@@ -75,22 +107,12 @@ impl Serialize for Ack {
 }
 
 impl<'de> Deserialize<'de> for Ack {
-    /// Strict: an integer WAHA doesn't define is an error. Message payloads
-    /// decode leniently instead (see [`crate::WaMessage::ack`]).
+    /// Strict: an integer WAHA doesn't define is an error. Payload fields
+    /// use [`Ack::deserialize_lenient`] instead.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let code = i64::deserialize(deserializer)?;
         Ack::from_code(code).ok_or_else(|| serde::de::Error::custom("unknown ack code"))
     }
-}
-
-/// Decodes a message's `ack` leniently: `null`, a missing field, a code WAHA
-/// doesn't define or a non-integer all give `None`, so a newer WAHA never
-/// fails a whole message. Use with `#[serde(default, deserialize_with = …)]`.
-pub(crate) fn deserialize_lenient<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Ack>, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value.as_i64().and_then(Ack::from_code))
 }
 
 #[cfg(test)]
