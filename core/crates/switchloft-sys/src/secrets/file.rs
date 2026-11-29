@@ -111,6 +111,12 @@ pub(crate) const TEST_KDF: KdfParams = KdfParams {
 
 type Entries = BTreeMap<String, Zeroizing<String>>;
 
+/// The key derived from the passphrase. It lives on the heap, allocated once
+/// and filled in place, so moving it copies only the pointer and leaves no
+/// copy of the key on the stack; it is wiped when dropped. (zeroize has no
+/// `Zeroize` for `Box<[u8; N]>`, so the `Zeroizing` sits inside the box.)
+type FileKey = Box<Zeroizing<[u8; KEY_LEN]>>;
+
 enum State {
     Locked,
     Unlocked(Unlocked),
@@ -118,7 +124,7 @@ enum State {
 
 struct Unlocked {
     /// The derived key, kept for the app session instead of the passphrase.
-    key: Zeroizing<[u8; KEY_LEN]>,
+    key: FileKey,
     salt: [u8; SALT_LEN],
     kdf: KdfParams,
     /// The nonce of the file version `entries` matches. Every write uses a
@@ -468,13 +474,15 @@ fn derive_key(
     passphrase: &[u8],
     salt: &[u8; SALT_LEN],
     kdf: KdfParams,
-) -> Result<Zeroizing<[u8; KEY_LEN]>, SecretError> {
+) -> Result<FileKey, SecretError> {
     // A file's settings are checked against bounds inside Argon2's limits
     // before this, so a rejection means the app's own settings are wrong,
     // never that the file is corrupt.
     let params = Params::new(kdf.m_cost_kib, kdf.t_cost, kdf.p_cost, Some(KEY_LEN))
         .map_err(|_| SecretError::Crypto)?;
-    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    // Allocated before derivation, so the key is written straight into its
+    // final place.
+    let mut key: FileKey = Box::new(Zeroizing::new([0u8; KEY_LEN]));
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(passphrase, salt, &mut key[..])
         .map_err(|_| SecretError::Crypto)?;
