@@ -1,19 +1,56 @@
 //! Structured logs to rotating files, with API keys scrubbed (spec M1-02).
 //!
-//! Red step: the public API exists, the behaviour is stubbed.
+//! [`init`] installs one global `tracing` subscriber for the whole process:
+//! - a rolling file appender writes `switchloft.<YYYY-MM-DD>.log` into
+//!   [`LogConfig::logs_dir`] and starts a new file every UTC day;
+//! - only the newest [`LogConfig::max_files`] log files are kept (7 by
+//!   default). Older ones are deleted at startup and at each rotation, by the
+//!   date in their names. The current file is never deleted;
+//! - lines are plain text, one event per line: a UTC timestamp, the level,
+//!   the span scope with its fields, the target, the message and the fields;
+//! - the default filter is `info` for `switchloft_*` and `waha_*` targets and
+//!   `warn` for everything else. [`LOG_ENV_VAR`] (`SWITCHLOFT_LOG`, in
+//!   `EnvFilter` syntax) replaces it. An invalid value falls back to the
+//!   default with a warning. A bare word that isn't a level (a typo such as
+//!   `dbug`) is a valid target filter in that syntax, so it gives no warning;
+//! - writes go through a non-blocking writer on its own thread, so logging
+//!   never blocks a Tokio worker on disk I/O. [`LogGuard`] flushes on drop.
+//!
+//! Every formatted event passes through [`waha_types::redact::scrub`] before
+//! it reaches any sink (the file and, when [`LogConfig::stderr`] is set,
+//! stderr). Line breaks inside an event are then escaped as `\n` and `\r`, so
+//! one event is always one line and a message can't forge another line.
+//!
+//! The scrubber is defence in depth. Code must still never log an API key, a
+//! passphrase, message bodies or whole session configs (proxy passwords, HMAC
+//! keys). Logs are local only: there is no telemetry (Plan §8).
+//!
+//! If the logs folder can't be created or written, [`init`] logs to stderr
+//! only and reports [`LogWarning::FileLoggingUnavailable`]; it never fails app
+//! start for that. A second call returns [`LogInitError::AlreadyInitialized`]
+//! and keeps the first subscriber.
+//!
+//! [`init`] does a little blocking file I/O (it creates the folder, opens the
+//! file and prunes old ones), so call it before the async runtime starts work,
+//! or from `spawn_blocking`.
 
+use std::borrow::Cow;
+use std::env::VarError;
 use std::fs;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing::{Level, Metadata, Subscriber};
-use tracing_appender::non_blocking::WorkerGuard;
-use tracing_appender::rolling::RollingFileAppender;
-use tracing_subscriber::EnvFilter;
+use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::fmt::{self, MakeWriter};
+use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::{EnvFilter, Registry};
+use waha_types::redact::scrub;
 
 /// The environment variable that replaces the default filter. It uses
 /// `EnvFilter` syntax, for example `debug` or `switchloft_core=trace,warn`.
@@ -24,6 +61,17 @@ pub const DEFAULT_MAX_FILES: NonZeroUsize = match NonZeroUsize::new(7) {
     Some(n) => n,
     None => NonZeroUsize::MIN,
 };
+
+/// Log file names are `switchloft.<stamp>.log`.
+const FILE_PREFIX: &str = "switchloft";
+const FILE_SUFFIX: &str = "log";
+/// The name of the threads that write log lines.
+const WRITER_THREAD: &str = "switchloft-log";
+const SECS_PER_HOUR: u64 = 3_600;
+const SECS_PER_DAY: u64 = 86_400;
+
+/// Set by the first [`init`] call, before it does anything else.
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// How often a new log file starts. Periods are UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -57,10 +105,10 @@ impl LogConfig {
     pub fn new(logs_dir: impl Into<PathBuf>) -> Self {
         Self {
             logs_dir: logs_dir.into(),
-            level: Level::ERROR,
-            stderr: true,
-            rotation: LogRotation::Hourly,
-            max_files: NonZeroUsize::MIN,
+            level: Level::INFO,
+            stderr: false,
+            rotation: LogRotation::Daily,
+            max_files: DEFAULT_MAX_FILES,
         }
     }
 }
@@ -70,6 +118,7 @@ impl LogConfig {
 #[must_use = "dropping the guard stops file logging; keep it until the app exits"]
 #[derive(Debug)]
 pub struct LogGuard {
+    /// Flushed and joined on drop.
     _workers: Vec<WorkerGuard>,
     warnings: Vec<LogWarning>,
 }
@@ -99,7 +148,8 @@ pub enum LogWarning {
         /// Why it was rejected.
         reason: String,
     },
-    /// Old log files could not all be deleted at startup.
+    /// Old log files could not all be deleted at startup. The next rotation
+    /// tries again.
     #[error("cannot delete old log files in {}: {reason}", logs_dir.display())]
     PruneFailed {
         /// The folder from [`LogConfig::logs_dir`].
@@ -121,41 +171,168 @@ pub enum LogInitError {
     GlobalSubscriberAlreadySet,
 }
 
-/// Installs the global subscriber described in the module docs.
-pub fn init(_config: LogConfig) -> Result<LogGuard, LogInitError> {
-    // Stub (red step).
+/// Installs the global subscriber described in the module docs and returns
+/// the guard that keeps it writing.
+///
+/// Problems with the logs folder or [`LOG_ENV_VAR`] never fail: they are
+/// returned in [`LogGuard::warnings`] and logged at `warn`.
+///
+/// # Errors
+///
+/// [`LogInitError::AlreadyInitialized`] if `init` already ran in this process,
+/// and [`LogInitError::GlobalSubscriberAlreadySet`] if other code installed a
+/// global subscriber. Neither one touches the files or replaces the
+/// subscriber already in place.
+pub fn init(config: LogConfig) -> Result<LogGuard, LogInitError> {
+    // First, so a second call has no side effects at all.
+    if INITIALIZED.swap(true, Ordering::SeqCst) {
+        return Err(LogInitError::AlreadyInitialized);
+    }
+    if tracing::dispatcher::has_been_set() {
+        return Err(LogInitError::GlobalSubscriberAlreadySet);
+    }
+
+    let mut warnings = Vec::new();
+    let (filter, filter_warning) = filter_from_env(config.level);
+    warnings.extend(filter_warning);
+
+    let mut workers = Vec::new();
+    let file = match open_file_sink(&config, SystemClock) {
+        Ok((writer, prune_warning)) => {
+            warnings.extend(prune_warning);
+            let (writer, worker) = non_blocking(writer);
+            workers.push(worker);
+            Some(writer)
+        }
+        Err(warning) => {
+            warnings.push(warning);
+            None
+        }
+    };
+    // Without a file, stderr is the only sink, whatever `stderr` says.
+    let stderr = (config.stderr || file.is_none()).then(|| {
+        let (writer, worker) = non_blocking(io::stderr());
+        workers.push(worker);
+        writer
+    });
+
+    let subscriber = Registry::default()
+        .with(filter)
+        .with(file.map(|w| fmt_layer(ScrubMakeWriter::new(w))))
+        .with(stderr.map(|w| fmt_layer(ScrubMakeWriter::new(w))));
+    tracing::subscriber::set_global_default(subscriber)
+        .map_err(|_| LogInitError::GlobalSubscriberAlreadySet)?;
+
+    for warning in &warnings {
+        tracing::warn!("{warning}");
+    }
     Ok(LogGuard {
-        _workers: Vec::new(),
-        warnings: Vec::new(),
+        _workers: workers,
+        warnings,
     })
 }
 
-/// Builds the filter from the value of [`LOG_ENV_VAR`] (if any) and the
-/// configured level.
-fn build_filter(_env: Option<&str>, _level: Level) -> (EnvFilter, Option<LogWarning>) {
-    // Stub (red step): logs everything.
-    (EnvFilter::builder().parse_lossy("trace"), None)
+/// Reads [`LOG_ENV_VAR`] and builds the filter.
+fn filter_from_env(level: Level) -> (EnvFilter, Option<LogWarning>) {
+    match std::env::var(LOG_ENV_VAR) {
+        Ok(value) => build_filter(Some(&value), level),
+        Err(VarError::NotPresent) => build_filter(None, level),
+        Err(VarError::NotUnicode(_)) => {
+            let (filter, _) = build_filter(None, level);
+            let warning = LogWarning::InvalidFilter {
+                reason: String::from("the value is not valid UTF-8"),
+            };
+            (filter, Some(warning))
+        }
+    }
 }
 
-/// The formatting layer shared by the file and stderr sinks.
+/// Builds the filter from the value of [`LOG_ENV_VAR`] (if any) and the
+/// configured level. An empty value counts as unset; an invalid one falls back
+/// to the default with a warning.
+fn build_filter(env: Option<&str>, level: Level) -> (EnvFilter, Option<LogWarning>) {
+    let default = || EnvFilter::builder().parse_lossy(default_directives(level));
+    match env.map(str::trim).filter(|value| !value.is_empty()) {
+        None => (default(), None),
+        Some(value) => match EnvFilter::builder().parse(value) {
+            Ok(filter) => (filter, None),
+            Err(error) => {
+                let warning = LogWarning::InvalidFilter {
+                    reason: error.to_string(),
+                };
+                (default(), Some(warning))
+            }
+        },
+    }
+}
+
+/// `warn` for every target, `level` for targets starting with `switchloft_`
+/// or `waha_` (EnvFilter matches targets by prefix).
+fn default_directives(level: Level) -> String {
+    let level = level.as_str().to_ascii_lowercase();
+    format!("warn,switchloft_={level},waha_={level}")
+}
+
+/// The formatting layer shared by the file and stderr sinks: the default full
+/// format with UTC timestamps and targets, never ANSI colours (set explicitly,
+/// in case another crate turns on tracing-subscriber's `ansi` feature).
 fn fmt_layer<S, W>(writer: W) -> fmt::Layer<S, fmt::format::DefaultFields, fmt::format::Format, W>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
     W: for<'w> MakeWriter<'w> + 'static,
 {
-    fmt::layer().with_writer(writer)
+    fmt::layer()
+        .with_ansi(false)
+        .with_target(true)
+        .with_writer(writer)
 }
 
-/// Opens the rolling file appender and prunes old files.
+/// A lossy non-blocking writer on its own thread: if the queue is full, lines
+/// are dropped rather than blocking the caller.
+fn non_blocking<W: Write + Send + 'static>(writer: W) -> (NonBlocking, WorkerGuard) {
+    NonBlockingBuilder::default()
+        .lossy(true)
+        .thread_name(WRITER_THREAD)
+        .finish(writer)
+}
+
+/// Opens the rolling file appender (creating the folder), prunes old files,
+/// and wraps the appender so later rotations prune too. Returns the warning
+/// to report if pruning failed, or the fallback warning if the folder can't
+/// be used.
 fn open_file_sink<C: Clock>(
     config: &LogConfig,
-    _clock: C,
+    clock: C,
 ) -> Result<(RetentionWriter<RollingFileAppender, C>, Option<LogWarning>), LogWarning> {
-    // Stub (red step).
-    Err(LogWarning::FileLoggingUnavailable {
+    let appender = RollingFileAppender::builder()
+        .rotation(config.rotation.appender_rotation())
+        .filename_prefix(FILE_PREFIX)
+        .filename_suffix(FILE_SUFFIX)
+        .build(&config.logs_dir)
+        .map_err(|error| LogWarning::FileLoggingUnavailable {
+            logs_dir: config.logs_dir.clone(),
+            reason: error.to_string(),
+        })?;
+    let now = clock.now_secs();
+    // The appender has just opened the current file.
+    let warning = prune(
+        &config.logs_dir,
+        config.max_files,
+        &config.rotation.file_name(now),
+    )
+    .err()
+    .map(|error| LogWarning::PruneFailed {
         logs_dir: config.logs_dir.clone(),
-        reason: String::from("not implemented"),
-    })
+        reason: error.to_string(),
+    });
+    let writer = RetentionWriter::new(
+        appender,
+        clock,
+        config.logs_dir.clone(),
+        config.rotation,
+        config.max_files,
+    );
+    Ok((writer, warning))
 }
 
 /// A `MakeWriter` whose writers scrub each event before passing it on.
@@ -181,26 +358,79 @@ impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for ScrubMakeWriter<M> {
     }
 }
 
-/// Writes one event, scrubbed.
+/// Collects the bytes of one event and, on flush or drop, writes them to the
+/// inner writer in one call: scrubbed first, then with interior line breaks
+/// escaped. Buffering the whole event catches a key split across `write`
+/// calls. Scrubbing happens on the thread that logs, so a secret never sits in
+/// the non-blocking queue.
 struct ScrubWriter<W: Write> {
     inner: W,
+    buf: Vec<u8>,
 }
 
 impl<W: Write> ScrubWriter<W> {
     fn new(inner: W) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            buf: Vec::new(),
+        }
+    }
+
+    /// Writes out the buffered event, if any.
+    fn emit(&mut self) -> io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let result = {
+            let text = String::from_utf8_lossy(&self.buf);
+            let scrubbed = scrub(&text);
+            let line = one_line(&scrubbed);
+            self.inner.write_all(line.as_bytes())
+        };
+        self.buf.clear();
+        result
     }
 }
 
 impl<W: Write> Write for ScrubWriter<W> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        // Stub (red step): passes bytes through unchanged.
-        self.inner.write(data)
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.emit()?;
         self.inner.flush()
     }
+}
+
+impl<W: Write> Drop for ScrubWriter<W> {
+    fn drop(&mut self) {
+        // Nowhere to report a failed log write.
+        let _ = self.emit();
+    }
+}
+
+/// Escapes CR and LF inside `text` as `\r` and `\n`, keeping one trailing
+/// newline, so an event is always exactly one line.
+fn one_line(text: &str) -> Cow<'_, str> {
+    let (body, newline) = match text.strip_suffix('\n') {
+        Some(body) => (body, "\n"),
+        None => (text, ""),
+    };
+    if !body.contains(['\r', '\n']) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in body.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out.push_str(newline);
+    Cow::Owned(out)
 }
 
 /// Seconds since the Unix epoch, injectable for tests.
@@ -208,7 +438,7 @@ trait Clock: Send + 'static {
     fn now_secs(&self) -> u64;
 }
 
-/// The real wall clock.
+/// The real wall clock. A clock before 1970 reads as 0.
 struct SystemClock;
 
 impl Clock for SystemClock {
@@ -219,25 +449,46 @@ impl Clock for SystemClock {
     }
 }
 
-/// Wraps the appender and prunes old files when a rotation boundary passes.
+/// Wraps the appender and prunes old files once a rotation boundary has
+/// passed. It runs on the non-blocking writer thread, never on the caller's.
+///
+/// The clock is read before the inner write: the appender reads its own clock
+/// during that write, so when this one says the boundary passed, the appender
+/// has already opened the new file by the time pruning runs.
 struct RetentionWriter<W, C> {
     inner: W,
-    _clock: C,
+    clock: C,
+    dir: PathBuf,
+    rotation: LogRotation,
+    keep: NonZeroUsize,
+    next_boundary: u64,
 }
 
 impl<W, C: Clock> RetentionWriter<W, C> {
-    fn new(inner: W, clock: C, _dir: PathBuf, _rotation: LogRotation, _keep: NonZeroUsize) -> Self {
+    fn new(inner: W, clock: C, dir: PathBuf, rotation: LogRotation, keep: NonZeroUsize) -> Self {
+        let next_boundary = rotation.next_boundary(clock.now_secs());
         Self {
             inner,
-            _clock: clock,
+            clock,
+            dir,
+            rotation,
+            keep,
+            next_boundary,
         }
     }
 }
 
 impl<W: Write, C: Clock> Write for RetentionWriter<W, C> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        // Stub (red step): never prunes.
-        self.inner.write(buf)
+        let now = self.clock.now_secs();
+        let written = self.inner.write(buf)?;
+        if now >= self.next_boundary {
+            self.next_boundary = self.rotation.next_boundary(now);
+            // Never log from inside the log writer. A failed delete is tried
+            // again at the next boundary.
+            let _ = prune(&self.dir, self.keep, &self.rotation.file_name(now));
+        }
+        Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -246,24 +497,109 @@ impl<W: Write, C: Clock> Write for RetentionWriter<W, C> {
 }
 
 impl LogRotation {
-    /// The start of the next period after `now`.
-    fn next_boundary(self, _now: u64) -> u64 {
-        // Stub (red step).
-        0
+    /// tracing-appender's rotation for this period.
+    fn appender_rotation(self) -> Rotation {
+        match self {
+            Self::Daily => Rotation::DAILY,
+            Self::Hourly => Rotation::HOURLY,
+        }
     }
 
-    /// The name of the file for the period that contains `now`.
-    fn file_name(self, _now: u64) -> String {
-        // Stub (red step).
-        String::new()
+    fn period_secs(self) -> u64 {
+        match self {
+            Self::Daily => SECS_PER_DAY,
+            Self::Hourly => SECS_PER_HOUR,
+        }
+    }
+
+    /// The start of the next period after `now`: the next UTC midnight or
+    /// hour, the same instants tracing-appender rotates at.
+    fn next_boundary(self, now: u64) -> u64 {
+        let period = self.period_secs();
+        (now / period).saturating_add(1).saturating_mul(period)
+    }
+
+    /// The name tracing-appender gives the file for the period containing
+    /// `now`.
+    fn file_name(self, now: u64) -> String {
+        let (year, month, day) = civil_from_days(now / SECS_PER_DAY);
+        match self {
+            Self::Daily => format!("{FILE_PREFIX}.{year:04}-{month:02}-{day:02}.{FILE_SUFFIX}"),
+            Self::Hourly => {
+                let hour = now % SECS_PER_DAY / SECS_PER_HOUR;
+                format!("{FILE_PREFIX}.{year:04}-{month:02}-{day:02}-{hour:02}.{FILE_SUFFIX}")
+            }
+        }
     }
 }
 
-/// Deletes the oldest dated log files in `dir`.
-fn prune(_dir: &Path, _keep: NonZeroUsize, _current: &str) -> io::Result<()> {
-    // Stub (red step).
-    let _ = fs::metadata(".");
-    Ok(())
+/// The UTC calendar date `days` days after 1970-01-01, as (year, month, day).
+/// Howard Hinnant's `civil_from_days`, for non-negative day numbers.
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    (year, month, day)
+}
+
+/// The date stamp of a log file name (`switchloft.<stamp>.log`, with a daily
+/// `YYYY-MM-DD` or hourly `YYYY-MM-DD-HH` stamp), or `None` for any other
+/// name.
+fn log_stamp(name: &str) -> Option<&str> {
+    let stamp = name
+        .strip_prefix(FILE_PREFIX)?
+        .strip_prefix('.')?
+        .strip_suffix(FILE_SUFFIX)?
+        .strip_suffix('.')?;
+    let fits = |shape: &str| {
+        stamp.len() == shape.len()
+            && stamp.bytes().zip(shape.bytes()).all(|(c, s)| match s {
+                b'd' => c.is_ascii_digit(),
+                _ => c == s,
+            })
+    };
+    (fits("dddd-dd-dd") || fits("dddd-dd-dd-dd")).then_some(stamp)
+}
+
+/// Deletes the oldest log files in `dir` so that at most `keep` remain,
+/// counting `current` (the file being written), which is never deleted. Files
+/// are ordered by the date stamp in their names, which sorts as text; a daily
+/// file sorts before the hourly files of the same day. Only regular files
+/// named like a log file are touched (symlinks and folders are skipped).
+/// Every delete is attempted; the first error is returned.
+fn prune(dir: &Path, keep: NonZeroUsize, current: &str) -> io::Result<()> {
+    let mut logs: Vec<(String, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(dir)?.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name == current {
+            continue;
+        }
+        let Some(stamp) = log_stamp(&name) else {
+            continue;
+        };
+        // `DirEntry::file_type` does not follow symlinks.
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        logs.push((stamp.to_owned(), entry.path()));
+    }
+    // Newest first.
+    logs.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    let mut first_error = None;
+    for (_, path) in logs.iter().skip(keep.get() - 1) {
+        if let Err(error) = fs::remove_file(path) {
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
