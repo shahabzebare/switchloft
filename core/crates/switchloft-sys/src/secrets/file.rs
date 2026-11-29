@@ -1286,6 +1286,69 @@ mod tests {
             .expect("the original unlocks");
     }
 
+    /// `parse_header` and `open_file` read untrusted bytes from disk. Every
+    /// single-byte change to a valid file (two masks per byte) and every
+    /// truncation fails without a panic, and nothing decrypts. The file is
+    /// small enough to try every byte, so this needs no proptest.
+    #[test]
+    fn every_byte_change_or_truncation_fails_to_open() {
+        let dir = TestDir::new("file-every-byte");
+        let store = unlocked_store(&dir);
+        store
+            .put(&KeyRef::for_server(&"srv"), &pass("the-secret"))
+            .expect("put");
+        let good = std::fs::read(store.path()).expect("read");
+        assert!(open_file(&good, PASSPHRASE.as_bytes()).is_ok());
+        let fails = |bytes: &[u8]| {
+            matches!(
+                open_file(bytes, PASSPHRASE.as_bytes()),
+                Err(SecretError::Corrupt | SecretError::WrongPassphrase)
+            )
+        };
+        for at in 0..good.len() {
+            for mask in [0x01u8, 0x80] {
+                let mut bytes = good.clone();
+                bytes[at] ^= mask;
+                assert!(fails(&bytes), "byte {at} ^ {mask:#04x}");
+            }
+        }
+        for len in 0..good.len() {
+            assert!(fails(&good[..len]), "truncated to {len} bytes");
+        }
+    }
+
+    /// Random bytes never open and never panic: half of them raw, half
+    /// behind a header this app could have written (cheap KDF settings),
+    /// so they reach key derivation and the cipher. A fixed xorshift seed
+    /// keeps the run the same every time.
+    #[test]
+    fn random_bytes_never_open() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let header = encode_header(TEST_KDF, &[0u8; SALT_LEN], &[0u8; NONCE_LEN]);
+        for case in 0..2_000 {
+            let len = usize::try_from(next() % 160).expect("under 160");
+            let mut bytes: Vec<u8> = (0..len).map(|_| next().to_le_bytes()[0]).collect();
+            if case % 2 == 1 {
+                let keep = OFFSET_SALT.min(len);
+                bytes[..keep].copy_from_slice(&header[..keep]);
+            }
+            let result = open_file(&bytes, PASSPHRASE.as_bytes()).map(|_| ());
+            assert!(
+                matches!(
+                    result,
+                    Err(SecretError::Corrupt | SecretError::WrongPassphrase)
+                ),
+                "case {case}, {len} bytes: {result:?}"
+            );
+        }
+    }
+
     #[test]
     fn oversized_kdf_params_are_rejected_before_derivation() {
         assert!(KdfParams::DEFAULT.is_within_bounds());
