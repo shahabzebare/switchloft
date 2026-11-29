@@ -387,7 +387,7 @@ String _markdown(
   '| Scenario (R3) | Result | Notes | Recording |',
   '|---|---|---|---|',
   for (final row in rows)
-    '| ${row.scenario} | ${row.result} | ${row.notes} | ${row.gif} |',
+    '| ${row.scenario} | ${row.result} | ${row.notes} | [${row.gif}](#${row.gif}) |',
   '',
   errors.isEmpty
       ? '**Errors logged during the run:** none.'
@@ -398,7 +398,7 @@ String _markdown(
   '',
   plain.toMarkdown(refreshRate: refreshRate),
   '',
-  '**The same, with everything selected (Cmd+A):**',
+  '**The same, with a large selection (an 8 s drag past the top edge):**',
   '',
   selected.toMarkdown(refreshRate: refreshRate),
 ].join('\n');
