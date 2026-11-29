@@ -62,7 +62,9 @@ pub(crate) fn delete_removes_entry(fx: Fixture) {
 pub(crate) fn put_overwrites_existing_entry(fx: Fixture) {
     let key_ref = KeyRef::for_server(&"srv-overwrite");
     fx.store.put(&key_ref, &secret("first")).expect("put");
-    fx.store.put(&key_ref, &secret("second")).expect("overwrite");
+    fx.store
+        .put(&key_ref, &secret("second"))
+        .expect("overwrite");
     assert_eq!(read(&*fx.store, &key_ref).as_deref(), Some("second"));
 }
 
@@ -128,10 +130,8 @@ secret_store_contract!(
 #[cfg(feature = "file-fallback")]
 secret_store_contract!(file, {
     let dir = TestDir::new("contract-file");
-    let store = crate::secrets::FileStore::with_kdf_params(
-        dir.path(),
-        crate::secrets::file::TEST_KDF,
-    );
+    let store =
+        crate::secrets::FileStore::with_kdf_params(dir.path(), crate::secrets::file::TEST_KDF);
     store
         .unlock(&Secret::new("contract passphrase".to_owned()))
         .expect("unlock");

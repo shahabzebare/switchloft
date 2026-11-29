@@ -4,9 +4,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use keyring_core::CredentialStore;
+use keyring_core::{CredentialStore, Entry, Error as KeyringError};
+use zeroize::Zeroize;
 
-use super::{KeyRef, Secret, SecretError, SecretStore};
+use super::{KeyRef, KeychainErrorKind, SERVICE, Secret, SecretError, SecretStore};
 
 /// Secrets in the OS keychain, under the service `app.switchloft.Switchloft`
 /// with the [`KeyRef`] as the account name.
@@ -21,14 +22,30 @@ impl KeychainStore {
     /// the Secret Service over D-Bus, so it can block. The platform store is
     /// chosen once per process; later calls return the same answer.
     pub fn platform() -> Result<Self, SecretError> {
-        // RED stub: the platform store is not wired yet.
-        Err(SecretError::Unavailable)
+        // `keyring` (feature `v1`) builds the platform store once per process
+        // and installs it as keyring-core's default store. On Linux that
+        // connects to the Secret Service, so an error here means none is
+        // reachable.
+        if let Err(err) = keyring::Entry::store_status() {
+            tracing::warn!(kind = %kind_of(err), "no OS keychain is reachable");
+            return Err(SecretError::Unavailable);
+        }
+        keyring_core::get_default_store()
+            .map(Self::with_credential_store)
+            .ok_or(SecretError::Unavailable)
     }
 
     /// A keychain store over a given credential store (tests use the
     /// `keyring_core` mock store, never the real keychain).
     pub(crate) fn with_credential_store(store: Arc<CredentialStore>) -> Self {
         Self { store }
+    }
+
+    /// The keychain entry for `key_ref`: service `app.switchloft.Switchloft`,
+    /// account `waha-api-key/<server id>`.
+    fn entry(&self, key_ref: &KeyRef, op: &'static str) -> Result<Entry, SecretError> {
+        Entry::new_in_store(&self.store, SERVICE, key_ref.as_str())
+            .map_err(|err| failure(key_ref, op, err))
     }
 }
 
@@ -42,21 +59,67 @@ impl fmt::Debug for KeychainStore {
 
 impl SecretStore for KeychainStore {
     fn put(&self, key_ref: &KeyRef, secret: &Secret) -> Result<(), SecretError> {
-        // RED stub.
-        let _ = (key_ref, secret);
-        Ok(())
+        self.entry(key_ref, "put")?
+            .set_password(secret.expose())
+            .map_err(|err| failure(key_ref, "put", err))
     }
 
     fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError> {
-        // RED stub.
-        let _ = key_ref;
-        Ok(None)
+        match self.entry(key_ref, "get")?.get_password() {
+            Ok(value) => Ok(Some(Secret::new(value))),
+            Err(KeyringError::NoEntry) => Ok(None),
+            Err(err) => Err(failure(key_ref, "get", err)),
+        }
     }
 
     fn delete(&self, key_ref: &KeyRef) -> Result<(), SecretError> {
-        // RED stub.
-        let _ = key_ref;
-        Ok(())
+        match self.entry(key_ref, "delete")?.delete_credential() {
+            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
+            Err(err) => Err(failure(key_ref, "delete", err)),
+        }
+    }
+}
+
+/// Turns a keychain error into a [`SecretError`] that holds only the key
+/// reference and a kind, and logs the same. The error itself is dropped
+/// unlogged: its payload can hold the secret's bytes (`BadEncoding`,
+/// `BadDataFormat`), platform messages, or entries whose `Debug` shows the
+/// secret (`Ambiguous`).
+fn failure(key_ref: &KeyRef, op: &'static str, err: KeyringError) -> SecretError {
+    let kind = kind_of(&err);
+    wipe(err);
+    tracing::warn!(key_ref = %key_ref, kind = %kind, op, "keychain operation failed");
+    SecretError::Keychain {
+        key_ref: key_ref.clone(),
+        kind,
+    }
+}
+
+/// The kind of a keychain error, without its payload.
+fn kind_of(err: &KeyringError) -> KeychainErrorKind {
+    match err {
+        KeyringError::NoStorageAccess(_) => KeychainErrorKind::AccessDenied,
+        KeyringError::PlatformFailure(_) => KeychainErrorKind::Platform,
+        KeyringError::BadEncoding(_) => KeychainErrorKind::BadEncoding,
+        KeyringError::BadDataFormat(..) => KeychainErrorKind::BadData,
+        KeyringError::BadStoreFormat(_) => KeychainErrorKind::BadStore,
+        KeyringError::TooLong(..) => KeychainErrorKind::TooLong,
+        KeyringError::Invalid(..) => KeychainErrorKind::Invalid,
+        KeyringError::Ambiguous(_) => KeychainErrorKind::Ambiguous,
+        KeyringError::NoDefaultStore => KeychainErrorKind::NoStore,
+        KeyringError::NotSupportedByStore(_) => KeychainErrorKind::Unsupported,
+        // `NoEntry` is handled by the callers; the enum is non-exhaustive.
+        _ => KeychainErrorKind::Other,
+    }
+}
+
+/// Wipes byte payloads that can hold the secret before the error is dropped.
+fn wipe(err: KeyringError) {
+    match err {
+        KeyringError::BadEncoding(mut bytes) | KeyringError::BadDataFormat(mut bytes, _) => {
+            bytes.zeroize();
+        }
+        _ => {}
     }
 }
 
@@ -72,7 +135,10 @@ mod tests {
 
     fn mock_pair() -> (Arc<CredentialStore>, KeychainStore) {
         let store: Arc<CredentialStore> = mock::Store::new().expect("the mock store builds");
-        (Arc::clone(&store), KeychainStore::with_credential_store(store))
+        (
+            Arc::clone(&store),
+            KeychainStore::with_credential_store(store),
+        )
     }
 
     fn inject(store: &Arc<CredentialStore>, key_ref: &KeyRef, error: KeyringError) {
@@ -153,7 +219,10 @@ mod tests {
             ),
         ];
         let bytes = format!("{:?}", LEAKY.as_bytes());
-        let bytes_inner = bytes.trim_start_matches('[').trim_end_matches(']').to_owned();
+        let bytes_inner = bytes
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned();
         for (error, kind) in cases {
             let label = format!("{error:?}");
             // put, get and delete each map the same way.
@@ -237,10 +306,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or_default();
-        let key_ref = KeyRef::for_server(&format!(
-            "switchloft-test-{}-{nanos}",
-            std::process::id()
-        ));
+        let key_ref =
+            KeyRef::for_server(&format!("switchloft-test-{}-{nanos}", std::process::id()));
         let _cleanup = Cleanup(&store, &key_ref);
 
         assert!(store.get(&key_ref).expect("get before put").is_none());
@@ -248,14 +315,22 @@ mod tests {
             .put(&key_ref, &Secret::new("first-value".to_owned()))
             .expect("put");
         assert_eq!(
-            store.get(&key_ref).expect("get").as_ref().map(Secret::expose),
+            store
+                .get(&key_ref)
+                .expect("get")
+                .as_ref()
+                .map(Secret::expose),
             Some("first-value")
         );
         store
             .put(&key_ref, &Secret::new("second-value".to_owned()))
             .expect("overwrite");
         assert_eq!(
-            store.get(&key_ref).expect("get").as_ref().map(Secret::expose),
+            store
+                .get(&key_ref)
+                .expect("get")
+                .as_ref()
+                .map(Secret::expose),
             Some("second-value")
         );
         store.delete(&key_ref).expect("delete");

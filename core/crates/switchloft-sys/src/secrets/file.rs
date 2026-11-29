@@ -22,9 +22,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fs;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use argon2::{Algorithm, Argon2, Params, Version};
+use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use zeroize::Zeroizing;
 
 use super::{KeyRef, SECRETS_FILE_NAME, Secret, SecretError, SecretStore};
@@ -74,8 +79,9 @@ impl KdfParams {
 
     /// Whether the settings are inside the bounds a file may ask for.
     pub(crate) fn is_within_bounds(&self) -> bool {
-        // RED stub: no bounds yet.
-        true
+        (1..=Self::MAX_P_COST).contains(&self.p_cost)
+            && (1..=Self::MAX_T_COST).contains(&self.t_cost)
+            && (8 * self.p_cost..=Self::MAX_M_COST_KIB).contains(&self.m_cost_kib)
     }
 }
 
@@ -138,8 +144,7 @@ impl FileStore {
 
     /// True until [`FileStore::unlock`] succeeds.
     pub fn is_locked(&self) -> bool {
-        // RED stub.
-        true
+        matches!(*self.state(), State::Locked)
     }
 
     /// Unlocks the store with the user's passphrase.
@@ -150,12 +155,82 @@ impl FileStore {
     /// the file does not exist, it is created, empty, under this passphrase
     /// (with the data folder, if needed).
     pub fn unlock(&self, passphrase: &Secret) -> Result<(), SecretError> {
-        // RED stub.
-        let _ = passphrase;
-        Ok(())
+        // Held for the whole unlock so a concurrent put can't write between
+        // reading and replacing the state.
+        let mut state = self.state();
+        match self.load_or_create(passphrase.expose().as_bytes()) {
+            Ok(unlocked) => {
+                *state = State::Unlocked(unlocked);
+                Ok(())
+            }
+            Err(err) => {
+                // Never log the passphrase; the error holds only a kind.
+                tracing::warn!(error = %err, "could not unlock the secrets file");
+                Err(err)
+            }
+        }
+    }
+
+    /// Opens the existing file, or creates an empty one.
+    fn load_or_create(&self, passphrase: &[u8]) -> Result<Unlocked, SecretError> {
+        match fs::read(&self.path) {
+            Ok(bytes) => open_file(&bytes, passphrase),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Some(parent) = self.path.parent() {
+                    fs::create_dir_all(parent).map_err(io_error)?;
+                }
+                let mut salt = [0u8; SALT_LEN];
+                fill_random(&mut salt)?;
+                let unlocked = Unlocked {
+                    key: derive_key(passphrase, &salt, self.kdf)?,
+                    salt,
+                    kdf: self.kdf,
+                    entries: Entries::new(),
+                };
+                self.write(&unlocked, &unlocked.entries)?;
+                Ok(unlocked)
+            }
+            Err(err) => Err(io_error(err)),
+        }
+    }
+
+    /// Encrypts `entries` and replaces the file atomically.
+    fn write(&self, unlocked: &Unlocked, entries: &Entries) -> Result<(), SecretError> {
+        let bytes = seal(&unlocked.key, &unlocked.salt, unlocked.kdf, entries)?;
+        write_atomic(&self.path, &bytes)
+    }
+
+    /// Applies `change` to a copy of the entries, writes the copy, and keeps
+    /// it only if the write succeeded, so memory always matches the file.
+    /// `change` returns false when nothing changed (no write needed).
+    fn update(
+        &self,
+        key_ref: &KeyRef,
+        op: &'static str,
+        change: impl FnOnce(&mut Entries) -> bool,
+    ) -> Result<(), SecretError> {
+        let mut state = self.state();
+        let result = match &mut *state {
+            State::Locked => Err(SecretError::Locked),
+            State::Unlocked(unlocked) => {
+                let mut entries = unlocked.entries.clone();
+                if change(&mut entries) {
+                    self.write(unlocked, &entries)
+                        .map(|()| unlocked.entries = entries)
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if let Err(err) = &result {
+            log_failure(key_ref, op, err);
+        }
+        result
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
+        // Every state change is a single assignment after all fallible work,
+        // so a poisoned lock still holds a consistent state.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -171,52 +246,224 @@ impl fmt::Debug for FileStore {
 
 impl SecretStore for FileStore {
     fn put(&self, key_ref: &KeyRef, secret: &Secret) -> Result<(), SecretError> {
-        // RED stub.
-        let _ = (key_ref, secret, self.state());
-        Err(SecretError::Locked)
+        self.update(key_ref, "put", |entries| {
+            entries.insert(
+                key_ref.as_str().to_owned(),
+                Zeroizing::new(secret.expose().to_owned()),
+            );
+            true
+        })
     }
 
     fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError> {
-        // RED stub.
-        let _ = key_ref;
-        Err(SecretError::Locked)
+        match &*self.state() {
+            State::Locked => {
+                let err = SecretError::Locked;
+                log_failure(key_ref, "get", &err);
+                Err(err)
+            }
+            State::Unlocked(unlocked) => Ok(unlocked
+                .entries
+                .get(key_ref.as_str())
+                .map(|value| Secret::new(value.as_str().to_owned()))),
+        }
     }
 
     fn delete(&self, key_ref: &KeyRef) -> Result<(), SecretError> {
-        // RED stub.
-        let _ = key_ref;
-        Err(SecretError::Locked)
+        self.update(key_ref, "delete", |entries| {
+            entries.remove(key_ref.as_str()).is_some()
+        })
     }
 }
 
-/// Derives the file key from the passphrase with Argon2id.
+/// Logs a failed operation with the key reference and the error kind only.
+fn log_failure(key_ref: &KeyRef, op: &'static str, err: &SecretError) {
+    tracing::warn!(key_ref = %key_ref, kind = %err, op, "secrets file operation failed");
+}
+
+fn io_error(err: io::Error) -> SecretError {
+    SecretError::Io { kind: err.kind() }
+}
+
+fn fill_random(buf: &mut [u8]) -> Result<(), SecretError> {
+    getrandom::fill(buf).map_err(|_| SecretError::Crypto)
+}
+
+/// Derives the file key from the passphrase with Argon2id v0x13.
 fn derive_key(
     passphrase: &[u8],
     salt: &[u8; SALT_LEN],
     kdf: KdfParams,
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, SecretError> {
-    // RED stub.
-    let _ = (passphrase, salt, kdf);
-    Err(SecretError::Crypto)
+    let params = Params::new(kdf.m_cost_kib, kdf.t_cost, kdf.p_cost, Some(KEY_LEN))
+        .map_err(|_| SecretError::Corrupt)?;
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(passphrase, salt, &mut key[..])
+        .map_err(|_| SecretError::Crypto)?;
+    Ok(key)
 }
 
-/// Encrypts `entries` into the full file bytes (header and ciphertext).
+fn cipher(key: &[u8; KEY_LEN]) -> Result<XChaCha20Poly1305, SecretError> {
+    XChaCha20Poly1305::new_from_slice(key).map_err(|_| SecretError::Crypto)
+}
+
+fn encode_header(kdf: KdfParams, salt: &[u8; SALT_LEN], nonce: &[u8; NONCE_LEN]) -> Vec<u8> {
+    let mut header = Vec::with_capacity(HEADER_LEN);
+    header.extend_from_slice(MAGIC);
+    header.push(FORMAT_VERSION);
+    header.push(KDF_ARGON2ID_V13);
+    header.extend_from_slice(&kdf.m_cost_kib.to_le_bytes());
+    header.extend_from_slice(&kdf.t_cost.to_le_bytes());
+    header.extend_from_slice(&kdf.p_cost.to_le_bytes());
+    header.extend_from_slice(salt);
+    header.extend_from_slice(nonce);
+    header
+}
+
+/// The header fields, read and checked.
+struct Header {
+    kdf: KdfParams,
+    salt: [u8; SALT_LEN],
+    nonce: [u8; NONCE_LEN],
+}
+
+fn parse_header(bytes: &[u8]) -> Result<Header, SecretError> {
+    if bytes.len() < HEADER_LEN + TAG_LEN
+        || &bytes[..MAGIC.len()] != MAGIC
+        || bytes[OFFSET_VERSION] != FORMAT_VERSION
+        || bytes[OFFSET_KDF] != KDF_ARGON2ID_V13
+    {
+        return Err(SecretError::Corrupt);
+    }
+    let u32_at = |at: usize| {
+        let mut le = [0u8; 4];
+        le.copy_from_slice(&bytes[at..at + 4]);
+        u32::from_le_bytes(le)
+    };
+    let kdf = KdfParams {
+        m_cost_kib: u32_at(OFFSET_M_COST),
+        t_cost: u32_at(OFFSET_T_COST),
+        p_cost: u32_at(OFFSET_P_COST),
+    };
+    // Checked before any derivation: a changed header must not make Argon2
+    // allocate gigabytes or run for minutes.
+    if !kdf.is_within_bounds() {
+        return Err(SecretError::Corrupt);
+    }
+    let mut salt = [0u8; SALT_LEN];
+    salt.copy_from_slice(&bytes[OFFSET_SALT..OFFSET_NONCE]);
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce.copy_from_slice(&bytes[OFFSET_NONCE..HEADER_LEN]);
+    Ok(Header { kdf, salt, nonce })
+}
+
+/// Encrypts `entries` into the full file bytes (header and ciphertext), under
+/// a fresh random nonce. The header is the associated data.
 fn seal(
     key: &[u8; KEY_LEN],
     salt: &[u8; SALT_LEN],
     kdf: KdfParams,
     entries: &Entries,
 ) -> Result<Vec<u8>, SecretError> {
-    // RED stub.
-    let _ = (key, salt, kdf, entries);
-    Err(SecretError::Crypto)
+    let plaintext = encode_entries(entries)?;
+    let mut nonce = [0u8; NONCE_LEN];
+    fill_random(&mut nonce)?;
+    let mut bytes = encode_header(kdf, salt, &nonce);
+    let ciphertext = cipher(key)?
+        .encrypt(
+            (&nonce).into(),
+            Payload {
+                msg: &plaintext,
+                aad: &bytes,
+            },
+        )
+        .map_err(|_| SecretError::Crypto)?;
+    bytes.extend_from_slice(&ciphertext);
+    Ok(bytes)
 }
 
 /// Parses, checks and decrypts the file bytes.
 fn open_file(bytes: &[u8], passphrase: &[u8]) -> Result<Unlocked, SecretError> {
-    // RED stub.
-    let _ = (bytes, passphrase);
-    Err(SecretError::Crypto)
+    let header = parse_header(bytes)?;
+    let key = derive_key(passphrase, &header.salt, header.kdf)?;
+    let plaintext = Zeroizing::new(
+        cipher(&key)?
+            .decrypt(
+                (&header.nonce).into(),
+                Payload {
+                    msg: &bytes[HEADER_LEN..],
+                    aad: &bytes[..HEADER_LEN],
+                },
+            )
+            .map_err(|_| SecretError::WrongPassphrase)?,
+    );
+    Ok(Unlocked {
+        key,
+        salt: header.salt,
+        kdf: header.kdf,
+        entries: decode_entries(&plaintext)?,
+    })
+}
+
+/// The plaintext: a JSON object from key reference to secret. It is written
+/// into a buffer sized up front and wiped on drop, to limit copies.
+fn encode_entries(entries: &Entries) -> Result<Zeroizing<Vec<u8>>, SecretError> {
+    let view: BTreeMap<&str, &str> = entries
+        .iter()
+        .map(|(key_ref, secret)| (key_ref.as_str(), secret.as_str()))
+        .collect();
+    let estimate = 2 + entries
+        .iter()
+        .map(|(key_ref, secret)| 2 * (key_ref.len() + secret.len()) + 8)
+        .sum::<usize>();
+    let mut out = Zeroizing::new(Vec::with_capacity(estimate));
+    // Serializing a map of strings can't fail.
+    serde_json::to_writer(&mut *out, &view).map_err(|_| SecretError::Corrupt)?;
+    Ok(out)
+}
+
+fn decode_entries(plaintext: &[u8]) -> Result<Entries, SecretError> {
+    // The parse error is dropped: its message can quote the plaintext.
+    let map: BTreeMap<String, String> =
+        serde_json::from_slice(plaintext).map_err(|_| SecretError::Corrupt)?;
+    Ok(map
+        .into_iter()
+        .map(|(key_ref, secret)| (key_ref, Zeroizing::new(secret)))
+        .collect())
+}
+
+/// Writes `bytes` to a temp file next to `path` (owner-only on Unix), syncs
+/// it, then renames it over `path`. On failure the temp file is removed and
+/// `path` is unchanged.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SecretError> {
+    let mut temp_name = path.as_os_str().to_owned();
+    temp_name.push(".tmp");
+    let temp = PathBuf::from(temp_name);
+    let result = (|| -> io::Result<()> {
+        // A leftover from a crash could have other permissions.
+        match fs::remove_file(&temp) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    result.map_err(|err| {
+        let _ = fs::remove_file(&temp);
+        io_error(err)
+    })
 }
 
 #[cfg(test)]
@@ -259,7 +506,11 @@ mod tests {
         assert!(!store.is_locked());
         store.put(&key_ref, &pass("v")).expect("put after unlock");
         assert_eq!(
-            store.get(&key_ref).expect("get").as_ref().map(Secret::expose),
+            store
+                .get(&key_ref)
+                .expect("get")
+                .as_ref()
+                .map(Secret::expose),
             Some("v")
         );
     }
@@ -272,9 +523,7 @@ mod tests {
         assert_eq!(&bytes[..8], b"SLSECRET");
         assert_eq!(bytes[OFFSET_VERSION], 1, "format version");
         assert_eq!(bytes[OFFSET_KDF], 1, "Argon2id v0x13");
-        let u32_at = |at: usize| {
-            u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"))
-        };
+        let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
         assert_eq!(u32_at(OFFSET_M_COST), TEST_KDF.m_cost_kib);
         assert_eq!(u32_at(OFFSET_T_COST), TEST_KDF.t_cost);
         assert_eq!(u32_at(OFFSET_P_COST), TEST_KDF.p_cost);
@@ -290,7 +539,9 @@ mod tests {
         let dir = TestDir::new("file-mkdir");
         let data_dir = dir.path().join("not").join("there");
         let store = FileStore::with_kdf_params(&data_dir, TEST_KDF);
-        store.unlock(&pass(PASSPHRASE)).expect("unlock creates the folder");
+        store
+            .unlock(&pass(PASSPHRASE))
+            .expect("unlock creates the folder");
         assert!(data_dir.join("secrets.enc").is_file());
     }
 
@@ -326,9 +577,15 @@ mod tests {
         assert!(store.is_locked());
         assert!(matches!(store.get(&key_ref), Err(SecretError::Locked)));
 
-        store.unlock(&pass(PASSPHRASE)).expect("the right passphrase");
+        store
+            .unlock(&pass(PASSPHRASE))
+            .expect("the right passphrase");
         assert_eq!(
-            store.get(&key_ref).expect("get").as_ref().map(Secret::expose),
+            store
+                .get(&key_ref)
+                .expect("get")
+                .as_ref()
+                .map(Secret::expose),
             Some("kept")
         );
     }
@@ -345,13 +602,25 @@ mod tests {
         assert!(matches!(err, SecretError::WrongPassphrase), "{err:?}");
         assert!(!store.is_locked(), "the current key stays in place");
         assert_eq!(
-            store.get(&key_ref).expect("get").as_ref().map(Secret::expose),
+            store
+                .get(&key_ref)
+                .expect("get")
+                .as_ref()
+                .map(Secret::expose),
             Some("kept")
         );
-        store.put(&key_ref, &pass("new")).expect("writes still work");
-        store.unlock(&pass(PASSPHRASE)).expect("the right passphrase again");
+        store
+            .put(&key_ref, &pass("new"))
+            .expect("writes still work");
+        store
+            .unlock(&pass(PASSPHRASE))
+            .expect("the right passphrase again");
         assert_eq!(
-            store.get(&key_ref).expect("get").as_ref().map(Secret::expose),
+            store
+                .get(&key_ref)
+                .expect("get")
+                .as_ref()
+                .map(Secret::expose),
             Some("new")
         );
     }
@@ -421,13 +690,18 @@ mod tests {
             if corrupt {
                 assert!(matches!(result, Err(SecretError::Corrupt)), "{name}");
             } else {
-                assert!(matches!(result, Err(SecretError::WrongPassphrase)), "{name}");
+                assert!(
+                    matches!(result, Err(SecretError::WrongPassphrase)),
+                    "{name}"
+                );
             }
         }
 
         std::fs::write(&path, &good).expect("restore");
         let store = FileStore::with_kdf_params(dir.path(), TEST_KDF);
-        store.unlock(&pass(PASSPHRASE)).expect("the original unlocks");
+        store
+            .unlock(&pass(PASSPHRASE))
+            .expect("the original unlocks");
     }
 
     #[test]
@@ -436,13 +710,39 @@ mod tests {
         assert!(TEST_KDF.is_within_bounds());
         let base = TEST_KDF;
         for (name, params) in [
-            ("m over 256 MiB", KdfParams { m_cost_kib: 256 * 1024 + 1, ..base }),
-            ("m = u32::MAX", KdfParams { m_cost_kib: u32::MAX, ..base }),
-            ("m under 8 per lane", KdfParams { m_cost_kib: 15, p_cost: 2, ..base }),
+            (
+                "m over 256 MiB",
+                KdfParams {
+                    m_cost_kib: 256 * 1024 + 1,
+                    ..base
+                },
+            ),
+            (
+                "m = u32::MAX",
+                KdfParams {
+                    m_cost_kib: u32::MAX,
+                    ..base
+                },
+            ),
+            (
+                "m under 8 per lane",
+                KdfParams {
+                    m_cost_kib: 15,
+                    p_cost: 2,
+                    ..base
+                },
+            ),
             ("t = 0", KdfParams { t_cost: 0, ..base }),
             ("t over 16", KdfParams { t_cost: 17, ..base }),
             ("p = 0", KdfParams { p_cost: 0, ..base }),
-            ("p over 16", KdfParams { m_cost_kib: 1024, p_cost: 17, ..base }),
+            (
+                "p over 16",
+                KdfParams {
+                    m_cost_kib: 1024,
+                    p_cost: 17,
+                    ..base
+                },
+            ),
         ] {
             assert!(!params.is_within_bounds(), "{name}");
         }
@@ -450,7 +750,10 @@ mod tests {
         // A file that would decrypt if the settings were accepted: t = 17 is
         // cheap to derive, so only the bounds check can reject it.
         let dir = TestDir::new("file-kdf-bounds");
-        let kdf = KdfParams { t_cost: 17, ..TEST_KDF };
+        let kdf = KdfParams {
+            t_cost: 17,
+            ..TEST_KDF
+        };
         let salt = [7u8; SALT_LEN];
         let key = derive_key(PASSPHRASE.as_bytes(), &salt, kdf).expect("derive");
         let bytes = seal(&key, &salt, kdf, &Entries::new()).expect("seal");
@@ -469,14 +772,22 @@ mod tests {
         let store = unlocked_store(&dir);
         let first = KeyRef::for_server(&"srv-1");
         let second = KeyRef::for_server(&"srv-2");
-        let secrets = ["SECRET-ONE-abcdef", "SECRET-TWO-ghijkl", "SECRET-THREE-mnop"];
+        let secrets = [
+            "SECRET-ONE-abcdef",
+            "SECRET-TWO-ghijkl",
+            "SECRET-THREE-mnop",
+        ];
         let check = |step: &str| {
             let files = read_all_files(dir.path());
             let names: Vec<_> = files
                 .iter()
                 .map(|(path, _)| path.file_name().map(|n| n.to_owned()))
                 .collect();
-            assert_eq!(names, [Some("secrets.enc".into())], "{step}: no temp files left");
+            assert_eq!(
+                names,
+                [Some("secrets.enc".into())],
+                "{step}: no temp files left"
+            );
             for (path, bytes) in &files {
                 for needle in secrets.iter().chain([&PASSPHRASE]) {
                     assert!(
@@ -512,7 +823,11 @@ mod tests {
         let store = FileStore::with_kdf_params(dir.path(), TEST_KDF);
         store.unlock(&pass(PASSPHRASE)).expect("unlock");
         assert_eq!(
-            store.get(&key_ref).expect("get").as_ref().map(Secret::expose),
+            store
+                .get(&key_ref)
+                .expect("get")
+                .as_ref()
+                .map(Secret::expose),
             Some("kept")
         );
         assert!(store.get(&other).expect("get").is_none());
@@ -530,7 +845,11 @@ mod tests {
         }
         let salt = &headers[0][OFFSET_SALT..OFFSET_NONCE];
         for (i, h) in headers.iter().enumerate() {
-            assert_eq!(&h[OFFSET_SALT..OFFSET_NONCE], salt, "write {i} keeps the salt");
+            assert_eq!(
+                &h[OFFSET_SALT..OFFSET_NONCE],
+                salt,
+                "write {i} keeps the salt"
+            );
             for (j, other) in headers.iter().enumerate().skip(i + 1) {
                 assert_ne!(
                     &h[OFFSET_NONCE..HEADER_LEN],
@@ -572,7 +891,11 @@ mod tests {
         assert!(store.put(&other, &pass("x")).is_err());
         assert!(store.delete(&key_ref).is_err());
         assert_eq!(
-            store.get(&key_ref).expect("get").as_ref().map(Secret::expose),
+            store
+                .get(&key_ref)
+                .expect("get")
+                .as_ref()
+                .map(Secret::expose),
             Some("old"),
             "memory keeps the last saved state"
         );

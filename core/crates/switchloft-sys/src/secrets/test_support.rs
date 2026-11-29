@@ -40,6 +40,7 @@ impl Drop for TestDir {
 }
 
 /// Every file under `dir`, recursively, as (path, bytes).
+#[cfg(feature = "file-fallback")]
 pub(crate) fn read_all_files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -58,6 +59,7 @@ pub(crate) fn read_all_files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 /// True if `needle` occurs anywhere in `haystack`.
+#[cfg(feature = "file-fallback")]
 pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }

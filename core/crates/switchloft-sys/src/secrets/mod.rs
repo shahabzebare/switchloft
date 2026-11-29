@@ -77,8 +77,7 @@ impl Secret {
 
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // RED stub: the redacted placeholder is not written yet.
-        f.debug_tuple("Secret").finish()
+        f.write_str("Secret(***)")
     }
 }
 
@@ -97,9 +96,7 @@ impl KeyRef {
     /// `server_id` is the server's ID (`ServerId` once #21 lands). A [`Secret`]
     /// cannot be passed here: it has no `Display`.
     pub fn for_server(server_id: &impl fmt::Display) -> Self {
-        // RED stub: the prefix is not added yet.
-        let _ = Self::PREFIX;
-        Self(server_id.to_string())
+        Self(format!("{}{server_id}", Self::PREFIX))
     }
 
     /// The key reference as a string, which is also the keychain account name.
@@ -258,9 +255,29 @@ pub(crate) fn open_with(
     platform: impl FnOnce() -> Result<KeychainStore, SecretError>,
     allow_file_fallback: bool,
 ) -> Result<OpenedStore, SecretError> {
-    // RED stub: the detection is not written yet.
-    let _ = (data_dir, platform, allow_file_fallback);
-    Err(SecretError::Unavailable)
+    match platform() {
+        Ok(store) => {
+            if data_dir.join(SECRETS_FILE_NAME).exists() {
+                tracing::warn!(
+                    file = SECRETS_FILE_NAME,
+                    "using the OS keychain; keys saved earlier in secrets.enc are not read"
+                );
+            }
+            Ok(OpenedStore::Keychain(store))
+        }
+        #[cfg(feature = "file-fallback")]
+        Err(_) if allow_file_fallback => {
+            tracing::warn!(
+                file = SECRETS_FILE_NAME,
+                "no Secret Service is reachable; using the encrypted secrets file"
+            );
+            Ok(OpenedStore::File(FileStore::new(data_dir)))
+        }
+        Err(err) => {
+            let _ = allow_file_fallback;
+            Err(err)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -275,7 +292,10 @@ mod tests {
     fn key_ref_for_server_is_prefixed_server_id() {
         let key_ref = KeyRef::for_server(&"01JD2V6Q9ZKX3Y8B5N7M4P1R0T");
         assert_eq!(key_ref.as_str(), "waha-api-key/01JD2V6Q9ZKX3Y8B5N7M4P1R0T");
-        assert_eq!(key_ref.to_string(), "waha-api-key/01JD2V6Q9ZKX3Y8B5N7M4P1R0T");
+        assert_eq!(
+            key_ref.to_string(),
+            "waha-api-key/01JD2V6Q9ZKX3Y8B5N7M4P1R0T"
+        );
     }
 
     #[test]
@@ -385,16 +405,17 @@ mod tests {
         for allow_file_fallback in [false, true] {
             let opened = open_with(dir.path(), || Ok(mock_keychain()), allow_file_fallback)
                 .expect("the keychain is reachable");
-            assert!(
-                matches!(opened, OpenedStore::Keychain(_)),
-                "{opened:?}"
-            );
+            assert!(matches!(opened, OpenedStore::Keychain(_)), "{opened:?}");
             let key_ref = KeyRef::for_server(&"srv");
             opened
                 .put(&key_ref, &Secret::new("value".to_owned()))
                 .expect("put through OpenedStore");
             assert_eq!(
-                opened.get(&key_ref).expect("get").as_ref().map(Secret::expose),
+                opened
+                    .get(&key_ref)
+                    .expect("get")
+                    .as_ref()
+                    .map(Secret::expose),
                 Some("value")
             );
         }
@@ -437,7 +458,10 @@ mod tests {
         let bytes_inner = bytes.trim_start_matches('[').trim_end_matches(']');
         for text in [logs.to_owned(), err.to_string(), format!("{err:?}")] {
             assert!(!text.contains(LEAKY), "{what}: secret in {text}");
-            assert!(!text.contains(bytes_inner), "{what}: secret bytes in {text}");
+            assert!(
+                !text.contains(bytes_inner),
+                "{what}: secret bytes in {text}"
+            );
         }
     }
 
@@ -471,7 +495,10 @@ mod tests {
                 .run(|| keychain.put(&key_ref, &secret))
                 .expect_err("the injected error fails the put");
             let text = logs.text();
-            assert!(text.contains(key_ref.as_str()), "logs name the key_ref: {text}");
+            assert!(
+                text.contains(key_ref.as_str()),
+                "logs name the key_ref: {text}"
+            );
             assert!(text.contains("kind"), "logs name the kind: {text}");
             assert_no_leak("keychain put", &text, &err);
         }

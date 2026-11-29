@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
@@ -15,29 +15,39 @@ pub struct MemoryStore {
     entries: Mutex<HashMap<KeyRef, Zeroizing<String>>>,
 }
 
+impl MemoryStore {
+    fn entries(&self) -> MutexGuard<'_, HashMap<KeyRef, Zeroizing<String>>> {
+        // A panic while the lock was held can't leave the map half-written
+        // (every change is a single insert or remove), so a poisoned lock is
+        // safe to use.
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 impl fmt::Debug for MemoryStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // RED stub: no entry count yet.
-        f.write_str("MemoryStore")
+        f.debug_struct("MemoryStore")
+            .field("entries", &self.entries().len())
+            .finish()
     }
 }
 
 impl SecretStore for MemoryStore {
     fn put(&self, key_ref: &KeyRef, secret: &Secret) -> Result<(), SecretError> {
-        // RED stub.
-        let _ = (key_ref, secret, &self.entries);
+        self.entries()
+            .insert(key_ref.clone(), Zeroizing::new(secret.expose().to_owned()));
         Ok(())
     }
 
     fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError> {
-        // RED stub.
-        let _ = key_ref;
-        Ok(None)
+        Ok(self
+            .entries()
+            .get(key_ref)
+            .map(|value| Secret::new(value.as_str().to_owned())))
     }
 
     fn delete(&self, key_ref: &KeyRef) -> Result<(), SecretError> {
-        // RED stub.
-        let _ = key_ref;
+        self.entries().remove(key_ref);
         Ok(())
     }
 }
