@@ -180,15 +180,15 @@ mod tests {
     /// AC3: `EXPECTED[old][new]` for every pair, in the order of `ALL`.
     #[test]
     fn ack_merge_covers_all_36_pairs() {
+        #[rustfmt::skip]
         const EXPECTED: [[Ack; 6]; 6] = [
-            //        new: Error,  Pending, Server, Device, Read, Played
-            /* Error   */
-            [Error, Error, Server, Device, Read, Played],
-            /* Pending */ [Error, Pending, Server, Device, Read, Played],
-            /* Server  */ [Server, Server, Server, Device, Read, Played],
-            /* Device  */ [Device, Device, Device, Device, Read, Played],
-            /* Read    */ [Read, Read, Read, Read, Read, Played],
-            /* Played  */ [Played, Played, Played, Played, Played, Played],
+            // old \ new:  Error,  Pending, Server, Device, Read,   Played
+            /* Error   */ [Error,  Error,   Server, Device, Read,   Played],
+            /* Pending */ [Error,  Pending, Server, Device, Read,   Played],
+            /* Server  */ [Server, Server,  Server, Device, Read,   Played],
+            /* Device  */ [Device, Device,  Device, Device, Read,   Played],
+            /* Read    */ [Read,   Read,    Read,   Read,   Read,   Played],
+            /* Played  */ [Played, Played,  Played, Played, Played, Played],
         ];
         let mut checked = 0;
         for (row, old) in ALL.into_iter().enumerate() {
