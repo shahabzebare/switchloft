@@ -11,7 +11,9 @@
 //!   value (`"x-api-key": 12345`) runs to the next `,`, `}`, `]`, quote,
 //!   backslash or whitespace; `null`, `true` and `false` are kept;
 //! - query form: `x-api-key=<value>`, up to the next `&`, whitespace, quote
-//!   or the end of the text.
+//!   or the end of the text. Backslashes right before that quote are the
+//!   quote's escaping inside a `Debug` string (`url=\"h?x-api-key=<value>\"`),
+//!   so they stay outside the value and the escaping stays balanced.
 //!
 //! A value that opens with a quote after any of the three markers is masked up
 //! to its closing quote. Only the value changes: the marker and the text
@@ -33,7 +35,10 @@
 //!   colon;
 //! - a header value that itself holds an unescaped `"`, as in
 //!   `X-Api-Key: ab"cd`: the quote is taken as the end of a `Debug` string,
-//!   so the part after it (`"cd`) stays readable.
+//!   so the part after it (`"cd`) stays readable;
+//! - a query value that ends in a backslash right before a quote, as in
+//!   `x-api-key=ab\"`: the backslash is taken as the quote's escaping, so it
+//!   stays readable after the mask (`x-api-key=***\"`).
 //!
 //! The scan is dependency-free and allocation-free when the text has no
 //! `x-api-key`. Matching is ASCII case-insensitive and compares bytes in
@@ -120,7 +125,17 @@ fn value_span(b: &[u8], after: usize) -> Option<(usize, usize)> {
         let end = scan(b, start, |c| {
             c == b'&' || c.is_ascii_whitespace() || c == b'"' || c == b'\''
         });
-        return Some((start, end));
+        if b.get(end) != Some(&b'"') {
+            return Some((start, end));
+        }
+        // Inside a Debug string the closing quote is escaped: the backslashes
+        // right before it belong to the quote, not to the value.
+        let escaping = b[start..end]
+            .iter()
+            .rev()
+            .take_while(|&&c| c == b'\\')
+            .count();
+        return Some((start, end - escaping));
     }
     // JSON form: the name's closing quote, escaped inside a Debug string.
     let mut i = skip(b, after, |c| c == b'\\');
@@ -628,6 +643,9 @@ mod tests {
             end in prop_oneof![Just(""), Just("&"), Just(" "), Just("\t"), Just("\n"), Just("\""), Just("'")],
             suffix in filler(),
         ) {
+            // A backslash right before a quote is taken as its escaping (see
+            // the module docs), so that one shape is not a whole key.
+            prop_assume!(!(end == "\"" && key.ends_with('\\')));
             let suffix = if end.is_empty() { String::new() } else { format!("{end}{suffix}") };
             let text = format!("{prefix}{name}={key}{suffix}");
             let out = s(&text);
