@@ -10,7 +10,8 @@
 //!   the span scope with its fields, the target, the message and the fields;
 //! - the default filter is `info` for `switchloft_*` and `waha_*` targets and
 //!   `warn` for everything else. [`LOG_ENV_VAR`] (`SWITCHLOFT_LOG`, in
-//!   `EnvFilter` syntax) replaces it. An invalid value falls back to the
+//!   `EnvFilter` syntax) replaces it, except that [`init`]'s own setup
+//!   warnings always get through. An invalid value falls back to the
 //!   default with a warning. A bare word that isn't a level (a typo such as
 //!   `dbug`) is a valid target filter in that syntax, so it gives no warning;
 //! - only `tracing` events are captured. Crates that log through the `log`
@@ -271,15 +272,23 @@ fn filter_from_env(level: Level) -> (EnvFilter, Option<LogWarning>) {
     }
 }
 
+/// Lets [`init`]'s own setup warnings through any filter: they come from this
+/// module and say why file logging is missing. Nothing else here logs.
+const SETUP_WARNINGS: &str = concat!(module_path!(), "=warn");
+
 /// Builds the filter from the value of [`LOG_ENV_VAR`] (if any) and the
 /// configured level. An empty value counts as unset; an invalid one falls back
-/// to the default with a warning.
+/// to the default with a warning. A valid one gets [`SETUP_WARNINGS`] added.
 fn build_filter(env: Option<&str>, level: Level) -> (EnvFilter, Option<LogWarning>) {
     let default = || EnvFilter::builder().parse_lossy(default_directives(level));
     match env.map(str::trim).filter(|value| !value.is_empty()) {
         None => (default(), None),
         Some(value) => match EnvFilter::builder().parse(value) {
-            Ok(filter) => (filter, None),
+            Ok(filter) => match SETUP_WARNINGS.parse() {
+                Ok(directive) => (filter.add_directive(directive), None),
+                // A constant, so unreachable; covered by a test.
+                Err(_) => (filter, None),
+            },
             Err(error) => {
                 let warning = LogWarning::InvalidFilter {
                     reason: error.to_string(),
