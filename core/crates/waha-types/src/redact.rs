@@ -18,8 +18,17 @@
 //!
 //! This is defence in depth only. Code must still never log an API key, a
 //! passphrase, message bodies or whole session configs (proxy passwords, HMAC
-//! keys). Other spellings (`apiKey=`, `Authorization:`, percent-encoded names)
-//! are not caught. Logs stay on this machine: there is no telemetry.
+//! keys). Logs stay on this machine: there is no telemetry.
+//!
+//! These shapes are not caught, so the value stays readable:
+//! - other names: `apiKey=<value>`, `Authorization: <value>`, and
+//!   percent-encoded names such as `x-api-key%3D<value>`;
+//! - the `Debug` form of a tuple, as in a `Vec<(&str, String)>` of headers
+//!   or query pairs: `("x-api-key", "<value>")`;
+//! - blanks around `=`: `x-api-key = <value>` or `x-api-key= <value>`;
+//! - other separators and quotes: `"x-api-key" => "<value>"`,
+//!   `{'x-api-key': '<value>'}`, and pretty JSON with a line break after the
+//!   colon.
 //!
 //! The scan is dependency-free and allocation-free when the text has no
 //! `x-api-key`. Matching is ASCII case-insensitive and compares bytes in
@@ -35,6 +44,21 @@ const PATTERN: &[u8] = b"x-api-key";
 
 /// Returns `text` with the value after every API-key marker replaced by
 /// [`REDACTED`]. Text without a key comes back borrowed and unchanged.
+///
+/// # Examples
+///
+/// ```
+/// use std::borrow::Cow;
+/// use waha_types::redact::scrub;
+///
+/// assert_eq!(
+///     scrub("GET /ws?x-api-key=SECRET&session=default"),
+///     "GET /ws?x-api-key=***&session=default"
+/// );
+/// // Text without a key is not copied.
+/// assert!(matches!(scrub("GET /api/sessions"), Cow::Borrowed(_)));
+/// ```
+#[must_use = "log the scrubbed text, not the input"]
 pub fn scrub(text: &str) -> Cow<'_, str> {
     let bytes = text.as_bytes();
     let Some(first) = find_pattern(bytes, 0) else {
