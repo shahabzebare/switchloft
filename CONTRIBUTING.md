@@ -51,6 +51,16 @@ Desktop build tools for your OS:
 
 **macOS before merging:** pull request CI has no macOS job, so on a Mac run `just lint` and `just test` before you push. To run the full three-OS matrix on a branch, open *Actions → CI → Run workflow* and pick the branch, or run `gh workflow run ci.yml --ref <branch>`. Do this before merging anything that could break only on macOS, such as changes to the Xcode project, cargokit or a macOS plugin.
 
+**The secrets file's `cfg` cases:** `switchloft-sys` builds the encrypted secrets file only on Linux with the `file-fallback` feature, and in tests. CI builds each OS with default features only, so when you change those `cfg`s, check every case from any machine (add the targets once with `rustup target add x86_64-unknown-linux-gnu x86_64-pc-windows-msvc`):
+
+```sh
+cd core
+for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+  cargo clippy -p switchloft-sys --target "$target" --all-targets -- -D warnings
+  cargo clippy -p switchloft-sys --target "$target" --no-default-features --all-targets -- -D warnings
+done
+```
+
 **Spike builds:** for downloadable Windows and Linux builds of a branch, open *Actions → Spike builds → Run workflow* and enter the branch, tag or commit. Each build is uploaded as `switchloft-spike-<os>-<commit>` and kept for 14 days. Spike tasks add their files to its "Spike data" step.
 
 ## How work is organized: spec tasks
