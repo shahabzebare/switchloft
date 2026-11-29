@@ -537,6 +537,37 @@ mod tests {
         assert_eq!(group.canonical().canonical(), group.canonical());
     }
 
+    /// Review finding: `UserPart` is public and `Clone`, so code outside the
+    /// crate can build `Broadcast("status")`. It displays as
+    /// `status@broadcast`, so it is the same chat as `Status`: equal, with
+    /// the same hash and order, and its text parses back to an equal id.
+    #[test]
+    fn chat_id_equality_uses_the_canonical_parts() {
+        use std::cmp::Ordering;
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let hash = |id: &ChatId| {
+            let mut hasher = DefaultHasher::new();
+            id.hash(&mut hasher);
+            hasher.finish()
+        };
+        let built = ChatId::Broadcast(user(STATUS_USER));
+        assert_eq!(built.to_string(), "status@broadcast");
+        assert_eq!(built, ChatId::Status);
+        assert_eq!(hash(&built), hash(&ChatId::Status));
+        assert_eq!(built.cmp(&ChatId::Status), Ordering::Equal);
+        assert_eq!(built.partial_cmp(&ChatId::Status), Some(Ordering::Equal));
+        assert_eq!(ChatId::parse(&built.to_string()), Ok(built.clone()));
+        // Different chats stay different.
+        assert_ne!(ChatId::Broadcast(user("123")), ChatId::Status);
+        assert_ne!(
+            ChatId::Broadcast(user("123")).cmp(&ChatId::Status),
+            Ordering::Equal
+        );
+        assert_ne!(chat("123@c.us"), chat("123@lid"));
+        assert_ne!(chat("123@g.us"), chat("124@g.us"));
+    }
+
     /// Open question on #21: should `canonical()` strip a device suffix? Until
     /// the owner decides, the user part is kept verbatim.
     #[test]
@@ -784,6 +815,20 @@ mod tests {
         ]
     }
 
+    /// A chat id built straight from a variant, as code outside the crate
+    /// can, with `status` as a likely user part.
+    fn arb_built_chat() -> impl Strategy<Value = ChatId> {
+        let user = prop_oneof![Just(STATUS_USER.to_owned()), "[0-9]{1,2}"].prop_map(UserPart);
+        (0..7_u8, user).prop_map(|(variant, user)| match variant {
+            0 => ChatId::Contact(user),
+            1 => ChatId::Lid(user),
+            2 => ChatId::Group(user),
+            3 => ChatId::Newsletter(user),
+            4 => ChatId::Status,
+            _ => ChatId::Broadcast(user),
+        })
+    }
+
     proptest! {
         #[test]
         fn prop_server_id_round_trips(time in 0u64..(1 << 48), random in any::<u128>()) {
@@ -805,6 +850,31 @@ mod tests {
                 prop_assert_eq!(ChatId::parse(&format!("{user}@c.us")), Ok(id));
             } else {
                 prop_assert_eq!(id.to_string(), text);
+            }
+        }
+
+        /// Any id a caller can build from the variants, including
+        /// `Broadcast("status")`: `==`, `Hash` and `Ord` agree with the text,
+        /// and the text parses back to an equal id.
+        #[test]
+        fn prop_chat_id_equality_hash_and_order_follow_the_text(
+            a in arb_built_chat(),
+            b in arb_built_chat(),
+        ) {
+            use std::cmp::Ordering;
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let hash = |id: &ChatId| {
+                let mut hasher = DefaultHasher::new();
+                id.hash(&mut hasher);
+                hasher.finish()
+            };
+            prop_assert_eq!(ChatId::parse(&a.to_string()), Ok(a.clone()));
+            let same_text = a.to_string() == b.to_string();
+            prop_assert_eq!(a == b, same_text, "{} vs {}", a, b);
+            prop_assert_eq!(a.cmp(&b) == Ordering::Equal, same_text, "{} vs {}", a, b);
+            if same_text {
+                prop_assert_eq!(hash(&a), hash(&b), "{} vs {}", a, b);
             }
         }
 
@@ -977,6 +1047,10 @@ mod tests {
             ("true_1@g.us_A@B_2@lid", IdError::InvalidMessagePart),
             ("true_1@g.us_2@lid", IdError::InvalidMessagePart),
             ("true_1c.us_AAAA", IdError::MissingAt),
+            // Review finding: the chat's `@` comes before the first `_`, so a
+            // participant's `@` doesn't count.
+            ("true_1c.us_AAAA_2@lid", IdError::MissingAt),
+            ("true_1c.us_AAAA_2@lid_X", IdError::MissingAt),
             ("true_", IdError::MissingAt),
             ("true_1@foo_AAAA", IdError::UnknownSuffix),
             ("true_@c.us_AAAA", IdError::EmptyUser),

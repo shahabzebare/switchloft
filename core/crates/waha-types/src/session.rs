@@ -761,6 +761,59 @@ mod tests {
         );
     }
 
+    /// Review finding: the derived `Debug` printed the passkey confirmation
+    /// code and the WebAuthn challenge, so logging a status or its body
+    /// would leak them. They print as `***`; the other fields still print.
+    #[test]
+    fn status_data_debug_hides_the_passkey_code_and_challenge() {
+        let code = StatusData::from_parts(
+            &SessionStatus::PasskeyConfirmationRequired,
+            Some(json!({ "code": "8642" })),
+        );
+        let challenge = StatusData::from_parts(
+            &SessionStatus::PasskeyRequired,
+            Some(json!({
+                "challenge": "Zx9QsecretQ", "timeout": 60000, "rpId": "web.whatsapp.com",
+                "allowCredentials": [{ "id": "AX8bTgH2", "type": "public-key" }]
+            })),
+        );
+        assert_eq!(
+            code,
+            StatusData::PasskeyConfirmation {
+                code: "8642".to_owned()
+            },
+            "the value itself is kept"
+        );
+        let StatusData::PasskeyChallenge(inner) = &challenge else {
+            panic!("expected a typed challenge, got {challenge:?}");
+        };
+        assert_eq!(inner.challenge, "Zx9QsecretQ", "the value itself is kept");
+        let body = body(json!({
+            "name": "default", "status": "PASSKEY_CONFIRMATION_REQUIRED",
+            "data": { "code": "8642" }
+        }));
+
+        let printed = [
+            ("8642", format!("{code:?}")),
+            ("8642", format!("{code:#?}")),
+            ("8642", format!("{body:?}")),
+            ("8642", format!("{body:#?}")),
+            ("Zx9QsecretQ", format!("{challenge:?}")),
+            ("Zx9QsecretQ", format!("{challenge:#?}")),
+            ("Zx9QsecretQ", format!("{inner:?}")),
+            ("Zx9QsecretQ", format!("{inner:#?}")),
+        ];
+        for (secret, text) in &printed {
+            assert!(!text.contains(secret), "{secret} leaked: {text}");
+            assert!(text.contains("***"), "no redaction marker: {text}");
+        }
+        let challenge_text = format!("{inner:?}");
+        for field in ["web.whatsapp.com", "60000", "AX8bTgH2", "public-key"] {
+            assert!(challenge_text.contains(field), "{field}: {challenge_text}");
+        }
+        assert!(format!("{body:?}").contains("PasskeyConfirmationRequired"));
+    }
+
     /// R11: all six events from research sessions §4.12 / engines §2.7, with
     /// their PascalCase fields.
     #[test]

@@ -483,6 +483,9 @@ mod tests {
         );
     }
 
+    // `Option::from(role)` turns the old `GroupRole` field into an `Option`
+    // so these tests compile before the fix; it goes once `role` is an
+    // `Option<GroupRole>`.
     #[test]
     fn group_participant_decodes_roles_and_optional_pn() {
         // research contacts §4.6 and receiving §4.10.
@@ -517,16 +520,16 @@ mod tests {
             let participant: GroupParticipant = serde_json::from_value(value.clone())
                 .unwrap_or_else(|e| panic!("{value} should decode: {e}"));
             assert_eq!(participant.pn.as_deref(), pn, "{value}");
-            assert_eq!(participant.role, role, "{value}");
+            assert_eq!(Option::from(participant.role), Some(role), "{value}");
         }
     }
 
-    /// Review finding: a `null`, missing or non-string `role` failed the
+    /// Review findings: a `null`, missing or non-string `role` failed the
     /// whole participant, and with it a whole `group.v2.participants`
-    /// event (#29). It gives `GroupRole::Unknown("")` instead.
+    /// event (#29). Then it gave the magic value `GroupRole::Unknown("")`;
+    /// now it gives `None`.
     #[test]
     fn group_participant_survives_an_odd_or_missing_role() {
-        let unknown = GroupRole::Unknown(String::new());
         for value in [
             json!({ "id": "123@lid", "pn": "123@c.us", "role": null }),
             json!({ "id": "123@lid", "pn": "123@c.us" }),
@@ -534,14 +537,10 @@ mod tests {
             json!({ "id": "123@lid", "pn": "123@c.us", "role": { "admin": true } }),
         ] {
             let participant = serde_json::from_value::<GroupParticipant>(value.clone());
-            let participant = participant.map(|p| (p.id, p.pn, p.role));
+            let participant = participant.map(|p| (p.id, p.pn, Option::from(p.role)));
             assert_eq!(
                 participant.ok(),
-                Some((
-                    "123@lid".to_owned(),
-                    Some("123@c.us".to_owned()),
-                    unknown.clone()
-                )),
+                Some(("123@lid".to_owned(), Some("123@c.us".to_owned()), None)),
                 "{value}"
             );
         }
@@ -551,11 +550,29 @@ mod tests {
             { "id": "2@lid", "role": null },
             { "id": "3@lid" }
         ]));
-        let roles = members.map(|members| members.into_iter().map(|m| m.role).collect::<Vec<_>>());
+        let roles = members.map(|members| {
+            members
+                .into_iter()
+                .map(|m| Option::from(m.role))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(roles.ok(), Some(vec![Some(GroupRole::Admin), None, None]));
+    }
+
+    /// `GroupRole` decodes any string, keeping an unknown one, and nothing
+    /// else, so a missing role is `None` and never a magic value.
+    #[test]
+    fn group_role_decodes_only_strings() {
+        let decode = |value: Value| serde_json::from_value::<GroupRole>(value).ok();
+        assert_eq!(decode(json!("admin")), Some(GroupRole::Admin));
         assert_eq!(
-            roles.ok(),
-            Some(vec![GroupRole::Admin, unknown.clone(), unknown])
+            decode(json!("owner")),
+            Some(GroupRole::Unknown("owner".to_owned()))
         );
+        assert_eq!(decode(json!("")), Some(GroupRole::Unknown(String::new())));
+        for value in [json!(null), json!(2), json!(true), json!({ "admin": true })] {
+            assert_eq!(decode(value.clone()), None, "{value}");
+        }
     }
 
     /// AC6: `_data` re-encodes to the same JSON. The input text has sorted keys

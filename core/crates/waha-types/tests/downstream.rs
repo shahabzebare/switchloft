@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 use waha_types::{
-    Ack, FailedReason, MessageId, PasskeyChallenge, SessionStatusBody, StatusData, WaMedia,
+    Ack, ChatId, FailedReason, MessageId, PasskeyChallenge, SessionStatusBody, StatusData, WaMedia,
     WaMessage, WaReplyTo,
 };
 
@@ -70,4 +70,23 @@ fn models_holding_json_values_are_eq() {
     assert_eq_bound::<WaMessage>();
     assert_eq_bound::<WaMedia>();
     assert_eq_bound::<WaReplyTo>();
+}
+
+/// Review finding: `UserPart` is public and `Clone`, so another crate can
+/// build `ChatId::Broadcast` from the user part `status`. That id displays
+/// as `status@broadcast`, so it is the same chat as `ChatId::Status`, and a
+/// set or map keyed by chat keeps one entry for both.
+#[test]
+fn other_crates_cannot_build_a_second_status_chat() {
+    let Ok(ChatId::Contact(status_user)) = ChatId::parse("status@c.us") else {
+        panic!("status@c.us parses as a contact");
+    };
+    let built = ChatId::Broadcast(status_user);
+    assert_eq!(built.to_string(), "status@broadcast");
+    assert_eq!(built, ChatId::Status);
+    assert_eq!(ChatId::parse(&built.to_string()), Ok(built.clone()));
+    let chats: std::collections::HashSet<_> = [built.clone(), ChatId::Status].into_iter().collect();
+    assert_eq!(chats.len(), 1);
+    let chats: std::collections::BTreeSet<_> = [built, ChatId::Status].into_iter().collect();
+    assert_eq!(chats.len(), 1);
 }
