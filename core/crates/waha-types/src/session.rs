@@ -138,8 +138,11 @@ impl From<SessionStatusBodyWire> for SessionStatusBody {
 /// What a `session.status` event carries in `data`, typed by its status.
 ///
 /// Shapes overlap between statuses, so this is decoded by
-/// [`StatusData::from_parts`], never by serde's `untagged`. A shape that
-/// doesn't match its status is kept as [`StatusData::Raw`], so nothing is lost.
+/// [`StatusData::from_parts`], never by serde's `untagged`. When nothing in
+/// `data` fits its status, the whole value is kept as [`StatusData::Raw`].
+/// Once a part is typed, the rest is treated like any unknown field and
+/// dropped: unknown keys, and on `WORKING` a malformed `reachoutTimelock` or
+/// `messageCapping` next to one that decodes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StatusData {
     /// `data` was `null` or missing.
@@ -197,17 +200,24 @@ impl StatusData {
         }
     }
 
-    /// `{reachoutTimelock?, messageCapping?}`. Each key decodes on its own,
-    /// so a malformed one doesn't hide the other; it gives `None`. When
-    /// neither key is present or usable, the caller keeps the data as `Raw`.
+    /// `{reachoutTimelock?, messageCapping?}`. Each key decodes on its own:
+    ///
+    /// - once one decodes, it is kept, and a malformed other one gives `None`;
+    /// - when none decodes and one is malformed, the caller keeps the data
+    ///   as `Raw`, so a broken restriction never looks like no restriction;
+    /// - `null` keys, or an empty object, mean no restriction;
+    /// - an object with neither key but other keys is kept as `Raw`.
     fn working(data: &Value) -> Option<StatusData> {
         let object = data.as_object()?;
         let timelock = Field::<ReachoutTimelock>::decode(object.get("reachoutTimelock"));
         let capping = Field::<MessageCapping>::decode(object.get("messageCapping"));
-        if !timelock.is_usable() && !capping.is_usable() {
-            return None;
-        }
-        Some(StatusData::Working {
+        let fits = match (&timelock, &capping) {
+            (Field::Typed(_), _) | (_, Field::Typed(_)) => true,
+            (Field::Malformed, _) | (_, Field::Malformed) => false,
+            (Field::Null, _) | (_, Field::Null) => true,
+            (Field::Missing, Field::Missing) => object.is_empty(),
+        };
+        fits.then(|| StatusData::Working {
             reachout_timelock: timelock.into_option(),
             message_capping: capping.into_option(),
         })
@@ -243,11 +253,6 @@ impl<T: DeserializeOwned> Field<T> {
             Some(Value::Null) => Field::Null,
             Some(value) => T::deserialize(value).map_or(Field::Malformed, Field::Typed),
         }
-    }
-
-    /// `null` or decoded: the key says something the app can use.
-    fn is_usable(&self) -> bool {
-        matches!(self, Field::Null | Field::Typed(_))
     }
 
     fn into_option(self) -> Option<T> {

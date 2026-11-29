@@ -8,6 +8,7 @@ use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 /// The WhatsApp engine a server or session runs. Unknown names from a newer
 /// WAHA decode to [`Engine::Unknown`].
@@ -27,10 +28,11 @@ pub enum Engine {
 }
 
 impl<'de> Deserialize<'de> for Engine {
-    /// Any string or `null` decodes: names this build doesn't know give `Unknown`.
+    /// Any JSON value decodes: a name this build doesn't know, `null` or a
+    /// value that isn't a string gives `Unknown`.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let name = Option::<String>::deserialize(deserializer)?;
-        Ok(match name.as_deref().unwrap_or_default() {
+        let name = Value::deserialize(deserializer)?;
+        Ok(match name.as_str().unwrap_or_default() {
             "WEBJS" => Engine::Webjs,
             "WPP" => Engine::Wpp,
             "NOWEB" => Engine::Noweb,
@@ -54,10 +56,11 @@ pub enum Tier {
 }
 
 impl<'de> Deserialize<'de> for Tier {
-    /// Any string or `null` decodes: tiers this build doesn't know give `Unknown`.
+    /// Any JSON value decodes: a tier this build doesn't know, `null` or a
+    /// value that isn't a string gives `Unknown`.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let name = Option::<String>::deserialize(deserializer)?;
-        Ok(match name.as_deref().unwrap_or_default() {
+        let name = Value::deserialize(deserializer)?;
+        Ok(match name.as_str().unwrap_or_default() {
             "CORE" => Tier::Core,
             "PLUS" => Tier::Plus,
             _ => Tier::Unknown,
@@ -210,15 +213,17 @@ pub struct WahaEnvironment {
     /// The version string as reported, if any. Kept as text so an odd version
     /// never fails decoding; [`WahaEnvironment::waha_version`] parses it.
     pub version: Option<String>,
-    /// The server's default engine. `Unknown` when missing.
+    /// The server's default engine. `Unknown` when missing or not a string.
     #[serde(default)]
     pub engine: Engine,
-    /// The server's tier. `Unknown` when missing.
+    /// The server's tier. `Unknown` when missing or not a string.
     #[serde(default)]
     pub tier: Tier,
-    /// The browser path, for WEBJS and WPP.
+    /// The browser path, for WEBJS and WPP. `None` when not a string.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub browser: Option<String>,
-    /// The platform, for example `linux/x86`.
+    /// The platform, for example `linux/x86`. `None` when not a string.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub platform: Option<String>,
     /// The worker that served the request. `None` when it doesn't decode.
     #[serde(default, deserialize_with = "crate::de::lenient_option")]

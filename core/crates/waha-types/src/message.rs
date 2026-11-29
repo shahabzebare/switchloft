@@ -42,7 +42,8 @@ pub struct WaMessage {
     /// channel and status examples (research channels §3.4, §3.8).
     pub from: Option<String>,
     /// Whether this account sent it. Missing from some channel and status
-    /// examples; the id carries it too.
+    /// examples; the id carries it too. `None` when not a bool.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub from_me: Option<bool>,
     /// `app` or `api`: where this account sent it from. Events only.
     pub source: Option<String>,
@@ -117,7 +118,8 @@ pub struct WaLocation {
     /// Longitude, as text.
     #[serde(default, deserialize_with = "crate::de::string_or_number")]
     pub longitude: Option<String>,
-    /// Whether it is a live location.
+    /// Whether it is a live location. `None` when not a bool.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub live: Option<bool>,
     /// The place name.
     pub name: Option<String>,
