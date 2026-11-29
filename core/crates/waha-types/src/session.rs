@@ -1097,6 +1097,42 @@ mod tests {
         assert_eq!((me.reachout_timelock, me.message_capping), (None, None));
     }
 
+    /// Review finding: `me` is on every envelope, so a non-string `lid`,
+    /// `jid` or `pushName` must give `None` instead of failing it. `id` is
+    /// the account itself and stays required.
+    #[test]
+    fn me_info_survives_non_string_text_fields() {
+        for odd in [
+            json!(123),
+            json!(true),
+            json!(["123@lid"]),
+            json!({ "x": 1 }),
+        ] {
+            let me = serde_json::from_value::<MeInfo>(json!({
+                "id": "1@c.us", "lid": odd, "jid": odd, "pushName": odd,
+                "messageCapping": { "cappingStatus": "CAPPED", "totalQuota": 10, "usedQuota": 10 }
+            }));
+            let me = me.map(|me| {
+                (
+                    me.id,
+                    me.lid,
+                    me.jid,
+                    me.push_name,
+                    me.message_capping.is_some(),
+                )
+            });
+            assert_eq!(
+                me.ok(),
+                Some(("1@c.us".to_owned(), None, None, None, true)),
+                "{odd}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<MeInfo>(json!({ "id": 1, "pushName": "x" })).is_err(),
+            "a non-string id is still an error"
+        );
+    }
+
     /// AC6: the research examples of the `session.status` payload.
     #[test]
     fn session_status_body_decodes_research_examples() {

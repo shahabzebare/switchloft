@@ -440,6 +440,30 @@ mod tests {
         assert_eq!(env.version.as_deref(), Some("2026.10.1"));
     }
 
+    /// Review finding: a non-string `version` failed the whole environment,
+    /// which is on every envelope. It gives `None`, so the version is
+    /// unknown, and the other fields are kept.
+    #[test]
+    fn waha_environment_survives_a_non_string_version() {
+        for version in [
+            serde_json::json!(2026),
+            serde_json::json!(2026.1),
+            serde_json::json!(["2026.10.1"]),
+            serde_json::json!({ "major": 2026 }),
+            serde_json::json!(true),
+        ] {
+            let env = serde_json::from_value::<WahaEnvironment>(serde_json::json!({
+                "version": version, "engine": "GOWS", "tier": "CORE"
+            }));
+            let env = env.map(|env| (env.waha_version(), env.version, env.engine));
+            assert_eq!(
+                env.ok(),
+                Some((Err(VersionError::NotCalVer), None, Engine::Gows)),
+                "{version}"
+            );
+        }
+    }
+
     #[test]
     fn waha_environment_decodes_research_examples() {
         // receiving §2 / sessions §4.10, as in the fixtures (worker, null browser).

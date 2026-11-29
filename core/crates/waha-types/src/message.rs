@@ -505,6 +505,43 @@ mod tests {
         }
     }
 
+    /// Review finding: a `null`, missing or non-string `role` failed the
+    /// whole participant, and with it a whole `group.v2.participants`
+    /// event (#29). It gives `GroupRole::Unknown("")` instead.
+    #[test]
+    fn group_participant_survives_an_odd_or_missing_role() {
+        let unknown = GroupRole::Unknown(String::new());
+        for value in [
+            json!({ "id": "123@lid", "pn": "123@c.us", "role": null }),
+            json!({ "id": "123@lid", "pn": "123@c.us" }),
+            json!({ "id": "123@lid", "pn": "123@c.us", "role": 2 }),
+            json!({ "id": "123@lid", "pn": "123@c.us", "role": { "admin": true } }),
+        ] {
+            let participant = serde_json::from_value::<GroupParticipant>(value.clone());
+            let participant = participant.map(|p| (p.id, p.pn, p.role));
+            assert_eq!(
+                participant.ok(),
+                Some((
+                    "123@lid".to_owned(),
+                    Some("123@c.us".to_owned()),
+                    unknown.clone()
+                )),
+                "{value}"
+            );
+        }
+        // Every member of a `participants` list survives one odd role.
+        let members = serde_json::from_value::<Vec<GroupParticipant>>(json!([
+            { "id": "1@lid", "role": "admin" },
+            { "id": "2@lid", "role": null },
+            { "id": "3@lid" }
+        ]));
+        let roles = members.map(|members| members.into_iter().map(|m| m.role).collect::<Vec<_>>());
+        assert_eq!(
+            roles.ok(),
+            Some(vec![GroupRole::Admin, unknown.clone(), unknown])
+        );
+    }
+
     /// AC6: `_data` re-encodes to the same JSON. The input text has sorted keys
     /// and shortest-form numbers, so the bytes must match exactly.
     #[test]
