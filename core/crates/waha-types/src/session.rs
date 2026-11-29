@@ -175,6 +175,7 @@ impl StatusData {
     /// Types `data` using the status it arrived with. Never fails and never
     /// panics: `null` or missing data gives [`StatusData::None`], and any
     /// shape that doesn't fit gives [`StatusData::Raw`].
+    #[must_use]
     pub fn from_parts(status: &SessionStatus, data: Option<Value>) -> StatusData {
         let data = match data {
             None | Some(Value::Null) => return StatusData::None,
@@ -327,8 +328,13 @@ impl FailedReason {
     ///
     /// It only converts the unit. Research says to "wait until Expire"
     /// (engines §2.7), which reads as a point in time, but its one example,
-    /// `86400000000000`, is 24 hours, which reads as a duration. Callers
-    /// must not assume either until that is settled.
+    /// `86400000000000`, is 24 hours, which reads as a duration.
+    ///
+    /// **Until that is settled, don't compute a countdown or an end time from
+    /// it.** Read as Unix seconds, a 24-hour duration is a moment in 1970, so
+    /// the ban would look over, and research says a banned account must wait
+    /// and never re-pair (engines §2.7, sessions §4.12).
+    #[must_use]
     pub fn expires_at_secs(&self) -> Option<i64> {
         const NANOS_PER_SEC: i64 = 1_000_000_000;
         self.expire

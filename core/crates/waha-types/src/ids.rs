@@ -177,12 +177,14 @@ impl ChatId {
 
     /// The canonical form of this id. Parsing already turns `@s.whatsapp.net`
     /// into `@c.us`, so this is the same id; it is idempotent.
+    #[must_use]
     pub fn canonical(&self) -> ChatId {
         self.clone()
     }
 
     /// The id for a URL path segment: every byte outside `A-Z a-z 0-9 - . _ ~`
     /// is percent-encoded, so `@` becomes `%40` (research receiving §5).
+    #[must_use]
     pub fn path_encoded(&self) -> String {
         let (user, suffix) = self.parts();
         let mut out = String::with_capacity(user.len() + suffix.len() + 3);
@@ -352,6 +354,7 @@ impl MessageId {
     /// `@s.whatsapp.net` chat is sent as `@c.us`) and percent-encoded like
     /// [`ChatId::path_encoded`]: `true_123@c.us_AAA` becomes
     /// `true_123%40c.us_AAA`.
+    #[must_use]
     pub fn path_encoded(&self) -> String {
         self.render(true)
     }
