@@ -168,11 +168,16 @@ pub struct GroupParticipant {
     pub id: String,
     /// The member's phone id (`@c.us`) when known.
     pub pn: Option<String>,
-    /// The member's role.
+    /// The member's role. `GroupRole::Unknown("")` when missing, `null` or
+    /// not a string, so one odd member never fails a participants list.
+    #[serde(default)]
     pub role: GroupRole,
 }
 
 /// A group member's role. Unknown roles keep their string.
+///
+/// The default, used when `role` is missing, `null` or not a string, is
+/// `Unknown("")`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GroupRole {
     /// `left`
@@ -187,10 +192,21 @@ pub enum GroupRole {
     Unknown(String),
 }
 
+impl Default for GroupRole {
+    /// `Unknown("")`: no role was sent.
+    fn default() -> Self {
+        GroupRole::Unknown(String::new())
+    }
+}
+
 impl<'de> Deserialize<'de> for GroupRole {
-    /// Any string decodes; unknown ones give [`GroupRole::Unknown`].
+    /// Any JSON value decodes: an unknown string gives
+    /// [`GroupRole::Unknown`] with that string, and `null` or a value that
+    /// isn't a string gives the default, `Unknown("")`.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let role = String::deserialize(deserializer)?;
+        let Value::String(role) = Value::deserialize(deserializer)? else {
+            return Ok(GroupRole::default());
+        };
         Ok(match role.as_str() {
             "left" => GroupRole::Left,
             "participant" => GroupRole::Participant,

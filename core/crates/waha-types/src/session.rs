@@ -456,6 +456,10 @@ impl<'de> Deserialize<'de> for CappingStatus {
 /// `MeInfo`: the logged-in account, in `me` on every event envelope and in
 /// session info (research receiving §2, sessions §4.1).
 ///
+/// `me` is on every envelope, so only `id` is required: every other field
+/// gives `None` when it is missing or has the wrong type, instead of failing
+/// the envelope.
+///
 /// **Privacy:** it holds the user's phone number and name. Never log it at
 /// `info` or above.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -463,12 +467,16 @@ impl<'de> Deserialize<'de> for CappingStatus {
 pub struct MeInfo {
     /// The account's `@c.us` id. Kept as text; the core parses it.
     pub id: String,
-    /// The account's `@lid` id (GOWS and NOWEB since 2025.8.2, WEBJS since 2026.7.1).
+    /// The account's `@lid` id (GOWS and NOWEB since 2025.8.2, WEBJS since
+    /// 2026.7.1). `None` when not a string.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub lid: Option<String>,
     /// The id with the device number, for example `123:12@s.whatsapp.net`.
-    /// Kept as a plain string (spec #21).
+    /// Kept as a plain string (spec #21). `None` when not a string.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub jid: Option<String>,
-    /// The account's own display name.
+    /// The account's own display name. `None` when not a string.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub push_name: Option<String>,
     /// The reach-out timelock, once one has been seen. A value that doesn't
     /// decode gives `None` instead of failing the whole envelope.

@@ -212,6 +212,8 @@ impl FromStr for WahaVersion {
 pub struct WahaEnvironment {
     /// The version string as reported, if any. Kept as text so an odd version
     /// never fails decoding; [`WahaEnvironment::waha_version`] parses it.
+    /// `None` when missing or not a string.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub version: Option<String>,
     /// The server's default engine. `Unknown` when missing or not a string.
     #[serde(default)]

@@ -2,9 +2,17 @@
 //!
 //! Part of Switchloft, the desktop client for WAHA. See `docs/IMPLEMENTATION_PLAN.md` §3 and §4.
 //!
-//! Decoding is lenient everywhere: unknown fields are ignored, optional and
-//! nullable fields are `Option`, and enums from WAHA fall back to an
-//! `Unknown` variant, so a newer WAHA never breaks decoding.
+//! Decoding is lenient: unknown fields are ignored, optional and nullable
+//! fields are `Option`, and enums from WAHA fall back to an `Unknown`
+//! variant, so a newer WAHA never breaks decoding.
+//!
+//! A field of the wrong type gives `None` (or the fallback) instead of
+//! failing its parent in the models on every envelope ([`MeInfo`] apart from
+//! `id`, and [`WahaEnvironment`]), in [`StatusData`], and in a message's ack,
+//! flags and nested objects. The rest is strict, and a wrong type there fails
+//! the payload: ids (`WaMessage.id`, `MeInfo.id`, `GroupParticipant.id`),
+//! `WaMessage.timestamp`, `SessionStatusBody.status`, and the other plain
+//! text fields of messages, group members and status bodies.
 //!
 //! **Privacy:** chat and message ids, [`MeInfo`], [`GroupParticipant`] and
 //! [`WaMessage`] contain phone numbers or message text. Never log their
