@@ -12,7 +12,7 @@ import 'fake_thread_source.dart';
 // selection modes. The clipboard is mocked.
 
 /// Desktop platforms, where copying is Cmd+C (macOS) or Ctrl+C.
-final _desktop = TargetPlatformVariant(const {
+const _desktop = TargetPlatformVariant({
   TargetPlatform.macOS,
   TargetPlatform.windows,
 });
@@ -221,6 +221,20 @@ void main() {
         greaterThan(3),
         reason: 'one per bubble on screen',
       );
+    });
+
+    testWidgets('switching the mode keeps the scroll offset, both ways (R1)', (
+      tester,
+    ) async {
+      final state = await pumpThread(tester, SelectionMode.area);
+      state.scrollController.jumpTo(300);
+      await tester.pumpAndSettle();
+      for (final mode in [SelectionMode.perBubble, SelectionMode.area]) {
+        await tester.tap(find.byKey(const ValueKey('selection-mode')));
+        await tester.pumpAndSettle();
+        expect(state.selectionMode, mode);
+        expect(state.scrollController.position.pixels, 300);
+      }
     });
   });
 }

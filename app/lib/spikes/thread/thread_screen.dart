@@ -153,18 +153,37 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen>
   /// thread is laid out afresh (P0-11 R2).
   void _startLayout() {
     _generation = controller.generation;
-    final old = _scroll..removeListener(_onScroll);
     final jumped = controller.target != null;
-    _scroll = JumpScrollController(
-      startAt: jumped ? (height) => -(1 - jumpAnchor) * height : null,
-    )..addListener(_onScroll);
-    // The old view lets go of it when the new one replaces it.
-    SchedulerBinding.instance.addPostFrameCallback((_) => old.dispose());
+    _replaceScroll(jumped ? (height) => -(1 - jumpAnchor) * height : null);
     if (jumped) {
       unawaited(_highlight.reverse(from: 1));
     } else {
       _highlight.value = 0;
     }
+  }
+
+  /// Gives the next thread view a new scroll controller that starts at
+  /// [startAt] of the viewport height, or at the bottom.
+  void _replaceScroll(double Function(double)? startAt) {
+    final old = _scroll..removeListener(_onScroll);
+    _scroll = JumpScrollController(startAt: startAt)..addListener(_onScroll);
+    // The old view lets go of it when the new one replaces it.
+    SchedulerBinding.instance.addPostFrameCallback((_) => old.dispose());
+  }
+
+  /// P0-12 R1: switches between selection across bubbles and selection per
+  /// bubble. The thread is built afresh, at the same scroll offset: moving
+  /// the lazy list out from under a `SelectionArea` (with a `GlobalKey`)
+  /// crashes in Flutter's `_SelectionKeepAliveState.remove`.
+  void _toggleSelectionMode() {
+    final offset = _scroll.hasClients ? _scroll.position.pixels : null;
+    setState(() {
+      _selectionMode = switch (_selectionMode) {
+        SelectionMode.area => SelectionMode.perBubble,
+        SelectionMode.perBubble => SelectionMode.area,
+      };
+      _replaceScroll(offset == null ? null : (_) => offset);
+    });
   }
 
   void _onScroll() {
@@ -427,12 +446,7 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen>
               SelectionMode.area => Icons.select_all,
               SelectionMode.perBubble => Icons.crop_square,
             }),
-            onPressed: () => setState(
-              () => _selectionMode = switch (_selectionMode) {
-                SelectionMode.area => SelectionMode.perBubble,
-                SelectionMode.perBubble => SelectionMode.area,
-              },
-            ),
+            onPressed: _toggleSelectionMode,
           ),
           IconButton(
             key: const ValueKey('auto-scroll'),
@@ -468,7 +482,12 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen>
             Expanded(
               child: Stack(
                 children: [
-                  Positioned.fill(child: _thread()),
+                  Positioned.fill(
+                    child: ThreadSelection(
+                      mode: _selectionMode,
+                      child: _thread(),
+                    ),
+                  ),
                   // In the body rather than the Scaffold's FAB slot, so it
                   // comes and goes without an animation.
                   if (showLatest)
