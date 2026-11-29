@@ -273,9 +273,12 @@ fn invalid_switchloft_log_starts_with_the_default_filter_and_a_warning() {
         Some("switchloft_core=bogus"),
     );
     let text = log_text(dir);
-    assert!(text.contains("WARN"), "{text}");
+    // A constant message with the warning as a field, so the Diagnostics
+    // page (#104) can find these lines.
     assert!(
-        text.contains("SWITCHLOFT_LOG is not a valid filter"),
+        text.contains(
+            "WARN switchloft_sys::logging: logging setup degraded warning=SWITCHLOFT_LOG is not a valid filter"
+        ),
         "{text}"
     );
     assert!(text.contains("core-info-marker"), "{text}");
@@ -355,7 +358,12 @@ fn check_unwritable_dir(test: &str) {
         1,
         "{stderr}"
     );
-    assert!(stderr.contains("cannot write log files in"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "WARN switchloft_sys::logging: logging setup degraded warning=cannot write log files in"
+        ),
+        "{stderr}"
+    );
     assert!(!stderr.contains("SECRET"), "{stderr}");
     assert!(dir.join("file").is_file());
 }
