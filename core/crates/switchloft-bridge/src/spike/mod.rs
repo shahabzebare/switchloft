@@ -37,16 +37,25 @@ impl SpikeChat {
         let chat: RawChat = serde_json::from_str(&read(&dir.join("chat.json"))?)
             .map_err(|_| SpikeError::FixtureInvalid)?;
         let mut media = MediaFiles::new(&dir);
-        let mut messages = Vec::new();
+        // Two passes, so that a quote can be found wherever its message is.
+        let mut raws = Vec::new();
+        let mut pks_by_id = HashMap::new();
         for line in read(&dir.join("messages.jsonl"))?.lines() {
             if line.trim().is_empty() {
                 continue;
             }
             let raw: RawMessage =
                 serde_json::from_str(line).map_err(|_| SpikeError::FixtureInvalid)?;
-            let pk = i64::try_from(messages.len() + 1).map_err(|_| SpikeError::FixtureInvalid)?;
-            messages.push(raw.into_dto(pk, &mut media));
+            let pk = i64::try_from(raws.len() + 1).map_err(|_| SpikeError::FixtureInvalid)?;
+            if let Some(id) = raw.id.as_deref().and_then(bare_id) {
+                pks_by_id.entry(id.to_owned()).or_insert(pk);
+            }
+            raws.push((pk, raw));
         }
+        let messages: Vec<SpikeMessageDto> = raws
+            .into_iter()
+            .map(|(pk, raw)| raw.into_dto(pk, &mut media, &pks_by_id))
+            .collect();
         let message_count =
             i64::try_from(messages.len()).map_err(|_| SpikeError::FixtureInvalid)?;
         Ok(Self {
@@ -79,28 +88,60 @@ impl SpikeChat {
 
     /// The message with `pk` and up to `radius` (at most [`MAX_PAGE`])
     /// messages on each side.
-    pub(crate) fn around(&self, _pk: i64, _radius: u32) -> Result<SpikeWindow, SpikeError> {
-        Err(SpikeError::Internal) // stub
+    pub(crate) fn around(&self, pk: i64, radius: u32) -> Result<SpikeWindow, SpikeError> {
+        let index = self.index_of(pk).ok_or(SpikeError::NoSuchMessage)?;
+        let radius = usize::try_from(radius.min(MAX_PAGE)).unwrap_or(usize::MAX);
+        let start = index.saturating_sub(radius);
+        let end = index
+            .saturating_add(radius)
+            .saturating_add(1)
+            .min(self.messages.len());
+        Ok(SpikeWindow {
+            target: self.messages[index].clone(),
+            older: self.messages[start..index].iter().rev().cloned().collect(),
+            newer: self.messages[index + 1..end].to_vec(),
+            reached_oldest: start == 0,
+            reached_newest: end == self.messages.len(),
+        })
     }
 
     /// Up to `limit` (at most [`MAX_PAGE`]) messages with a pk above
     /// `after_pk`, oldest first.
-    pub(crate) fn page_newer(&self, _after_pk: i64, _limit: u32) -> Vec<SpikeMessageDto> {
-        Vec::new() // stub
+    pub(crate) fn page_newer(&self, after_pk: i64, limit: u32) -> Vec<SpikeMessageDto> {
+        let len = self.messages.len();
+        // pk p is at index p - 1, so "pk above p" is "index p and up".
+        let start = usize::try_from(after_pk.max(0)).map_or(len, |start| start.min(len));
+        let limit = usize::try_from(limit.min(MAX_PAGE)).unwrap_or(usize::MAX);
+        let end = start.saturating_add(limit).min(len);
+        self.messages[start..end].to_vec()
     }
 
     /// The pk of the first message, in chat order, with a timestamp at or
     /// after `ts`.
-    pub(crate) fn first_pk_on_or_after(&self, _ts: i64) -> Option<i64> {
-        None // stub
+    pub(crate) fn first_pk_on_or_after(&self, ts: i64) -> Option<i64> {
+        // A scan, so it is right even if timestamps aren't in order. The
+        // fixture has 10k messages; production uses an index (#73).
+        self.messages.iter().find(|m| m.ts >= ts).map(|m| m.pk)
+    }
+
+    /// The index of the message with `pk`, if there is one.
+    fn index_of(&self, pk: i64) -> Option<usize> {
+        let index = usize::try_from(pk.checked_sub(1)?).ok()?;
+        (index < self.messages.len()).then_some(index)
     }
 }
 
 /// The bare WhatsApp message ID inside a serialized one,
 /// `{fromMe}_{chatId}_{id}[_{participant}]`. `replyTo.id` refers to the quoted
 /// message by it (docs/research/receiving-chats-events.md §4.2).
-fn bare_id(_serialized: &str) -> Option<&str> {
-    None // stub
+fn bare_id(serialized: &str) -> Option<&str> {
+    let rest = serialized
+        .strip_prefix("true_")
+        .or_else(|| serialized.strip_prefix("false_"))?;
+    // Chat IDs (`…@c.us`, `…@g.us`, `…@lid`) have no underscore.
+    let (_chat, rest) = rest.split_once('_')?;
+    let id = rest.split_once('_').map_or(rest, |(id, _participant)| id);
+    (!id.is_empty()).then_some(id)
 }
 
 /// A path as Dart should see it. On Windows, `canonicalize` returns verbatim
@@ -184,6 +225,8 @@ impl MediaFiles {
 #[serde(rename_all = "camelCase")]
 struct RawMessage {
     #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
     timestamp: Option<i64>,
     #[serde(default)]
     from: Option<String>,
@@ -213,6 +256,8 @@ struct RawMedia {
 #[serde(rename_all = "camelCase")]
 struct RawReply {
     #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
     participant: Option<String>,
     #[serde(default)]
     body: Option<String>,
@@ -229,7 +274,12 @@ struct RawChat {
 }
 
 impl RawMessage {
-    fn into_dto(self, pk: i64, files: &mut MediaFiles) -> SpikeMessageDto {
+    fn into_dto(
+        self,
+        pk: i64,
+        files: &mut MediaFiles,
+        pks_by_id: &HashMap<String, i64>,
+    ) -> SpikeMessageDto {
         let media = self.media.filter(|_| self.has_media.unwrap_or(false));
         let mimetype = media
             .as_ref()
@@ -267,7 +317,7 @@ impl RawMessage {
             body: self.body.unwrap_or_default(),
             kind,
             reply: self.reply_to.map(|r| SpikeReplyDto {
-                pk: None, // stub
+                pk: r.id.as_ref().and_then(|id| pks_by_id.get(id)).copied(),
                 sender: r.participant.unwrap_or_default(),
                 body: r.body.unwrap_or_default(),
                 has_media: r.has_media.unwrap_or(false),
