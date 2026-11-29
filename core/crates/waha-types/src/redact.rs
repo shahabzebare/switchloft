@@ -7,7 +7,9 @@
 //!   stops early at a space or comma;
 //! - JSON or `Debug` form: `"x-api-key": "<value>"`, also compact
 //!   (`"x-api-key":"`) and inside an escaped `Debug` string
-//!   (`\"x-api-key\":\"`). The value runs to its closing quote;
+//!   (`\"x-api-key\":\"`). The value runs to its closing quote. A bare
+//!   value (`"x-api-key": 12345`) runs to the next `,`, `}`, `]`, quote,
+//!   backslash or whitespace; `null`, `true` and `false` are kept;
 //! - query form: `x-api-key=<value>`, up to the next `&`, whitespace, quote
 //!   or the end of the text.
 //!
@@ -28,7 +30,10 @@
 //! - blanks around `=`: `x-api-key = <value>` or `x-api-key= <value>`;
 //! - other separators and quotes: `"x-api-key" => "<value>"`,
 //!   `{'x-api-key': '<value>'}`, and pretty JSON with a line break after the
-//!   colon.
+//!   colon;
+//! - a header value that itself holds an unescaped `"`, as in
+//!   `X-Api-Key: ab"cd`: the quote is taken as the end of a `Debug` string,
+//!   so the part after it (`"cd`) stays readable.
 //!
 //! The scan is dependency-free and allocation-free when the text has no
 //! `x-api-key`. Matching is ASCII case-insensitive and compares bytes in
@@ -134,8 +139,16 @@ fn value_span(b: &[u8], after: usize) -> Option<(usize, usize)> {
         return Some(quoted);
     }
     if json {
-        // `"x-api-key": null` and other non-string values.
-        return None;
+        // A bare value: a number, or text written without quotes. It ends
+        // where a JSON value would, or at a quote or backslash (the end of a
+        // Debug string). The JSON literals are not secrets.
+        let end = scan(b, start, |c| {
+            matches!(c, b',' | b'}' | b']' | b'"' | b'\\') || c.is_ascii_whitespace()
+        });
+        return match &b[start..end] {
+            b"null" | b"true" | b"false" => None,
+            _ => Some((start, end)),
+        };
     }
     // Header form: a plain value runs to the line end or an unescaped quote.
     Some((start, quoted_end(b, start, 0)))
