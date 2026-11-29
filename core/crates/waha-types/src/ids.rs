@@ -903,6 +903,11 @@ mod tests {
             msg("true_123@c.us_AAA").path_encoded(),
             "true_123%40c.us_AAA"
         );
+        // sending §5.9: `DELETE …/chats/111%40c.us/messages/true_111%40c.us_AAA`.
+        assert_eq!(
+            msg("true_111@c.us_AAA").path_encoded(),
+            "true_111%40c.us_AAA"
+        );
         assert_eq!(
             msg("true_111@g.us_4CC5AAAA_9999@lid").path_encoded(),
             "true_111%40g.us_4CC5AAAA_9999%40lid"
@@ -925,8 +930,9 @@ mod tests {
     /// AC2: every concrete message id in `docs/research/*.md`. Ids truncated
     /// with `…` or `...` are written out in full (the filler is marked).
     /// Placeholders such as `{fromMe}_{id}@newsletter_{serverID}_{clientID}`
-    /// (channels §3.6) and the media file name `false_status@broadcast_…_123123@c.us.jpg`
-    /// (channels §3.8) are not ids and are left out.
+    /// (channels §3.6) and `false_...` (sending §2.1, engines §3.2), and the
+    /// media file name `false_status@broadcast_…_123123@c.us.jpg`
+    /// (channels §3.8), are not ids and are left out.
     #[test]
     fn research_example_message_ids_parse() {
         // (input, from_me, chat, bare, participant)
@@ -1005,6 +1011,7 @@ mod tests {
                 None,
             ), // §5.5
             ("false_111@c.us_AAAA", false, "111@c.us", "AAAA", None), // §5.8
+            ("true_111@c.us_AAA", true, "111@c.us", "AAA", None),     // §5.9
             (
                 "false_111@c.us_AAAA_333@c.us",
                 false,
