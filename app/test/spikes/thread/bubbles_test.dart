@@ -267,6 +267,7 @@ void main() {
       body: 'yes',
       kind: SpikeMessageKind.text,
       reply: SpikeReplyDto(
+        pk: null,
         sender: '22222222202@c.us',
         body: 'Coming?',
         hasMedia: false,
@@ -290,6 +291,7 @@ void main() {
       body: 'نعم',
       kind: SpikeMessageKind.text,
       reply: SpikeReplyDto(
+        pk: null,
         sender: '966500000002@c.us',
         body: 'Coming?',
         hasMedia: false,

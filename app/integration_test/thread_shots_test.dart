@@ -58,6 +58,7 @@ List<SpikeMessageDto> _samples(String dir) {
       'تمام 👍 الساعة *العاشرة* إذن',
       fromMe: true,
       reply: const SpikeReplyDto(
+        pk: null,
         sender: '966500000002@c.us',
         body: 'Meeting at 10 tomorrow?',
         hasMedia: false,

@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -806993670;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 450157406;
 
 // Section: executor
 
@@ -114,6 +114,81 @@ fn wire__crate__api__init_app_impl(
         },
     )
 }
+fn wire__crate__api__spike__spike_first_pk_on_or_after_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "spike_first_pk_on_or_after",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_ts = <i64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::spike::SpikeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::spike::spike_first_pk_on_or_after(api_ts).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__spike__spike_messages_around_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "spike_messages_around",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_pk = <i64>::sse_decode(&mut deserializer);
+            let api_radius = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::spike::SpikeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::spike::spike_messages_around(api_pk, api_radius).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__spike__spike_open_chat_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -180,6 +255,44 @@ fn wire__crate__api__spike__spike_page_impl(
                     (move || async move {
                         let output_ok =
                             crate::api::spike::spike_page(api_before_pk, api_limit).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__spike__spike_page_newer_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "spike_page_newer",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_after_pk = <i64>::sse_decode(&mut deserializer);
+            let api_limit = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::spike::SpikeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::spike::spike_page_newer(api_after_pk, api_limit).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -413,9 +526,10 @@ impl SseDecode for crate::api::spike::SpikeError {
         return match inner {
             0 => crate::api::spike::SpikeError::NotInitialized,
             1 => crate::api::spike::SpikeError::NotOpened,
-            2 => crate::api::spike::SpikeError::FixtureMissing,
-            3 => crate::api::spike::SpikeError::FixtureInvalid,
-            4 => crate::api::spike::SpikeError::Internal,
+            2 => crate::api::spike::SpikeError::NoSuchMessage,
+            3 => crate::api::spike::SpikeError::FixtureMissing,
+            4 => crate::api::spike::SpikeError::FixtureInvalid,
+            5 => crate::api::spike::SpikeError::Internal,
             _ => unreachable!("Invalid variant for SpikeError: {}", inner),
         };
     }
@@ -467,13 +581,33 @@ impl SseDecode for crate::api::spike::SpikeMessageKind {
 impl SseDecode for crate::api::spike::SpikeReplyDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_pk = <Option<i64>>::sse_decode(deserializer);
         let mut var_sender = <String>::sse_decode(deserializer);
         let mut var_body = <String>::sse_decode(deserializer);
         let mut var_hasMedia = <bool>::sse_decode(deserializer);
         return crate::api::spike::SpikeReplyDto {
+            pk: var_pk,
             sender: var_sender,
             body: var_body,
             has_media: var_hasMedia,
+        };
+    }
+}
+
+impl SseDecode for crate::api::spike::SpikeWindow {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_target = <crate::api::spike::SpikeMessageDto>::sse_decode(deserializer);
+        let mut var_older = <Vec<crate::api::spike::SpikeMessageDto>>::sse_decode(deserializer);
+        let mut var_newer = <Vec<crate::api::spike::SpikeMessageDto>>::sse_decode(deserializer);
+        let mut var_reachedOldest = <bool>::sse_decode(deserializer);
+        let mut var_reachedNewest = <bool>::sse_decode(deserializer);
+        return crate::api::spike::SpikeWindow {
+            target: var_target,
+            older: var_older,
+            newer: var_newer,
+            reached_oldest: var_reachedOldest,
+            reached_newest: var_reachedNewest,
         };
     }
 }
@@ -520,9 +654,17 @@ fn pde_ffi_dispatcher_primary_impl(
     match func_id {
         1 => wire__crate__api__init_impl(port, ptr, rust_vec_len, data_len),
         2 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__spike__spike_open_chat_impl(port, ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__spike__spike_page_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__ui_events_impl(port, ptr, rust_vec_len, data_len),
+        3 => wire__crate__api__spike__spike_first_pk_on_or_after_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        4 => wire__crate__api__spike__spike_messages_around_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__spike__spike_open_chat_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__spike__spike_page_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__spike__spike_page_newer_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__ui_events_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -617,9 +759,10 @@ impl flutter_rust_bridge::IntoDart for crate::api::spike::SpikeError {
         match self {
             Self::NotInitialized => 0.into_dart(),
             Self::NotOpened => 1.into_dart(),
-            Self::FixtureMissing => 2.into_dart(),
-            Self::FixtureInvalid => 3.into_dart(),
-            Self::Internal => 4.into_dart(),
+            Self::NoSuchMessage => 2.into_dart(),
+            Self::FixtureMissing => 3.into_dart(),
+            Self::FixtureInvalid => 4.into_dart(),
+            Self::Internal => 5.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -688,6 +831,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::spike::SpikeMessageKind>
 impl flutter_rust_bridge::IntoDart for crate::api::spike::SpikeReplyDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.pk.into_into_dart().into_dart(),
             self.sender.into_into_dart().into_dart(),
             self.body.into_into_dart().into_dart(),
             self.has_media.into_into_dart().into_dart(),
@@ -703,6 +847,30 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::spike::SpikeReplyDto>
     for crate::api::spike::SpikeReplyDto
 {
     fn into_into_dart(self) -> crate::api::spike::SpikeReplyDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::spike::SpikeWindow {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.target.into_into_dart().into_dart(),
+            self.older.into_into_dart().into_dart(),
+            self.newer.into_into_dart().into_dart(),
+            self.reached_oldest.into_into_dart().into_dart(),
+            self.reached_newest.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::spike::SpikeWindow
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::spike::SpikeWindow>
+    for crate::api::spike::SpikeWindow
+{
+    fn into_into_dart(self) -> crate::api::spike::SpikeWindow {
         self
     }
 }
@@ -885,9 +1053,10 @@ impl SseEncode for crate::api::spike::SpikeError {
             match self {
                 crate::api::spike::SpikeError::NotInitialized => 0,
                 crate::api::spike::SpikeError::NotOpened => 1,
-                crate::api::spike::SpikeError::FixtureMissing => 2,
-                crate::api::spike::SpikeError::FixtureInvalid => 3,
-                crate::api::spike::SpikeError::Internal => 4,
+                crate::api::spike::SpikeError::NoSuchMessage => 2,
+                crate::api::spike::SpikeError::FixtureMissing => 3,
+                crate::api::spike::SpikeError::FixtureInvalid => 4,
+                crate::api::spike::SpikeError::Internal => 5,
                 _ => {
                     unimplemented!("");
                 }
@@ -934,9 +1103,21 @@ impl SseEncode for crate::api::spike::SpikeMessageKind {
 impl SseEncode for crate::api::spike::SpikeReplyDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<i64>>::sse_encode(self.pk, serializer);
         <String>::sse_encode(self.sender, serializer);
         <String>::sse_encode(self.body, serializer);
         <bool>::sse_encode(self.has_media, serializer);
+    }
+}
+
+impl SseEncode for crate::api::spike::SpikeWindow {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::spike::SpikeMessageDto>::sse_encode(self.target, serializer);
+        <Vec<crate::api::spike::SpikeMessageDto>>::sse_encode(self.older, serializer);
+        <Vec<crate::api::spike::SpikeMessageDto>>::sse_encode(self.newer, serializer);
+        <bool>::sse_encode(self.reached_oldest, serializer);
+        <bool>::sse_encode(self.reached_newest, serializer);
     }
 }
 

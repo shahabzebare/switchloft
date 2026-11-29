@@ -100,6 +100,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SpikeReplyDto dco_decode_spike_reply_dto(dynamic raw);
 
   @protected
+  SpikeWindow dco_decode_spike_window(dynamic raw);
+
+  @protected
   int dco_decode_u_32(dynamic raw);
 
   @protected
@@ -193,6 +196,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SpikeReplyDto sse_decode_spike_reply_dto(SseDeserializer deserializer);
+
+  @protected
+  SpikeWindow sse_decode_spike_window(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -316,6 +322,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_spike_reply_dto(SpikeReplyDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_spike_window(SpikeWindow self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
