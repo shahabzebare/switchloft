@@ -18,7 +18,8 @@
 //!
 //! Every formatted event passes through [`waha_types::redact::scrub`] before
 //! it reaches any sink (the file and, when [`LogConfig::stderr`] is set,
-//! stderr). Line breaks inside an event are then escaped as `\n` and `\r`, so
+//! stderr). Line breaks inside an event are then escaped (LF and CR as `\n`
+//! and `\r`; VT, FF, NEL, U+2028 and the other line breaks as `\u{..}`), so
 //! one event is always one line and a message can't forge another line.
 //!
 //! The scrubber is defence in depth. Code must still never log an API key, a
@@ -422,14 +423,15 @@ impl<W: Write> Drop for ScrubWriter<W> {
     }
 }
 
-/// Escapes CR and LF inside `text` as `\r` and `\n`, keeping one trailing
-/// newline, so an event is always exactly one line.
+/// Escapes every line break inside `text`, keeping one trailing newline, so
+/// an event is always exactly one line. LF and CR become `\n` and `\r`; the
+/// other line breaks become `\u{..}` (see [`is_line_break`]).
 fn one_line(text: &str) -> Cow<'_, str> {
     let (body, newline) = match text.strip_suffix('\n') {
         Some(body) => (body, "\n"),
         None => (text, ""),
     };
-    if !body.contains(['\r', '\n']) {
+    if !body.contains(is_line_break) {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len() + 8);
@@ -437,11 +439,22 @@ fn one_line(text: &str) -> Cow<'_, str> {
         match c {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
+            c if is_line_break(c) => out.extend(c.escape_unicode()),
             c => out.push(c),
         }
     }
     out.push_str(newline);
     Cow::Owned(out)
+}
+
+/// A character that terminals, pagers such as `less`, or Python's
+/// `str.splitlines` treat as a line break: LF, VT, FF, CR, the file, group
+/// and record separators, NEL, and the Unicode line and paragraph separators.
+fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\u{b}' | '\u{c}' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
 }
 
 /// Seconds since the Unix epoch, injectable for tests.
