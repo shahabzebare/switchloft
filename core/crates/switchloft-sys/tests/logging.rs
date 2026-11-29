@@ -1,0 +1,393 @@
+//! Integration tests for `switchloft_sys::logging::init` (spec M1-02).
+//!
+//! `init` installs a process-wide subscriber and may run only once, so each
+//! test re-runs this test binary as a child process that runs just that test
+//! with `CHILD_DIR` set. The child calls `init`, logs and drops the guard.
+//! The parent prepares the folder, then checks the log files and the child's
+//! stderr. Environment variables reach the child through `Command::env`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use switchloft_sys::logging::{self, LOG_ENV_VAR, LogConfig, LogInitError, LogWarning};
+
+/// Set in the child: the folder the parent prepared.
+const CHILD_DIR: &str = "SWITCHLOFT_LOGGING_TEST_DIR";
+
+/// In the child process, the folder to log into; `None` in the parent.
+fn child_dir() -> Option<PathBuf> {
+    std::env::var_os(CHILD_DIR).map(PathBuf::from)
+}
+
+/// Runs `test` alone in a child process, with `SWITCHLOFT_LOG` set to
+/// `log_env` or removed, and checks that it passed.
+fn run_child(test: &str, dir: &Path, log_env: Option<&str>) -> Output {
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut command = Command::new(exe);
+    command
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env(CHILD_DIR, dir);
+    match log_env {
+        Some(value) => command.env(LOG_ENV_VAR, value),
+        None => command.env_remove(LOG_ENV_VAR),
+    };
+    let output = command.output().expect("child process runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // "1 passed" guards against a test name that matches nothing.
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "child {test} failed\n--- stdout\n{stdout}\n--- stderr\n{stderr}"
+    );
+    output
+}
+
+/// A fresh, empty folder under the system temp folder.
+fn temp_dir(name: &str) -> PathBuf {
+    static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "switchloft-logging-it-{name}-{}-{}",
+        std::process::id(),
+        FOLDERS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp folder");
+    dir
+}
+
+/// Whether `name` is `switchloft.YYYY-MM-DD.log`.
+fn is_daily_log_name(name: &str) -> bool {
+    let Some(stamp) = name
+        .strip_prefix("switchloft.")
+        .and_then(|rest| rest.strip_suffix(".log"))
+    else {
+        return false;
+    };
+    let shape = "dddd-dd-dd";
+    stamp.len() == shape.len()
+        && stamp.chars().zip(shape.chars()).all(|(c, s)| match s {
+            'd' => c.is_ascii_digit(),
+            _ => c == s,
+        })
+}
+
+/// Sorted names of every entry in `dir`.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("read folder")
+        .map(|e| e.expect("entry").file_name().into_string().expect("UTF-8"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The text of every `switchloft.YYYY-MM-DD.log` in `dir`, joined. A test that
+/// runs across UTC midnight may see two files.
+fn log_text(dir: &Path) -> String {
+    let files: Vec<String> = names(dir)
+        .into_iter()
+        .filter(|n| is_daily_log_name(n))
+        .collect();
+    assert!(!files.is_empty(), "no dated log file in {}", dir.display());
+    files
+        .iter()
+        .map(|n| fs::read_to_string(dir.join(n)).expect("read log"))
+        .collect()
+}
+
+/// Asserts `line` is `<UTC timestamp> <LEVEL> ...`.
+fn assert_line_format(line: &str) {
+    let shape = "dddd-dd-ddTdd:dd:dd.ddddddZ";
+    assert!(line.len() > shape.len() + 7, "short line: {line:?}");
+    let (ts, rest) = line.split_at(shape.len());
+    for (c, s) in ts.chars().zip(shape.chars()) {
+        match s {
+            'd' => assert!(c.is_ascii_digit(), "timestamp: {line:?}"),
+            _ => assert_eq!(c, s, "timestamp: {line:?}"),
+        }
+    }
+    let level = rest[1..6].trim_start();
+    assert!(
+        rest.starts_with(' ')
+            && rest[6..].starts_with(' ')
+            && ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"].contains(&level),
+        "level: {line:?}"
+    );
+}
+
+#[test]
+fn init_writes_scrubbed_lines_to_a_dated_file() {
+    if let Some(dir) = child_dir() {
+        let guard = logging::init(LogConfig::new(&dir)).expect("init");
+        assert!(guard.warnings().is_empty(), "{:?}", guard.warnings());
+        {
+            let span =
+                tracing::info_span!(target: "switchloft_core", "server", server_id = "srv-1");
+            let _entered = span.enter();
+            let headers: BTreeMap<&str, &str> = [("x-api-key", "SECRET")].into();
+            tracing::info!(
+                target: "switchloft_core",
+                header = "X-Api-Key: SECRET",
+                body = r#"{"x-api-key":"SECRET","session":"default"}"#,
+                ?headers,
+                "GET https://h/ws?x-api-key=SECRET&session=*"
+            );
+        }
+        drop(guard);
+        return;
+    }
+    let dir = temp_dir("ac3");
+    run_child("init_writes_scrubbed_lines_to_a_dated_file", &dir, None);
+    let files = names(&dir);
+    assert!(
+        !files.is_empty() && files.iter().all(|n| is_daily_log_name(n)),
+        "{files:?}"
+    );
+    let text = log_text(&dir);
+    assert!(!text.contains("SECRET"), "{text}");
+    for line in text.lines() {
+        assert_line_format(line);
+    }
+    assert!(
+        text.contains(
+            r#"INFO server{server_id="srv-1"}: switchloft_core: GET https://h/ws?x-api-key=***&session=* "#
+        ),
+        "{text}"
+    );
+    assert!(text.contains(r#"header="X-Api-Key: ***""#), "{text}");
+    assert!(
+        text.contains(r#"body="{\"x-api-key\":\"***\",\"session\":\"default\"}""#),
+        "{text}"
+    );
+    assert!(text.contains(r#"headers={"x-api-key": "***"}"#), "{text}");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn stderr_flag_mirrors_scrubbed_lines_to_stderr() {
+    if let Some(dir) = child_dir() {
+        let mut config = LogConfig::new(&dir);
+        config.stderr = true;
+        let guard = logging::init(config).expect("init");
+        tracing::info!(target: "switchloft_core", "mirrored x-api-key=SECRET");
+        drop(guard);
+        return;
+    }
+    let dir = temp_dir("stderr");
+    let output = run_child("stderr_flag_mirrors_scrubbed_lines_to_stderr", &dir, None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("mirrored x-api-key=***").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(!stderr.contains("SECRET"), "{stderr}");
+    let text = log_text(&dir);
+    assert!(text.contains("mirrored x-api-key=***"), "{text}");
+    assert!(!text.contains("SECRET"), "{text}");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn switchloft_log_debug_enables_debug_lines() {
+    if let Some(dir) = child_dir() {
+        let guard = logging::init(LogConfig::new(&dir)).expect("init");
+        tracing::debug!(target: "switchloft_core", "core-debug-marker");
+        tracing::debug!(target: "hyper", "hyper-debug-marker");
+        drop(guard);
+        return;
+    }
+    let dir = temp_dir("ac4-debug");
+    run_child(
+        "switchloft_log_debug_enables_debug_lines",
+        &dir,
+        Some("debug"),
+    );
+    let text = log_text(&dir);
+    assert!(
+        text.contains("DEBUG switchloft_core: core-debug-marker"),
+        "{text}"
+    );
+    assert!(text.contains("DEBUG hyper: hyper-debug-marker"), "{text}");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn without_switchloft_log_debug_and_third_party_info_are_filtered() {
+    if let Some(dir) = child_dir() {
+        let guard = logging::init(LogConfig::new(&dir)).expect("init");
+        tracing::debug!(target: "switchloft_core", "core-debug-marker");
+        tracing::info!(target: "hyper", "hyper-info-marker");
+        tracing::info!(target: "switchloft_core", "core-info-marker");
+        tracing::warn!(target: "hyper", "hyper-warn-marker");
+        drop(guard);
+        return;
+    }
+    let dir = temp_dir("ac4-default");
+    run_child(
+        "without_switchloft_log_debug_and_third_party_info_are_filtered",
+        &dir,
+        None,
+    );
+    let text = log_text(&dir);
+    assert!(!text.contains("core-debug-marker"), "{text}");
+    assert!(!text.contains("hyper-info-marker"), "{text}");
+    assert!(text.contains("core-info-marker"), "{text}");
+    assert!(text.contains("hyper-warn-marker"), "{text}");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn invalid_switchloft_log_starts_with_the_default_filter_and_a_warning() {
+    if let Some(dir) = child_dir() {
+        let guard = logging::init(LogConfig::new(&dir)).expect("init");
+        assert!(
+            matches!(guard.warnings(), [LogWarning::InvalidFilter { .. }]),
+            "{:?}",
+            guard.warnings()
+        );
+        tracing::debug!(target: "switchloft_core", "core-debug-marker");
+        tracing::info!(target: "switchloft_core", "core-info-marker");
+        drop(guard);
+        return;
+    }
+    let dir = temp_dir("invalid-filter");
+    run_child(
+        "invalid_switchloft_log_starts_with_the_default_filter_and_a_warning",
+        &dir,
+        Some("switchloft_core=bogus"),
+    );
+    let text = log_text(&dir);
+    assert!(text.contains("WARN"), "{text}");
+    assert!(
+        text.contains("SWITCHLOFT_LOG is not a valid filter"),
+        "{text}"
+    );
+    assert!(text.contains("core-info-marker"), "{text}");
+    assert!(!text.contains("core-debug-marker"), "{text}");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn startup_leaves_the_newest_seven_of_ten_dated_files() {
+    if let Some(dir) = child_dir() {
+        let guard = logging::init(LogConfig::new(&dir)).expect("init");
+        assert!(guard.warnings().is_empty(), "{:?}", guard.warnings());
+        tracing::info!(target: "switchloft_core", "after-prune-marker");
+        drop(guard);
+        return;
+    }
+    let dir = temp_dir("ac5");
+    // Created newest first, so file times disagree with the dates in the names.
+    for d in (1..=10).rev() {
+        fs::write(dir.join(format!("switchloft.2001-01-{d:02}.log")), b"old\n").expect("seed");
+    }
+    fs::write(dir.join("notes.txt"), b"keep me\n").expect("seed");
+    run_child(
+        "startup_leaves_the_newest_seven_of_ten_dated_files",
+        &dir,
+        None,
+    );
+    let files = names(&dir);
+    let dated: Vec<&String> = files.iter().filter(|n| is_daily_log_name(n)).collect();
+    // The newest 7 log files: today's new file plus 2001-01-05 .. 2001-01-10.
+    assert_eq!(dated.len(), 7, "{files:?}");
+    for d in 5..=10 {
+        let name = format!("switchloft.2001-01-{d:02}.log");
+        assert!(files.contains(&name), "{name} missing: {files:?}");
+    }
+    for d in 1..=4 {
+        let name = format!("switchloft.2001-01-{d:02}.log");
+        assert!(!files.contains(&name), "{name} kept: {files:?}");
+    }
+    assert!(files.contains(&"notes.txt".to_owned()), "{files:?}");
+    let today = dated
+        .iter()
+        .find(|n| !n.starts_with("switchloft.2001-"))
+        .expect("today's file");
+    let text = fs::read_to_string(dir.join(today)).expect("read today's file");
+    assert!(text.contains("after-prune-marker"), "{text}");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The child body for the two unwritable-folder tests.
+fn log_with_unwritable_dir(dir: &Path, stderr: bool) {
+    let logs_dir = dir.join("file").join("logs");
+    let mut config = LogConfig::new(&logs_dir);
+    config.stderr = stderr;
+    let guard = logging::init(config).expect("init never fails on a bad folder");
+    assert!(
+        matches!(
+            guard.warnings(),
+            [LogWarning::FileLoggingUnavailable { logs_dir: d, .. }] if *d == logs_dir
+        ),
+        "{:?}",
+        guard.warnings()
+    );
+    tracing::info!(target: "switchloft_core", "fallback-marker x-api-key=SECRET");
+    drop(guard);
+}
+
+/// Parent side of the two unwritable-folder tests.
+fn check_unwritable_dir(test: &str) {
+    let dir = temp_dir(test);
+    // `logs_dir` is under a regular file, so it can't be created anywhere.
+    fs::write(dir.join("file"), b"not a folder\n").expect("seed");
+    let output = run_child(test, &dir, None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("fallback-marker x-api-key=***").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(stderr.contains("cannot write log files in"), "{stderr}");
+    assert!(!stderr.contains("SECRET"), "{stderr}");
+    assert!(dir.join("file").is_file());
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn unwritable_logs_dir_still_logs_to_stderr_with_a_warning() {
+    if let Some(dir) = child_dir() {
+        log_with_unwritable_dir(&dir, false);
+        return;
+    }
+    check_unwritable_dir("unwritable_logs_dir_still_logs_to_stderr_with_a_warning");
+}
+
+#[test]
+fn unwritable_logs_dir_with_stderr_set_logs_each_line_once() {
+    if let Some(dir) = child_dir() {
+        log_with_unwritable_dir(&dir, true);
+        return;
+    }
+    check_unwritable_dir("unwritable_logs_dir_with_stderr_set_logs_each_line_once");
+}
+
+#[test]
+fn second_init_returns_an_error_and_keeps_the_first_subscriber() {
+    if let Some(dir) = child_dir() {
+        let first = logging::init(LogConfig::new(dir.join("a"))).expect("first init");
+        let second = logging::init(LogConfig::new(dir.join("b")));
+        assert_eq!(second.err(), Some(LogInitError::AlreadyInitialized));
+        tracing::info!(target: "switchloft_core", "after-second-init-marker");
+        drop(first);
+        return;
+    }
+    let dir = temp_dir("r8");
+    run_child(
+        "second_init_returns_an_error_and_keeps_the_first_subscriber",
+        &dir,
+        None,
+    );
+    let text = log_text(&dir.join("a"));
+    assert!(text.contains("after-second-init-marker"), "{text}");
+    assert!(
+        !dir.join("b").exists(),
+        "the second init touched its folder"
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}

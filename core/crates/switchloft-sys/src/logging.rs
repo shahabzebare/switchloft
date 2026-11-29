@@ -1,0 +1,873 @@
+//! Structured logs to rotating files, with API keys scrubbed (spec M1-02).
+//!
+//! Red step: the public API exists, the behaviour is stubbed.
+
+use std::fs;
+use std::io::{self, Write};
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tracing::{Level, Metadata, Subscriber};
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::rolling::RollingFileAppender;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::{self, MakeWriter};
+use tracing_subscriber::registry::LookupSpan;
+
+/// The environment variable that replaces the default filter. It uses
+/// `EnvFilter` syntax, for example `debug` or `switchloft_core=trace,warn`.
+pub const LOG_ENV_VAR: &str = "SWITCHLOFT_LOG";
+
+/// How many log files are kept by default (spec R5).
+pub const DEFAULT_MAX_FILES: NonZeroUsize = match NonZeroUsize::new(7) {
+    Some(n) => n,
+    None => NonZeroUsize::MIN,
+};
+
+/// How often a new log file starts. Periods are UTC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogRotation {
+    /// One file per UTC day: `switchloft.YYYY-MM-DD.log` (the default).
+    #[default]
+    Daily,
+    /// One file per UTC hour: `switchloft.YYYY-MM-DD-HH.log`.
+    Hourly,
+}
+
+/// Settings for [`init`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogConfig {
+    /// The folder for the log files. It is created if it doesn't exist.
+    pub logs_dir: PathBuf,
+    /// The most verbose level logged for Switchloft's own crates
+    /// (`switchloft_*` and `waha_*`). Other crates log `warn` and above.
+    /// [`LOG_ENV_VAR`] replaces the whole filter.
+    pub level: Level,
+    /// Also write every line to stderr.
+    pub stderr: bool,
+    /// How often a new file starts.
+    pub rotation: LogRotation,
+    /// How many log files to keep, counting the current one.
+    pub max_files: NonZeroUsize,
+}
+
+impl LogConfig {
+    /// Default settings for `logs_dir`: `info`, no stderr, daily files, 7 kept.
+    pub fn new(logs_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            logs_dir: logs_dir.into(),
+            level: Level::ERROR,
+            stderr: true,
+            rotation: LogRotation::Hourly,
+            max_files: NonZeroUsize::MIN,
+        }
+    }
+}
+
+/// Keeps logging alive. Dropping it flushes the lines still queued and stops
+/// the writer threads, so hold it until the app exits.
+#[must_use = "dropping the guard stops file logging; keep it until the app exits"]
+#[derive(Debug)]
+pub struct LogGuard {
+    _workers: Vec<WorkerGuard>,
+    warnings: Vec<LogWarning>,
+}
+
+impl LogGuard {
+    /// Problems [`init`] worked around. Each one was also logged at `warn`.
+    pub fn warnings(&self) -> &[LogWarning] {
+        &self.warnings
+    }
+}
+
+/// A problem that [`init`] worked around without failing app start.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum LogWarning {
+    /// The logs folder can't be created or written, so logs go to stderr only.
+    #[error("cannot write log files in {}: {reason}; logging to stderr only", logs_dir.display())]
+    FileLoggingUnavailable {
+        /// The folder from [`LogConfig::logs_dir`].
+        logs_dir: PathBuf,
+        /// Why it failed.
+        reason: String,
+    },
+    /// [`LOG_ENV_VAR`] isn't a valid filter, so the default filter is used.
+    #[error("{LOG_ENV_VAR} is not a valid filter ({reason}); using the default filter")]
+    InvalidFilter {
+        /// Why it was rejected.
+        reason: String,
+    },
+    /// Old log files could not all be deleted at startup.
+    #[error("cannot delete old log files in {}: {reason}", logs_dir.display())]
+    PruneFailed {
+        /// The folder from [`LogConfig::logs_dir`].
+        logs_dir: PathBuf,
+        /// Why it failed.
+        reason: String,
+    },
+}
+
+/// Why [`init`] did not install logging.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum LogInitError {
+    /// [`init`] already ran in this process; the first setup stays.
+    #[error("logging is already initialized")]
+    AlreadyInitialized,
+    /// Something else installed a global `tracing` subscriber first.
+    #[error("another global tracing subscriber is already installed")]
+    GlobalSubscriberAlreadySet,
+}
+
+/// Installs the global subscriber described in the module docs.
+pub fn init(_config: LogConfig) -> Result<LogGuard, LogInitError> {
+    // Stub (red step).
+    Ok(LogGuard {
+        _workers: Vec::new(),
+        warnings: Vec::new(),
+    })
+}
+
+/// Builds the filter from the value of [`LOG_ENV_VAR`] (if any) and the
+/// configured level.
+fn build_filter(_env: Option<&str>, _level: Level) -> (EnvFilter, Option<LogWarning>) {
+    // Stub (red step): logs everything.
+    (EnvFilter::builder().parse_lossy("trace"), None)
+}
+
+/// The formatting layer shared by the file and stderr sinks.
+fn fmt_layer<S, W>(writer: W) -> fmt::Layer<S, fmt::format::DefaultFields, fmt::format::Format, W>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    W: for<'w> MakeWriter<'w> + 'static,
+{
+    fmt::layer().with_writer(writer)
+}
+
+/// Opens the rolling file appender and prunes old files.
+fn open_file_sink<C: Clock>(
+    config: &LogConfig,
+    _clock: C,
+) -> Result<(RetentionWriter<RollingFileAppender, C>, Option<LogWarning>), LogWarning> {
+    // Stub (red step).
+    Err(LogWarning::FileLoggingUnavailable {
+        logs_dir: config.logs_dir.clone(),
+        reason: String::from("not implemented"),
+    })
+}
+
+/// A `MakeWriter` whose writers scrub each event before passing it on.
+struct ScrubMakeWriter<M> {
+    inner: M,
+}
+
+impl<M> ScrubMakeWriter<M> {
+    fn new(inner: M) -> Self {
+        Self { inner }
+    }
+}
+
+impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for ScrubMakeWriter<M> {
+    type Writer = ScrubWriter<M::Writer>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        ScrubWriter::new(self.inner.make_writer())
+    }
+
+    fn make_writer_for(&'a self, meta: &Metadata<'_>) -> Self::Writer {
+        ScrubWriter::new(self.inner.make_writer_for(meta))
+    }
+}
+
+/// Writes one event, scrubbed.
+struct ScrubWriter<W: Write> {
+    inner: W,
+}
+
+impl<W: Write> ScrubWriter<W> {
+    fn new(inner: W) -> Self {
+        Self { inner }
+    }
+}
+
+impl<W: Write> Write for ScrubWriter<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        // Stub (red step): passes bytes through unchanged.
+        self.inner.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Seconds since the Unix epoch, injectable for tests.
+trait Clock: Send + 'static {
+    fn now_secs(&self) -> u64;
+}
+
+/// The real wall clock.
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_secs(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+}
+
+/// Wraps the appender and prunes old files when a rotation boundary passes.
+struct RetentionWriter<W, C> {
+    inner: W,
+    _clock: C,
+}
+
+impl<W, C: Clock> RetentionWriter<W, C> {
+    fn new(inner: W, clock: C, _dir: PathBuf, _rotation: LogRotation, _keep: NonZeroUsize) -> Self {
+        Self {
+            inner,
+            _clock: clock,
+        }
+    }
+}
+
+impl<W: Write, C: Clock> Write for RetentionWriter<W, C> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // Stub (red step): never prunes.
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl LogRotation {
+    /// The start of the next period after `now`.
+    fn next_boundary(self, _now: u64) -> u64 {
+        // Stub (red step).
+        0
+    }
+
+    /// The name of the file for the period that contains `now`.
+    fn file_name(self, _now: u64) -> String {
+        // Stub (red step).
+        String::new()
+    }
+}
+
+/// Deletes the oldest dated log files in `dir`.
+fn prune(_dir: &Path, _keep: NonZeroUsize, _current: &str) -> io::Result<()> {
+    // Stub (red step).
+    let _ = fs::metadata(".");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::Registry;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    // ---- helpers -----------------------------------------------------------
+
+    /// Records every `write` call it receives, separately.
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<Vec<u8>>>>);
+
+    impl Capture {
+        fn writes(&self) -> Vec<Vec<u8>> {
+            self.0.lock().unwrap().clone()
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8(self.writes().concat()).unwrap()
+        }
+    }
+
+    impl Write for Capture {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().push(data.to_vec());
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Capture {
+        type Writer = Capture;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// Runs `body` under a local subscriber built like the global one, with
+    /// `filter`, and returns what reached the sink.
+    fn capture(filter: EnvFilter, body: impl FnOnce()) -> String {
+        let sink = Capture::default();
+        let subscriber = Registry::default()
+            .with(filter)
+            .with(fmt_layer(ScrubMakeWriter::new(sink.clone())));
+        tracing::subscriber::with_default(subscriber, body);
+        sink.text()
+    }
+
+    /// The default filter for `level`, asserting it produced no warning.
+    fn default_filter(level: Level) -> EnvFilter {
+        let (filter, warning) = build_filter(None, level);
+        assert_eq!(warning, None);
+        filter
+    }
+
+    /// A fresh, empty folder under the system temp folder.
+    fn temp_dir(name: &str) -> PathBuf {
+        static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "switchloft-sys-logging-{name}-{}-{}",
+            std::process::id(),
+            FOLDERS.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Creates an empty file in `dir`.
+    fn touch(dir: &Path, name: &str) {
+        fs::write(dir.join(name), b"").unwrap();
+    }
+
+    /// Sorted names of the entries in `dir`.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// `switchloft.2001-01-DD.log`.
+    fn day(d: u32) -> String {
+        format!("switchloft.2001-01-{d:02}.log")
+    }
+
+    /// A clock the test moves by hand.
+    #[derive(Clone)]
+    struct FakeClock(Arc<AtomicU64>);
+
+    impl FakeClock {
+        fn at(secs: u64) -> Self {
+            Self(Arc::new(AtomicU64::new(secs)))
+        }
+
+        fn set(&self, secs: u64) {
+            self.0.store(secs, Ordering::SeqCst);
+        }
+    }
+
+    impl Clock for FakeClock {
+        fn now_secs(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    /// 2026-11-29T13:45:10Z.
+    const NOV_29_13_45_10: u64 = 1_795_959_910;
+    /// 2026-11-29T00:00:00Z.
+    const NOV_29: u64 = 1_795_910_400;
+    /// 2026-11-30T00:00:00Z.
+    const NOV_30: u64 = 1_795_996_800;
+
+    // ---- config ------------------------------------------------------------
+
+    #[test]
+    fn default_config_is_daily_seven_files_info_without_stderr() {
+        let config = LogConfig::new("/logs");
+        assert_eq!(config.logs_dir, PathBuf::from("/logs"));
+        assert_eq!(config.level, Level::INFO);
+        assert!(!config.stderr);
+        assert_eq!(config.rotation, LogRotation::Daily);
+        assert_eq!(config.max_files.get(), 7);
+        assert_eq!(DEFAULT_MAX_FILES.get(), 7);
+    }
+
+    // ---- R3: scrubbing at the writer ---------------------------------------
+
+    #[test]
+    fn formatted_events_are_scrubbed_before_the_sink() {
+        let out = capture(default_filter(Level::INFO), || {
+            let headers: BTreeMap<&str, &str> =
+                [("accept", "application/json"), ("x-api-key", "SECRET")].into();
+            tracing::info!(
+                target: "switchloft_core",
+                header = "X-Api-Key: SECRET",
+                body = r#"{"x-api-key":"SECRET","session":"default"}"#,
+                ?headers,
+                "GET https://h/ws?x-api-key=SECRET&session=*"
+            );
+        });
+        assert!(!out.contains("SECRET"), "{out}");
+        assert!(
+            out.contains("GET https://h/ws?x-api-key=***&session=*"),
+            "{out}"
+        );
+        assert!(out.contains(r#"header="X-Api-Key: ***""#), "{out}");
+        assert!(
+            out.contains(r#"body="{\"x-api-key\":\"***\",\"session\":\"default\"}""#),
+            "{out}"
+        );
+        assert!(out.contains(r#""x-api-key": "***""#), "{out}");
+    }
+
+    #[test]
+    fn key_split_across_writes_is_still_scrubbed() {
+        let sink = Capture::default();
+        {
+            let mut writer = ScrubWriter::new(sink.clone());
+            for part in [
+                "GET /ws?x-api",
+                "-key=SEC",
+                "RET&session=*",
+                " X-Api-",
+                "Key: AB",
+                "CD\n",
+            ] {
+                writer.write_all(part.as_bytes()).unwrap();
+            }
+        }
+        assert_eq!(
+            sink.text(),
+            "GET /ws?x-api-key=***&session=* X-Api-Key: ***\n"
+        );
+        // One event reaches the sink as one write.
+        assert_eq!(sink.writes().len(), 1);
+    }
+
+    // ---- R6: line format -----------------------------------------------------
+
+    /// Asserts `ts` is `YYYY-MM-DDTHH:MM:SS.ffffffZ`.
+    fn assert_utc_timestamp(ts: &str) {
+        let shape = "dddd-dd-ddTdd:dd:dd.ddddddZ";
+        assert_eq!(ts.len(), shape.len(), "{ts}");
+        for (c, s) in ts.chars().zip(shape.chars()) {
+            match s {
+                'd' => assert!(c.is_ascii_digit(), "{ts}"),
+                _ => assert_eq!(c, s, "{ts}"),
+            }
+        }
+    }
+
+    #[test]
+    fn line_has_utc_timestamp_level_span_fields_target_message_and_fields() {
+        let out = capture(default_filter(Level::INFO), || {
+            let span =
+                tracing::info_span!(target: "switchloft_core", "server", server_id = "srv-1");
+            let _entered = span.enter();
+            tracing::info!(target: "switchloft_core::sync", chats = 3, "synced");
+        });
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 1, "{out}");
+        let (ts, rest) = lines[0].split_at(27);
+        assert_utc_timestamp(ts);
+        assert_eq!(
+            rest,
+            r#"  INFO server{server_id="srv-1"}: switchloft_core::sync: synced chats=3"#
+        );
+    }
+
+    #[test]
+    fn event_with_line_breaks_stays_on_one_line() {
+        let out = capture(default_filter(Level::INFO), || {
+            tracing::info!(
+                target: "switchloft_core",
+                "first\nsecond\r\n2026-01-01T00:00:00.000000Z  INFO forged: line"
+            );
+        });
+        assert_eq!(out.matches('\n').count(), 1, "{out:?}");
+        assert!(out.ends_with('\n'));
+        assert!(
+            out.contains(r"first\nsecond\r\n2026-01-01T00:00:00.000000Z  INFO forged: line"),
+            "{out:?}"
+        );
+        assert!(!out.contains('\r'), "{out:?}");
+    }
+
+    #[test]
+    fn header_value_ends_at_the_real_line_break_before_escaping() {
+        let out = capture(default_filter(Level::INFO), || {
+            tracing::info!(target: "switchloft_core", "headers:\nX-Api-Key: SECRET\nHost: h");
+        });
+        assert!(
+            out.contains(r"headers:\nX-Api-Key: ***\nHost: h"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn output_has_no_ansi_escape_codes() {
+        let out = capture(default_filter(Level::INFO), || {
+            let span =
+                tracing::info_span!(target: "switchloft_core", "server", server_id = "srv-1");
+            let _entered = span.enter();
+            tracing::warn!(target: "switchloft_core", attempt = 2, "reconnecting");
+            tracing::error!(target: "switchloft_core", "failed \u{1b}[31mred\u{1b}[0m");
+        });
+        assert!(!out.is_empty());
+        assert!(!out.contains('\u{1b}'), "{out:?}");
+    }
+
+    // ---- R4: filter --------------------------------------------------------
+
+    /// Emits one event per (level, target) pair the filter tests look at.
+    fn emit_probe_events() {
+        tracing::debug!(target: "switchloft_core", "core-debug");
+        tracing::info!(target: "switchloft_core", "core-info");
+        tracing::debug!(target: "waha_ws", "ws-debug");
+        tracing::info!(target: "waha_api", "api-info");
+        tracing::info!(target: "hyper", "hyper-info");
+        tracing::warn!(target: "hyper", "hyper-warn");
+        tracing::debug!(target: "hyper", "hyper-debug");
+    }
+
+    /// Which probe events got through `filter`.
+    fn probe(filter: EnvFilter) -> Vec<&'static str> {
+        let out = capture(filter, emit_probe_events);
+        [
+            "core-debug",
+            "core-info",
+            "ws-debug",
+            "api-info",
+            "hyper-info",
+            "hyper-warn",
+            "hyper-debug",
+        ]
+        .into_iter()
+        .filter(|m| out.contains(m))
+        .collect()
+    }
+
+    #[test]
+    fn default_filter_is_info_for_our_crates_and_warn_for_others() {
+        assert_eq!(
+            probe(default_filter(Level::INFO)),
+            ["core-info", "api-info", "hyper-warn"]
+        );
+    }
+
+    #[test]
+    fn switchloft_log_value_replaces_the_default_filter() {
+        let (filter, warning) = build_filter(Some("debug"), Level::INFO);
+        assert_eq!(warning, None);
+        assert_eq!(
+            probe(filter),
+            [
+                "core-debug",
+                "core-info",
+                "ws-debug",
+                "api-info",
+                "hyper-info",
+                "hyper-warn",
+                "hyper-debug"
+            ]
+        );
+        // The value replaces the default entirely.
+        let (filter, warning) = build_filter(Some("hyper=info"), Level::INFO);
+        assert_eq!(warning, None);
+        assert_eq!(probe(filter), ["hyper-info", "hyper-warn"]);
+    }
+
+    #[test]
+    fn empty_switchloft_log_uses_the_default_filter() {
+        for value in ["", "  "] {
+            let (filter, warning) = build_filter(Some(value), Level::INFO);
+            assert_eq!(warning, None);
+            assert_eq!(probe(filter), ["core-info", "api-info", "hyper-warn"]);
+        }
+    }
+
+    #[test]
+    fn invalid_switchloft_log_falls_back_to_the_default_with_a_warning() {
+        for value in ["switchloft_core=bogus", "="] {
+            let (filter, warning) = build_filter(Some(value), Level::INFO);
+            assert!(
+                matches!(warning, Some(LogWarning::InvalidFilter { .. })),
+                "{value}: {warning:?}"
+            );
+            assert_eq!(probe(filter), ["core-info", "api-info", "hyper-warn"]);
+        }
+    }
+
+    #[test]
+    fn config_level_sets_the_level_for_our_crates_only() {
+        assert_eq!(
+            probe(default_filter(Level::DEBUG)),
+            [
+                "core-debug",
+                "core-info",
+                "ws-debug",
+                "api-info",
+                "hyper-warn"
+            ]
+        );
+        assert_eq!(probe(default_filter(Level::WARN)), ["hyper-warn"]);
+    }
+
+    // ---- R2, R5: files, names, rotation and retention -----------------------
+
+    #[test]
+    fn rotation_boundary_is_the_next_utc_midnight_or_hour() {
+        assert_eq!(LogRotation::Daily.next_boundary(NOV_29_13_45_10), NOV_30);
+        assert_eq!(LogRotation::Daily.next_boundary(NOV_29), NOV_30);
+        assert_eq!(LogRotation::Daily.next_boundary(NOV_30 - 1), NOV_30);
+        assert_eq!(
+            LogRotation::Hourly.next_boundary(NOV_29_13_45_10),
+            NOV_29 + 14 * 3_600
+        );
+        assert_eq!(
+            LogRotation::Hourly.next_boundary(NOV_29 + 14 * 3_600),
+            NOV_29 + 15 * 3_600
+        );
+    }
+
+    #[test]
+    fn file_name_is_the_utc_date_of_the_period() {
+        assert_eq!(LogRotation::Daily.file_name(0), "switchloft.1970-01-01.log");
+        // 2000-02-29T12:00:00Z, a leap day.
+        assert_eq!(
+            LogRotation::Daily.file_name(951_825_600),
+            "switchloft.2000-02-29.log"
+        );
+        assert_eq!(
+            LogRotation::Daily.file_name(NOV_29_13_45_10),
+            "switchloft.2026-11-29.log"
+        );
+        assert_eq!(
+            LogRotation::Daily.file_name(NOV_30 - 1),
+            "switchloft.2026-11-29.log"
+        );
+        assert_eq!(
+            LogRotation::Daily.file_name(NOV_30),
+            "switchloft.2026-11-30.log"
+        );
+        assert_eq!(
+            LogRotation::Hourly.file_name(NOV_29_13_45_10),
+            "switchloft.2026-11-29-13.log"
+        );
+        // 2100-03-01T00:00:00Z: 2100 is not a leap year.
+        assert_eq!(
+            LogRotation::Daily.file_name(4_107_542_400),
+            "switchloft.2100-03-01.log"
+        );
+    }
+
+    #[test]
+    fn file_sink_writes_switchloft_dot_date_dot_log() {
+        let dir = temp_dir("sink");
+        let before = SystemClock.now_secs();
+        let (mut writer, warning) =
+            open_file_sink(&LogConfig::new(&dir), SystemClock).expect("file sink opens");
+        assert_eq!(warning, None);
+        writer.write_all(b"one line\n").unwrap();
+        writer.flush().unwrap();
+        let after = SystemClock.now_secs();
+        let files = names(&dir);
+        assert_eq!(files.len(), 1, "{files:?}");
+        // The appender names the file from the UTC date (allowing for midnight).
+        let expected = [
+            LogRotation::Daily.file_name(before),
+            LogRotation::Daily.file_name(after),
+        ];
+        assert!(expected.contains(&files[0]), "{files:?} vs {expected:?}");
+        assert_eq!(
+            fs::read_to_string(dir.join(&files[0])).unwrap(),
+            "one line\n"
+        );
+        drop(writer);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prune_keeps_the_newest_files_by_date_in_the_name() {
+        let dir = temp_dir("prune-newest");
+        // Created newest first, so file times disagree with the names.
+        for d in (1..=11).rev() {
+            touch(&dir, &day(d));
+        }
+        prune(&dir, DEFAULT_MAX_FILES, &day(11)).unwrap();
+        let expected: Vec<String> = (5..=11).map(day).collect();
+        assert_eq!(names(&dir), expected);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prune_never_deletes_the_current_file() {
+        let dir = temp_dir("prune-current");
+        // Seven files dated in the future, for example after a clock jump.
+        for d in 1..=7 {
+            touch(&dir, &format!("switchloft.2099-01-{d:02}.log"));
+        }
+        let current = "switchloft.2026-11-29.log";
+        touch(&dir, current);
+        prune(&dir, DEFAULT_MAX_FILES, current).unwrap();
+        let mut expected: Vec<String> = (2..=7)
+            .map(|d| format!("switchloft.2099-01-{d:02}.log"))
+            .collect();
+        expected.insert(0, current.to_owned());
+        assert_eq!(names(&dir), expected);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prune_ignores_files_that_are_not_dated_logs() {
+        let dir = temp_dir("prune-ignore");
+        let others = [
+            "notes.txt",
+            "switchloft.log",
+            "switchloft.crash.log",
+            "other.2001-01-01.log",
+            "switchloft.2001-01-01.log.bak",
+            "switchloft.2001-1-01.log",
+            "switchloft.2001-01-01-1.log",
+        ];
+        for name in others {
+            touch(&dir, name);
+        }
+        fs::create_dir(dir.join("switchloft.2001-01-02.log")).unwrap();
+        for d in 3..=6 {
+            touch(&dir, &day(d));
+        }
+        prune(&dir, NonZeroUsize::MIN, &day(7)).unwrap();
+        let mut expected: Vec<String> = others.iter().map(|s| (*s).to_owned()).collect();
+        expected.push(day(2));
+        expected.sort();
+        assert_eq!(names(&dir), expected);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prune_does_nothing_below_the_limit() {
+        let dir = temp_dir("prune-below");
+        for d in 1..=7 {
+            touch(&dir, &day(d));
+        }
+        prune(&dir, DEFAULT_MAX_FILES, &day(7)).unwrap();
+        assert_eq!(names(&dir), (1..=7).map(day).collect::<Vec<_>>());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prune_counts_daily_and_hourly_files_together() {
+        let dir = temp_dir("prune-mixed");
+        for name in [
+            "switchloft.2001-01-01.log",
+            "switchloft.2001-01-02.log",
+            "switchloft.2001-01-02-05.log",
+            "switchloft.2001-01-03-00.log",
+            "switchloft.2001-01-03-01.log",
+        ] {
+            touch(&dir, name);
+        }
+        prune(
+            &dir,
+            NonZeroUsize::new(3).unwrap(),
+            "switchloft.2001-01-03-01.log",
+        )
+        .unwrap();
+        assert_eq!(
+            names(&dir),
+            [
+                "switchloft.2001-01-02-05.log",
+                "switchloft.2001-01-03-00.log",
+                "switchloft.2001-01-03-01.log"
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn crossing_the_rotation_boundary_prunes_old_files() {
+        let dir = temp_dir("boundary");
+        for d in 1..=9 {
+            touch(&dir, &day(d));
+        }
+        let clock = FakeClock::at(NOV_29_13_45_10);
+        let mut writer = RetentionWriter::new(
+            io::sink(),
+            clock.clone(),
+            dir.clone(),
+            LogRotation::Daily,
+            DEFAULT_MAX_FILES,
+        );
+        // Before the boundary nothing is deleted.
+        clock.set(NOV_30 - 1);
+        writer.write_all(b"line\n").unwrap();
+        assert_eq!(names(&dir).len(), 9);
+        // At the boundary the appender opens the new day's file, then the
+        // writer prunes down to the newest 7, counting that file.
+        touch(&dir, &LogRotation::Daily.file_name(NOV_30));
+        clock.set(NOV_30);
+        writer.write_all(b"line\n").unwrap();
+        let mut expected: Vec<String> = (4..=9).map(day).collect();
+        expected.push("switchloft.2026-11-30.log".to_owned());
+        assert_eq!(names(&dir), expected);
+        // No second prune until the next boundary.
+        touch(&dir, &day(1));
+        writer.write_all(b"line\n").unwrap();
+        assert_eq!(names(&dir).len(), 8);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---- R7: fallback --------------------------------------------------------
+
+    #[test]
+    fn logs_dir_under_a_regular_file_falls_back_with_a_warning() {
+        let dir = temp_dir("under-file");
+        touch(&dir, "file");
+        let logs_dir = dir.join("file").join("logs");
+        match open_file_sink(&LogConfig::new(&logs_dir), SystemClock) {
+            Err(LogWarning::FileLoggingUnavailable {
+                logs_dir: d,
+                reason,
+            }) => {
+                assert_eq!(d, logs_dir);
+                assert!(!reason.is_empty());
+            }
+            other => panic!(
+                "expected FileLoggingUnavailable, got {:?}",
+                other.map(|(_, w)| w)
+            ),
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_logs_dir_falls_back_with_a_warning() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("read-only");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        // Root ignores permissions; skip rather than pass vacuously.
+        if fs::write(dir.join("probe"), b"").is_ok() {
+            eprintln!("skipped: this user can write to a read-only folder (root?)");
+        } else {
+            let result = open_file_sink(&LogConfig::new(&dir), SystemClock);
+            assert!(
+                matches!(result, Err(LogWarning::FileLoggingUnavailable { .. })),
+                "{:?}",
+                result.map(|(_, w)| w)
+            );
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
