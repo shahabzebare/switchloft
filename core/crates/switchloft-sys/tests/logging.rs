@@ -393,6 +393,40 @@ fn unwritable_logs_dir_with_stderr_set_logs_each_line_once() {
 }
 
 #[test]
+fn setup_warning_reaches_stderr_when_switchloft_log_leaves_it_out() {
+    if let Some(dir) = child_dir() {
+        let logs_dir = dir.join("file").join("logs");
+        let guard = logging::init(LogConfig::new(&logs_dir)).expect("init");
+        assert!(
+            matches!(
+                guard.warnings(),
+                [LogWarning::FileLoggingUnavailable { .. }]
+            ),
+            "{:?}",
+            guard.warnings()
+        );
+        drop(guard);
+        return;
+    }
+    let tmp = TempDir::new("setup-warning");
+    let dir = &tmp.0;
+    fs::write(dir.join("file"), b"not a folder\n").expect("seed");
+    // A valid filter that says nothing about `switchloft_sys`.
+    let output = run_child(
+        "setup_warning_reaches_stderr_when_switchloft_log_leaves_it_out",
+        dir,
+        Some(OsStr::new("hyper=info")),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "WARN switchloft_sys::logging: logging setup degraded warning=cannot write log files in"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn second_init_returns_an_error_and_keeps_the_first_subscriber() {
     if let Some(dir) = child_dir() {
         let first = logging::init(LogConfig::new(dir.join("a"))).expect("first init");

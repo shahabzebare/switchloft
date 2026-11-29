@@ -1093,6 +1093,24 @@ mod tests {
     }
 
     #[test]
+    fn setup_warnings_pass_any_switchloft_log_filter() {
+        // `init` logs its setup warnings from this module. A filter that
+        // leaves the module out must not hide why file logging is missing.
+        for value in ["hyper=info", "off", "switchloft_sys=error", "debug"] {
+            let (filter, warning) = build_filter(Some(value), Level::INFO);
+            assert_eq!(warning, None, "{value}");
+            let out = capture(filter, || {
+                tracing::warn!(target: "switchloft_sys::logging", "setup-warning");
+                tracing::info!(target: "switchloft_sys::logging", "setup-info");
+            });
+            assert!(out.contains("setup-warning"), "{value}: {out:?}");
+            if value != "debug" {
+                assert!(!out.contains("setup-info"), "{value}: {out:?}");
+            }
+        }
+    }
+
+    #[test]
     fn config_level_sets_the_level_for_our_crates_only() {
         assert_eq!(
             probe(default_filter(Level::DEBUG)),
