@@ -877,6 +877,48 @@ mod tests {
         assert_ne!(group_jid, msg("true_1@g.us_AAAA_2@lid"));
     }
 
+    /// Review finding: equality uses the canonical parts but `as_str()`
+    /// keeps the input, so a store keyed by `as_str()` would keep both forms
+    /// of one message. `canonical_string()` is the text key that agrees with
+    /// `==` and `Hash`.
+    #[test]
+    fn message_id_canonical_string_agrees_with_equality() {
+        let pairs = [
+            (
+                "false_123@s.whatsapp.net_AAAA",
+                "false_123@c.us_AAAA",
+                "false_123@c.us_AAAA",
+            ),
+            (
+                "true_1@g.us_AAAA_2@s.whatsapp.net",
+                "true_1@g.us_AAAA_2@c.us",
+                "true_1@g.us_AAAA_2@c.us",
+            ),
+            (
+                "false_1@newsletter_100_AAAA",
+                "false_1@newsletter_100_AAAA",
+                "false_1@newsletter_100_AAAA",
+            ),
+        ];
+        for (a, b, canonical) in pairs {
+            let (a, b) = (msg(a), msg(b));
+            assert_eq!(a, b);
+            assert_eq!(a.canonical_string(), canonical);
+            assert_eq!(b.canonical_string(), canonical);
+            assert_eq!(msg(canonical), a, "the canonical string parses back");
+        }
+        // Different ids keep different canonical strings.
+        assert_ne!(
+            msg("false_123@c.us_AAAA").canonical_string(),
+            msg("false_123@lid_AAAA").canonical_string()
+        );
+        // Unlike `path_encoded()`, nothing is percent-encoded.
+        assert_eq!(
+            msg("true_123:12@c.us_A~B").canonical_string(),
+            "true_123:12@c.us_A~B"
+        );
+    }
+
     #[test]
     fn message_id_rejects_malformed_ids() {
         let cases = [
@@ -1130,6 +1172,13 @@ mod tests {
             let expected_participant = participant.as_deref().map(chat);
             prop_assert_eq!(id.participant(), expected_participant.as_ref());
             prop_assert!(!id.path_encoded().contains('@'));
+            // The canonical string parses back to an equal id, is idempotent
+            // and never holds `@s.whatsapp.net`.
+            let canonical = id.canonical_string();
+            let reparsed = MessageId::parse(&canonical);
+            prop_assert_eq!(reparsed.as_ref(), Ok(&id));
+            prop_assert_eq!(reparsed.map(|r| r.canonical_string()), Ok(canonical.clone()));
+            prop_assert!(!canonical.contains("s.whatsapp.net"), "{canonical}");
         }
 
         #[test]
