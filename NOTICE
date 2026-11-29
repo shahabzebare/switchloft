@@ -29,10 +29,10 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | Cargokit (build glue in app/rust_builder/cargokit, with a local patch) | as shipped by flutter_rust_bridge 2.13.0 | MIT | build tool, not shipped | https://github.com/irondash/cargokit |
 | tokio (Rust crate) | 1.54.1 | MIT | linked | https://github.com/tokio-rs/tokio |
 | serde (Rust crate) | 1.0.229 | MIT OR Apache-2.0 | linked (waha-types, switchloft-bridge, thread spike code; also waha-mock) | https://github.com/serde-rs/serde |
-| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (waha-types, switchloft-bridge, thread spike code; also waha-mock) | https://github.com/serde-rs/json |
-| thiserror (Rust crate) | 2.0.21 | MIT OR Apache-2.0 | linked (waha-types, switchloft-sys logging errors; also waha-mock) | https://github.com/dtolnay/thiserror |
+| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (waha-types, switchloft-bridge, thread spike code; switchloft-sys secrets file, Linux only; also waha-mock) | https://github.com/serde-rs/json |
+| thiserror (Rust crate) | 2.0.21 | MIT OR Apache-2.0 | linked (waha-types, switchloft-sys logging and secrets errors; also waha-mock) | https://github.com/dtolnay/thiserror |
 | ulid (Rust crate) | 3.0.0 | MIT | linked (waha-types; also waha-mock) | https://github.com/dylanhart/ulid-rs |
-| tracing (Rust crate) | 0.1.44 | MIT | linked (switchloft-sys logging) | https://github.com/tokio-rs/tracing |
+| tracing (Rust crate) | 0.1.44 | MIT | linked (switchloft-sys logging and secrets) | https://github.com/tokio-rs/tracing |
 | tracing-subscriber (Rust crate) | 0.3.23 | MIT | linked (switchloft-sys logging) | https://github.com/tokio-rs/tracing |
 | tracing-appender (Rust crate) | 0.2.5 | MIT | linked (switchloft-sys logging) | https://github.com/tokio-rs/tracing |
 | axum (Rust crate, waha-mock only) | 0.8.9 | MIT | dev tool (waha-mock), not shipped | https://github.com/tokio-rs/axum |
@@ -45,9 +45,9 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | sha2 (Rust crate; waha-mock fixtures for now) | 0.11.2 | MIT OR Apache-2.0 | dev tool (waha-mock), not shipped yet | https://github.com/RustCrypto/hashes |
 | keyring (Rust crate, feature v1; switchloft-sys secrets) with its platform stores apple-native-keyring-store 1.0.3, windows-native-keyring-store 1.1.0 and zbus-secret-service-keyring-store 1.0.1 (Linux, via secret-service 5.2.0 and zbus 5.19.0, MIT) | 4.2.0 | MIT OR Apache-2.0 | linked (switchloft-sys) | https://github.com/open-source-cooperative/keyring-rs |
 | keyring-core (Rust crate; switchloft-sys secrets) | 1.1.0 | MIT OR Apache-2.0 | linked (switchloft-sys) | https://github.com/open-source-cooperative/keyring-core |
-| argon2 (Rust crate; switchloft-sys secrets file) | 0.6.0 | MIT OR Apache-2.0 | linked (switchloft-sys) | https://github.com/RustCrypto/password-hashes |
-| chacha20poly1305 (Rust crate; switchloft-sys secrets file) | 0.11.0 | Apache-2.0 OR MIT | linked (switchloft-sys) | https://github.com/RustCrypto/AEADs |
-| getrandom (Rust crate; switchloft-sys secrets file) | 0.4.3 | MIT OR Apache-2.0 | linked (switchloft-sys) | https://github.com/rust-random/getrandom |
+| argon2 (Rust crate; switchloft-sys secrets file) | 0.6.0 | MIT OR Apache-2.0 | linked (switchloft-sys, Linux only) | https://github.com/RustCrypto/password-hashes |
+| chacha20poly1305 (Rust crate; switchloft-sys secrets file) | 0.11.0 | Apache-2.0 OR MIT | linked (switchloft-sys, Linux only) | https://github.com/RustCrypto/AEADs |
+| getrandom (Rust crate; switchloft-sys secrets file) | 0.4.3 | MIT OR Apache-2.0 | linked (switchloft-sys, Linux only) | https://github.com/rust-random/getrandom |
 | zeroize (Rust crate; switchloft-sys secrets) | 1.9.2 | Apache-2.0 OR MIT | linked (switchloft-sys) | https://github.com/RustCrypto/utils |
 | tracing (Rust crate) | 0.1.44 | MIT | linked (switchloft-sys) | https://github.com/tokio-rs/tracing |
 

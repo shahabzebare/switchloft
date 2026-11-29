@@ -68,10 +68,6 @@ jobs:
           out=$(cargo test -p switchloft-sys --lib -- --ignored --exact secrets::tests::linux_without_secret_service_opens_locked_file_store 2>&1) || { echo "$out"; exit 1; }
           echo "$out"
           grep -q 'test result: ok. 1 passed' <<< "$out"
-      - name: switchloft-sys without the file fallback (Linux)
-        if: runner.os == 'Linux'
-        working-directory: core
-        run: cargo clippy -p switchloft-sys --no-default-features --all-targets -- -D warnings
 
   app:
     name: app (${{ matrix.os }})

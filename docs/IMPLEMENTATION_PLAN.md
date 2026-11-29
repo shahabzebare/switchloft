@@ -272,7 +272,7 @@ Crate naming: `waha-*` crates model the WAHA protocol (`waha-types`, `waha-api`,
 
 ### 4.8 `switchloft-sys`
 - **Keychain** (`keyring`): Windows Credential Manager, macOS Keychain, Linux Secret Service. Fallback: a file encrypted with a user passphrase when no Secret Service exists.
-  - The fallback is `<app data dir>/secrets.enc`: a versioned header (magic, version, Argon2id settings, salt, nonce) and an XChaCha20-Poly1305 ciphertext of a JSON map from key ref to key. The key is derived with Argon2id and kept in memory for the session only; the passphrase is never stored (spec M1-12).
+  - The fallback is `<app data dir>/secrets.enc`: a versioned header (magic, version, Argon2id settings, salt, nonce) and an XChaCha20-Poly1305 ciphertext of a JSON map from key ref to key. The key is derived with Argon2id and kept in memory for the session only; the passphrase is never stored. Stores that share the file lock `secrets.enc.lock` and reload the file before each change, so no write is lost. Built on Linux only (spec M1-12).
 - **Updater** (`velopack`): GitHub Releases feed with stable/beta channels. Flatpak builds disable it (Flathub updates them).
 - **SSH tunnel** (v1.0, `russh`): key/agent auth, local port-forward to the WAHA port, and auto-reconnect alongside the WebSocket.
 - **TLS options:** system roots, custom CA file, or a pinned SHA-256 certificate fingerprint. A warning is shown for plain `http://` to non-localhost hosts.
