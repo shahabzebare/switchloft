@@ -1293,25 +1293,51 @@ mod tests {
         );
     }
 
+    /// A write whose final rename fails removes the temp file it wrote and
+    /// leaves the target as it was. A non-empty folder at the target makes
+    /// the rename fail on Linux, macOS and Windows.
     #[test]
-    fn failed_write_keeps_memory_unchanged() {
-        let dir = TestDir::new("file-failed-write");
+    fn failed_rename_removes_its_temp_file_and_keeps_the_target() {
+        let dir = TestDir::new("file-failed-rename");
+        let target = dir.path().join("secrets.enc");
+        std::fs::create_dir(&target).expect("a folder where the file goes");
+        std::fs::write(target.join("kept"), b"kept").expect("a file in the folder");
+
+        let err = write_atomic(&target, b"new contents").expect_err("the rename fails");
+        assert!(matches!(err, SecretError::Io { .. }), "{err:?}");
+        assert_eq!(
+            temp_files(dir.path()),
+            Vec::<PathBuf>::new(),
+            "the temp file is removed"
+        );
+        assert!(target.is_dir(), "the target is still the folder");
+        assert_eq!(
+            std::fs::read(target.join("kept")).expect("the folder's file"),
+            b"kept"
+        );
+    }
+
+    /// Every change reads the file first (another store may have written
+    /// it). When that read fails, the change fails before it writes, and
+    /// memory keeps the last saved state.
+    #[test]
+    fn failed_read_keeps_memory_unchanged() {
+        let dir = TestDir::new("file-failed-read");
         let store = unlocked_store(&dir);
         let key_ref = KeyRef::for_server(&"srv");
         let other = KeyRef::for_server(&"srv-other");
         store.put(&key_ref, &pass("old")).expect("put");
 
-        // A folder where the file was makes the final rename fail.
+        // A folder where the file was makes reading the file fail.
         std::fs::remove_file(store.path()).expect("remove the file");
         std::fs::create_dir(store.path()).expect("a folder in its place");
 
         let err = store
             .put(&key_ref, &pass("new"))
-            .expect_err("the write fails");
+            .expect_err("reading the file fails");
         assert!(matches!(err, SecretError::Io { .. }), "{err:?}");
         assert!(store.put(&other, &pass("x")).is_err());
         assert!(store.delete(&key_ref).is_err());
-        assert_eq!(temp_files(dir.path()), Vec::<PathBuf>::new());
 
         // With the file gone, the store has only its memory, which must
         // still hold the last saved state.

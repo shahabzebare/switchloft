@@ -641,7 +641,7 @@ mod tests {
             assert_no_leak("keychain put", &text, &err);
         }
 
-        // File store: locked, then a failed write.
+        // File store: locked, then a change that fails reading the file.
         {
             let dir = TestDir::new("log-file");
             let store = FileStore::with_kdf_params(dir.path(), file::TEST_KDF);
@@ -663,11 +663,11 @@ mod tests {
             let logs = LogCapture::default();
             let err = logs
                 .run(|| store.put(&key_ref, &secret))
-                .expect_err("the write fails");
+                .expect_err("reading the file fails");
             assert!(matches!(err, SecretError::Io { .. }), "{err:?}");
             let text = logs.text();
             assert!(text.contains(key_ref.as_str()), "{text}");
-            assert_no_leak("failed file write", &text, &err);
+            assert_no_leak("failed file read", &text, &err);
         }
     }
 
