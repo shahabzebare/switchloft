@@ -12,12 +12,13 @@
 
 #![warn(missing_docs)]
 
-pub mod ack;
+// Modules are private: every public item has one path, at the crate root.
+mod ack;
 mod de;
-pub mod ids;
-pub mod message;
-pub mod server;
-pub mod session;
+mod ids;
+mod message;
+mod server;
+mod session;
 
 pub use ack::Ack;
 pub use ids::{ChatId, IdError, MessageId, ServerId, SessionKey, UserPart};

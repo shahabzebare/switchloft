@@ -147,6 +147,13 @@ impl ChatId {
     /// Suffixes match exactly and case-sensitively: `c.us`, `s.whatsapp.net`
     /// (stored as `c.us`), `lid`, `g.us`, `newsletter` and `broadcast`.
     ///
+    /// **Device suffixes:** a JID with a device number, such as
+    /// `123:12@s.whatsapp.net` (`me.jid`, or ids inside engine `_data`),
+    /// parses to `Contact("123:12")`, which displays as `123:12@c.us`. That
+    /// is not a chat: WAHA never sends it, and it must not be used for
+    /// requests or as a chat key. Whether to strip the suffix is an open
+    /// question on #21.
+    ///
     /// # Errors
     ///
     /// [`IdError`] when there isn't exactly one `@`, the user part is empty or

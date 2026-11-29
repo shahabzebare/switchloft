@@ -50,7 +50,7 @@ fn envelopes(engine: &str, event: &str) -> Vec<(String, Value)> {
 
 /// A payload decoded together with the envelope's `me` and `environment`.
 #[derive(Debug)]
-#[allow(dead_code, reason = "read through Debug for the snapshots")]
+#[expect(dead_code, reason = "read through Debug for the snapshots")]
 struct Decoded<T> {
     payload: T,
     me: Option<MeInfo>,
