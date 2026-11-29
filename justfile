@@ -38,8 +38,9 @@ test-rust:
 test-app *ARGS:
     @if [ -f app/pubspec.yaml ]; then cd app && flutter test {{ARGS}}; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
 
-# Run all linters (Rust, then Flutter)
-lint: lint-rust lint-app
+# (CI runs these three recipes as separate steps, not `just lint`.)
+# Run all linters (Rust, then Flutter), then check that secrets stay out of the bridge
+lint: lint-rust lint-app check-secrets
 
 # Check Rust formatting and run clippy with warnings as errors
 lint-rust:

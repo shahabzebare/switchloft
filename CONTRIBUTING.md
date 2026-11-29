@@ -32,7 +32,7 @@ Desktop build tools for your OS:
 | `just fixtures` | Generates the 10k test chat (messages, images) into `tools/fixtures/generated/` (git-ignored). See `tools/fixtures/README.md` |
 | `just test` | Runs the Rust and Flutter tests |
 | `just fmt` | Formats Rust and Dart code |
-| `just lint` | Runs clippy (warnings as errors) and `flutter analyze` |
+| `just lint` | Runs clippy (warnings as errors) and `flutter analyze`, then `just check-secrets` |
 | `just run` | Runs the desktop app in debug mode |
 | `just check-secrets` | Fails if the bridge crate mentions `Secret`, `SecretStore` or `expose(`: secrets never cross the bridge |
 
