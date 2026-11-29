@@ -13,7 +13,7 @@ Two questions:
   - each text in its own direction;
   - the time and ticks at the bubble's end.
 
-  A widget test checks the sides and the time and ticks from rectangles, without images. **One problem:** a mention inside right-to-left text shows its `@` on the wrong side (finding 1).
+  A widget test checks the sides and the time and ticks from rectangles, without images. The first images showed a mention inside right-to-left text with its `@` on the wrong side. This PR fixes that (finding 1).
 - **Flags on Windows.** Noto Color Emoji's bitmap (CBDT) flags-only build is the emoji fallback on Windows, and only there. It adds **816,323 bytes** to the zipped Windows build. It's the provisional choice until the owner's Windows 10 and 11 check (R5, AC5). The vector (COLRv1) candidate is bundled too, for that check only.
 
 ## The goldens
@@ -70,7 +70,7 @@ Google Fonts' `NotoColorEmoji-Regular.ttf` (25 MB) wasn't used. It is the COLRv1
 
 ## Size (R6)
 
-- **Bytes added to the zipped Windows release build:** measured from the entries of the `switchloft-spike-windows-4fe9dbc` artifact ([spike build run 46274045378](https://github.com/shahabzebare/switchloft/actions/runs/46274045378); the whole zip is 16,911,371 bytes).
+- **Bytes added to the zipped Windows release build:** measured from the entries of the `switchloft-spike-windows-4fe9dbc` artifact ([spike build run 46274045378](https://github.com/shahabzebare/switchloft/actions/runs/46274045378); the whole zip is 16,911,371 bytes). The fonts didn't change after that run.
   - The bitmap font: 816,323 bytes, as the fallback.
   - The vector font: 1,062,465 bytes, for the spike page only.
   - The font manifest grows by a few bytes.
@@ -81,11 +81,18 @@ Google Fonts' `NotoColorEmoji-Regular.ttf` (25 MB) wasn't used. It is the COLRv1
 
 ## Findings
 
-### 1. A mention in right-to-left text shows its `@` on the wrong side
+### 1. A mention in right-to-left text showed its `@` on the wrong side (fixed)
 
-In "… مع @22222222202" the mention displays as `22222222202@`. The `@` is a neutral character, so it takes the right-to-left paragraph's direction and lands on the other side of the digits. URLs and plain numbers are fine.
+**What the first images showed:** "… مع @22222222202" displayed as `22222222202@`. The `@` is a neutral character, so it took the right-to-left paragraph's direction and landed on the other side of the digits. URLs and plain numbers were fine.
 
-**For #74:** isolate mentions, and phone numbers, as left-to-right: wrap them in U+2066 (LRI) … U+2069 (PDI), or give them their own left-to-right span. Choose together with selection (P0-12): isolate characters would be copied with the text.
+**The fix, in this PR:**
+- `format_spans.dart` wraps every mention in a left-to-right isolate (U+2066 … U+2069).
+- A `TextPainter` test lays out "مع @123456" right to left and checks the `@` stays left of the digits.
+- Isolate characters would be copied with a selection, so the selection spike's copy paths drop them. A test checks a copied mention in both modes.
+
+**Still open, for #74:**
+- **Quote previews** draw their text plain, without the formatter, so a mention inside a quote isn't isolated yet.
+- **Phone numbers** written as plain text, such as `+964 770 …`, aren't either.
 
 ### 2. A golden test needs a `Material` above its text
 
@@ -97,9 +104,9 @@ Without a `Material` (or `Scaffold`) above it, `Text` gets Flutter's debug fallb
 
 ## Needs the owner
 
-- **An Arabic reader:** review the four golden images: shaping, word order, bubble side, and where the time and ticks sit. Approve them, or list the wrong cases in the PR. Finding 1 is one that I can see.
+- **An Arabic reader:** review the four golden images: shaping, word order, bubble side, and where the time and ticks sit. Approve them, or list the wrong cases in the PR. The mention case was wrong in the first images and is fixed (finding 1).
 - **Windows 10 and Windows 11 (AC5):**
-  1. Download `switchloft-spike-windows-4fe9dbc` from [spike build run 46274045378](https://github.com/shahabzebare/switchloft/actions/runs/46274045378) (kept for 14 days), or run **Actions → Spike builds** on the branch again.
+  1. Download `switchloft-spike-windows-20fc5e6` from [spike build run 46280325059](https://github.com/shahabzebare/switchloft/actions/runs/46280325059) (kept for 14 days), or run **Actions → Spike builds** on the branch again.
   2. Open **Spikes → Emoji flags (P0-13)**, and take a screenshot.
   3. Say which rows show color flags.
   4. A screenshot of the thread spike with a flag message would help too.
