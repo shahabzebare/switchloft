@@ -9,8 +9,8 @@ import 'package:material_ui/material_ui.dart';
 class EmojiFlagsPage extends StatelessWidget {
   const EmojiFlagsPage({super.key});
 
-  /// Saudi Arabia, the United Kingdom, Iraq, then a few more, and England
-  /// (a tag sequence).
+  /// Saudi Arabia, the United Kingdom, Iraq, then a few more, and England,
+  /// a tag sequence that the flags-only fonts don't have.
   static const String flags =
       '🇸🇦 🇬🇧 🇮🇶 🇪🇬 🇦🇪 🇺🇸 🇯🇵 🏴󠁧󠁢󠁥󠁮󠁧󠁿';
 

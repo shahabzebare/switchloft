@@ -4,9 +4,10 @@
 - NotoColorEmoji-flagsonly.ttf: upstream's bitmap (CBDT) flags-only build,
   copied as it is.
 - Noto-COLRv1-flags.ttf: upstream's vector (COLRv1) font, cut down with
-  fontTools' subsetter to upstream's flags-only code points. Every layout
-  feature is kept, so the GSUB ligatures that turn regional indicator pairs
-  and tag sequences into flags survive.
+  fontTools' subsetter to upstream's flags-only code points (the regional
+  indicators, and 10 private-use code points). Every layout feature is
+  kept, so the GSUB ligatures that turn regional indicator pairs into
+  flags survive.
 - OFL.txt: upstream's licence (SIL OFL 1.1).
 
 Usage (from the repo root):
