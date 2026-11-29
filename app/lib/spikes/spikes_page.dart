@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'emoji/emoji_flags_page.dart';
 import 'fixture_dir.dart';
 import 'thread/thread_screen.dart';
 import 'thread/thread_source.dart';
@@ -33,6 +34,17 @@ class SpikesPage extends StatelessWidget {
               Navigator.of(context)
                   .push(MaterialPageRoute<void>(builder: (_) => page));
             },
+          ),
+          ListTile(
+            key: const ValueKey('spike-emoji-flags'),
+            leading: const Icon(Icons.flag_outlined),
+            title: const Text('Emoji flags (P0-13)'),
+            subtitle: const Text(
+              'Flags with the system font and the two bundled flag fonts',
+            ),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const EmojiFlagsPage()),
+            ),
           ),
         ],
       ),

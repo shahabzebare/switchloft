@@ -2,17 +2,20 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'core/text/emoji_font.dart';
 import 'core/window.dart';
 import 'spikes/spike_flags.dart';
 import 'spikes/spikes_page.dart';
 import 'src/rust/api.dart' show BridgeError, UiEventBatch;
 
-/// The app theme: brand teal seed and Inter (spec P0-04). Theme tokens
+/// The app theme: brand teal seed and Inter (spec P0-04), with the flags
+/// font as an emoji fallback on Windows (spec P0-13, R4). Theme tokens
 /// replace it in M1-17.
 ThemeData switchloftTheme(Brightness brightness) => ThemeData(
   colorSchemeSeed: const Color(0xFF008069), // brand deep teal
   brightness: brightness,
   fontFamily: 'Inter',
+  fontFamilyFallback: emojiFontFallback(),
 );
 
 /// The Switchloft application widget.

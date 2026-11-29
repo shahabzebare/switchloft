@@ -1,7 +1,8 @@
 name: Spike builds
 
 # Downloadable Windows and Linux builds for the Phase 0 spikes (spec P0-06,
-# R11 and R12). Manual only: Actions → Spike builds → Run workflow.
+# R11 and R12), and the Linux golden images (P0-13). Manual only:
+# Actions → Spike builds → Run workflow.
 
 on:
   workflow_dispatch:
@@ -81,6 +82,19 @@ jobs:
       # ----------------------------------------------------------------------
       - name: Short commit id
         run: echo "SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+      # P0-13: golden images are made on Linux, where CI compares them.
+      # Download this artifact and commit its PNGs into app/test/goldens/.
+      - name: Golden images (Linux)
+        if: runner.os == 'Linux'
+        working-directory: app
+        run: flutter test --tags golden --update-goldens
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: switchloft-goldens-${{ env.SHORT_SHA }}
+          path: app/test/goldens/**/*.png
+          retention-days: 14
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: switchloft-spike-${{ matrix.platform }}-${{ env.SHORT_SHA }}
