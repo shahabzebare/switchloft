@@ -13,6 +13,10 @@
 //!   `EnvFilter` syntax) replaces it. An invalid value falls back to the
 //!   default with a warning. A bare word that isn't a level (a typo such as
 //!   `dbug`) is a valid target filter in that syntax, so it gives no warning;
+//! - only `tracing` events are captured. Crates that log through the `log`
+//!   facade instead (for example tungstenite, reqwest or rustls) are not
+//!   bridged, so their records never reach these sinks at any level, even
+//!   with `SWITCHLOFT_LOG=debug`;
 //! - writes go through a non-blocking writer on its own thread, so logging
 //!   never blocks a Tokio worker on disk I/O. [`LogGuard`] flushes on drop.
 //!
@@ -60,7 +64,8 @@ pub const LOG_ENV_VAR: &str = "SWITCHLOFT_LOG";
 /// How many log files are kept by default (spec R5).
 pub const DEFAULT_MAX_FILES: NonZeroUsize = match NonZeroUsize::new(7) {
     Some(n) => n,
-    None => NonZeroUsize::MIN,
+    // Evaluated at compile time: a zero literal fails the build.
+    None => panic!("DEFAULT_MAX_FILES must be non-zero"),
 };
 
 /// Log file names are `switchloft.<stamp>.log`.
@@ -86,8 +91,11 @@ pub enum LogRotation {
     Hourly,
 }
 
-/// Settings for [`init`].
+/// Settings for [`init`]. Start from [`LogConfig::new`] and change the
+/// fields you need; the struct is `#[non_exhaustive]`, so adding a setting
+/// later doesn't break callers.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LogConfig {
     /// The folder for the log files. It is created if it doesn't exist.
     pub logs_dir: PathBuf,
