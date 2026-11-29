@@ -666,7 +666,7 @@ fn sync_parent(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{TestDir, contains_bytes, read_all_files};
+    use super::super::test_support::{LogCapture, TestDir, contains_bytes, read_all_files};
     use super::*;
 
     const PASSPHRASE: &str = "correct horse battery staple";
@@ -817,23 +817,111 @@ mod tests {
         let huge_ref = KeyRef::for_server(&"srv-huge");
         store.put(&key_ref, &pass("small")).expect("put");
 
+        // Too large is its own error, so the caller can tell "this key is
+        // too long" from a disk failure.
         let err = store
             .put(&huge_ref, &pass(&"x".repeat(1024 * 1024)))
             .expect_err("a file over 1 MiB is not written");
-        assert!(
-            matches!(
-                err,
-                SecretError::Io {
-                    kind: io::ErrorKind::FileTooLarge
-                }
-            ),
-            "{err:?}"
-        );
+        assert!(matches!(err, SecretError::TooLarge), "{err:?}");
         assert_eq!(read(&store, &key_ref).as_deref(), Some("small"));
         assert_eq!(read(&store, &huge_ref), None);
         let reopened = unlocked_store(&dir);
         assert_eq!(read(&reopened, &key_ref).as_deref(), Some("small"));
         assert_eq!(read(&reopened, &huge_ref), None);
+    }
+
+    /// The size cap is checked before the plaintext buffer is sized from
+    /// the entries: a huge pasted value must not make the app ask for
+    /// gigabytes (a failed allocation aborts the process). Values that fit
+    /// raw but not once escaped as JSON are refused as well.
+    #[test]
+    fn oversized_entries_fail_before_the_plaintext_is_built() {
+        let entries_with = |value: String| {
+            let mut entries = Entries::new();
+            entries.insert("waha-api-key/srv".to_owned(), Zeroizing::new(value));
+            entries
+        };
+        let raw = encode_entries(&entries_with("x".repeat(MAX_FILE_LEN)));
+        assert!(
+            matches!(raw, Err(SecretError::TooLarge)),
+            "raw bytes over the cap"
+        );
+        // 200,000 control characters fit raw, but JSON writes each as
+        // `\u0001`, six bytes.
+        let escaped = encode_entries(&entries_with("\u{1}".repeat(200_000)));
+        assert!(
+            matches!(escaped, Err(SecretError::TooLarge)),
+            "escaped bytes over the cap"
+        );
+        // Under the cap, escapes and all, the plaintext is built.
+        let fits = encode_entries(&entries_with("\u{1}".repeat(100_000))).expect("fits");
+        assert!(fits.len() > 600_000, "{}", fits.len());
+        assert!(fits.len() <= MAX_FILE_LEN - HEADER_LEN - TAG_LEN);
+    }
+
+    /// A store that is unlocked has the right key for every file a store
+    /// with the same salt wrote. A file that then fails to decrypt was
+    /// changed: it is corrupt. "Wrong passphrase" would invite a prompt
+    /// that can't help.
+    #[test]
+    fn changed_file_is_corrupt_for_an_unlocked_store() {
+        let dir = TestDir::new("file-refresh-corrupt");
+        let store = unlocked_store(&dir);
+        let other = unlocked_store(&dir);
+        let key_ref = KeyRef::for_server(&"srv");
+        // A write by the other store gives the file a nonce this store has
+        // not seen, so its next call decrypts the file again.
+        other.put(&key_ref, &pass("v")).expect("put");
+        let mut bytes = std::fs::read(store.path()).expect("read");
+        bytes[HEADER_LEN] ^= 0x01;
+        std::fs::write(store.path(), &bytes).expect("write the changed file");
+
+        let got = store.get(&key_ref).map(|secret| secret.is_some());
+        assert!(matches!(got, Err(SecretError::Corrupt)), "{got:?}");
+        let put = store.put(&key_ref, &pass("w"));
+        assert!(matches!(put, Err(SecretError::Corrupt)), "{put:?}");
+        assert!(!store.is_locked(), "the session key is still right");
+    }
+
+    /// Until the passphrase prompt exists, a locked store is the expected
+    /// state on Linux without a Secret Service, so its `Locked` errors log
+    /// at debug level, not as a warning for every key read at startup. A
+    /// store that locks itself (the file was created again) still warns.
+    #[test]
+    fn locked_store_logs_at_debug_and_a_store_that_locks_itself_warns() {
+        let dir = TestDir::new("file-locked-log");
+        let key_ref = KeyRef::for_server(&"srv");
+        let store = FileStore::with_kdf_params(dir.path(), TEST_KDF);
+        let logs = LogCapture::default();
+        logs.run(|| {
+            let _ = store.get(&key_ref);
+            let _ = store.put(&key_ref, &pass("v"));
+            let _ = store.delete(&key_ref);
+        });
+        let text = logs.text();
+        let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(lines.len(), 3, "one line per call: {text}");
+        for line in &lines {
+            assert!(line.starts_with("DEBUG"), "{text}");
+            assert!(line.contains(key_ref.as_str()), "{text}");
+        }
+
+        store.unlock(&pass(PASSPHRASE)).expect("unlock");
+        std::fs::remove_file(store.path()).expect("remove the file");
+        FileStore::with_kdf_params(dir.path(), TEST_KDF)
+            .unlock(&pass("another passphrase"))
+            .expect("creates a new file");
+        let logs = LogCapture::default();
+        let err = logs
+            .run(|| store.get(&key_ref))
+            .expect_err("the store locks itself");
+        assert!(matches!(err, SecretError::Locked), "{err:?}");
+        let text = logs.text();
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("WARN") && line.contains(key_ref.as_str())),
+            "{text}"
+        );
     }
 
     /// Settings Argon2 rejects come from the app, not the file, so they are

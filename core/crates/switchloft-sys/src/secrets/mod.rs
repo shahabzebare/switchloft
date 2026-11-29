@@ -181,6 +181,10 @@ pub enum SecretError {
         /// The I/O error kind.
         kind: std::io::ErrorKind,
     },
+    /// The secret is too large to store: the secrets file would grow over
+    /// 1 MiB.
+    #[error("too large to store: the secrets file would grow over 1 MiB")]
+    TooLarge,
     /// A cryptographic step failed: the system random number generator, the
     /// key derivation (settings Argon2 rejects), the cipher, or encoding the
     /// plaintext.
@@ -284,6 +288,15 @@ impl OpenedStore {
     /// rather than let those servers look as if their keys were lost.
     pub fn ignored_secrets_file(&self) -> bool {
         self.ignored_secrets_file
+    }
+
+    /// Unlocks the secrets file with the user's passphrase. Not built yet.
+    ///
+    /// # Errors
+    ///
+    /// None yet.
+    pub fn unlock(&self, _passphrase: &Secret) -> Result<(), SecretError> {
+        Ok(())
     }
 
     fn inner(&self) -> &dyn SecretStore {
@@ -487,11 +500,13 @@ mod tests {
         let opened = open_with(dir.path(), || Err(SecretError::Unavailable), true)
             .expect("falls back to the file store");
         assert!(opened.needs_unlock());
-        opened
-            .file_store()
-            .expect("the file store")
-            .unlock(&passphrase())
-            .expect("unlock");
+        // No cfg and no `file_store()` needed: `unlock` is on the handle.
+        let err = opened
+            .unlock(&Secret::new("not the passphrase".to_owned()))
+            .expect_err("a wrong passphrase fails");
+        assert!(matches!(err, SecretError::WrongPassphrase), "{err:?}");
+        assert!(opened.needs_unlock());
+        opened.unlock(&passphrase()).expect("unlock");
         assert!(!opened.needs_unlock());
         let key_ref = KeyRef::for_server(&"srv");
         opened
@@ -504,6 +519,22 @@ mod tests {
                 .as_ref()
                 .map(Secret::expose),
             Some("value")
+        );
+    }
+
+    /// The OS keychain has nothing to unlock, so the caller can call
+    /// `unlock` on whatever `open` returned.
+    #[test]
+    fn opened_keychain_unlock_is_a_no_op() {
+        let dir = TestDir::new("open-unlock-keychain");
+        let opened = open_with(dir.path(), || Ok(mock_keychain()), true).expect("keychain");
+        opened
+            .unlock(&Secret::new("any passphrase".to_owned()))
+            .expect("nothing to unlock");
+        assert!(!opened.needs_unlock());
+        assert!(
+            !dir.path().join("secrets.enc").exists(),
+            "no file is created"
         );
     }
 
