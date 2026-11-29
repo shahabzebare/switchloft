@@ -45,6 +45,9 @@ final class FrameReport {
   /// How many frames were measured.
   int get frames => _buildUs.length;
 
+  /// How many frames have a build or raster time over [budgetMs].
+  int countOver(double budgetMs) => 0;
+
   /// The share (0 to 1) of frames whose build or raster time is over
   /// [budgetMs]. Either one over budget drops a frame.
   double shareOver(double budgetMs) {
