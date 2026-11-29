@@ -402,3 +402,34 @@ fn second_init_returns_an_error_and_keeps_the_first_subscriber() {
         "the second init touched its folder"
     );
 }
+
+#[test]
+fn init_after_another_global_subscriber_fails_every_time_and_leaves_the_folder_alone() {
+    if let Some(dir) = child_dir() {
+        tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default())
+            .expect("the other subscriber installs");
+        let logs_dir = dir.join("logs");
+        // A retry gets the same answer: Switchloft logging was never installed.
+        for attempt in 1..=2 {
+            let result = logging::init(LogConfig::new(&logs_dir));
+            assert_eq!(
+                result.err(),
+                Some(LogInitError::GlobalSubscriberAlreadySet),
+                "attempt {attempt}"
+            );
+        }
+        return;
+    }
+    let tmp = TempDir::new("other-subscriber");
+    let dir = &tmp.0;
+    run_child(
+        "init_after_another_global_subscriber_fails_every_time_and_leaves_the_folder_alone",
+        dir,
+        None,
+    );
+    assert!(
+        !dir.join("logs").exists(),
+        "init created the logs folder: {:?}",
+        names(dir)
+    );
+}
