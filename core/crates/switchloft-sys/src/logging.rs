@@ -823,10 +823,8 @@ fn prune(dir: &Path, keep: NonZeroUsize, current: &str, protected: &[&str]) -> i
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, mpsc};
-    use tracing_subscriber::Registry;
-    use tracing_subscriber::layer::SubscriberExt;
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
+    use std::sync::{Mutex, mpsc};
 
     // ---- helpers -----------------------------------------------------------
 
