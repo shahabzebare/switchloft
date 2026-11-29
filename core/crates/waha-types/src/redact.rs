@@ -1,23 +1,178 @@
 //! Secret scrubbing for log lines and error text (spec M1-02, Plan §8).
 //!
-//! [`scrub`] masks WAHA API keys in three forms (case-insensitive):
-//! - header form: `X-Api-Key: <value>`;
-//! - JSON or `Debug` form: `"x-api-key": "<value>"`;
-//! - query form: `x-api-key=<value>`.
+//! [`scrub`] masks the value of a WAHA API key wherever the name `x-api-key`
+//! (any ASCII case) appears in one of three forms:
+//! - header form: `X-Api-Key: <value>`. A plain value runs to the end of the
+//!   line or to an unescaped `"` (the end of a `Debug` string), so it never
+//!   stops early at a space or comma;
+//! - JSON or `Debug` form: `"x-api-key": "<value>"`, also compact
+//!   (`"x-api-key":"`) and inside an escaped `Debug` string
+//!   (`\"x-api-key\":\"`). The value runs to its closing quote;
+//! - query form: `x-api-key=<value>`, up to the next `&`, whitespace, quote
+//!   or the end of the text.
+//!
+//! A value that opens with a quote after any of the three markers is masked up
+//! to its closing quote. Only the value changes: the marker and the text
+//! around it are kept. Empty values and values that are already [`REDACTED`]
+//! are left alone, so `scrub` is idempotent.
 //!
 //! This is defence in depth only. Code must still never log an API key, a
 //! passphrase, message bodies or whole session configs (proxy passwords, HMAC
-//! keys). Logs stay on this machine: there is no telemetry.
+//! keys). Other spellings (`apiKey=`, `Authorization:`, percent-encoded names)
+//! are not caught. Logs stay on this machine: there is no telemetry.
+//!
+//! The scan is dependency-free and allocation-free when the text has no
+//! `x-api-key`. Matching is ASCII case-insensitive and compares bytes in
+//! place, so byte offsets always fall on `char` boundaries.
 
 use std::borrow::Cow;
 
 /// The text that replaces every secret value.
 pub const REDACTED: &str = "***";
 
+/// The marker, in lowercase. Matching ignores ASCII case.
+const PATTERN: &[u8] = b"x-api-key";
+
 /// Returns `text` with the value after every API-key marker replaced by
 /// [`REDACTED`]. Text without a key comes back borrowed and unchanged.
 pub fn scrub(text: &str) -> Cow<'_, str> {
-    Cow::Borrowed(text)
+    let bytes = text.as_bytes();
+    let Some(first) = find_pattern(bytes, 0) else {
+        return Cow::Borrowed(text);
+    };
+    // Built lazily on the first real replacement.
+    let mut out: Option<String> = None;
+    // `text[..copied]` is already in `out`.
+    let mut copied = 0;
+    let mut found = Some(first);
+    while let Some(at) = found {
+        let after = at + PATTERN.len();
+        let mut next = after;
+        if let Some((start, end)) = value_span(bytes, after) {
+            let value = &text[start..end];
+            if !value.is_empty() && value != REDACTED {
+                let o = out.get_or_insert_with(|| String::with_capacity(text.len()));
+                o.push_str(&text[copied..start]);
+                o.push_str(REDACTED);
+                copied = end;
+            }
+            next = end;
+        }
+        found = find_pattern(bytes, next);
+    }
+    match out {
+        None => Cow::Borrowed(text),
+        Some(mut o) => {
+            o.push_str(&text[copied..]);
+            Cow::Owned(o)
+        }
+    }
+}
+
+/// Finds the next `x-api-key`, in any ASCII case, at or after `from`.
+fn find_pattern(bytes: &[u8], from: usize) -> Option<usize> {
+    let last = bytes.len().checked_sub(PATTERN.len())?;
+    (from..=last).find(|&i| {
+        (bytes[i] | 0x20) == PATTERN[0] && bytes[i..i + PATTERN.len()].eq_ignore_ascii_case(PATTERN)
+    })
+}
+
+/// Returns the byte range of the secret value that follows the marker ending
+/// at `after`, or `None` when the marker is not followed by one of the forms.
+/// Every returned offset sits next to an ASCII byte or at the end of the text,
+/// so it is a `char` boundary.
+fn value_span(b: &[u8], after: usize) -> Option<(usize, usize)> {
+    if b.get(after) == Some(&b'=') {
+        // Query form.
+        let start = after + 1;
+        if let Some(quoted) = quoted_value(b, start) {
+            return Some(quoted);
+        }
+        let end = scan(b, start, |c| {
+            c == b'&' || c.is_ascii_whitespace() || c == b'"' || c == b'\''
+        });
+        return Some((start, end));
+    }
+    // JSON form: the name's closing quote, escaped inside a Debug string.
+    let mut i = skip(b, after, |c| c == b'\\');
+    let json = b.get(i) == Some(&b'"');
+    if json {
+        i += 1;
+    } else {
+        i = after;
+    }
+    i = skip(b, i, is_blank);
+    if b.get(i) != Some(&b':') {
+        return None;
+    }
+    let start = skip(b, i + 1, is_blank);
+    if let Some(quoted) = quoted_value(b, start) {
+        return Some(quoted);
+    }
+    if json {
+        // `"x-api-key": null` and other non-string values.
+        return None;
+    }
+    // Header form: a plain value runs to the line end or an unescaped quote.
+    Some((start, quoted_end(b, start, 0)))
+}
+
+/// If a quote (escaped by `level` backslashes) opens at `at`, returns the span
+/// of the quoted value up to its closing quote at the same escape level.
+fn quoted_value(b: &[u8], at: usize) -> Option<(usize, usize)> {
+    let quote = skip(b, at, |c| c == b'\\');
+    if b.get(quote) != Some(&b'"') {
+        return None;
+    }
+    let start = quote + 1;
+    Some((start, quoted_end(b, start, quote - at)))
+}
+
+/// Finds where a quoted value that starts at `start` ends, for a string whose
+/// quotes carry `level` escaping backslashes: 0 in plain JSON, 1 inside a
+/// Debug string, 3 inside a Debug string of a Debug string.
+///
+/// Each layer of escaping maps a run of `n` backslashes before a quote to
+/// `2n + 1`, so the closing quote has `level` backslashes modulo
+/// `2 * (level + 1)` in front of it, while quotes escaped inside the value
+/// never do. The value ends before those `level` backslashes. A line break or
+/// the end of the text also ends it (an unterminated value).
+fn quoted_end(b: &[u8], start: usize, level: usize) -> usize {
+    let modulus = 2 * (level + 1);
+    let mut run = 0;
+    for (k, &c) in b.iter().enumerate().skip(start) {
+        match c {
+            b'\\' => {
+                run += 1;
+                continue;
+            }
+            b'"' if run % modulus == level => return k - level,
+            b'\r' | b'\n' => return k,
+            _ => {}
+        }
+        run = 0;
+    }
+    b.len()
+}
+
+/// Returns the first index at or after `from` whose byte matches `stop`, or
+/// the end of the text.
+fn scan(b: &[u8], from: usize, stop: impl Fn(u8) -> bool) -> usize {
+    b.iter()
+        .skip(from)
+        .position(|&c| stop(c))
+        .map_or(b.len(), |p| from + p)
+}
+
+/// Returns the first index at or after `from` whose byte does not match
+/// `skip_it`, or the end of the text.
+fn skip(b: &[u8], from: usize, skip_it: impl Fn(u8) -> bool) -> usize {
+    scan(b, from, |c| !skip_it(c))
+}
+
+/// A space or a tab.
+fn is_blank(c: u8) -> bool {
+    c == b' ' || c == b'\t'
 }
 
 #[cfg(test)]
