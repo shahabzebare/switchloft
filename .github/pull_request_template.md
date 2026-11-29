@@ -21,6 +21,14 @@ Closes #<!-- issue number -->
 - [ ] CI on Linux and Windows (pull request CI has no macOS job; for a change that could break only on macOS, link a manual full run too)
 - [ ] Needs an owner check (what and where):
 
+## Screenshots
+
+<!-- UI change: the app window only, with mock data, light and dark, plus RTL where text or layout changed. No UI: a screenshot of something visible (a CI run, the mock server), or a labelled real-output example in a code block instead of the table. -->
+
+| Light | Dark |
+|---|---|
+|  |  |
+
 ## Deviations from the spec
 
 <!-- "None", or explain each one and link the spec update on the issue. -->
