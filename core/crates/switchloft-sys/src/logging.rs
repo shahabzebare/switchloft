@@ -178,7 +178,8 @@ pub enum LogInitError {
 /// the guard that keeps it writing.
 ///
 /// Problems with the logs folder or [`LOG_ENV_VAR`] never fail: they are
-/// returned in [`LogGuard::warnings`] and logged at `warn`.
+/// returned in [`LogGuard::warnings`] and logged at `warn` with the message
+/// `logging setup degraded` and the warning text in the `warning` field.
 ///
 /// # Errors
 ///
@@ -236,7 +237,7 @@ pub fn init(config: LogConfig) -> Result<LogGuard, LogInitError> {
     }
 
     for warning in &warnings {
-        tracing::warn!("{warning}");
+        tracing::warn!(warning = %warning, "logging setup degraded");
     }
     Ok(LogGuard {
         _workers: workers,
