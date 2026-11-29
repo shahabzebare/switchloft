@@ -315,9 +315,11 @@ impl MessageId {
             return Err(IdError::InvalidFromMe);
         };
 
-        // Chat user parts never hold `_`, so the chat id ends at the first `_`
-        // after its `@`.
-        let at = rest.find('@').ok_or(IdError::MissingAt)?;
+        // Chat user parts never hold `_`, so the chat's `@` comes before the
+        // first `_` (a later `@` belongs to the participant), and the chat id
+        // ends at the first `_` after that `@`.
+        let user_end = rest.find('_').unwrap_or(rest.len());
+        let at = rest[..user_end].find('@').ok_or(IdError::MissingAt)?;
         let chat_end = rest[at..]
             .find('_')
             .map(|offset| at + offset)
