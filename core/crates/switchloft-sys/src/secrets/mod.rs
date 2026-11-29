@@ -151,7 +151,7 @@ impl fmt::Display for KeyRef {
 
 /// Why a secrets operation failed (spec M1-12, R7). No variant holds a secret,
 /// a passphrase or a platform error message: only a [`KeyRef`] and a kind.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SecretError {
     /// The secrets file has not been unlocked with the passphrase yet, or it

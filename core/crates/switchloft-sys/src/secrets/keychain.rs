@@ -12,7 +12,9 @@ use super::{KeyRef, KeychainErrorKind, SERVICE, Secret, SecretError, SecretStore
 /// Secrets in the OS keychain, under the service `app.switchloft.Switchloft`
 /// with the [`KeyRef`] as the account name.
 ///
-/// Every call blocks on the keychain (and on D-Bus on Linux).
+/// Every call blocks on the keychain (and on D-Bus on Linux). Clones share
+/// the same platform store.
+#[derive(Clone)]
 pub struct KeychainStore {
     store: Arc<CredentialStore>,
 }
@@ -182,6 +184,37 @@ mod tests {
         )
         .expect("entry");
         assert_eq!(entry.get_password().expect("stored"), "the-key");
+    }
+
+    /// A clone is another handle on the same platform store, and its errors
+    /// compare equal to the original's.
+    #[test]
+    fn cloned_keychain_store_shares_entries_and_errors_compare() {
+        let (raw, store) = mock_pair();
+        let clone = store.clone();
+        let key_ref = KeyRef::for_server(&"srv-clone");
+        store
+            .put(&key_ref, &Secret::new("shared".to_owned()))
+            .expect("put");
+        assert_eq!(
+            clone
+                .get(&key_ref)
+                .expect("get")
+                .as_ref()
+                .map(Secret::expose),
+            Some("shared")
+        );
+
+        inject(&raw, &key_ref, KeyringError::PlatformFailure("x".into()));
+        let err = clone.delete(&key_ref).expect_err("the injected error");
+        assert_eq!(
+            err,
+            SecretError::Keychain {
+                key_ref: key_ref.clone(),
+                kind: KeychainErrorKind::Platform,
+            }
+        );
+        assert_eq!(err.clone(), err);
     }
 
     #[test]
