@@ -308,7 +308,7 @@ pub struct FailedReason {
     /// `Expire`, in **nanoseconds**; 0 means unknown. Research doesn't say
     /// whether it is a point in time or a duration: its one example,
     /// `86400000000000`, is 24 hours (engines §2.7). See
-    /// [`FailedReason::expire_secs`].
+    /// [`FailedReason::expires_at_secs`].
     pub expire: Option<i64>,
     /// `Message`: a human-readable message.
     pub message: Option<String>,
@@ -318,9 +318,13 @@ pub struct FailedReason {
 
 impl FailedReason {
     /// `Expire` converted from nanoseconds to **seconds**, or `None` when it
-    /// is missing or 0 (unknown). It only converts the unit: whether the value
-    /// is a duration or a Unix time is an open question on #21.
-    pub fn expire_secs(&self) -> Option<i64> {
+    /// is missing or 0 (unknown).
+    ///
+    /// It only converts the unit. Research says to "wait until Expire"
+    /// (engines §2.7), which reads as a point in time, but its one example,
+    /// `86400000000000`, is 24 hours, which reads as a duration. Callers
+    /// must not assume either until that is settled.
+    pub fn expires_at_secs(&self) -> Option<i64> {
         const NANOS_PER_SEC: i64 = 1_000_000_000;
         self.expire
             .filter(|&nanos| nanos > 0)
@@ -812,7 +816,7 @@ mod tests {
         assert_eq!(odd.raw["Reason"], json!("401"));
     }
 
-    /// R11 and the design notes: `expire_secs()` converts nanoseconds to
+    /// R11 and the design notes: `expires_at_secs()` converts nanoseconds to
     /// seconds. The value is research engines §2.7's example (24 h).
     #[test]
     fn temporary_ban_expire_converts_nanoseconds_to_seconds() {
@@ -820,16 +824,16 @@ mod tests {
             failed_reason(json!({ "event": "TemporaryBan", "Code": 101, "Expire": expire }))
         };
         assert_eq!(
-            ban(json!(86_400_000_000_000_i64)).expire_secs(),
+            ban(json!(86_400_000_000_000_i64)).expires_at_secs(),
             Some(86_400)
         );
-        assert_eq!(ban(json!(1_500_000_000)).expire_secs(), Some(1));
-        assert_eq!(ban(json!(0)).expire_secs(), None, "0 means unknown");
+        assert_eq!(ban(json!(1_500_000_000)).expires_at_secs(), Some(1));
+        assert_eq!(ban(json!(0)).expires_at_secs(), None, "0 means unknown");
         assert_eq!(
-            failed_reason(json!({ "event": "TemporaryBan", "Code": 101 })).expire_secs(),
+            failed_reason(json!({ "event": "TemporaryBan", "Code": 101 })).expires_at_secs(),
             None
         );
-        assert_eq!(ban(json!(-5)).expire_secs(), None);
+        assert_eq!(ban(json!(-5)).expires_at_secs(), None);
     }
 
     #[test]
@@ -1090,7 +1094,7 @@ mod tests {
             } => {
                 assert_eq!(reason.event, FailedEvent::TemporaryBan);
                 assert_eq!(reason.code, Some(101));
-                assert_eq!(reason.expire_secs(), Some(86_400));
+                assert_eq!(reason.expires_at_secs(), Some(86_400));
             }
             other => panic!("expected a TemporaryBan, got {other:?}"),
         }
