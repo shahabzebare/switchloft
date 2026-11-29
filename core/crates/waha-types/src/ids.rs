@@ -7,6 +7,7 @@
 //! `Debug` or `Display` output at `info` or above. [`IdError`] messages never
 //! repeat the input for the same reason.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::str::FromStr;
@@ -93,7 +94,9 @@ pub struct SessionKey {
 ///
 /// Only [`ChatId::parse`] builds one, so it is never empty and never holds
 /// `@`, `_`, whitespace or control characters. `_` is excluded because it
-/// separates the parts of a [`MessageId`].
+/// separates the parts of a [`MessageId`]. A caller can still move one into
+/// another variant; [`ChatId`] compares by text, so that never makes two
+/// different ids for one chat.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UserPart(String);
 
@@ -125,7 +128,12 @@ const STATUS_USER: &str = "status";
 /// `@s.whatsapp.net` ids, which appear in engine `_data`, are stored as
 /// `@c.us`, so the app never sends the `@s.whatsapp.net` form. The user part
 /// is kept as it came: a device suffix such as `123:12` is not stripped.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+///
+/// Equality, hashing and order use the canonical text parts (the user part,
+/// then the suffix), not the variant, so they agree with `Display`: a
+/// `Broadcast` built from the user part `status` is `status@broadcast`, and
+/// it equals [`ChatId::Status`].
+#[derive(Debug, Clone)]
 pub enum ChatId {
     /// A user by phone number: `<number>@c.us`, also parsed from `@s.whatsapp.net`.
     Contact(UserPart),
@@ -204,6 +212,33 @@ impl ChatId {
             ChatId::Status => (STATUS_USER, "broadcast"),
             ChatId::Broadcast(user) => (user.as_str(), "broadcast"),
         }
+    }
+}
+
+impl PartialEq for ChatId {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for ChatId {}
+
+impl Hash for ChatId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialOrd for ChatId {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ChatId {
+    /// By user part, then suffix.
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.parts().cmp(&other.parts())
     }
 }
 
