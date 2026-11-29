@@ -11,10 +11,14 @@
 //!   the span scope with its fields, the target, the message and the fields;
 //! - the default filter is `info` for `switchloft_*` and `waha_*` targets and
 //!   `warn` for everything else. [`LOG_ENV_VAR`] (`SWITCHLOFT_LOG`, in
-//!   `EnvFilter` syntax) replaces it, except that [`init`]'s own setup
-//!   warnings always get through. An invalid value falls back to the
+//!   `EnvFilter` syntax) replaces it. An invalid value falls back to the
 //!   default with a warning. A bare word that isn't a level (a typo such as
 //!   `dbug`) is a valid target filter in that syntax, so it gives no warning;
+//! - [`init`]'s own setup warnings always get through: they are logged at
+//!   `warn` under the target `switchloft_sys::logging::setup`, which nothing
+//!   else uses, and every filter (the default, any [`LOG_ENV_VAR`] value and
+//!   the fallback, at any [`LogConfig::level`]) lets that one target through
+//!   at `warn`. The rest of the filter is left as it was;
 //! - only `tracing` events are captured. Crates that log through the `log`
 //!   facade instead (for example tungstenite, reqwest or rustls) are not
 //!   bridged, so their records never reach these sinks at any level, even
@@ -182,7 +186,9 @@ pub struct LogGuard {
 }
 
 impl LogGuard {
-    /// Problems [`init`] worked around. Each one was also logged at `warn`.
+    /// Problems [`init`] worked around. Each one was also logged at `warn`
+    /// under the target `switchloft_sys::logging::setup`, which every filter
+    /// lets through.
     pub fn warnings(&self) -> &[LogWarning] {
         &self.warnings
     }
@@ -233,8 +239,11 @@ pub enum LogInitError {
 /// the guard that keeps it writing.
 ///
 /// Problems with the logs folder or [`LOG_ENV_VAR`] never fail: they are
-/// returned in [`LogGuard::warnings`] and logged at `warn` with the message
-/// `logging setup degraded` and the warning text in the `warning` field.
+/// returned in [`LogGuard::warnings`] and logged at `warn` under the target
+/// `switchloft_sys::logging::setup`, with the message `logging setup
+/// degraded` and the warning text in the `warning` field. Every filter lets
+/// that target through at `warn`, whatever [`LogConfig::level`] or
+/// [`LOG_ENV_VAR`] says, so these lines are never hidden.
 ///
 /// # Errors
 ///
@@ -302,7 +311,7 @@ pub fn init(config: LogConfig) -> Result<LogGuard, LogInitError> {
     let _ = sinks.set(Sinks { file, stderr });
 
     for warning in &warnings {
-        tracing::warn!(warning = %warning, "logging setup degraded");
+        tracing::warn!(target: SETUP_TARGET, warning = %warning, "logging setup degraded");
     }
     Ok(LogGuard {
         _workers: workers,
@@ -325,23 +334,25 @@ fn filter_from_env(level: Level) -> (EnvFilter, Option<LogWarning>) {
     }
 }
 
-/// Lets [`init`]'s own setup warnings through any filter: they come from this
-/// module and say why file logging is missing. Nothing else here logs.
-const SETUP_WARNINGS: &str = concat!(module_path!(), "=warn");
+/// The target of [`init`]'s setup warnings. Nothing else logs under it, so
+/// [`SETUP_WARNINGS`] changes no other line.
+const SETUP_TARGET: &str = concat!(module_path!(), "::setup");
+
+/// The directive that lets [`init`]'s setup warnings through any filter: they
+/// say why file logging is missing. It names [`SETUP_TARGET`] exactly, so it
+/// is more specific than any directive for this module or its crate, and it
+/// can't cap or widen what a filter says about them.
+const SETUP_WARNINGS: &str = concat!(module_path!(), "::setup=warn");
 
 /// Builds the filter from the value of [`LOG_ENV_VAR`] (if any) and the
 /// configured level. An empty value counts as unset; an invalid one falls back
-/// to the default with a warning. A valid one gets [`SETUP_WARNINGS`] added.
+/// to the default with a warning. Every filter returned has [`SETUP_WARNINGS`].
 fn build_filter(env: Option<&str>, level: Level) -> (EnvFilter, Option<LogWarning>) {
     let default = || EnvFilter::builder().parse_lossy(default_directives(level));
-    match env.map(str::trim).filter(|value| !value.is_empty()) {
+    let (filter, warning) = match env.map(str::trim).filter(|value| !value.is_empty()) {
         None => (default(), None),
         Some(value) => match EnvFilter::builder().parse(value) {
-            Ok(filter) => match SETUP_WARNINGS.parse() {
-                Ok(directive) => (filter.add_directive(directive), None),
-                // A constant, so unreachable; covered by a test.
-                Err(_) => (filter, None),
-            },
+            Ok(filter) => (filter, None),
             Err(error) => {
                 let warning = LogWarning::InvalidFilter {
                     reason: error.to_string(),
@@ -349,6 +360,16 @@ fn build_filter(env: Option<&str>, level: Level) -> (EnvFilter, Option<LogWarnin
                 (default(), Some(warning))
             }
         },
+    };
+    (with_setup_warnings(filter), warning)
+}
+
+/// Adds [`SETUP_WARNINGS`] to `filter`.
+fn with_setup_warnings(filter: EnvFilter) -> EnvFilter {
+    match SETUP_WARNINGS.parse() {
+        Ok(directive) => filter.add_directive(directive),
+        // A constant, so unreachable; the setup-warning tests cover it.
+        Err(_) => filter,
     }
 }
 
