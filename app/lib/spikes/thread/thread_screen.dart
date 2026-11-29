@@ -12,6 +12,12 @@ import 'thread_source.dart';
 
 // Spike code (P0-10, #11). #73 turns this into the production thread.
 
+/// Asks the user for a day, starting at [initial]. Null when cancelled.
+typedef DatePicker = Future<DateTime?> Function(
+  BuildContext context,
+  DateTime initial,
+);
+
 /// The thread spike: one reversed `SliverList` over the loaded messages
 /// (plan §5.4), paging older messages in as the top comes near.
 class ThreadSpikeScreen extends StatefulWidget {
@@ -19,10 +25,24 @@ class ThreadSpikeScreen extends StatefulWidget {
     super.key,
     required this.source,
     this.launchLink = launchLinkExternally,
+    this.random,
+    this.pickDate,
+    this.pageSize = 50,
+    this.radius = 50,
   });
 
   final ThreadSource source;
   final LinkLauncher launchLink;
+
+  /// Picks the message for "jump to a random message". Tests seed it.
+  final math.Random? random;
+
+  /// Asks for the day to jump to. Defaults to the Material date picker.
+  final DatePicker? pickDate;
+
+  /// Messages per page, and on each side of a jump target.
+  final int pageSize;
+  final int radius;
 
   @override
   State<ThreadSpikeScreen> createState() => ThreadSpikeScreenState();
@@ -46,7 +66,11 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
   @override
   void initState() {
     super.initState();
-    controller = ThreadController(widget.source)..addListener(_onMessages);
+    controller = ThreadController(
+      widget.source,
+      pageSize: widget.pageSize,
+      radius: widget.radius,
+    )..addListener(_onMessages);
     scrollController.addListener(_maybeLoadOlder);
     unawaited(controller.loadOlder());
   }
@@ -187,11 +211,10 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final messages = controller.messages;
     final error = controller.error;
     return Scaffold(
       appBar: AppBar(
-        title: Text('Thread spike · ${messages.length} loaded'),
+        title: Text('Thread spike · ${controller.length} loaded'),
         actions: [
           IconButton(
             key: const ValueKey('add-message'),
@@ -240,43 +263,32 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
                     maxWidth: maxWidth,
                     launchLink: widget.launchLink,
                   );
-                  final newCount = controller.newCount;
+                  final older = controller.older;
+                  final newer = controller.newer;
                   // Two slivers around a centre (plan §5.4), so that no item
-                  // ever changes index: the history (newest first, older
+                  // ever changes index: older messages (newest first, older
                   // pages appended at the end, growing up) and, below the
-                  // centre, messages added since the screen opened (oldest
-                  // first, new ones appended at the end, growing down).
+                  // centre, newer ones (oldest first, appended at the end,
+                  // growing down).
                   return CustomScrollView(
                     controller: scrollController,
                     reverse: true,
                     center: _historyKey,
                     slivers: [
                       SliverList.builder(
-                        itemCount: newCount,
-                        findChildIndexCallback: (key) {
-                          final index = key is ValueKey<int>
-                              ? controller.indexOfPk(key.value)
-                              : null;
-                          return index != null && index < newCount
-                              ? newCount - 1 - index
-                              : null;
-                        },
-                        itemBuilder: (context, i) =>
-                            bubble(messages[newCount - 1 - i]),
+                        itemCount: newer.length,
+                        findChildIndexCallback: (key) => key is ValueKey<int>
+                            ? controller.newerIndexOf(key.value)
+                            : null,
+                        itemBuilder: (context, i) => bubble(newer[i]),
                       ),
                       SliverList.builder(
                         key: _historyKey,
-                        itemCount: messages.length - newCount,
-                        findChildIndexCallback: (key) {
-                          final index = key is ValueKey<int>
-                              ? controller.indexOfPk(key.value)
-                              : null;
-                          return index != null && index >= newCount
-                              ? index - newCount
-                              : null;
-                        },
-                        itemBuilder: (context, i) =>
-                            bubble(messages[newCount + i]),
+                        itemCount: older.length,
+                        findChildIndexCallback: (key) => key is ValueKey<int>
+                            ? controller.olderIndexOf(key.value)
+                            : null,
+                        itemBuilder: (context, i) => bubble(older[i]),
                       ),
                     ],
                   );

@@ -5,81 +5,138 @@ import 'package:flutter/foundation.dart';
 import '../../src/rust/api/spike.dart';
 import 'thread_source.dart';
 
-/// The loaded part of the thread spike's chat (spec P0-10). Dart keeps only
-/// the pages it has loaded (plan §5.2).
+/// The loaded part of the thread spike's chat (specs P0-10 and P0-11). Dart
+/// keeps only the pages it has loaded (plan §5.2).
 ///
-/// Messages are newest first, so index 0 is the bottom of the reversed list:
-/// new messages go in at 0 and older pages go on the end.
+/// The messages are in two lists, one per sliver of the screen's reversed
+/// scroll view (see `ThreadSpikeScreen`):
+/// - [older], the centre sliver, newest first: it grows up as older pages
+///   arrive;
+/// - [newer], below the centre, oldest first: it grows down as newer pages
+///   or new messages arrive.
+///
+/// When the screen opens, [older] is the newest page and [newer] is empty
+/// (the live layout). After a jump, [newer] starts with the target and
+/// [older] holds what came before it. Either way no loaded message ever
+/// changes its index, so nothing on screen moves when messages arrive.
 class ThreadController extends ChangeNotifier {
-  ThreadController(this.source, {this.pageSize = 50});
+  ThreadController(this.source, {this.pageSize = 50, this.radius = 50})
+    : assert(pageSize > 0 && pageSize <= maxPage),
+      assert(radius >= 0 && radius <= maxPage);
+
+  /// The most messages the Rust spike API returns at once.
+  static const int maxPage = 500;
 
   final ThreadSource source;
 
-  /// Messages per request (R3).
+  /// Messages per page (P0-10 R3, P0-11 R3).
   final int pageSize;
 
-  final List<SpikeMessageDto> _messages = [];
-  int _newCount = 0;
-  Future<void>? _inFlight;
+  /// Messages loaded on each side of a jump target (P0-11 R1).
+  final int radius;
+
+  final List<SpikeMessageDto> _older = [];
+  final List<SpikeMessageDto> _newer = [];
+  Future<void>? _olderInFlight;
+  Future<void>? _newerInFlight;
   bool _reachedOldest = false;
+  bool _reachedNewest = true;
   bool _disposed = false;
   Object? _error;
+  int _generation = 0;
+  int? _target;
 
-  /// The loaded messages, newest first. Pks strictly decrease.
-  List<SpikeMessageDto> get messages => UnmodifiableListView(_messages);
+  /// The centre sliver: newest first.
+  List<SpikeMessageDto> get older => UnmodifiableListView(_older);
 
-  /// How many of [messages] (the first ones) were added after the history
-  /// was loaded. The screen shows them in their own sliver below the
-  /// history, so adding one never changes another item's index.
-  int get newCount => _newCount;
+  /// Below the centre: oldest first.
+  List<SpikeMessageDto> get newer => UnmodifiableListView(_newer);
 
-  /// Whether [addMessage] can work out the next pk: only once some history
-  /// is loaded. (Before that, pk 1 would break the strictly decreasing pks
-  /// that [indexOfPk] relies on.)
-  bool get canAddMessage => _messages.isNotEmpty;
+  /// Every loaded message, newest first.
+  List<SpikeMessageDto> get messages => [..._newer.reversed, ..._older];
+
+  /// How many messages are loaded.
+  int get length => _older.length + _newer.length;
+
+  /// Changes whenever the lists are replaced (a jump, or back to the
+  /// newest page), so the screen lays the thread out afresh.
+  int get generation => _generation;
+
+  /// The pk jumped to last, or null in the layout the screen opened with.
+  int? get target => _target;
 
   /// Whether a page request is out.
-  bool get loading => _inFlight != null;
+  bool get loading => _olderInFlight != null || _newerInFlight != null;
+
+  bool get loadingOlder => _olderInFlight != null;
+  bool get loadingNewer => _newerInFlight != null;
 
   /// Whether the oldest message has been loaded.
   bool get reachedOldest => _reachedOldest;
 
-  /// Why the last page failed. While it is set, [loadOlder] does nothing;
+  /// Whether the newest message has been loaded.
+  bool get reachedNewest => _reachedNewest;
+
+  /// Whether the thread is live (P0-11 R4): the newest message is loaded,
+  /// so new messages go at the bottom.
+  bool get live => _reachedNewest;
+
+  /// Whether [addMessage] can work out the next pk: only once the newest
+  /// message is loaded.
+  bool get canAddMessage => _reachedNewest && length > 0;
+
+  /// Why the last request failed. While it is set, pages don't load;
   /// [retry] clears it.
   Object? get error => _error;
 
+  int? get _oldestPk => _older.isNotEmpty
+      ? _older.last.pk
+      : (_newer.isNotEmpty ? _newer.first.pk : null);
+
+  SpikeMessageDto? get _newest => _newer.isNotEmpty
+      ? _newer.last
+      : (_older.isNotEmpty ? _older.first : null);
+
   /// Asks for the next older page, unless one is already out (R3), the
-  /// oldest message is loaded, or the last page failed.
+  /// oldest message is loaded, or the last request failed.
   Future<void> loadOlder() {
-    if (_inFlight case final inFlight?) return inFlight;
+    if (_olderInFlight case final inFlight?) return inFlight;
     if (_reachedOldest || _error != null || _disposed) return Future.value();
-    final load = _inFlight = _load();
-    notifyListeners(); // after _inFlight is set, so listeners see loading
+    final load = _olderInFlight = _loadOlder(_generation);
+    notifyListeners(); // after _olderInFlight is set, so listeners see loading
     return load;
   }
+
+  Future<void> _loadOlder(int generation) async {
+    try {
+      final page = await source.page(beforePk: _oldestPk, limit: pageSize);
+      if (_disposed || generation != _generation) return;
+      _older.addAll(page);
+      if (page.length < pageSize) _reachedOldest = true;
+    } catch (error) {
+      if (_disposed || generation != _generation) return;
+      _error = error;
+    } finally {
+      if (generation == _generation) {
+        _olderInFlight = null;
+        if (!_disposed) notifyListeners();
+      }
+    }
+  }
+
+  /// Asks for the next newer page after a jump (P0-11 R3).
+  Future<void> loadNewer() => Future.value(); // stub
+
+  /// Jumps to the message with [pk] (P0-11 R2). True when it did.
+  Future<bool> jumpTo(int pk) => Future.value(false); // stub
+
+  /// Goes back to the newest page, in the live layout (P0-11 R5).
+  Future<void> showLatest() => Future.value(); // stub
 
   /// Clears the error and loads again.
   Future<void> retry() {
     _error = null;
     return loadOlder();
-  }
-
-  Future<void> _load() async {
-    try {
-      final page = await source.page(
-        beforePk: _messages.isEmpty ? null : _messages.last.pk,
-        limit: pageSize,
-      );
-      if (_disposed) return;
-      _messages.addAll(page);
-      if (page.length < pageSize) _reachedOldest = true;
-    } catch (error) {
-      if (_disposed) return;
-      _error = error;
-    } finally {
-      _inFlight = null;
-      if (!_disposed) notifyListeners();
-    }
   }
 
   /// Adds an own text message at the bottom (the debug button, R5).
@@ -92,11 +149,15 @@ class ThreadController extends ChangeNotifier {
   /// An own text message with the next pk, not added yet. Throws a
   /// [StateError] unless [canAddMessage].
   SpikeMessageDto draftMessage(String body) {
-    if (!canAddMessage) {
-      throw StateError('no history loaded yet, so the next pk is unknown');
+    final newest = _newest;
+    if (!canAddMessage || newest == null) {
+      throw StateError(
+        'the newest message is not loaded, so the next pk is '
+        'unknown',
+      );
     }
     return SpikeMessageDto(
-      pk: _messages.first.pk + 1,
+      pk: newest.pk + 1,
       sender: 'me',
       fromMe: true,
       ts: DateTime.now().millisecondsSinceEpoch ~/ 1000,
@@ -112,22 +173,31 @@ class ThreadController extends ChangeNotifier {
 
   /// Adds [message], newer than every loaded one, at the bottom.
   void insertNewest(SpikeMessageDto message) {
-    assert(_messages.isEmpty || message.pk > _messages.first.pk);
-    _messages.insert(0, message);
-    _newCount++;
+    assert(_reachedNewest);
+    assert(_newest == null || message.pk > _newest!.pk);
+    _newer.add(message);
     notifyListeners();
   }
 
-  /// The index of the message with [pk], or null when it isn't loaded. For
-  /// the list's `findChildIndexCallback` (R2).
-  int? indexOfPk(int pk) {
+  /// The index in [older] of the message with [pk], or null. For the
+  /// centre sliver's `findChildIndexCallback` (R2).
+  int? olderIndexOf(int pk) => _search(_older, pk, descending: true);
+
+  /// The index in [newer] of the message with [pk], or null.
+  int? newerIndexOf(int pk) => _search(_newer, pk, descending: false);
+
+  static int? _search(
+    List<SpikeMessageDto> list,
+    int pk, {
+    required bool descending,
+  }) {
     var low = 0;
-    var high = _messages.length - 1;
+    var high = list.length - 1;
     while (low <= high) {
       final mid = (low + high) >> 1;
-      final value = _messages[mid].pk;
+      final value = list[mid].pk;
       if (value == pk) return mid;
-      if (value > pk) {
+      if ((value > pk) == descending) {
         low = mid + 1;
       } else {
         high = mid - 1;
