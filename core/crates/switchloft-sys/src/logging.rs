@@ -433,6 +433,7 @@ fn open_file_sink<C: Clock>(
         &config.logs_dir,
         config.max_files,
         &config.rotation.file_name(now),
+        &[],
     )
     .err()
     .map(|error| LogWarning::PruneFailed {
@@ -677,7 +678,7 @@ impl<W: Write, C: Clock> Write for RetentionWriter<W, C> {
             self.next_boundary = self.rotation.next_boundary(now);
             // Never log from inside the log writer. A failed delete is tried
             // again at the next boundary.
-            let _ = prune(&self.dir, self.keep, &self.rotation.file_name(now));
+            let _ = prune(&self.dir, self.keep, &self.rotation.file_name(now), &[]);
         }
         Ok(written)
     }
@@ -774,7 +775,7 @@ fn is_after(stamp: &str, now: &str) -> bool {
 /// every other file, so they can't crowd out real history. Only regular files
 /// named like a log file are touched (symlinks and folders are skipped).
 /// Every delete is attempted; the first error is returned.
-fn prune(dir: &Path, keep: NonZeroUsize, current: &str) -> io::Result<()> {
+fn prune(dir: &Path, keep: NonZeroUsize, current: &str, _protected: &[&str]) -> io::Result<()> {
     let current_stamp = log_stamp(current);
     let mut logs: Vec<(bool, String, PathBuf)> = Vec::new();
     for entry in fs::read_dir(dir)?.flatten() {
@@ -1442,7 +1443,7 @@ mod tests {
         for d in (1..=11).rev() {
             touch(dir, &day(d));
         }
-        prune(dir, DEFAULT_MAX_FILES, &day(11)).unwrap();
+        prune(dir, DEFAULT_MAX_FILES, &day(11), &[]).unwrap();
         let expected: Vec<String> = (5..=11).map(day).collect();
         assert_eq!(names(dir), expected);
     }
@@ -1457,12 +1458,39 @@ mod tests {
         }
         let current = "switchloft.2026-11-29.log";
         touch(dir, current);
-        prune(dir, DEFAULT_MAX_FILES, current).unwrap();
+        prune(dir, DEFAULT_MAX_FILES, current, &[]).unwrap();
         let mut expected: Vec<String> = (2..=7)
             .map(|d| format!("switchloft.2099-01-{d:02}.log"))
             .collect();
         expected.insert(0, current.to_owned());
         assert_eq!(names(dir), expected);
+    }
+
+    #[test]
+    fn prune_keeps_a_protected_file_dated_after_the_current_one() {
+        let tmp = TempDir::new("prune-protected-future");
+        let dir = &tmp.0;
+        // Six past days, the current day 7, and day 8: the file the appender
+        // opened when UTC midnight passed during startup.
+        for d in 1..=8 {
+            touch(dir, &day(d));
+        }
+        prune(dir, DEFAULT_MAX_FILES, &day(7), &[&day(8)]).unwrap();
+        // Day 8 counts as one of the 7 and is never deleted, so day 1 goes.
+        assert_eq!(names(dir), (2..=8).map(day).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn prune_keeps_a_protected_file_when_only_one_is_kept() {
+        let tmp = TempDir::new("prune-protected-one");
+        let dir = &tmp.0;
+        // The current period is day 8, but the appender opened day 7, just
+        // before UTC midnight. Day 8 doesn't exist yet.
+        for d in 1..=7 {
+            touch(dir, &day(d));
+        }
+        prune(dir, NonZeroUsize::MIN, &day(8), &[&day(7)]).unwrap();
+        assert_eq!(names(dir), [day(7)]);
     }
 
     #[test]
@@ -1479,7 +1507,7 @@ mod tests {
         }
         let current = "switchloft.2026-11-29.log";
         touch(dir, current);
-        prune(dir, DEFAULT_MAX_FILES, current).unwrap();
+        prune(dir, DEFAULT_MAX_FILES, current, &[]).unwrap();
         // The future-dated files count as the oldest, so the real days stay.
         let mut expected: Vec<String> = (1..=6).map(day).collect();
         expected.push(current.to_owned());
@@ -1500,7 +1528,7 @@ mod tests {
         }
         let current = "switchloft.2026-11-29.log";
         touch(dir, current);
-        prune(dir, NonZeroUsize::new(2).unwrap(), current).unwrap();
+        prune(dir, NonZeroUsize::new(2).unwrap(), current, &[]).unwrap();
         assert_eq!(names(dir), ["switchloft.2026-11-29-05.log", current]);
     }
 
@@ -1524,7 +1552,7 @@ mod tests {
         for d in 3..=6 {
             touch(dir, &day(d));
         }
-        prune(dir, NonZeroUsize::MIN, &day(7)).unwrap();
+        prune(dir, NonZeroUsize::MIN, &day(7), &[]).unwrap();
         let mut expected: Vec<String> = others.iter().map(|s| (*s).to_owned()).collect();
         expected.push(day(2));
         expected.sort();
@@ -1538,7 +1566,7 @@ mod tests {
         for d in 1..=7 {
             touch(dir, &day(d));
         }
-        prune(dir, DEFAULT_MAX_FILES, &day(7)).unwrap();
+        prune(dir, DEFAULT_MAX_FILES, &day(7), &[]).unwrap();
         assert_eq!(names(dir), (1..=7).map(day).collect::<Vec<_>>());
     }
 
@@ -1559,6 +1587,7 @@ mod tests {
             dir,
             NonZeroUsize::new(3).unwrap(),
             "switchloft.2001-01-03-01.log",
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -1658,6 +1687,30 @@ mod tests {
             !files.contains(&day(1)) && !files.contains(&day(2)),
             "{files:?}"
         );
+    }
+
+    #[test]
+    fn startup_prune_keeps_the_file_for_the_reading_after_the_appender_opens() {
+        let tmp = TempDir::new("after-reading");
+        let dir = &tmp.0;
+        // UTC midnight passes while the appender opens its file, so it may be
+        // the new day's. The 2100-01-02 file stands in for it (the real
+        // appender names its file from the real date), with five past days.
+        let opened = LogRotation::Daily.file_name(JAN_2_2100);
+        touch(dir, &opened);
+        for d in 1..=5 {
+            touch(dir, &day(d));
+        }
+        let clock = TwoStepClock::new(JAN_2_2100 - 1, JAN_2_2100);
+        let (_writer, warning) =
+            open_file_sink(&LogConfig::new(dir), clock).expect("file sink opens");
+        assert_eq!(warning, None);
+        // 7 files at most: the new day's, the real appender's and five days.
+        let files = names(dir);
+        assert!(files.contains(&opened), "{files:?}");
+        for d in 1..=5 {
+            assert!(files.contains(&day(d)), "{files:?}");
+        }
     }
 
     // ---- R7: fallback --------------------------------------------------------
