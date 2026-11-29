@@ -86,6 +86,7 @@ static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// How often a new log file starts. Periods are UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum LogRotation {
     /// One file per UTC day: `switchloft.YYYY-MM-DD.log` (the default).
     #[default]
@@ -202,6 +203,14 @@ pub enum LogInitError {
 ///   or `set_default`) is not a global one and doesn't stop `init`.
 ///
 /// Neither error replaces the subscriber already in place.
+///
+/// # Panics
+///
+/// If the OS refuses to start a log writer thread (tracing-appender's
+/// `NonBlockingBuilder::finish` panics then). The subscriber is already
+/// installed at that point, so logging stays on but writes nowhere, and a
+/// later call returns [`LogInitError::AlreadyInitialized`]. A caller across
+/// an FFI boundary (the bridge) must not let the panic unwind through it.
 ///
 /// The subscriber is installed before the sinks open, so that a failure to
 /// install it leaves the logs folder alone. Lines that other threads log in
