@@ -2122,6 +2122,7 @@ dependencies = [
  "keyring-core",
  "serde",
  "serde_json",
+ "switchloft-sys",
  "thiserror",
  "tracing",
  "tracing-appender",

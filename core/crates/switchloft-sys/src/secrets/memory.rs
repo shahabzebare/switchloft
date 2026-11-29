@@ -1,4 +1,5 @@
-//! An in-memory store for tests in every crate (spec M1-12, R8).
+//! An in-memory store for tests in every crate (spec M1-12, R8). Built only
+//! for this crate's tests and with the `test-util` feature.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -11,9 +12,10 @@ use super::{KeyRef, Secret, SecretError, SecretStore};
 /// Secrets in a map in memory, for tests. Nothing is persisted; values are
 /// wiped from memory when they are replaced or the store is dropped.
 ///
-/// Never use it in the app: every key would be lost when the app quits.
-/// The app's store comes from [`open`](super::open).
-#[doc(hidden)]
+/// Only with the `test-util` feature, which other crates turn on in their
+/// `[dev-dependencies]` entry for `switchloft-sys`, never in
+/// `[dependencies]`: the app would lose every key when it quits. The app's
+/// store comes from [`open`](super::open).
 #[derive(Default)]
 pub struct MemoryStore {
     entries: Mutex<HashMap<KeyRef, Zeroizing<String>>>,

@@ -30,6 +30,9 @@ for crate in $internal; do
   deps=$(printf '%s\n' "$tree" | tail -n +2 | cut -d' ' -f1 | sort -u)
   for dep in $deps; do
     case " $internal " in *" $dep "*) ;; *) continue ;; esac   # external crate: ignore
+    # A dev-dependency on the crate itself only turns on its own features for
+    # its tests (switchloft-sys/test-util); it is not an edge between crates.
+    [ "$dep" = "$crate" ] && continue
     case " $ok_list " in
       *" $dep "*) ;;
       *) echo "FAIL  $crate -> $dep is not allowed (Plan §2)"; failed=1 ;;

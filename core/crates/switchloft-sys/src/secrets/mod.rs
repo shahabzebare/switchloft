@@ -28,6 +28,9 @@
 #[cfg(any(test, all(target_os = "linux", feature = "file-fallback")))]
 mod file;
 mod keychain;
+// Tests only: this crate's, and other crates' with the `test-util` feature in
+// their [dev-dependencies] (spec M1-12, R8).
+#[cfg(any(test, feature = "test-util"))]
 mod memory;
 
 #[cfg(test)]
@@ -43,6 +46,7 @@ use zeroize::Zeroizing;
 #[cfg(any(test, all(target_os = "linux", feature = "file-fallback")))]
 pub use file::FileStore;
 pub use keychain::KeychainStore;
+#[cfg(any(test, feature = "test-util"))]
 pub use memory::MemoryStore;
 
 /// The keychain service name every key is stored under (spec M1-12, R2).

@@ -1,6 +1,7 @@
 //! Other crates (switchloft-core's servers module, #34) use the secrets API
 //! through these public paths, with `MemoryStore` in their tests (spec M1-12,
-//! R8).
+//! R8). `MemoryStore` needs the `test-util` feature: like another crate,
+//! this crate turns it on in its `[dev-dependencies]`.
 
 use std::sync::Arc;
 

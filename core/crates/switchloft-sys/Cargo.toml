@@ -15,6 +15,11 @@ default = ["file-fallback"]
 # Linux-only dependencies, and macOS and Windows builds leave the file store
 # out (their tests still build it, from the dev-dependencies).
 file-fallback = ["dep:argon2", "dep:chacha20poly1305", "dep:getrandom", "dep:serde_json"]
+# `secrets::MemoryStore`, an in-memory secret store for tests (spec M1-12, R8).
+# Other crates turn it on only in their [dev-dependencies] entry for
+# switchloft-sys, so the app itself can never use it (it would lose every key
+# when the app quits).
+test-util = []
 
 [dependencies]
 keyring.workspace = true
@@ -33,6 +38,9 @@ getrandom = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+# This crate's own integration tests use MemoryStore the way other crates'
+# tests do: through the `test-util` feature.
+switchloft-sys = { workspace = true, features = ["test-util"] }
 # Only for the check that `Secret` does not implement `Serialize` (spec M1-12, R5).
 serde.workspace = true
 # The secrets file's tests and contract suite run on every OS (spec M1-12, AC1, AC6).
