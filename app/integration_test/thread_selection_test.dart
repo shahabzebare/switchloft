@@ -202,20 +202,29 @@ void main() {
       ));
 
       // 2: drag past the top edge so the list scrolls while selecting.
-      late ({double scrolled, int lines, String want}) auto;
+      late ({double scrolled, String want}) auto;
       await record('p0-12-auto-scroll', () async {
         await run.clearSelection();
         auto = await run.dragPastTop();
         await run.pressWithMeta(LogicalKeyboardKey.keyC);
       });
       final autoCopy = copied.lastOrNull ?? '';
-      final autoTail = _lastLines(autoCopy, auto.lines);
+      final wantLines = auto.want.split('\n');
+      final gotCount = _lineCount(autoCopy);
+      final short = wantLines.length - gotCount;
+      final autoTail = short > 0
+          ? wantLines.sublist(short).join('\n')
+          : auto.want;
       rows.add((
         scenario: 'Drag past the top edge: the list scrolls while selecting',
-        result: auto.scrolled > 0 ? _result(auto.want, autoTail) : 'Fail',
+        result: auto.scrolled > 0 && autoCopy == auto.want ? 'Pass' : 'Fail',
         notes:
             'Scrolled ${auto.scrolled.round()} px while held 12 px above the '
-            'list for 2 s. ${_notes(auto.want, autoTail, 'last ${auto.lines} texts')}',
+            'list for 2 s. The copy has $gotCount of the '
+            '${wantLines.length} texts from the top of the view down to '
+            'where the drag started'
+            '${short > 0 ? ': it stops $short bubbles below the top of the view' : ''}. '
+            '${_notes(autoTail, autoCopy, '$gotCount texts')}',
         gif: 'p0-12-auto-scroll',
       ));
 
@@ -438,14 +447,6 @@ String _diffLine(String want, String got) {
 int _lineCount(String text) =>
     text.isEmpty ? 0 : '\n'.allMatches(text).length + 1;
 
-/// The last [count] lines of [text].
-String _lastLines(String text, int count) {
-  final lines = text.split('\n');
-  return lines
-      .sublist(lines.length > count ? lines.length - count : 0)
-      .join('\n');
-}
-
 /// The moves of the run, on the thread spike's screen.
 class _Run {
   _Run(this.tester, this.state, this.copied);
@@ -543,9 +544,9 @@ class _Run {
   }
 
   /// Starts on the bottom text on screen and drags up past the list's top
-  /// edge, holding there for 2 s. Returns how far the list scrolled and
-  /// how many texts the drag covered.
-  Future<({double scrolled, int lines, String want})> dragPastTop({
+  /// edge, holding there for [hold]. Returns how far the list scrolled and
+  /// the texts from the top of the view down to the start, one line each.
+  Future<({double scrolled, String want})> dragPastTop({
     Duration hold = const Duration(seconds: 2),
   }) async {
     final shown = onScreen();
@@ -578,15 +579,10 @@ class _Run {
     await pumpFor(tester, const Duration(milliseconds: 300));
     // The texts from the top of the view down to the start, at the end.
     final top = onScreen().first.pk;
-    final lines = [
-      for (final m in [...state.controller.older, ...state.controller.newer])
-        if (m.body.isNotEmpty && m.pk >= top && m.pk <= start.pk) m.pk,
-    ].length;
     final pks = _texts.keys.where((pk) => pk >= top && pk <= start.pk).toList()
       ..sort();
     return (
       scrolled: scrolled,
-      lines: lines,
       want: [for (final pk in pks) _texts[pk]!].join('\n'),
     );
   }
