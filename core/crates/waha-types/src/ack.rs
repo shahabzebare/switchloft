@@ -26,12 +26,20 @@ pub enum Ack {
 impl Ack {
     /// The integer WAHA sends.
     pub const fn code(self) -> i8 {
-        0
+        self as i8
     }
 
     /// The ack for a WAHA integer, or `None` for a code WAHA doesn't define.
-    pub const fn from_code(_code: i64) -> Option<Self> {
-        None
+    pub const fn from_code(code: i64) -> Option<Self> {
+        match code {
+            -1 => Some(Ack::Error),
+            0 => Some(Ack::Pending),
+            1 => Some(Ack::Server),
+            2 => Some(Ack::Device),
+            3 => Some(Ack::Read),
+            4 => Some(Ack::Played),
+            _ => None,
+        }
     }
 
     /// Combines the stored ack with a newly received one.
@@ -42,23 +50,47 @@ impl Ack {
     /// late `Error` never hides a delivery. The result doesn't depend on the
     /// order acks arrive in.
     #[must_use]
-    pub fn merge(self, _new: Ack) -> Ack {
-        self
+    pub fn merge(self, new: Ack) -> Ack {
+        if new.rank() > self.rank() { new } else { self }
+    }
+
+    /// The merge order: `Error` sits just above `Pending`.
+    const fn rank(self) -> u8 {
+        match self {
+            Ack::Pending => 0,
+            Ack::Error => 1,
+            Ack::Server => 2,
+            Ack::Device => 3,
+            Ack::Read => 4,
+            Ack::Played => 5,
+        }
     }
 }
 
 impl Serialize for Ack {
-    fn serialize<S: Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
-        Err(serde::ser::Error::custom("not implemented"))
+    /// The integer WAHA sends.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_i8(self.code())
     }
 }
 
 impl<'de> Deserialize<'de> for Ack {
     /// Strict: an integer WAHA doesn't define is an error. Message payloads
     /// decode leniently instead (see [`crate::WaMessage::ack`]).
-    fn deserialize<D: Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
-        Err(serde::de::Error::custom("not implemented"))
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let code = i64::deserialize(deserializer)?;
+        Ack::from_code(code).ok_or_else(|| serde::de::Error::custom("unknown ack code"))
     }
+}
+
+/// Decodes a message's `ack` leniently: `null`, a missing field, a code WAHA
+/// doesn't define or a non-integer all give `None`, so a newer WAHA never
+/// fails a whole message. Use with `#[serde(default, deserialize_with = …)]`.
+pub(crate) fn deserialize_lenient<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Ack>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_i64().and_then(Ack::from_code))
 }
 
 #[cfg(test)]

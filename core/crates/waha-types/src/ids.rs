@@ -56,14 +56,14 @@ impl ServerId {
         reason = "a random id is not a sensible Default: derived Defaults would mint ids"
     )]
     pub fn new() -> Self {
-        Self(Ulid::nil())
+        Self(Ulid::generate())
     }
 }
 
 impl fmt::Display for ServerId {
     /// The 26-character uppercase ULID.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ok(())
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
     }
 }
 
@@ -71,8 +71,10 @@ impl FromStr for ServerId {
     type Err = IdError;
 
     /// Parses a ULID in either case.
-    fn from_str(_s: &str) -> Result<Self, Self::Err> {
-        Err(IdError::InvalidServerId)
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ulid::from_string(s)
+            .map(Self)
+            .map_err(|_| IdError::InvalidServerId)
     }
 }
 
@@ -99,7 +101,23 @@ impl UserPart {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    fn parse(user: &str) -> Result<Self, IdError> {
+        if user.is_empty() {
+            return Err(IdError::EmptyUser);
+        }
+        if user
+            .chars()
+            .any(|c| c == '_' || c.is_whitespace() || c.is_control())
+        {
+            return Err(IdError::InvalidUser);
+        }
+        Ok(Self(user.to_owned()))
+    }
 }
+
+/// The user part of `status@broadcast`.
+const STATUS_USER: &str = "status";
 
 /// A WhatsApp chat id, typed by its suffix (research receiving §6).
 ///
@@ -132,27 +150,58 @@ impl ChatId {
     ///
     /// [`IdError`] when there isn't exactly one `@`, the user part is empty or
     /// holds `_`, whitespace or a control character, or the suffix is unknown.
-    pub fn parse(_s: &str) -> Result<Self, IdError> {
-        Err(IdError::UnknownSuffix)
+    pub fn parse(s: &str) -> Result<Self, IdError> {
+        let (user, suffix) = s.split_once('@').ok_or(IdError::MissingAt)?;
+        if suffix.contains('@') {
+            return Err(IdError::MultipleAt);
+        }
+        let variant: fn(UserPart) -> ChatId = match suffix {
+            "c.us" | "s.whatsapp.net" => ChatId::Contact,
+            "lid" => ChatId::Lid,
+            "g.us" => ChatId::Group,
+            "newsletter" => ChatId::Newsletter,
+            "broadcast" if user == STATUS_USER => return Ok(ChatId::Status),
+            "broadcast" => ChatId::Broadcast,
+            _ => return Err(IdError::UnknownSuffix),
+        };
+        UserPart::parse(user).map(variant)
     }
 
     /// The canonical form of this id. Parsing already turns `@s.whatsapp.net`
     /// into `@c.us`, so this is the same id; it is idempotent.
     pub fn canonical(&self) -> ChatId {
-        ChatId::Status
+        self.clone()
     }
 
     /// The id for a URL path segment: every byte outside `A-Z a-z 0-9 - . _ ~`
     /// is percent-encoded, so `@` becomes `%40` (research receiving §5).
     pub fn path_encoded(&self) -> String {
-        String::new()
+        let (user, suffix) = self.parts();
+        let mut out = String::with_capacity(user.len() + suffix.len() + 3);
+        percent_encode_into(&mut out, user);
+        percent_encode_into(&mut out, "@");
+        percent_encode_into(&mut out, suffix);
+        out
+    }
+
+    /// The user part and the canonical suffix.
+    fn parts(&self) -> (&str, &'static str) {
+        match self {
+            ChatId::Contact(user) => (user.as_str(), "c.us"),
+            ChatId::Lid(user) => (user.as_str(), "lid"),
+            ChatId::Group(user) => (user.as_str(), "g.us"),
+            ChatId::Newsletter(user) => (user.as_str(), "newsletter"),
+            ChatId::Status => (STATUS_USER, "broadcast"),
+            ChatId::Broadcast(user) => (user.as_str(), "broadcast"),
+        }
     }
 }
 
 impl fmt::Display for ChatId {
     /// The wire form, for example `123@c.us`.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ok(())
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (user, suffix) = self.parts();
+        write!(f, "{user}@{suffix}")
     }
 }
 
@@ -161,6 +210,21 @@ impl FromStr for ChatId {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)
+    }
+}
+
+/// Appends `text` with every byte outside the RFC 3986 unreserved set
+/// (`A-Z a-z 0-9 - . _ ~`) written as `%XX`.
+fn percent_encode_into(out: &mut String, text: &str) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0F)]));
+        }
     }
 }
 
@@ -188,13 +252,49 @@ impl MessageId {
     /// [`IdError`] when the id doesn't start with `true_` or `false_`, the chat
     /// id or participant doesn't parse, or the message part is missing, empty
     /// or holds `@`, whitespace or a control character.
-    pub fn parse(_s: &str) -> Result<Self, IdError> {
-        Err(IdError::InvalidFromMe)
+    pub fn parse(s: &str) -> Result<Self, IdError> {
+        let (from_me, rest) = if let Some(rest) = s.strip_prefix("true_") {
+            (true, rest)
+        } else if let Some(rest) = s.strip_prefix("false_") {
+            (false, rest)
+        } else {
+            return Err(IdError::InvalidFromMe);
+        };
+
+        // Chat user parts never hold `_`, so the chat id ends at the first `_`
+        // after its `@`.
+        let at = rest.find('@').ok_or(IdError::MissingAt)?;
+        let chat_end = rest[at..]
+            .find('_')
+            .map(|offset| at + offset)
+            .ok_or(IdError::MissingMessagePart)?;
+        let chat = ChatId::parse(&rest[..chat_end])?;
+        let tail = &rest[chat_end + 1..];
+
+        let (bare, participant) = match tail.rsplit_once('_') {
+            Some((bare, last)) if last.contains('@') => (bare, Some(ChatId::parse(last)?)),
+            _ => (tail, None),
+        };
+        if bare.is_empty()
+            || bare
+                .chars()
+                .any(|c| c == '@' || c.is_whitespace() || c.is_control())
+        {
+            return Err(IdError::InvalidMessagePart);
+        }
+
+        Ok(Self {
+            raw: s.to_owned(),
+            from_me,
+            chat,
+            bare: bare.to_owned(),
+            participant,
+        })
     }
 
     /// Whether the message was sent by this session's account.
     pub fn from_me(&self) -> bool {
-        !self.from_me
+        self.from_me
     }
 
     /// The chat the message belongs to.
@@ -204,17 +304,17 @@ impl MessageId {
 
     /// The bare WhatsApp message id, which edits, revokes and `replyTo.id` use.
     pub fn bare(&self) -> &str {
-        &self.raw
+        &self.bare
     }
 
     /// The sender in a group or status, when the id carries one.
     pub fn participant(&self) -> Option<&ChatId> {
-        None
+        self.participant.as_ref()
     }
 
     /// The id exactly as parsed.
     pub fn as_str(&self) -> &str {
-        ""
+        &self.raw
     }
 
     /// The id for a URL path segment, built from the canonical parts (so an
@@ -222,14 +322,23 @@ impl MessageId {
     /// [`ChatId::path_encoded`]: `true_123@c.us_AAA` becomes
     /// `true_123%40c.us_AAA`.
     pub fn path_encoded(&self) -> String {
-        String::new()
+        let mut out = String::with_capacity(self.raw.len() + 8);
+        out.push_str(if self.from_me { "true_" } else { "false_" });
+        out.push_str(&self.chat.path_encoded());
+        out.push('_');
+        percent_encode_into(&mut out, &self.bare);
+        if let Some(participant) = &self.participant {
+            out.push('_');
+            out.push_str(&participant.path_encoded());
+        }
+        out
     }
 }
 
 impl fmt::Display for MessageId {
     /// The exact input.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ok(())
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.raw)
     }
 }
 

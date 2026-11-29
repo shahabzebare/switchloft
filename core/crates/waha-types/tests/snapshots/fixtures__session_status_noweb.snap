@@ -1,0 +1,431 @@
+---
+source: crates/waha-types/tests/fixtures.rs
+expression: decoded
+---
+{
+    "failed": Decoded {
+        payload: SessionStatusBody {
+            name: Some(
+                "default",
+            ),
+            status: Failed,
+            statuses: [
+                StatusEntry {
+                    status: Stopped,
+                    timestamp: Some(
+                        1767225634000,
+                    ),
+                },
+                StatusEntry {
+                    status: Starting,
+                    timestamp: Some(
+                        1767225635000,
+                    ),
+                },
+                StatusEntry {
+                    status: Failed,
+                    timestamp: Some(
+                        1767225636000,
+                    ),
+                },
+            ],
+            data: None,
+        },
+        me: None,
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Noweb,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "scan-qr-code": Decoded {
+        payload: SessionStatusBody {
+            name: Some(
+                "default",
+            ),
+            status: ScanQrCode,
+            statuses: [
+                StatusEntry {
+                    status: Stopped,
+                    timestamp: Some(
+                        1767225630000,
+                    ),
+                },
+                StatusEntry {
+                    status: Starting,
+                    timestamp: Some(
+                        1767225631000,
+                    ),
+                },
+                StatusEntry {
+                    status: ScanQrCode,
+                    timestamp: Some(
+                        1767225632000,
+                    ),
+                },
+            ],
+            data: None,
+        },
+        me: None,
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Noweb,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "starting": Decoded {
+        payload: SessionStatusBody {
+            name: Some(
+                "default",
+            ),
+            status: Starting,
+            statuses: [
+                StatusEntry {
+                    status: Stopped,
+                    timestamp: Some(
+                        1767225629000,
+                    ),
+                },
+                StatusEntry {
+                    status: Stopped,
+                    timestamp: Some(
+                        1767225630000,
+                    ),
+                },
+                StatusEntry {
+                    status: Starting,
+                    timestamp: Some(
+                        1767225631000,
+                    ),
+                },
+            ],
+            data: None,
+        },
+        me: None,
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Noweb,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "stopped": Decoded {
+        payload: SessionStatusBody {
+            name: Some(
+                "default",
+            ),
+            status: Stopped,
+            statuses: [
+                StatusEntry {
+                    status: Stopped,
+                    timestamp: Some(
+                        1767225628000,
+                    ),
+                },
+                StatusEntry {
+                    status: Working,
+                    timestamp: Some(
+                        1767225629000,
+                    ),
+                },
+                StatusEntry {
+                    status: Stopped,
+                    timestamp: Some(
+                        1767225630000,
+                    ),
+                },
+            ],
+            data: None,
+        },
+        me: None,
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Noweb,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "working-capping": Decoded {
+        payload: SessionStatusBody {
+            name: Some(
+                "default",
+            ),
+            status: Working,
+            statuses: [
+                StatusEntry {
+                    status: Stopped,
+                    timestamp: Some(
+                        1767225633000,
+                    ),
+                },
+                StatusEntry {
+                    status: Starting,
+                    timestamp: Some(
+                        1767225634000,
+                    ),
+                },
+                StatusEntry {
+                    status: Working,
+                    timestamp: Some(
+                        1767225635000,
+                    ),
+                },
+            ],
+            data: Working {
+                reachout_timelock: None,
+                message_capping: Some(
+                    MessageCapping {
+                        capping_status: FirstWarning,
+                        total_quota: 1000,
+                        used_quota: 640,
+                        cycle_start: Some(
+                            1782874800,
+                        ),
+                        cycle_end: Some(
+                            1785553199,
+                        ),
+                        mv_status: Some(
+                            "NOT_ELIGIBLE",
+                        ),
+                        ote_status: Some(
+                            "NOT_ELIGIBLE",
+                        ),
+                    },
+                ),
+            },
+        },
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: Some(
+                    MessageCapping {
+                        capping_status: FirstWarning,
+                        total_quota: 1000,
+                        used_quota: 640,
+                        cycle_start: Some(
+                            1782874800,
+                        ),
+                        cycle_end: Some(
+                            1785553199,
+                        ),
+                        mv_status: Some(
+                            "NOT_ELIGIBLE",
+                        ),
+                        ote_status: Some(
+                            "NOT_ELIGIBLE",
+                        ),
+                    },
+                ),
+            },
+        ),
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Noweb,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "working-me": Decoded {
+        payload: SessionStatusBody {
+            name: Some(
+                "default",
+            ),
+            status: Working,
+            statuses: [
+                StatusEntry {
+                    status: Stopped,
+                    timestamp: Some(
+                        1767225631000,
+                    ),
+                },
+                StatusEntry {
+                    status: Starting,
+                    timestamp: Some(
+                        1767225632000,
+                    ),
+                },
+                StatusEntry {
+                    status: Working,
+                    timestamp: Some(
+                        1767225633000,
+                    ),
+                },
+            ],
+            data: None,
+        },
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Noweb,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "working-timelock": Decoded {
+        payload: SessionStatusBody {
+            name: Some(
+                "default",
+            ),
+            status: Working,
+            statuses: [
+                StatusEntry {
+                    status: Stopped,
+                    timestamp: Some(
+                        1767225632000,
+                    ),
+                },
+                StatusEntry {
+                    status: Starting,
+                    timestamp: Some(
+                        1767225633000,
+                    ),
+                },
+                StatusEntry {
+                    status: Working,
+                    timestamp: Some(
+                        1767225634000,
+                    ),
+                },
+            ],
+            data: Working {
+                reachout_timelock: Some(
+                    ReachoutTimelock {
+                        enforcement_type: "RESTRICT_ALL_COMPANIONS",
+                        is_active: true,
+                        time_enforcement_ends: Some(
+                            1784477333,
+                        ),
+                    },
+                ),
+                message_capping: None,
+            },
+        },
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: Some(
+                    ReachoutTimelock {
+                        enforcement_type: "RESTRICT_ALL_COMPANIONS",
+                        is_active: true,
+                        time_enforcement_ends: Some(
+                            1784477333,
+                        ),
+                    },
+                ),
+                message_capping: None,
+            },
+        ),
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Noweb,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+}

@@ -5,7 +5,7 @@
 //! [`crate::MessageId::parse`] itself, so an id form this build doesn't know
 //! never fails a whole message.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::ack::Ack;
@@ -14,16 +14,19 @@ use crate::ack::Ack;
 /// chat history (research receiving §4.2, sending §5.11).
 ///
 /// Unknown fields are ignored. `_data` is the engine's raw data and is kept
-/// as it came, so re-encoding leaves it unchanged.
+/// as it came, so re-encoding leaves it unchanged. Encoding writes every
+/// field, with `null` for the ones that are `None`.
 ///
 /// **Privacy:** `Debug` prints the message body and phone numbers. Never log
 /// it at `info` or above.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WaMessage {
     /// The full id, `{fromMe}_{chatId}_{msgId}[_{participant}]`.
     pub id: String,
     /// When the message was sent, in Unix **seconds**. A fractional value is
     /// rounded down.
+    #[serde(deserialize_with = "crate::de::unix_secs")]
     pub timestamp: i64,
     /// The chat id, or this account's id when sent by it. Missing from some
     /// channel and status examples (research channels §3.4, §3.8).
@@ -42,6 +45,7 @@ pub struct WaMessage {
     /// The text, or a media caption.
     pub body: Option<String>,
     /// Whether the message has media. `false` when missing.
+    #[serde(default, deserialize_with = "crate::de::flag")]
     pub has_media: bool,
     /// The media, when downloaded.
     pub media: Option<WaMedia>,
@@ -50,21 +54,26 @@ pub struct WaMessage {
     /// The ack. `null`, a code WAHA doesn't define, or a non-integer decodes
     /// to `None`, so a newer WAHA never fails the message; `ack_name` keeps
     /// the name.
+    #[serde(default, deserialize_with = "crate::ack::deserialize_lenient")]
     pub ack: Option<Ack>,
     /// The ack name, for example `READ`, or `UNKNOWN` with a `null` ack.
     pub ack_name: Option<String>,
     /// A shared location.
     pub location: Option<WaLocation>,
     /// Shared contacts, as vCard text (`vCards`).
+    #[serde(rename = "vCards")]
     pub v_cards: Option<Vec<String>>,
     /// The quoted message.
     pub reply_to: Option<WaReplyTo>,
-    /// `_data`: raw engine data, unstable and engine-specific.
+    /// `_data`: raw engine data, unstable and engine-specific. `null` when
+    /// missing.
+    #[serde(rename = "_data", default)]
     pub data: Value,
 }
 
 /// `WAMessage.media`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WaMedia {
     /// Where to download it. `null` when the server doesn't download media.
     /// The link expires (`WHATSAPP_FILES_LIFETIME`, 180 s by default).
@@ -81,11 +90,14 @@ pub struct WaMedia {
 
 /// `WALocation`. Received coordinates are strings (research sending §5.4);
 /// numbers are accepted too and kept as their decimal text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WaLocation {
     /// Latitude, as text.
+    #[serde(default, deserialize_with = "crate::de::string_or_number")]
     pub latitude: Option<String>,
     /// Longitude, as text.
+    #[serde(default, deserialize_with = "crate::de::string_or_number")]
     pub longitude: Option<String>,
     /// Whether it is a live location.
     pub live: Option<bool>,
@@ -104,7 +116,8 @@ pub struct WaLocation {
 /// `WAMessage.replyTo`: the quoted message.
 ///
 /// **Privacy:** `Debug` prints the quoted body. Never log it at `info` or above.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WaReplyTo {
     /// The **bare** id of the quoted message, not the full id. May be missing.
     pub id: Option<String>,
@@ -113,10 +126,12 @@ pub struct WaReplyTo {
     /// The quoted text.
     pub body: Option<String>,
     /// Whether the quoted message has media. `false` when missing.
+    #[serde(default, deserialize_with = "crate::de::flag")]
     pub has_media: bool,
     /// The quoted media (since WAHA 2026.4.1).
     pub media: Option<WaMedia>,
-    /// `_data`: raw engine data, kept as it came.
+    /// `_data`: raw engine data, kept as it came. `null` when missing.
+    #[serde(rename = "_data", default)]
     pub data: Value,
 }
 
@@ -124,7 +139,8 @@ pub struct WaReplyTo {
 /// contacts §4.6, receiving §4.10).
 ///
 /// **Privacy:** it holds phone numbers. Never log it at `info` or above.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GroupParticipant {
     /// The member's id, `@lid` or `@c.us`. Kept as text.
     pub id: String,
@@ -149,18 +165,17 @@ pub enum GroupRole {
     Unknown(String),
 }
 
-stub_deserialize!(
-    WaMessage,
-    WaMedia,
-    WaLocation,
-    WaReplyTo,
-    GroupParticipant,
-    GroupRole
-);
-
-impl Serialize for WaMessage {
-    fn serialize<S: Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
-        Err(serde::ser::Error::custom("not implemented"))
+impl<'de> Deserialize<'de> for GroupRole {
+    /// Any string decodes; unknown ones give [`GroupRole::Unknown`].
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let role = String::deserialize(deserializer)?;
+        Ok(match role.as_str() {
+            "left" => GroupRole::Left,
+            "participant" => GroupRole::Participant,
+            "admin" => GroupRole::Admin,
+            "superadmin" => GroupRole::Superadmin,
+            _ => GroupRole::Unknown(role),
+        })
     }
 }
 
@@ -423,7 +438,7 @@ mod tests {
     /// and shortest-form numbers, so the bytes must match exactly.
     #[test]
     fn reencoding_leaves_data_unchanged() {
-        let data = r#"{"a":[1,-2,3.5,null,true,false,[]],"big":9007199254740993,"empty":{},"nested":{"deep":{"k":["v",{"x":null}]},"emoji":"🙏 مرحبا","escaped":"line\nquote\"\u0001"},"neg":-9223372036854775808,"u":18446744073709551615,"z":0.1}"#;
+        let data = r#"{"a":[1,-2,3.5,null,true,false,[]],"big":9007199254740993,"empty":{},"neg":-9223372036854775808,"nested":{"deep":{"k":["v",{"x":null}]},"emoji":"🙏 مرحبا","escaped":"line\nquote\"\u0001"},"u":18446744073709551615,"z":0.1}"#;
         let reply_data = r#"{"Info":{"ServerID":105},"key":{"server_id":"101"}}"#;
         let text = format!(
             r#"{{"id":"false_1@c.us_A","timestamp":1,"from":"1@c.us","fromMe":false,

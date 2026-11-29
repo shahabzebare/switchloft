@@ -12,18 +12,8 @@
 
 #![warn(missing_docs)]
 
-// Red-phase stubs: replaced by real decoders in the next commit.
-macro_rules! stub_deserialize {
-    ($($t:ty),* $(,)?) => {$(
-        impl<'de> serde::Deserialize<'de> for $t {
-            fn deserialize<D: serde::Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
-                Err(serde::de::Error::custom("not implemented"))
-            }
-        }
-    )*};
-}
-
 pub mod ack;
+mod de;
 pub mod ids;
 pub mod message;
 pub mod server;

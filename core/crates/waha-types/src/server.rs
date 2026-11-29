@@ -27,13 +27,21 @@ pub enum Engine {
 }
 
 impl<'de> Deserialize<'de> for Engine {
-    fn deserialize<D: Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
-        Err(serde::de::Error::custom("not implemented"))
+    /// Any string or `null` decodes: names this build doesn't know give `Unknown`.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = Option::<String>::deserialize(deserializer)?;
+        Ok(match name.as_deref().unwrap_or_default() {
+            "WEBJS" => Engine::Webjs,
+            "WPP" => Engine::Wpp,
+            "NOWEB" => Engine::Noweb,
+            "GOWS" => Engine::Gows,
+            _ => Engine::Unknown,
+        })
     }
 }
 
 /// The server's tier. Since WAHA 2026.6.1 Plus is part of Core, so the tier
-/// only matters on older servers (research apps §1).
+/// only matters on older servers (research apps §6.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Tier {
     /// `CORE`
@@ -46,8 +54,14 @@ pub enum Tier {
 }
 
 impl<'de> Deserialize<'de> for Tier {
-    fn deserialize<D: Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
-        Err(serde::de::Error::custom("not implemented"))
+    /// Any string or `null` decodes: tiers this build doesn't know give `Unknown`.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = Option::<String>::deserialize(deserializer)?;
+        Ok(match name.as_deref().unwrap_or_default() {
+            "CORE" => Tier::Core,
+            "PLUS" => Tier::Plus,
+            _ => Tier::Unknown,
+        })
     }
 }
 
@@ -74,13 +88,13 @@ pub struct WahaVersion {
 
 impl WahaVersion {
     /// 2026.3.1: NOWEB and GOWS merge `@lid` and `@c.us` chats, and the
-    /// `merge` query param exists (research receiving §6, apps §8).
+    /// `merge` query param exists (research receiving §6, apps §8.3).
     pub const V2026_3_1: WahaVersion = WahaVersion::known(2026, 3, 1, "2026.3.1");
     /// 2026.4.3: `GET /api/{session}/new-message-id`, custom message ids on
-    /// send, API key scopes and `?x-api-key=` auth (research apps §8).
+    /// send, API key scopes and `?x-api-key=` auth (research apps §8.3).
     pub const V2026_4_3: WahaVersion = WahaVersion::known(2026, 4, 3, "2026.4.3");
     /// 2026.6.1: WAHA Plus merged into Core, so tier limits no longer apply
-    /// (research apps §1, channels §1).
+    /// (research apps §6.1, channels §1).
     pub const V2026_6_1: WahaVersion = WahaVersion::known(2026, 6, 1, "2026.6.1");
 
     const fn known(year: u32, month: u32, build: u32, raw: &'static str) -> Self {
@@ -98,8 +112,23 @@ impl WahaVersion {
     ///
     /// [`VersionError::NotCalVer`] for anything else, such as `latest`,
     /// `v2026.10.1` or `2026.10.1-beta`.
-    pub fn parse(_s: &str) -> Result<Self, VersionError> {
-        Err(VersionError::NotCalVer)
+    pub fn parse(s: &str) -> Result<Self, VersionError> {
+        let mut parts = s.split('.');
+        let (Some(year), Some(month), Some(build), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(VersionError::NotCalVer);
+        };
+        Ok(Self {
+            year: calver_part(year)?,
+            month: calver_part(month)?,
+            build: calver_part(build)?,
+            raw: Cow::Owned(s.to_owned()),
+        })
+    }
+
+    fn key(&self) -> (u32, u32, u32) {
+        (self.year, self.month, self.build)
     }
 
     /// The year part.
@@ -119,13 +148,13 @@ impl WahaVersion {
 
     /// The version exactly as the server reported it.
     pub fn as_str(&self) -> &str {
-        ""
+        &self.raw
     }
 }
 
 impl PartialEq for WahaVersion {
-    fn eq(&self, _other: &Self) -> bool {
-        false
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
     }
 }
 
@@ -138,22 +167,31 @@ impl PartialOrd for WahaVersion {
 }
 
 impl Ord for WahaVersion {
-    fn cmp(&self, _other: &Self) -> Ordering {
-        Ordering::Equal
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key().cmp(&other.key())
     }
 }
 
 impl Hash for WahaVersion {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (self.year, self.month, self.build).hash(state);
+        self.key().hash(state);
     }
 }
 
 impl fmt::Display for WahaVersion {
     /// The original string.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ok(())
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.raw)
     }
+}
+
+/// One CalVer part: non-empty ASCII digits that fit a `u32`. `u32::from_str`
+/// alone would also accept a leading `+`.
+fn calver_part(part: &str) -> Result<u32, VersionError> {
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(VersionError::NotCalVer);
+    }
+    part.parse().map_err(|_| VersionError::NotCalVer)
 }
 
 impl FromStr for WahaVersion {
@@ -166,14 +204,17 @@ impl FromStr for WahaVersion {
 
 /// `WAHAEnvironment`: `GET /api/server/version`, and `environment` on every
 /// event envelope (research sessions §4.10, receiving §2).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WahaEnvironment {
     /// The version string as reported. Kept as text so an odd version never
     /// fails decoding; [`WahaEnvironment::waha_version`] parses it.
     pub version: String,
-    /// The server's default engine.
+    /// The server's default engine. `Unknown` when missing.
+    #[serde(default)]
     pub engine: Engine,
-    /// The server's tier.
+    /// The server's tier. `Unknown` when missing.
+    #[serde(default)]
     pub tier: Tier,
     /// The browser path, for WEBJS and WPP.
     pub browser: Option<String>,
@@ -195,14 +236,9 @@ impl WahaEnvironment {
     }
 }
 
-impl<'de> Deserialize<'de> for WahaEnvironment {
-    fn deserialize<D: Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
-        Err(serde::de::Error::custom("not implemented"))
-    }
-}
-
 /// The WAHA worker in `WahaEnvironment.worker`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkerInfo {
     /// The worker id.
     pub id: Option<String>,
@@ -259,7 +295,7 @@ mod tests {
         assert_eq!(version("2026.3.1"), WahaVersion::V2026_3_1);
         assert!(version("2026.10.1") >= WahaVersion::V2026_6_1);
         assert!(version("2026.2.9") < WahaVersion::V2026_3_1);
-        let mut sorted = vec![
+        let mut sorted = [
             version("2026.10.1"),
             version("2023.10.12"),
             version("2026.9.2"),

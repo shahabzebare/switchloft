@@ -6,6 +6,7 @@
 //! Units are mixed (research receiving gotcha 11), so every timestamp field
 //! names its unit.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -34,17 +35,51 @@ impl SessionStatus {
     /// The status for a wire string. Never fails: unknown strings give
     /// [`SessionStatus::Unknown`].
     pub fn from_wire(s: &str) -> Self {
-        SessionStatus::Unknown(s.to_owned())
+        Self::known(s).unwrap_or_else(|| SessionStatus::Unknown(s.to_owned()))
     }
 
     /// The wire string.
     pub fn as_str(&self) -> &str {
-        ""
+        match self {
+            SessionStatus::Stopped => "STOPPED",
+            SessionStatus::Starting => "STARTING",
+            SessionStatus::ScanQrCode => "SCAN_QR_CODE",
+            SessionStatus::PasskeyRequired => "PASSKEY_REQUIRED",
+            SessionStatus::PasskeyConfirmationRequired => "PASSKEY_CONFIRMATION_REQUIRED",
+            SessionStatus::Working => "WORKING",
+            SessionStatus::Failed => "FAILED",
+            SessionStatus::Unknown(status) => status,
+        }
+    }
+
+    fn known(s: &str) -> Option<Self> {
+        Some(match s {
+            "STOPPED" => SessionStatus::Stopped,
+            "STARTING" => SessionStatus::Starting,
+            "SCAN_QR_CODE" => SessionStatus::ScanQrCode,
+            "PASSKEY_REQUIRED" => SessionStatus::PasskeyRequired,
+            "PASSKEY_CONFIRMATION_REQUIRED" => SessionStatus::PasskeyConfirmationRequired,
+            "WORKING" => SessionStatus::Working,
+            "FAILED" => SessionStatus::Failed,
+            _ => return None,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionStatus {
+    /// Any string decodes; unknown ones give [`SessionStatus::Unknown`].
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let status = String::deserialize(deserializer)?;
+        Ok(match Self::known(&status) {
+            Some(known) => known,
+            None => SessionStatus::Unknown(status),
+        })
     }
 }
 
 /// One entry of `statuses`: the last few status changes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StatusEntry {
     /// The status.
     pub status: SessionStatus,
@@ -56,7 +91,8 @@ pub struct StatusEntry {
 /// receiving §4.1, sessions §4.11).
 ///
 /// `data` is decoded with the status as context, by [`StatusData::from_parts`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(from = "SessionStatusBodyWire")]
 pub struct SessionStatusBody {
     /// The session name. Some examples leave it out.
     pub name: Option<String>,
@@ -66,6 +102,28 @@ pub struct SessionStatusBody {
     pub statuses: Vec<StatusEntry>,
     /// What the status carries.
     pub data: StatusData,
+}
+
+/// `SessionStatusBody` as sent, before `data` is typed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionStatusBodyWire {
+    name: Option<String>,
+    status: SessionStatus,
+    statuses: Option<Vec<StatusEntry>>,
+    data: Option<Value>,
+}
+
+impl From<SessionStatusBodyWire> for SessionStatusBody {
+    fn from(wire: SessionStatusBodyWire) -> Self {
+        let data = StatusData::from_parts(&wire.status, wire.data);
+        Self {
+            name: wire.name,
+            status: wire.status,
+            statuses: wire.statuses.unwrap_or_default(),
+            data,
+        }
+    }
 }
 
 /// What a `session.status` event carries in `data`, typed by its status.
@@ -105,13 +163,68 @@ impl StatusData {
     /// Types `data` using the status it arrived with. Never fails and never
     /// panics: `null` or missing data gives [`StatusData::None`], and any
     /// shape that doesn't fit gives [`StatusData::Raw`].
-    pub fn from_parts(_status: &SessionStatus, _data: Option<Value>) -> StatusData {
-        StatusData::None
+    pub fn from_parts(status: &SessionStatus, data: Option<Value>) -> StatusData {
+        let data = match data {
+            None | Some(Value::Null) => return StatusData::None,
+            Some(data) => data,
+        };
+        let typed = match status {
+            SessionStatus::PasskeyRequired => PasskeyChallenge::deserialize(&data)
+                .ok()
+                .map(StatusData::PasskeyChallenge),
+            SessionStatus::PasskeyConfirmationRequired => data
+                .get("code")
+                .and_then(Value::as_str)
+                .map(|code| StatusData::PasskeyConfirmation {
+                    code: code.to_owned(),
+                }),
+            SessionStatus::Working => Self::working(&data),
+            SessionStatus::Failed => Self::failed(&data),
+            _ => None,
+        };
+        match typed {
+            Some(typed) => typed,
+            None => StatusData::Raw(data),
+        }
+    }
+
+    /// `{reachoutTimelock?, messageCapping?}` with at least one of the keys.
+    fn working(data: &Value) -> Option<StatusData> {
+        let object = data.as_object()?;
+        let timelock = object.get("reachoutTimelock");
+        let capping = object.get("messageCapping");
+        if timelock.is_none() && capping.is_none() {
+            return None;
+        }
+        Some(StatusData::Working {
+            reachout_timelock: decode_nullable(timelock)?,
+            message_capping: decode_nullable(capping)?,
+        })
+    }
+
+    /// `{reason: null}` or `{reason: {event, …}}`.
+    fn failed(data: &Value) -> Option<StatusData> {
+        match data.as_object()?.get("reason")? {
+            Value::Null => Some(StatusData::Failed { reason: None }),
+            reason => FailedReason::from_value(reason).map(|reason| StatusData::Failed {
+                reason: Some(reason),
+            }),
+        }
+    }
+}
+
+/// A key that may be missing or `null`: `Some(None)` then, `Some(Some(t))`
+/// when it decodes, and `None` when it is present but doesn't decode.
+fn decode_nullable<T: DeserializeOwned>(value: Option<&Value>) -> Option<Option<T>> {
+    match value {
+        None | Some(Value::Null) => Some(None),
+        Some(value) => T::deserialize(value).ok().map(Some),
     }
 }
 
 /// The WebAuthn request options of `PASSKEY_REQUIRED` (research sessions §4.8).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PasskeyChallenge {
     /// The base64url challenge.
     pub challenge: String,
@@ -119,7 +232,8 @@ pub struct PasskeyChallenge {
     pub timeout: Option<u64>,
     /// The relying party, `web.whatsapp.com`.
     pub rp_id: Option<String>,
-    /// The credentials WhatsApp accepts.
+    /// The credentials WhatsApp accepts. Empty when missing.
+    #[serde(default)]
     pub allow_credentials: Vec<PasskeyCredential>,
     /// The WebAuthn user-verification requirement, for example `required`.
     pub user_verification: Option<String>,
@@ -128,13 +242,16 @@ pub struct PasskeyChallenge {
 }
 
 /// One entry of `allowCredentials`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PasskeyCredential {
     /// The base64url credential id.
     pub id: String,
-    /// The credential type, `public-key`.
+    /// The credential type (`type`), `public-key`.
+    #[serde(rename = "type")]
     pub kind: Option<String>,
-    /// The transports, for example `internal` and `hybrid`.
+    /// The transports, for example `internal` and `hybrid`. Empty when missing.
+    #[serde(default)]
     pub transports: Vec<String>,
 }
 
@@ -167,7 +284,30 @@ impl FailedReason {
     /// is missing or 0 (unknown). It only converts the unit: whether the value
     /// is a duration or a Unix time is an open question on #21.
     pub fn expire_secs(&self) -> Option<i64> {
-        None
+        const NANOS_PER_SEC: i64 = 1_000_000_000;
+        self.expire
+            .filter(|&nanos| nanos > 0)
+            .map(|nanos| nanos / NANOS_PER_SEC)
+    }
+
+    /// Reads the reason object by hand: `event` must be a string; the
+    /// PascalCase fields are taken when they have the expected type and left
+    /// out otherwise (they stay in `raw`).
+    fn from_value(reason: &Value) -> Option<Self> {
+        let object = reason.as_object()?;
+        let event = FailedEvent::from_wire(object.get("event")?.as_str()?);
+        let int = |key: &str| object.get(key).and_then(Value::as_i64);
+        Some(Self {
+            event,
+            reason: int("Reason"),
+            code: int("Code"),
+            expire: int("Expire"),
+            message: object
+                .get("Message")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            raw: reason.clone(),
+        })
     }
 }
 
@@ -190,9 +330,24 @@ pub enum FailedEvent {
     Unknown(String),
 }
 
+impl FailedEvent {
+    fn from_wire(event: &str) -> Self {
+        match event {
+            "LoggedOut" => FailedEvent::LoggedOut,
+            "TemporaryBan" => FailedEvent::TemporaryBan,
+            "ClientOutdated" => FailedEvent::ClientOutdated,
+            "StreamReplaced" => FailedEvent::StreamReplaced,
+            "ConnectFailure" => FailedEvent::ConnectFailure,
+            "CATRefreshError" => FailedEvent::CatRefreshError,
+            other => FailedEvent::Unknown(other.to_owned()),
+        }
+    }
+}
+
 /// `ReachoutTimelockData`: sends to new contacts fail with error 463 while it
 /// is active (research sessions §4.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReachoutTimelock {
     /// The enforcement type, an open set such as `RESTRICT_ALL_COMPANIONS`.
     pub enforcement_type: String,
@@ -204,7 +359,8 @@ pub struct ReachoutTimelock {
 
 /// `MessageCappingData`: once capped, sends to new contacts fail with error
 /// 475 until the cycle ends (research sessions §4.5).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageCapping {
     /// How close the account is to the cap.
     pub capping_status: CappingStatus,
@@ -237,12 +393,27 @@ pub enum CappingStatus {
     Unknown(String),
 }
 
+impl<'de> Deserialize<'de> for CappingStatus {
+    /// Any string decodes; unknown ones give [`CappingStatus::Unknown`].
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let status = String::deserialize(deserializer)?;
+        Ok(match status.as_str() {
+            "NONE" => CappingStatus::None,
+            "FIRST_WARNING" => CappingStatus::FirstWarning,
+            "SECOND_WARNING" => CappingStatus::SecondWarning,
+            "CAPPED" => CappingStatus::Capped,
+            _ => CappingStatus::Unknown(status),
+        })
+    }
+}
+
 /// `MeInfo`: the logged-in account, in `me` on every event envelope and in
 /// session info (research receiving §2, sessions §4.1).
 ///
 /// **Privacy:** it holds the user's phone number and name. Never log it at
 /// `info` or above.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MeInfo {
     /// The account's `@c.us` id. Kept as text; the core parses it.
     pub id: String,
@@ -255,22 +426,12 @@ pub struct MeInfo {
     pub push_name: Option<String>,
     /// The reach-out timelock, once one has been seen. A value that doesn't
     /// decode gives `None` instead of failing the whole envelope.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub reachout_timelock: Option<ReachoutTimelock>,
     /// Message capping, once seen. A value that doesn't decode gives `None`.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub message_capping: Option<MessageCapping>,
 }
-
-stub_deserialize!(
-    SessionStatus,
-    StatusEntry,
-    SessionStatusBody,
-    PasskeyChallenge,
-    PasskeyCredential,
-    ReachoutTimelock,
-    MessageCapping,
-    CappingStatus,
-    MeInfo,
-);
 
 #[cfg(test)]
 mod tests {

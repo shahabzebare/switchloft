@@ -1,0 +1,525 @@
+---
+source: crates/waha-types/tests/fixtures.rs
+expression: decoded
+---
+{
+    "document": Decoded {
+        payload: WaMessage {
+            id: "false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA5",
+            timestamp: 1767225641,
+            from: Some(
+                "22222222222@c.us",
+            ),
+            from_me: Some(
+                false,
+            ),
+            source: None,
+            to: Some(
+                "11111111111@c.us",
+            ),
+            participant: None,
+            author: None,
+            body: Some(
+                "",
+            ),
+            has_media: true,
+            media: Some(
+                WaMedia {
+                    url: Some(
+                        "http://localhost:3000/api/files/false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA5.pdf",
+                    ),
+                    mimetype: Some(
+                        "application/pdf",
+                    ),
+                    filename: Some(
+                        "report.pdf",
+                    ),
+                    s3: None,
+                    error: None,
+                },
+            ),
+            media_url: None,
+            ack: Some(
+                Device,
+            ),
+            ack_name: Some(
+                "DEVICE",
+            ),
+            location: None,
+            v_cards: None,
+            reply_to: None,
+            data: Object {},
+        },
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Gows,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "group-text": Decoded {
+        payload: WaMessage {
+            id: "false_120363000000000001@g.us_AAAAAAAAAAAAAAAAAAA6_100000000000099@lid",
+            timestamp: 1767225643,
+            from: Some(
+                "120363000000000001@g.us",
+            ),
+            from_me: Some(
+                false,
+            ),
+            source: None,
+            to: Some(
+                "11111111111@c.us",
+            ),
+            participant: Some(
+                "100000000000099@lid",
+            ),
+            author: None,
+            body: Some(
+                "Hello group",
+            ),
+            has_media: false,
+            media: None,
+            media_url: None,
+            ack: Some(
+                Device,
+            ),
+            ack_name: Some(
+                "DEVICE",
+            ),
+            location: None,
+            v_cards: None,
+            reply_to: None,
+            data: Object {},
+        },
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Gows,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "image": Decoded {
+        payload: WaMessage {
+            id: "false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA3",
+            timestamp: 1767225639,
+            from: Some(
+                "22222222222@c.us",
+            ),
+            from_me: Some(
+                false,
+            ),
+            source: None,
+            to: Some(
+                "11111111111@c.us",
+            ),
+            participant: None,
+            author: None,
+            body: Some(
+                "Look at this",
+            ),
+            has_media: true,
+            media: Some(
+                WaMedia {
+                    url: Some(
+                        "http://localhost:3000/api/files/false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA3.jpeg",
+                    ),
+                    mimetype: Some(
+                        "image/jpeg",
+                    ),
+                    filename: None,
+                    s3: None,
+                    error: None,
+                },
+            ),
+            media_url: None,
+            ack: Some(
+                Device,
+            ),
+            ack_name: Some(
+                "DEVICE",
+            ),
+            location: None,
+            v_cards: None,
+            reply_to: None,
+            data: Object {},
+        },
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Gows,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "own-api": Decoded {
+        payload: WaMessage {
+            id: "true_22222222222@c.us_AAAAAAAAAAAAAAAAAA10",
+            timestamp: 1767225642,
+            from: Some(
+                "11111111111@c.us",
+            ),
+            from_me: Some(
+                true,
+            ),
+            source: Some(
+                "api",
+            ),
+            to: Some(
+                "22222222222@c.us",
+            ),
+            participant: None,
+            author: None,
+            body: Some(
+                "Sent from the API",
+            ),
+            has_media: false,
+            media: None,
+            media_url: None,
+            ack: Some(
+                Server,
+            ),
+            ack_name: Some(
+                "SERVER",
+            ),
+            location: None,
+            v_cards: None,
+            reply_to: None,
+            data: Object {},
+        },
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Gows,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "reply": Decoded {
+        payload: WaMessage {
+            id: "false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA2",
+            timestamp: 1767225638,
+            from: Some(
+                "22222222222@c.us",
+            ),
+            from_me: Some(
+                false,
+            ),
+            source: None,
+            to: Some(
+                "11111111111@c.us",
+            ),
+            participant: None,
+            author: None,
+            body: Some(
+                "Sounds good",
+            ),
+            has_media: false,
+            media: None,
+            media_url: None,
+            ack: Some(
+                Device,
+            ),
+            ack_name: Some(
+                "DEVICE",
+            ),
+            location: None,
+            v_cards: None,
+            reply_to: Some(
+                WaReplyTo {
+                    id: Some(
+                        "AAAAAAAAAAAAAAAAAAA9",
+                    ),
+                    participant: Some(
+                        "11111111111@c.us",
+                    ),
+                    body: Some(
+                        "Check this out!",
+                    ),
+                    has_media: false,
+                    media: None,
+                    data: Object {},
+                },
+            ),
+            data: Object {},
+        },
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Gows,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "text": Decoded {
+        payload: WaMessage {
+            id: "false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA1",
+            timestamp: 1767225637,
+            from: Some(
+                "22222222222@c.us",
+            ),
+            from_me: Some(
+                false,
+            ),
+            source: None,
+            to: Some(
+                "11111111111@c.us",
+            ),
+            participant: None,
+            author: None,
+            body: Some(
+                "Hi there!",
+            ),
+            has_media: false,
+            media: None,
+            media_url: None,
+            ack: Some(
+                Device,
+            ),
+            ack_name: Some(
+                "DEVICE",
+            ),
+            location: None,
+            v_cards: None,
+            reply_to: None,
+            data: Object {},
+        },
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Gows,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+    "voice": Decoded {
+        payload: WaMessage {
+            id: "false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA4",
+            timestamp: 1767225640,
+            from: Some(
+                "22222222222@c.us",
+            ),
+            from_me: Some(
+                false,
+            ),
+            source: None,
+            to: Some(
+                "11111111111@c.us",
+            ),
+            participant: None,
+            author: None,
+            body: Some(
+                "",
+            ),
+            has_media: true,
+            media: Some(
+                WaMedia {
+                    url: Some(
+                        "http://localhost:3000/api/files/false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA4.oga",
+                    ),
+                    mimetype: Some(
+                        "audio/ogg; codecs=opus",
+                    ),
+                    filename: None,
+                    s3: None,
+                    error: None,
+                },
+            ),
+            media_url: None,
+            ack: Some(
+                Device,
+            ),
+            ack_name: Some(
+                "DEVICE",
+            ),
+            location: None,
+            v_cards: None,
+            reply_to: None,
+            data: Object {},
+        },
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        environment: WahaEnvironment {
+            version: "2026.10.1",
+            engine: Gows,
+            tier: Core,
+            browser: None,
+            platform: Some(
+                "linux/x86",
+            ),
+            worker: Some(
+                WorkerInfo {
+                    id: Some(
+                        "waha",
+                    ),
+                },
+            ),
+        },
+    },
+}
