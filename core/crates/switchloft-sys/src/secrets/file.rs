@@ -188,7 +188,8 @@ impl FileStore {
     /// replaced by one the session key can't read.
     ///
     /// Waits while another call on this store runs: an unlock holds the
-    /// store for its whole Argon2 run, which can take a second.
+    /// store while it waits for the lock file and for its whole Argon2 run
+    /// (see [`FileStore::unlock`] for how long that can be).
     #[must_use]
     pub fn is_locked(&self) -> bool {
         matches!(*self.state(), State::Locked)
@@ -203,6 +204,32 @@ impl FileStore {
     /// Any passphrase is accepted, even an empty one. The prompt that asks
     /// for it (no task owns it yet; spec M1-12, open questions) must ask for
     /// a strong one when the file is new.
+    ///
+    /// # Blocking
+    ///
+    /// Call it from `spawn_blocking` in async code. Argon2 runs with the
+    /// settings in the file's header: about 0.1 s with the defaults (64 MiB,
+    /// 3 passes) and about 1.5 s with the largest settings a header may ask
+    /// for (256 MiB, 16 passes), measured on a recent laptop; slower
+    /// machines take several times longer.
+    ///
+    /// For all of that time it holds the exclusive lock on
+    /// `secrets.enc.lock`, from reading the file to the end. That makes
+    /// "read the file, or create it if it is missing" one step, so two stores
+    /// that unlock at once can't both create the file under different salts,
+    /// with the second file replacing the first and any key saved in it.
+    /// An existing file shares that step, so its Argon2 run is inside the
+    /// lock too. Meanwhile:
+    /// - every call on another store on the same file (another app instance)
+    ///   waits for the lock;
+    /// - every other call on this store, [`FileStore::is_locked`] included,
+    ///   waits for this one.
+    ///
+    /// Taking the lock has no timeout. If other stores hold it, this call
+    /// first waits for their calls on the file to finish: a read or write of
+    /// the file each, or an Argon2 run for another unlock. If a process
+    /// holding the lock hangs, this call waits until that process exits and
+    /// the OS releases its lock.
     ///
     /// # Errors
     ///
@@ -238,7 +265,11 @@ impl FileStore {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).map_err(io_error)?;
         }
-        // Exclusive: another store may be creating or replacing the file.
+        // Exclusive, and held through Argon2: another store may be creating
+        // or replacing the file, and checking for the file and creating it
+        // must be one step. An existing file could instead be read under a
+        // shared lock and derived with no lock held (its nonce shows a later
+        // change); that is not done, to keep one path (see `unlock`'s docs).
         let _lock = self.lock(LockMode::Exclusive)?;
         match read_file(&self.path)? {
             Some(bytes) => open_file(&bytes, passphrase),

@@ -282,7 +282,8 @@ impl OpenedStore {
     /// the OS keychain.
     ///
     /// For the secrets file it waits while another call on the store runs:
-    /// an unlock holds the store for its whole Argon2 run.
+    /// an unlock holds the store while it waits for the lock file and for
+    /// its whole Argon2 run (see [`OpenedStore::unlock`]).
     #[must_use]
     pub fn needs_unlock(&self) -> bool {
         match &self.backend {
@@ -307,7 +308,15 @@ impl OpenedStore {
     /// fell back to it (see `FileStore::unlock`). The OS keychain has
     /// nothing to unlock: it returns `Ok(())` and ignores the passphrase.
     ///
-    /// Blocks while Argon2 runs; use `spawn_blocking` in async code.
+    /// Blocks while Argon2 runs; use `spawn_blocking` in async code. For the
+    /// secrets file that is about 0.1 s with the default settings and about
+    /// 1.5 s with the largest a file's header may ask for (on a recent
+    /// laptop; slower machines take several times longer). All that time it
+    /// holds the file's exclusive lock, so other app instances on the same
+    /// file wait, and so do this store's other calls. Taking the lock has no
+    /// timeout: it first waits for any call another instance is running on
+    /// the file, and for that process to exit if it hangs while holding the
+    /// lock. `FileStore::unlock` explains why the lock is held.
     ///
     /// # Errors
     ///
@@ -371,7 +380,9 @@ const FILE_FALLBACK_ALLOWED: bool = cfg!(all(target_os = "linux", feature = "fil
 /// running; the user must restart the app to use the keychain.
 ///
 /// This call blocks (it may talk to D-Bus on Linux); use `spawn_blocking` in
-/// async code.
+/// async code. It only checks whether the secrets file exists: it does not
+/// read it or take its lock, so it never waits for another app instance;
+/// [`OpenedStore::unlock`] does.
 ///
 /// # Errors
 ///
