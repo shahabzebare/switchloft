@@ -448,6 +448,33 @@ fn init_after_another_global_subscriber_fails_every_time_and_leaves_the_folder_a
     );
 }
 
+#[test]
+fn init_after_a_scoped_subscriber_was_used_still_installs_logging() {
+    if let Some(dir) = child_dir() {
+        // A scoped subscriber (a test helper, a capture) is not a global one,
+        // but `tracing` remembers that one was ever set.
+        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
+            tracing::info!(target: "switchloft_core", "inside-scope-marker");
+        });
+        let guard = logging::init(LogConfig::new(&dir)).expect("init installs logging");
+        assert!(guard.warnings().is_empty(), "{:?}", guard.warnings());
+        tracing::info!(target: "switchloft_core", "after-scoped-marker");
+        drop(guard);
+        return;
+    }
+    let tmp = TempDir::new("after-scoped");
+    let dir = &tmp.0;
+    run_child(
+        "init_after_a_scoped_subscriber_was_used_still_installs_logging",
+        dir,
+        None,
+    );
+    let text = log_text(dir);
+    assert!(text.contains("after-scoped-marker"), "{text}");
+    // That line went to the scoped subscriber, not to the file.
+    assert!(!text.contains("inside-scope-marker"), "{text}");
+}
+
 #[cfg(unix)]
 #[test]
 fn read_only_logs_dir_still_logs_to_stderr_with_a_warning() {
