@@ -84,9 +84,11 @@ pub struct SpikeWindow {
     /// Up to `radius` messages newer than the target, oldest first: the one
     /// just after the target comes first.
     pub newer: Vec<SpikeMessageDto>,
-    /// Whether `older` reaches the oldest message (pk 1).
+    /// Whether nothing is older than `older` (or than the target, when
+    /// `older` is empty).
     pub reached_oldest: bool,
-    /// Whether `newer` reaches the newest message.
+    /// Whether nothing is newer than `newer` (or than the target, when
+    /// `newer` is empty).
     pub reached_newest: bool,
 }
 
@@ -109,7 +111,8 @@ pub enum SpikeError {
 }
 
 /// Loads the generated fixture chat in `dir` (a `generated/tenk` folder laid
-/// out like `tools/fixtures/`) and makes it the chat [`spike_page`] serves.
+/// out like `tools/fixtures/`) and makes it the chat the other spike
+/// functions read.
 /// Reads every line once, and reads each image's size and each voice note's
 /// length from its file.
 ///
@@ -148,9 +151,9 @@ pub async fn spike_messages_around(pk: i64, radius: u32) -> Result<SpikeWindow, 
 }
 
 /// Up to `limit` messages newer than `after_pk`, oldest first. `limit` is
-/// capped at 500. For a `limit` above 0, fewer than `limit` messages means
-/// the newest message is among them, and an empty list means there is
-/// nothing newer.
+/// capped at 500. For a `limit` from 1 to 500, fewer than `limit` messages
+/// means the newest message is among them, and an empty list means there
+/// is nothing newer. (Above 500, compare with 500.)
 ///
 /// # Errors
 /// [`SpikeError::NotOpened`] before [`spike_open_chat`] succeeded.
@@ -161,9 +164,10 @@ pub async fn spike_page_newer(
     SLOT.with_chat(|chat| chat.page_newer(after_pk, limit))
 }
 
-/// The pk of the first message, in chat order, sent at or after `ts` (Unix
-/// seconds). `None` when every message is older. For jump-to-date, Dart
-/// passes local midnight of the chosen day.
+/// The pk of the earliest message sent at or after `ts` (Unix seconds), the
+/// lowest pk among messages sent in the same second. `None` when every
+/// message is older. For jump-to-date, Dart passes local midnight of the
+/// chosen day.
 ///
 /// # Errors
 /// [`SpikeError::NotOpened`] before [`spike_open_chat`] succeeded.

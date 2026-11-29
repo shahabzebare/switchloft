@@ -48,6 +48,7 @@ impl SpikeChat {
                 serde_json::from_str(line).map_err(|_| SpikeError::FixtureInvalid)?;
             let pk = i64::try_from(raws.len() + 1).map_err(|_| SpikeError::FixtureInvalid)?;
             if let Some(id) = raw.id.as_deref().and_then(bare_id) {
+                // IDs are unique in a chat; if one repeats, the first wins.
                 pks_by_id.entry(id.to_owned()).or_insert(pk);
             }
             raws.push((pk, raw));
@@ -116,12 +117,16 @@ impl SpikeChat {
         self.messages[start..end].to_vec()
     }
 
-    /// The pk of the first message, in chat order, with a timestamp at or
-    /// after `ts`.
+    /// The pk of the earliest message sent at or after `ts`.
     pub(crate) fn first_pk_on_or_after(&self, ts: i64) -> Option<i64> {
-        // A scan, so it is right even if timestamps aren't in order. The
-        // fixture has 10k messages; production uses an index (#73).
-        self.messages.iter().find(|m| m.ts >= ts).map(|m| m.pk)
+        // The earliest such message, and the lowest pk among equal times, as
+        // an indexed `ORDER BY ts, pk LIMIT 1` would give in production
+        // (#73). A scan is fast enough for the 10k fixture.
+        self.messages
+            .iter()
+            .filter(|m| m.ts >= ts)
+            .min_by_key(|m| (m.ts, m.pk))
+            .map(|m| m.pk)
     }
 
     /// The index of the message with `pk`, if there is one.
@@ -317,7 +322,12 @@ impl RawMessage {
             body: self.body.unwrap_or_default(),
             kind,
             reply: self.reply_to.map(|r| SpikeReplyDto {
-                pk: r.id.as_ref().and_then(|id| pks_by_id.get(id)).copied(),
+                // WAHA sends the bare ID; a serialized one is found too.
+                pk: r
+                    .id
+                    .as_deref()
+                    .and_then(|id| pks_by_id.get(id).or_else(|| pks_by_id.get(bare_id(id)?)))
+                    .copied(),
                 sender: r.participant.unwrap_or_default(),
                 body: r.body.unwrap_or_default(),
                 has_media: r.has_media.unwrap_or(false),
@@ -332,7 +342,7 @@ impl RawMessage {
     }
 }
 
-/// The chat `api::spike_page` serves. Opening another chat replaces it.
+/// The chat the `api::spike` reads use. Opening another chat replaces it.
 pub(crate) struct SpikeSlot(Mutex<Option<Arc<SpikeChat>>>);
 
 pub(crate) static SLOT: SpikeSlot = SpikeSlot::new();
@@ -1074,7 +1084,10 @@ mod tests {
     fn around_the_newest_message_with_radius_zero_reaches_the_newest() {
         let (_, chat) = five();
         let window = chat.around(5, 0).expect("pk 5 exists");
-        assert_eq!((window.reached_oldest, window.reached_newest), (false, true));
+        assert_eq!(
+            (window.reached_oldest, window.reached_newest),
+            (false, true)
+        );
     }
 
     #[test]
@@ -1159,7 +1172,8 @@ mod tests {
                 .all(|(pk, quoted)| quoted.is_some_and(|q| q < pk)),
             "every quote resolves to an earlier message"
         );
-        assert_eq!(chat.first_pk_on_or_after(all[9_999].ts), Some(1));
+        let oldest = chat.around(1, 0).expect("pk 1 exists").target;
+        assert_eq!(chat.first_pk_on_or_after(oldest.ts), Some(1));
         let window = chat.around(5_000, 50).expect("pk 5000 exists");
         assert_eq!((window.older.len(), window.newer.len()), (50, 50));
         eprintln!("opened 10k messages in {took:?}");
