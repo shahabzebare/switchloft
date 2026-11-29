@@ -7,6 +7,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 fixtures="$here/fixtures/check-secrets"
 failed=0
 
+# Only a fixture's code may trip the check. A comment that names a token
+# would make a bad fixture fail even if the check never matched its code.
+if comments=$(grep -rnE '//.*(Secret|expose\()' -- "$fixtures"); then
+  printf '%s\n' "$comments" | sed "s|^$fixtures/|FAIL  |"
+  echo "FAIL  a fixture comment names Secret or expose(; reword it so only code trips the check"; failed=1
+else
+  echo "OK    no fixture comment names Secret or expose("
+fi
+
 expect_fail() {
   if sh "$here/check-secrets.sh" "$1" >/dev/null 2>&1; then
     echo "FAIL  check-secrets passed on $2, which breaks the rule"; failed=1
