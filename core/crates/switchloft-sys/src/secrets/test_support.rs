@@ -1,12 +1,14 @@
 //! Test helpers for the secrets module: temp folders, a log capture and a
 //! cheap KDF setting. Test-only (`#[cfg(test)]`).
 
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 
 use tracing::field::{Field, Visit};
+use tracing::subscriber::Interest;
 use tracing::{Event, Metadata, Subscriber, span};
 
 static FOLDERS: AtomicUsize = AtomicUsize::new(0);
@@ -62,16 +64,48 @@ pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// A minimal `tracing` subscriber that writes every event and span field into
-/// a string, so a test can search what would have been logged. Install it with
-/// [`LogCapture::run`]; it records all levels.
+/// Captures what `tracing` would log on this thread, so a test can search
+/// it. Install it with [`LogCapture::run`]; it records all levels.
+///
+/// Every capture writes through one process-wide subscriber, installed on
+/// first use, that sends each event to the capture running on the thread
+/// that logged it. A scoped subscriber per test (`with_default`) is not
+/// reliable: `tracing` caches a callsite's interest the first time it fires,
+/// and while one scoped subscriber exists it asks the firing thread's
+/// default. A parallel test that fires a callsite first, with no capture,
+/// then caches `never`, and every capture misses that callsite's events.
 #[derive(Clone, Default)]
 pub(crate) struct LogCapture(Arc<Mutex<String>>);
 
+thread_local! {
+    /// The capture running on this thread, if any.
+    static ACTIVE: RefCell<Option<Arc<Mutex<String>>>> = const { RefCell::new(None) };
+}
+
+static ROUTER: Once = Once::new();
+
 impl LogCapture {
-    /// Runs `f` with this capture as the thread's subscriber.
+    /// Runs `f` with this capture recording the thread's events.
     pub(crate) fn run<T>(&self, f: impl FnOnce() -> T) -> T {
-        tracing::subscriber::with_default(self.clone(), f)
+        /// Puts back the earlier capture, even if `f` panics.
+        struct Restore(Option<Arc<Mutex<String>>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let earlier = self.0.take();
+                ACTIVE.with(|active| *active.borrow_mut() = earlier);
+            }
+        }
+
+        ROUTER.call_once(|| {
+            tracing::subscriber::set_global_default(Router)
+                .expect("no other global subscriber in the switchloft-sys tests");
+        });
+        // A callsite that fired on another thread while the router was
+        // being installed may have cached `never`; ask again.
+        tracing::callsite::rebuild_interest_cache();
+        let earlier = ACTIVE.with(|active| active.borrow_mut().replace(Arc::clone(&self.0)));
+        let _restore = Restore(earlier);
+        f()
     }
 
     /// Everything captured so far.
@@ -81,11 +115,16 @@ impl LogCapture {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+}
 
-    fn append(&self, f: impl FnOnce(&mut String)) {
-        let mut text = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        f(&mut text);
-    }
+/// Appends to the capture running on this thread; does nothing if none is.
+fn append(f: impl FnOnce(&mut String)) {
+    ACTIVE.with(|active| {
+        if let Some(buffer) = active.borrow().as_ref() {
+            let mut text = buffer.lock().unwrap_or_else(PoisonError::into_inner);
+            f(&mut text);
+        }
+    });
 }
 
 struct Fields<'a>(&'a mut String);
@@ -96,13 +135,21 @@ impl Visit for Fields<'_> {
     }
 }
 
-impl Subscriber for LogCapture {
+/// The process-wide subscriber behind every [`LogCapture`]. It is
+/// interested in every callsite, so no thread can cache `never`.
+struct Router;
+
+impl Subscriber for Router {
+    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
+        Interest::always()
+    }
+
     fn enabled(&self, _: &Metadata<'_>) -> bool {
         true
     }
 
     fn new_span(&self, attrs: &span::Attributes<'_>) -> span::Id {
-        self.append(|text| {
+        append(|text| {
             text.push_str("\nspan");
             attrs.record(&mut Fields(text));
         });
@@ -110,13 +157,13 @@ impl Subscriber for LogCapture {
     }
 
     fn record(&self, _: &span::Id, values: &span::Record<'_>) {
-        self.append(|text| values.record(&mut Fields(text)));
+        append(|text| values.record(&mut Fields(text)));
     }
 
     fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
 
     fn event(&self, event: &Event<'_>) {
-        self.append(|text| {
+        append(|text| {
             let _ = write!(text, "\n{}", event.metadata().level());
             event.record(&mut Fields(text));
         });
