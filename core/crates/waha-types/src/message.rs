@@ -518,14 +518,43 @@ mod tests {
         );
     }
 
+    /// Review finding: JS engines write doubles with up to 17 significant
+    /// digits, and every one of them must come back as the same double.
+    #[test]
+    fn reencoding_keeps_full_precision_doubles_in_data() {
+        let text = r#"{"id":"false_1@c.us_A","timestamp":1,
+            "_data":{"big":18446744073709551616,"lat":0.9529788629959415,"lng":-116.54762680476847}}"#;
+        let decoded: WaMessage = serde_json::from_str(text).expect("message decodes");
+        assert_eq!(decoded.data["lat"].as_f64(), Some(0.952_978_862_995_941_5));
+        assert_eq!(decoded.data["lng"].as_f64(), Some(-116.547_626_804_768_47));
+        // Past the 64-bit range an integer is kept as the nearest double,
+        // which is the value a JS engine held.
+        assert_eq!(decoded.data["big"].as_f64(), Some(2_f64.powi(64)));
+
+        let reencoded = serde_json::to_string(&decoded.data).expect("_data encodes");
+        assert!(
+            reencoded.contains(r#""lat":0.9529788629959415"#),
+            "{reencoded}"
+        );
+        assert!(
+            reencoded.contains(r#""lng":-116.54762680476847"#),
+            "{reencoded}"
+        );
+        let again: Value = serde_json::from_str(&reencoded).expect("valid JSON");
+        assert_eq!(again, decoded.data);
+    }
+
+    fn arb_double() -> impl Strategy<Value = f64> {
+        any::<f64>().prop_filter("JSON has no NaN or infinity", |f| f.is_finite())
+    }
+
     fn arb_json() -> impl Strategy<Value = Value> {
         let leaf = prop_oneof![
             Just(Value::Null),
             any::<bool>().prop_map(Value::Bool),
             any::<i64>().prop_map(Value::from),
             any::<u64>().prop_map(Value::from),
-            // Dyadic fractions are exact in binary and short in decimal.
-            (-1_000_000_i32..1_000_000).prop_map(|n| Value::from(f64::from(n) / 8.0)),
+            arb_double().prop_map(Value::from),
             "\\PC{0,8}".prop_map(Value::from),
             "[\\x00-\\x1f\"\\\\]{0,4}".prop_map(Value::from),
         ];
@@ -553,6 +582,19 @@ mod tests {
             prop_assert_eq!(&reencoded["_data"], &data);
             prop_assert_eq!(&reencoded["replyTo"]["_data"], &reply_data);
             prop_assert_eq!(serde_json::to_string(&decoded.data).ok(), serde_json::to_string(&data).ok());
+        }
+
+        /// AC6 for every double: the value decoded from `_data` text is the
+        /// exact double that was written, bit for bit.
+        #[test]
+        fn prop_data_keeps_every_double_exactly(double in arb_double()) {
+            let text = format!(
+                r#"{{"id":"false_1@c.us_A","timestamp":1,"_data":{{"x":{}}}}}"#,
+                Value::from(double)
+            );
+            let decoded: WaMessage = serde_json::from_str(&text).map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let back = decoded.data["x"].as_f64();
+            prop_assert_eq!(back.map(f64::to_bits), Some(double.to_bits()), "{:?} came back as {:?}", double, back);
         }
     }
 }
