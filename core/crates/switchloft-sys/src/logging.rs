@@ -312,10 +312,17 @@ fn non_blocking<W: Write + Send + 'static>(writer: W) -> (NonBlocking, WorkerGua
 /// and wraps the appender so later rotations prune too. Returns the warning
 /// to report if pruning failed, or the fallback warning if the folder can't
 /// be used.
+///
+/// The clock is read once, before the appender reads its own, and that one
+/// reading sets both the startup prune's current file and the first rotation
+/// boundary. If UTC midnight passes between the two readings, the appender
+/// opens the new day's file: the startup prune keeps it as the newest other
+/// file (unless `max_files` is 1), and the first write prunes for it.
 fn open_file_sink<C: Clock>(
     config: &LogConfig,
     clock: C,
 ) -> Result<(RetentionWriter<RollingFileAppender, C>, Option<LogWarning>), LogWarning> {
+    let now = clock.now_secs();
     let appender = RollingFileAppender::builder()
         .rotation(config.rotation.appender_rotation())
         .filename_prefix(FILE_PREFIX)
@@ -325,7 +332,6 @@ fn open_file_sink<C: Clock>(
             logs_dir: config.logs_dir.clone(),
             reason: error.to_string(),
         })?;
-    let now = clock.now_secs();
     // The appender has just opened the current file.
     let warning = prune(
         &config.logs_dir,
@@ -340,6 +346,7 @@ fn open_file_sink<C: Clock>(
     let writer = RetentionWriter::new(
         appender,
         clock,
+        now,
         config.logs_dir.clone(),
         config.rotation,
         config.max_files,
@@ -489,8 +496,17 @@ struct RetentionWriter<W, C> {
 }
 
 impl<W, C: Clock> RetentionWriter<W, C> {
-    fn new(inner: W, clock: C, dir: PathBuf, rotation: LogRotation, keep: NonZeroUsize) -> Self {
-        let next_boundary = rotation.next_boundary(clock.now_secs());
+    /// `now` is the clock reading the startup prune used, so the first
+    /// boundary is the one right after it.
+    fn new(
+        inner: W,
+        clock: C,
+        now: u64,
+        dir: PathBuf,
+        rotation: LogRotation,
+        keep: NonZeroUsize,
+    ) -> Self {
+        let next_boundary = rotation.next_boundary(now);
         Self {
             inner,
             clock,
@@ -1206,6 +1222,7 @@ mod tests {
         let mut writer = RetentionWriter::new(
             io::sink(),
             clock.clone(),
+            NOV_29_13_45_10,
             dir.clone(),
             LogRotation::Daily,
             DEFAULT_MAX_FILES,
