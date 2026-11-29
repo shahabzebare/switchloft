@@ -83,7 +83,9 @@ impl<'de> Deserialize<'de> for SessionStatus {
 pub struct StatusEntry {
     /// The status.
     pub status: SessionStatus,
-    /// When it changed, in Unix **milliseconds**.
+    /// When it changed, in Unix **milliseconds**. A float is rounded down;
+    /// anything else that isn't a number gives `None`.
+    #[serde(default, deserialize_with = "crate::de::lenient_int")]
     pub timestamp: Option<i64>,
 }
 
@@ -98,7 +100,8 @@ pub struct SessionStatusBody {
     pub name: Option<String>,
     /// The current status.
     pub status: SessionStatus,
-    /// The last few status changes, oldest first. Empty when missing.
+    /// The last few status changes, oldest first. Empty when missing; an
+    /// entry without a string `status` is skipped.
     pub statuses: Vec<StatusEntry>,
     /// What the status carries.
     pub data: StatusData,
@@ -110,7 +113,7 @@ pub struct SessionStatusBody {
 struct SessionStatusBodyWire {
     name: Option<String>,
     status: SessionStatus,
-    statuses: Option<Vec<StatusEntry>>,
+    statuses: Option<Value>,
     data: Option<Value>,
 }
 
@@ -120,7 +123,13 @@ impl From<SessionStatusBodyWire> for SessionStatusBody {
         Self {
             name: wire.name,
             status: wire.status,
-            statuses: wire.statuses.unwrap_or_default(),
+            statuses: match wire.statuses {
+                Some(Value::Array(entries)) => entries
+                    .into_iter()
+                    .filter_map(|entry| StatusEntry::deserialize(entry).ok())
+                    .collect(),
+                _ => Vec::new(),
+            },
             data,
         }
     }
@@ -188,17 +197,19 @@ impl StatusData {
         }
     }
 
-    /// `{reachoutTimelock?, messageCapping?}` with at least one of the keys.
+    /// `{reachoutTimelock?, messageCapping?}`. Each key decodes on its own,
+    /// so a malformed one doesn't hide the other; it gives `None`. When
+    /// neither key is present or usable, the caller keeps the data as `Raw`.
     fn working(data: &Value) -> Option<StatusData> {
         let object = data.as_object()?;
-        let timelock = object.get("reachoutTimelock");
-        let capping = object.get("messageCapping");
-        if timelock.is_none() && capping.is_none() {
+        let timelock = Field::<ReachoutTimelock>::decode(object.get("reachoutTimelock"));
+        let capping = Field::<MessageCapping>::decode(object.get("messageCapping"));
+        if !timelock.is_usable() && !capping.is_usable() {
             return None;
         }
         Some(StatusData::Working {
-            reachout_timelock: decode_nullable(timelock)?,
-            message_capping: decode_nullable(capping)?,
+            reachout_timelock: timelock.into_option(),
+            message_capping: capping.into_option(),
         })
     }
 
@@ -213,12 +224,37 @@ impl StatusData {
     }
 }
 
-/// A key that may be missing or `null`: `Some(None)` then, `Some(Some(t))`
-/// when it decodes, and `None` when it is present but doesn't decode.
-fn decode_nullable<T: DeserializeOwned>(value: Option<&Value>) -> Option<Option<T>> {
-    match value {
-        None | Some(Value::Null) => Some(None),
-        Some(value) => T::deserialize(value).ok().map(Some),
+/// One optional key of a `data` object.
+enum Field<T> {
+    /// The key is missing.
+    Missing,
+    /// The key is `null`.
+    Null,
+    /// The key decoded.
+    Typed(T),
+    /// The key is present but doesn't decode.
+    Malformed,
+}
+
+impl<T: DeserializeOwned> Field<T> {
+    fn decode(value: Option<&Value>) -> Self {
+        match value {
+            None => Field::Missing,
+            Some(Value::Null) => Field::Null,
+            Some(value) => T::deserialize(value).map_or(Field::Malformed, Field::Typed),
+        }
+    }
+
+    /// `null` or decoded: the key says something the app can use.
+    fn is_usable(&self) -> bool {
+        matches!(self, Field::Null | Field::Typed(_))
+    }
+
+    fn into_option(self) -> Option<T> {
+        match self {
+            Field::Typed(value) => Some(value),
+            Field::Missing | Field::Null | Field::Malformed => None,
+        }
     }
 }
 
@@ -232,8 +268,8 @@ pub struct PasskeyChallenge {
     pub timeout: Option<u64>,
     /// The relying party, `web.whatsapp.com`.
     pub rp_id: Option<String>,
-    /// The credentials WhatsApp accepts. Empty when missing.
-    #[serde(default)]
+    /// The credentials WhatsApp accepts. Empty when missing or `null`.
+    #[serde(default, deserialize_with = "crate::de::null_as_default")]
     pub allow_credentials: Vec<PasskeyCredential>,
     /// The WebAuthn user-verification requirement, for example `required`.
     pub user_verification: Option<String>,
@@ -250,8 +286,9 @@ pub struct PasskeyCredential {
     /// The credential type (`type`), `public-key`.
     #[serde(rename = "type")]
     pub kind: Option<String>,
-    /// The transports, for example `internal` and `hybrid`. Empty when missing.
-    #[serde(default)]
+    /// The transports, for example `internal` and `hybrid`. Empty when
+    /// missing or `null`.
+    #[serde(default, deserialize_with = "crate::de::null_as_default")]
     pub transports: Vec<String>,
 }
 

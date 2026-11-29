@@ -207,9 +207,9 @@ impl FromStr for WahaVersion {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WahaEnvironment {
-    /// The version string as reported. Kept as text so an odd version never
-    /// fails decoding; [`WahaEnvironment::waha_version`] parses it.
-    pub version: String,
+    /// The version string as reported, if any. Kept as text so an odd version
+    /// never fails decoding; [`WahaEnvironment::waha_version`] parses it.
+    pub version: Option<String>,
     /// The server's default engine. `Unknown` when missing.
     #[serde(default)]
     pub engine: Engine,
@@ -220,7 +220,8 @@ pub struct WahaEnvironment {
     pub browser: Option<String>,
     /// The platform, for example `linux/x86`.
     pub platform: Option<String>,
-    /// The worker that served the request.
+    /// The worker that served the request. `None` when it doesn't decode.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub worker: Option<WorkerInfo>,
 }
 
@@ -229,10 +230,11 @@ impl WahaEnvironment {
     ///
     /// # Errors
     ///
-    /// [`VersionError`] when the server reports something that isn't
-    /// `YYYY.M.BUILD`.
+    /// [`VersionError`] when the version is missing or isn't `YYYY.M.BUILD`.
     pub fn waha_version(&self) -> Result<WahaVersion, VersionError> {
-        WahaVersion::parse(&self.version)
+        self.version
+            .as_deref()
+            .map_or(Err(VersionError::NotCalVer), WahaVersion::parse)
     }
 }
 
@@ -409,7 +411,7 @@ mod tests {
         assert_eq!(
             full,
             WahaEnvironment {
-                version: "2026.10.1".to_owned(),
+                version: Some("2026.10.1".to_owned()),
                 engine: Engine::Gows,
                 tier: Tier::Core,
                 browser: None,

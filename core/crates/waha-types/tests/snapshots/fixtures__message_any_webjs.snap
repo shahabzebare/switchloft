@@ -67,7 +67,9 @@ expression: decoded
             },
         ),
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Webjs,
             tier: Core,
             browser: Some(
@@ -137,7 +139,9 @@ expression: decoded
             },
         ),
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Webjs,
             tier: Core,
             browser: Some(
@@ -217,7 +221,9 @@ expression: decoded
             },
         ),
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Webjs,
             tier: Core,
             browser: Some(
@@ -287,7 +293,9 @@ expression: decoded
             },
         ),
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Webjs,
             tier: Core,
             browser: Some(
@@ -370,7 +378,9 @@ expression: decoded
             },
         ),
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Webjs,
             tier: Core,
             browser: Some(
@@ -438,7 +448,9 @@ expression: decoded
             },
         ),
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Webjs,
             tier: Core,
             browser: Some(
@@ -518,7 +530,9 @@ expression: decoded
             },
         ),
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Webjs,
             tier: Core,
             browser: Some(

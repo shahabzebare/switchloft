@@ -14,8 +14,14 @@ use crate::ack::Ack;
 /// chat history (research receiving §4.2, sending §5.11).
 ///
 /// Unknown fields are ignored. `_data` is the engine's raw data and is kept
-/// as it came, so re-encoding leaves it unchanged. Encoding writes every
-/// field, with `null` for the ones that are `None`.
+/// as it came, so re-encoding leaves it unchanged. A nested field that
+/// doesn't decode (`media`, `location`, `vCards`, `replyTo`) gives `None`
+/// instead of failing the message.
+///
+/// Encoding writes every field, with `null` for the ones that are `None`. It
+/// writes the typed values, so an ack code this build doesn't know, or a
+/// nested field that didn't decode, is written as `null`: keep the original
+/// JSON when the exact payload matters.
 ///
 /// **Privacy:** `Debug` prints the message body and phone numbers. Never log
 /// it at `info` or above.
@@ -48,6 +54,7 @@ pub struct WaMessage {
     #[serde(default, deserialize_with = "crate::de::flag")]
     pub has_media: bool,
     /// The media, when downloaded.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub media: Option<WaMedia>,
     /// Deprecated: use `media.url`.
     pub media_url: Option<String>,
@@ -59,11 +66,17 @@ pub struct WaMessage {
     /// The ack name, for example `READ`, or `UNKNOWN` with a `null` ack.
     pub ack_name: Option<String>,
     /// A shared location.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub location: Option<WaLocation>,
     /// Shared contacts, as vCard text (`vCards`).
-    #[serde(rename = "vCards")]
+    #[serde(
+        rename = "vCards",
+        default,
+        deserialize_with = "crate::de::lenient_option"
+    )]
     pub v_cards: Option<Vec<String>>,
     /// The quoted message.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub reply_to: Option<WaReplyTo>,
     /// `_data`: raw engine data, unstable and engine-specific. `null` when
     /// missing.
@@ -129,6 +142,7 @@ pub struct WaReplyTo {
     #[serde(default, deserialize_with = "crate::de::flag")]
     pub has_media: bool,
     /// The quoted media (since WAHA 2026.4.1).
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub media: Option<WaMedia>,
     /// `_data`: raw engine data, kept as it came. `null` when missing.
     #[serde(rename = "_data", default)]

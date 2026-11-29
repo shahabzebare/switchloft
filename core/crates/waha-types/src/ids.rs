@@ -8,6 +8,7 @@
 //! repeat the input for the same reason.
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 
 use ulid::Ulid;
@@ -235,7 +236,11 @@ fn percent_encode_into(out: &mut String, text: &str) {
 /// `_` segment is the participant only if it contains `@`; otherwise it is part
 /// of the message id, so a channel id such as `false_1@newsletter_100_AAAA`
 /// has the bare id `100_AAAA`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+///
+/// Equality and hashing use the parsed parts, like [`ChatId`]: the
+/// `@s.whatsapp.net` and `@c.us` forms of one id are equal, even though each
+/// displays as it came.
+#[derive(Debug, Clone)]
 pub struct MessageId {
     raw: String,
     from_me: bool,
@@ -332,6 +337,31 @@ impl MessageId {
             out.push_str(&participant.path_encoded());
         }
         out
+    }
+}
+
+impl MessageId {
+    fn key(&self) -> (bool, &ChatId, &str, Option<&ChatId>) {
+        (
+            self.from_me,
+            &self.chat,
+            &self.bare,
+            self.participant.as_ref(),
+        )
+    }
+}
+
+impl PartialEq for MessageId {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for MessageId {}
+
+impl Hash for MessageId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
     }
 }
 

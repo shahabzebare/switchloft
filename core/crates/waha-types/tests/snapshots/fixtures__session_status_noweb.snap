@@ -33,7 +33,9 @@ expression: decoded
         },
         me: None,
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Noweb,
             tier: Core,
             browser: None,
@@ -79,7 +81,9 @@ expression: decoded
         },
         me: None,
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Noweb,
             tier: Core,
             browser: None,
@@ -125,7 +129,9 @@ expression: decoded
         },
         me: None,
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Noweb,
             tier: Core,
             browser: None,
@@ -171,7 +177,9 @@ expression: decoded
         },
         me: None,
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Noweb,
             tier: Core,
             browser: None,
@@ -271,7 +279,9 @@ expression: decoded
             },
         ),
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Noweb,
             tier: Core,
             browser: None,
@@ -332,7 +342,9 @@ expression: decoded
             },
         ),
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Noweb,
             tier: Core,
             browser: None,
@@ -412,7 +424,9 @@ expression: decoded
             },
         ),
         environment: WahaEnvironment {
-            version: "2026.10.1",
+            version: Some(
+                "2026.10.1",
+            ),
             engine: Noweb,
             tier: Core,
             browser: None,
