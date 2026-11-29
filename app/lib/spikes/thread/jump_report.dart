@@ -60,8 +60,10 @@ final class JumpKind {
   }
 }
 
-/// A Markdown table with a row per kind of jump. On a display faster than
-/// 60 Hz, it also gives the share of frames over that display's frame time.
+/// A Markdown table with a row per kind of jump. It counts the frames over
+/// 16.7 ms, and on a display faster than 60 Hz, also those over that
+/// display's frame time. A count, not a share: nearly every frame of a jump
+/// only fades the highlight, so a share would round a slow first frame away.
 String jumpTimingsMarkdown(
   List<JumpKind> kinds, {
   required double refreshRate,
@@ -69,8 +71,6 @@ String jumpTimingsMarkdown(
   final fast = refreshRate > 61;
   final frameMs = 1000 / refreshRate;
   String ms(double value) => value.toStringAsFixed(1);
-  String share(FrameReport report, double budget) =>
-      '${(report.shareOver(budget) * 100).toStringAsFixed(1)} %';
   final header = [
     'Jump',
     'Jumps',
@@ -79,8 +79,8 @@ String jumpTimingsMarkdown(
     'Raster p50 / p90 / p99 (ms)',
     'Slowest build per jump, median / max (ms)',
     'Slowest raster per jump, median / max (ms)',
-    'Over 16.7 ms',
-    if (fast) 'Over ${ms(frameMs)} ms',
+    'Frames over 16.7 ms',
+    if (fast) 'Frames over ${ms(frameMs)} ms',
   ];
   String row(List<String> cells) => '| ${cells.join(' | ')} |';
   return [
@@ -97,8 +97,8 @@ String jumpTimingsMarkdown(
               '${ms(all.raster.p99)}',
           '${ms(kind.slowestBuild.median)} / ${ms(kind.slowestBuild.max)}',
           '${ms(kind.slowestRaster.median)} / ${ms(kind.slowestRaster.max)}',
-          share(all, 16.7),
-          if (fast) share(all, frameMs),
+          '${all.countOver(16.7)}',
+          if (fast) '${all.countOver(frameMs)}',
         ])
       else
         row([
