@@ -1014,6 +1014,81 @@ mod tests {
     }
 
     #[test]
+    fn a_quote_can_point_at_a_later_line() {
+        let dir = fixture_dir();
+        write_chat(
+            &dir,
+            &[
+                r#"{"id":"false_g@g.us_AAAA_a@c.us","timestamp":1,"body":"see below","replyTo":{"id":"BBBB","body":"later"}}"#.into(),
+                r#"{"id":"false_g@g.us_BBBB_b@c.us","timestamp":2,"body":"later"}"#.into(),
+            ],
+        );
+        let page = SpikeChat::open(&dir).expect("opens").page(None, 2);
+        assert_eq!(page[1].reply.as_ref().and_then(|r| r.pk), Some(2));
+    }
+
+    #[test]
+    fn a_repeated_bare_id_points_at_its_first_message() {
+        let dir = fixture_dir();
+        write_chat(
+            &dir,
+            &[
+                r#"{"id":"false_g@g.us_AAAA_a@c.us","timestamp":1,"body":"first"}"#.into(),
+                r#"{"id":"true_g@g.us_AAAA","timestamp":2,"body":"same id"}"#.into(),
+                r#"{"id":"false_g@g.us_CCCC_a@c.us","timestamp":3,"body":"?","replyTo":{"id":"AAAA"}}"#.into(),
+            ],
+        );
+        let page = SpikeChat::open(&dir).expect("opens").page(None, 1);
+        assert_eq!(page[0].reply.as_ref().and_then(|r| r.pk), Some(1));
+    }
+
+    #[test]
+    fn a_quote_with_a_serialized_id_is_found_too() {
+        let dir = fixture_dir();
+        write_chat(
+            &dir,
+            &[
+                r#"{"id":"false_g@g.us_AAAA_a@c.us","timestamp":1,"body":"first"}"#.into(),
+                r#"{"id":"false_g@g.us_CCCC_a@c.us","timestamp":2,"body":"?","replyTo":{"id":"false_g@g.us_AAAA_a@c.us"}}"#.into(),
+            ],
+        );
+        let page = SpikeChat::open(&dir).expect("opens").page(None, 1);
+        assert_eq!(page[0].reply.as_ref().and_then(|r| r.pk), Some(1));
+    }
+
+    #[test]
+    fn first_pk_with_timestamps_out_of_order_is_the_earliest_on_or_after() {
+        let dir = fixture_dir();
+        let lines: Vec<String> = [DAY_1 + 5 * DAY, DAY_1 + HOUR, DAY_1 + 2 * HOUR]
+            .iter()
+            .map(|&ts| text(ts, "a@c.us", "x"))
+            .collect();
+        write_chat(&dir, &lines);
+        let chat = SpikeChat::open(&dir).expect("opens");
+        // pk 1 was sent days later than pk 2, which is on the chosen day.
+        assert_eq!(chat.first_pk_on_or_after(DAY_1), Some(2));
+        assert_eq!(chat.first_pk_on_or_after(DAY_1 + DAY), Some(1));
+    }
+
+    #[test]
+    fn around_the_newest_message_with_radius_zero_reaches_the_newest() {
+        let (_, chat) = five();
+        let window = chat.around(5, 0).expect("pk 5 exists");
+        assert_eq!((window.reached_oldest, window.reached_newest), (false, true));
+    }
+
+    #[test]
+    fn an_empty_chat_has_nothing_to_jump_to() {
+        let dir = fixture_dir();
+        write_chat(&dir, &[]);
+        let chat = SpikeChat::open(&dir).expect("opens");
+        assert_eq!(chat.info().message_count, 0);
+        assert_eq!(chat.around(1, 5), Err(SpikeError::NoSuchMessage));
+        assert!(chat.page_newer(0, 5).is_empty());
+        assert_eq!(chat.first_pk_on_or_after(0), None);
+    }
+
+    #[test]
     fn the_slot_jumps_only_after_a_chat_is_set() {
         let slot = SpikeSlot::new();
         assert_eq!(
