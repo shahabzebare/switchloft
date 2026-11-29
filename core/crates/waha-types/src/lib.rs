@@ -8,11 +8,12 @@
 //!
 //! A field of the wrong type gives `None` (or the fallback) instead of
 //! failing its parent in the models on every envelope ([`MeInfo`] apart from
-//! `id`, and [`WahaEnvironment`]), in [`StatusData`], and in a message's ack,
-//! flags and nested objects. The rest is strict, and a wrong type there fails
-//! the payload: ids (`WaMessage.id`, `MeInfo.id`, `GroupParticipant.id`),
-//! `WaMessage.timestamp`, `SessionStatusBody.status`, and the other plain
-//! text fields of messages, group members and status bodies.
+//! `id`, and [`WahaEnvironment`]), in [`StatusData`], in a message's ack,
+//! flags and nested objects, and in a group member's `role`. The rest is
+//! strict, and a wrong type there fails the payload: ids (`WaMessage.id`,
+//! `MeInfo.id`, `GroupParticipant.id`), `WaMessage.timestamp`,
+//! `SessionStatusBody.status`, and the other plain text fields of messages,
+//! group members and status bodies.
 //!
 //! **Privacy:** chat and message ids, [`MeInfo`], [`GroupParticipant`] and
 //! [`WaMessage`] contain phone numbers or message text. Never log their

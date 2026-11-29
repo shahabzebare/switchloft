@@ -168,16 +168,13 @@ pub struct GroupParticipant {
     pub id: String,
     /// The member's phone id (`@c.us`) when known.
     pub pn: Option<String>,
-    /// The member's role. `GroupRole::Unknown("")` when missing, `null` or
-    /// not a string, so one odd member never fails a participants list.
-    #[serde(default)]
-    pub role: GroupRole,
+    /// The member's role. `None` when missing, `null` or not a string, so
+    /// one odd member never fails a participants list.
+    #[serde(default, deserialize_with = "crate::de::lenient_option")]
+    pub role: Option<GroupRole>,
 }
 
 /// A group member's role. Unknown roles keep their string.
-///
-/// The default, used when `role` is missing, `null` or not a string, is
-/// `Unknown("")`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GroupRole {
     /// `left`
@@ -192,21 +189,12 @@ pub enum GroupRole {
     Unknown(String),
 }
 
-impl Default for GroupRole {
-    /// `Unknown("")`: no role was sent.
-    fn default() -> Self {
-        GroupRole::Unknown(String::new())
-    }
-}
-
 impl<'de> Deserialize<'de> for GroupRole {
-    /// Any JSON value decodes: an unknown string gives
-    /// [`GroupRole::Unknown`] with that string, and `null` or a value that
-    /// isn't a string gives the default, `Unknown("")`.
+    /// Any string decodes; an unknown one gives [`GroupRole::Unknown`] with
+    /// that string. Anything else is an error, which
+    /// [`GroupParticipant::role`] turns into `None`.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let Value::String(role) = Value::deserialize(deserializer)? else {
-            return Ok(GroupRole::default());
-        };
+        let role = String::deserialize(deserializer)?;
         Ok(match role.as_str() {
             "left" => GroupRole::Left,
             "participant" => GroupRole::Participant,
@@ -483,9 +471,6 @@ mod tests {
         );
     }
 
-    // `Option::from(role)` turns the old `GroupRole` field into an `Option`
-    // so these tests compile before the fix; it goes once `role` is an
-    // `Option<GroupRole>`.
     #[test]
     fn group_participant_decodes_roles_and_optional_pn() {
         // research contacts §4.6 and receiving §4.10.
@@ -520,7 +505,7 @@ mod tests {
             let participant: GroupParticipant = serde_json::from_value(value.clone())
                 .unwrap_or_else(|e| panic!("{value} should decode: {e}"));
             assert_eq!(participant.pn.as_deref(), pn, "{value}");
-            assert_eq!(Option::from(participant.role), Some(role), "{value}");
+            assert_eq!(participant.role, Some(role), "{value}");
         }
     }
 
@@ -537,7 +522,7 @@ mod tests {
             json!({ "id": "123@lid", "pn": "123@c.us", "role": { "admin": true } }),
         ] {
             let participant = serde_json::from_value::<GroupParticipant>(value.clone());
-            let participant = participant.map(|p| (p.id, p.pn, Option::from(p.role)));
+            let participant = participant.map(|p| (p.id, p.pn, p.role));
             assert_eq!(
                 participant.ok(),
                 Some(("123@lid".to_owned(), Some("123@c.us".to_owned()), None)),
@@ -550,12 +535,7 @@ mod tests {
             { "id": "2@lid", "role": null },
             { "id": "3@lid" }
         ]));
-        let roles = members.map(|members| {
-            members
-                .into_iter()
-                .map(|m| Option::from(m.role))
-                .collect::<Vec<_>>()
-        });
+        let roles = members.map(|members| members.into_iter().map(|m| m.role).collect::<Vec<_>>());
         assert_eq!(roles.ok(), Some(vec![Some(GroupRole::Admin), None, None]));
     }
 
