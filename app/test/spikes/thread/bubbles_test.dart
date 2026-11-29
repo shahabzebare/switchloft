@@ -267,6 +267,7 @@ void main() {
       body: 'yes',
       kind: SpikeMessageKind.text,
       reply: SpikeReplyDto(
+        pk: null,
         sender: '22222222202@c.us',
         body: 'Coming?',
         hasMedia: false,
@@ -290,6 +291,7 @@ void main() {
       body: 'نعم',
       kind: SpikeMessageKind.text,
       reply: SpikeReplyDto(
+        pk: null,
         sender: '966500000002@c.us',
         body: 'Coming?',
         hasMedia: false,
@@ -340,5 +342,87 @@ void main() {
     final mine = tester.getRect(find.byKey(const ValueKey('body-2')));
     expect(theirs.center.dx, lessThan(400));
     expect(mine.center.dx, greaterThan(400));
+  });
+
+  group('jump-to (P0-11)', () {
+    SpikeMessageDto replyTo(int? quotedPk) => SpikeMessageDto(
+      pk: 7,
+      sender: '22222222201@c.us',
+      fromMe: false,
+      ts: 1735603200,
+      body: 'yes',
+      kind: SpikeMessageKind.text,
+      reply: SpikeReplyDto(
+        pk: quotedPk,
+        sender: '22222222202@c.us',
+        body: 'Coming?',
+        hasMedia: false,
+      ),
+      mediaPath: null,
+      width: null,
+      height: null,
+      durationMs: null,
+    );
+
+    testWidgets('a quote of a known message can be tapped (R5)', (
+      tester,
+    ) async {
+      final tapped = <int>[];
+      await tester.pumpWidget(
+        host(
+          MessageBubble(
+            message: replyTo(3),
+            maxWidth: 400,
+            onQuoteTap: tapped.add,
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('quote-7')));
+      expect(tapped, [3]);
+    });
+
+    testWidgets('a quote of an unknown message is not a button', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        host(
+          MessageBubble(
+            message: replyTo(null),
+            maxWidth: 400,
+            onQuoteTap: (_) => fail('not tappable'),
+          ),
+        ),
+      );
+      expect(find.text('Coming?'), findsOneWidget);
+      expect(find.byKey(const ValueKey('quote-7')), findsNothing);
+      await tester.tap(find.text('Coming?')); // onQuoteTap would fail
+    });
+
+    testWidgets('the highlight paints the row while it lasts (R6)', (
+      tester,
+    ) async {
+      final highlight = ValueNotifier<double>(1);
+      Color color() => tester
+          .widget<ColoredBox>(find.byKey(const ValueKey('highlight-7')))
+          .color;
+      await tester.pumpWidget(
+        host(
+          SizedBox(
+            width: 800, // as wide as the thread
+            child: MessageBubble(
+              message: replyTo(3),
+              maxWidth: 400,
+              highlight: highlight,
+            ),
+          ),
+        ),
+      );
+      expect(color().a, greaterThan(0));
+      final full = tester.getSize(find.byKey(const ValueKey('highlight-7')));
+      expect(full.width, 800, reason: 'the whole row');
+      highlight.value = 0;
+      await tester.pump();
+      expect(color().a, 0);
+    });
   });
 }

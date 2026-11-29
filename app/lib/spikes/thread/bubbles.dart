@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
@@ -66,6 +67,8 @@ class MessageBubble extends StatelessWidget {
     required this.message,
     required this.maxWidth,
     this.launchLink = launchLinkExternally,
+    this.highlight,
+    this.onQuoteTap,
   });
 
   final SpikeMessageDto message;
@@ -74,6 +77,16 @@ class MessageBubble extends StatelessWidget {
   final double maxWidth;
 
   final LinkLauncher launchLink;
+
+  /// How strongly to highlight the row, from 1 down to 0, for a jump target
+  /// (P0-11 R6). Null for other messages.
+  final ValueListenable<double>? highlight;
+
+  /// Called with the quoted message's pk when its quote is tapped (P0-11
+  /// R5). Quotes of messages that aren't in the chat can't be tapped.
+  final ValueChanged<int>? onQuoteTap;
+
+  static const ValueListenable<double> _noHighlight = AlwaysStoppedAnimation(0);
 
   static const double _padding = 8;
   static const double _timeHeight = 14;
@@ -87,7 +100,21 @@ class MessageBubble extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (!m.fromMe) _SenderLabel(sender: m.sender),
-        if (m.reply case final reply?) ReplyPreview(reply: reply),
+        if (m.reply case final reply?)
+          if ((reply.pk, onQuoteTap) case (final int pk, final onTap?))
+            MouseRegion(
+              key: ValueKey('quote-${m.pk}'),
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => onTap(pk),
+                child: Semantics(
+                  button: true,
+                  child: ReplyPreview(reply: reply),
+                ),
+              ),
+            )
+          else
+            ReplyPreview(reply: reply),
         switch (m.kind) {
           SpikeMessageKind.image => ImageBody(message: m, maxWidth: maxWidth),
           SpikeMessageKind.voice => VoiceBody(message: m, maxWidth: maxWidth),
@@ -101,6 +128,21 @@ class MessageBubble extends StatelessWidget {
           ),
       ],
     );
+    // The highlight is always in the tree, so the row keeps its elements
+    // when one starts or ends.
+    return ValueListenableBuilder<double>(
+      valueListenable: highlight ?? _noHighlight,
+      builder: (context, strength, child) => ColoredBox(
+        key: ValueKey('highlight-${m.pk}'),
+        color: SpikeColors.accent(brightness)
+            .withValues(alpha: 0.3 * strength.clamp(0, 1)),
+        child: child,
+      ),
+      child: _row(m, brightness, content),
+    );
+  }
+
+  Widget _row(SpikeMessageDto m, Brightness brightness, Widget content) {
     return Padding(
       padding: const EdgeInsetsDirectional.symmetric(
         horizontal: 12,

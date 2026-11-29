@@ -45,17 +45,21 @@ final class FrameReport {
   /// How many frames were measured.
   int get frames => _buildUs.length;
 
-  /// The share (0 to 1) of frames whose build or raster time is over
-  /// [budgetMs]. Either one over budget drops a frame.
-  double shareOver(double budgetMs) {
-    if (frames == 0) return 0;
+  /// How many frames have a build or raster time over [budgetMs]. Either
+  /// one over budget drops a frame.
+  int countOver(double budgetMs) {
     final budgetUs = budgetMs * 1000;
     var over = 0;
     for (var i = 0; i < frames; i++) {
       if (_buildUs[i] > budgetUs || _rasterUs[i] > budgetUs) over++;
     }
-    return over / frames;
+    return over;
   }
+
+  /// The share (0 to 1) of frames whose build or raster time is over
+  /// [budgetMs].
+  double shareOver(double budgetMs) =>
+      frames == 0 ? 0 : countOver(budgetMs) / frames;
 
   /// The numbers as Markdown: a percentile table, the frame count, and the
   /// share over 16.7 ms. On a display faster than 60 Hz, also the share

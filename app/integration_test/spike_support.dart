@@ -1,4 +1,5 @@
-// Helpers for the thread spike's integration tests (P0-10). Not a test file.
+// Helpers for the thread spike's integration tests (P0-10, P0-11). Not a
+// test file.
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -54,8 +55,9 @@ Map<int, Offset> bubblesOnScreen(WidgetTester tester) => {
       key.value: tester.getTopLeft(find.byKey(key)),
 };
 
-/// Holds each page from [inner] until the test calls [release], so the test
-/// can look at the screen while a request is out.
+/// Holds each older page (and each newer one) from [inner] until the test
+/// calls [release], so the test can look at the screen while a request is
+/// out. The first page and jumps aren't held.
 class GatedSource implements ThreadSource {
   GatedSource(this.inner);
 
@@ -77,15 +79,38 @@ class GatedSource implements ThreadSource {
     required int limit,
   }) async {
     final result = await inner.page(beforePk: beforePk, limit: limit);
-    if (beforePk != null) {
-      final gate = _gate = Completer<void>();
-      await gate.future;
-    }
+    if (beforePk != null) await _hold();
     return result;
   }
+
+  Future<void> _hold() {
+    final gate = _gate = Completer<void>();
+    return gate.future;
+  }
+
+  @override
+  Future<List<SpikeMessageDto>> newer({
+    required int afterPk,
+    required int limit,
+  }) async {
+    final result = await inner.newer(afterPk: afterPk, limit: limit);
+    await _hold();
+    return result;
+  }
+
+  @override
+  Future<SpikeWindow> around(int pk, {required int radius}) =>
+      inner.around(pk, radius: radius);
+
+  @override
+  Future<int?> firstPkOnOrAfter(int ts) => inner.firstPkOnOrAfter(ts);
+
+  @override
+  Future<int> messageCount() => inner.messageCount();
 }
 
-/// A fixed page of sample messages, for screenshots.
+/// A fixed page of sample messages, newest first, for screenshots. Nothing
+/// to jump to.
 class SampleSource implements ThreadSource {
   SampleSource(this.messages);
 
@@ -94,4 +119,20 @@ class SampleSource implements ThreadSource {
   @override
   Future<List<SpikeMessageDto>> page({int? beforePk, required int limit}) =>
       Future.value(beforePk == null ? messages : const []);
+
+  @override
+  Future<List<SpikeMessageDto>> newer({
+    required int afterPk,
+    required int limit,
+  }) => Future.value(const []);
+
+  @override
+  Future<SpikeWindow> around(int pk, {required int radius}) =>
+      Future.error(StateError('the samples have nothing to jump to'));
+
+  @override
+  Future<int?> firstPkOnOrAfter(int ts) => Future.value();
+
+  @override
+  Future<int> messageCount() => Future.value(messages.length);
 }

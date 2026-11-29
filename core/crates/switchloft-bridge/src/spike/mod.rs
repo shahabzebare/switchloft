@@ -1,5 +1,6 @@
-//! **Spike code (P0-10, #11).** Loads the generated fixture chat for
-//! `api::spike` and pages through it. #73 removes this module.
+//! **Spike code (P0-10 #11, P0-11 #12).** Loads the generated fixture chat
+//! for `api::spike`, pages through it in both directions and finds messages
+//! to jump to. #73 removes this module.
 
 mod ogg;
 
@@ -10,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::Deserialize;
 
 use crate::api::spike::{
-    SpikeChatInfo, SpikeError, SpikeMessageDto, SpikeMessageKind, SpikeReplyDto,
+    SpikeChatInfo, SpikeError, SpikeMessageDto, SpikeMessageKind, SpikeReplyDto, SpikeWindow,
 };
 
 /// The most messages one page returns.
@@ -36,16 +37,26 @@ impl SpikeChat {
         let chat: RawChat = serde_json::from_str(&read(&dir.join("chat.json"))?)
             .map_err(|_| SpikeError::FixtureInvalid)?;
         let mut media = MediaFiles::new(&dir);
-        let mut messages = Vec::new();
+        // Two passes, so that a quote can be found wherever its message is.
+        let mut raws = Vec::new();
+        let mut pks_by_id = HashMap::new();
         for line in read(&dir.join("messages.jsonl"))?.lines() {
             if line.trim().is_empty() {
                 continue;
             }
             let raw: RawMessage =
                 serde_json::from_str(line).map_err(|_| SpikeError::FixtureInvalid)?;
-            let pk = i64::try_from(messages.len() + 1).map_err(|_| SpikeError::FixtureInvalid)?;
-            messages.push(raw.into_dto(pk, &mut media));
+            let pk = i64::try_from(raws.len() + 1).map_err(|_| SpikeError::FixtureInvalid)?;
+            if let Some(id) = raw.id.as_deref().and_then(bare_id) {
+                // IDs are unique in a chat; if one repeats, the first wins.
+                pks_by_id.entry(id.to_owned()).or_insert(pk);
+            }
+            raws.push((pk, raw));
         }
+        let messages: Vec<SpikeMessageDto> = raws
+            .into_iter()
+            .map(|(pk, raw)| raw.into_dto(pk, &mut media, &pks_by_id))
+            .collect();
         let message_count =
             i64::try_from(messages.len()).map_err(|_| SpikeError::FixtureInvalid)?;
         Ok(Self {
@@ -75,6 +86,67 @@ impl SpikeChat {
         let start = end.saturating_sub(limit);
         self.messages[start..end].iter().rev().cloned().collect()
     }
+
+    /// The message with `pk` and up to `radius` (at most [`MAX_PAGE`])
+    /// messages on each side.
+    pub(crate) fn around(&self, pk: i64, radius: u32) -> Result<SpikeWindow, SpikeError> {
+        let index = self.index_of(pk).ok_or(SpikeError::NoSuchMessage)?;
+        let radius = usize::try_from(radius.min(MAX_PAGE)).unwrap_or(usize::MAX);
+        let start = index.saturating_sub(radius);
+        let end = index
+            .saturating_add(radius)
+            .saturating_add(1)
+            .min(self.messages.len());
+        Ok(SpikeWindow {
+            target: self.messages[index].clone(),
+            older: self.messages[start..index].iter().rev().cloned().collect(),
+            newer: self.messages[index + 1..end].to_vec(),
+            reached_oldest: start == 0,
+            reached_newest: end == self.messages.len(),
+        })
+    }
+
+    /// Up to `limit` (at most [`MAX_PAGE`]) messages with a pk above
+    /// `after_pk`, oldest first.
+    pub(crate) fn page_newer(&self, after_pk: i64, limit: u32) -> Vec<SpikeMessageDto> {
+        let len = self.messages.len();
+        // pk p is at index p - 1, so "pk above p" is "index p and up".
+        let start = usize::try_from(after_pk.max(0)).map_or(len, |start| start.min(len));
+        let limit = usize::try_from(limit.min(MAX_PAGE)).unwrap_or(usize::MAX);
+        let end = start.saturating_add(limit).min(len);
+        self.messages[start..end].to_vec()
+    }
+
+    /// The pk of the earliest message sent at or after `ts`.
+    pub(crate) fn first_pk_on_or_after(&self, ts: i64) -> Option<i64> {
+        // The earliest such message, and the lowest pk among equal times, as
+        // an indexed `ORDER BY ts, pk LIMIT 1` would give in production
+        // (#73). A scan is fast enough for the 10k fixture.
+        self.messages
+            .iter()
+            .filter(|m| m.ts >= ts)
+            .min_by_key(|m| (m.ts, m.pk))
+            .map(|m| m.pk)
+    }
+
+    /// The index of the message with `pk`, if there is one.
+    fn index_of(&self, pk: i64) -> Option<usize> {
+        let index = usize::try_from(pk.checked_sub(1)?).ok()?;
+        (index < self.messages.len()).then_some(index)
+    }
+}
+
+/// The bare WhatsApp message ID inside a serialized one,
+/// `{fromMe}_{chatId}_{id}[_{participant}]`. `replyTo.id` refers to the quoted
+/// message by it (docs/research/receiving-chats-events.md §4.2).
+fn bare_id(serialized: &str) -> Option<&str> {
+    let rest = serialized
+        .strip_prefix("true_")
+        .or_else(|| serialized.strip_prefix("false_"))?;
+    // Chat IDs (`…@c.us`, `…@g.us`, `…@lid`) have no underscore.
+    let (_chat, rest) = rest.split_once('_')?;
+    let id = rest.split_once('_').map_or(rest, |(id, _participant)| id);
+    (!id.is_empty()).then_some(id)
 }
 
 /// A path as Dart should see it. On Windows, `canonicalize` returns verbatim
@@ -158,6 +230,8 @@ impl MediaFiles {
 #[serde(rename_all = "camelCase")]
 struct RawMessage {
     #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
     timestamp: Option<i64>,
     #[serde(default)]
     from: Option<String>,
@@ -187,6 +261,8 @@ struct RawMedia {
 #[serde(rename_all = "camelCase")]
 struct RawReply {
     #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
     participant: Option<String>,
     #[serde(default)]
     body: Option<String>,
@@ -203,7 +279,12 @@ struct RawChat {
 }
 
 impl RawMessage {
-    fn into_dto(self, pk: i64, files: &mut MediaFiles) -> SpikeMessageDto {
+    fn into_dto(
+        self,
+        pk: i64,
+        files: &mut MediaFiles,
+        pks_by_id: &HashMap<String, i64>,
+    ) -> SpikeMessageDto {
         let media = self.media.filter(|_| self.has_media.unwrap_or(false));
         let mimetype = media
             .as_ref()
@@ -241,6 +322,12 @@ impl RawMessage {
             body: self.body.unwrap_or_default(),
             kind,
             reply: self.reply_to.map(|r| SpikeReplyDto {
+                // WAHA sends the bare ID; a serialized one is found too.
+                pk: r
+                    .id
+                    .as_deref()
+                    .and_then(|id| pks_by_id.get(id).or_else(|| pks_by_id.get(bare_id(id)?)))
+                    .copied(),
                 sender: r.participant.unwrap_or_default(),
                 body: r.body.unwrap_or_default(),
                 has_media: r.has_media.unwrap_or(false),
@@ -255,7 +342,7 @@ impl RawMessage {
     }
 }
 
-/// The chat `api::spike_page` serves. Opening another chat replaces it.
+/// The chat the `api::spike` reads use. Opening another chat replaces it.
 pub(crate) struct SpikeSlot(Mutex<Option<Arc<SpikeChat>>>);
 
 pub(crate) static SLOT: SpikeSlot = SpikeSlot::new();
@@ -281,14 +368,19 @@ impl SpikeSlot {
         before_pk: Option<i64>,
         limit: u32,
     ) -> Result<Vec<SpikeMessageDto>, SpikeError> {
-        // Clone the Arc and let go of the lock before copying the page.
+        self.with_chat(|chat| chat.page(before_pk, limit))
+    }
+
+    /// Runs `read` on the current chat.
+    pub(crate) fn with_chat<T>(&self, read: impl FnOnce(&SpikeChat) -> T) -> Result<T, SpikeError> {
+        // Clone the Arc and let go of the lock before reading the chat.
         let chat = self
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .ok_or(SpikeError::NotOpened)?;
-        Ok(chat.page(before_pk, limit))
+        Ok(read(&chat))
     }
 }
 
@@ -586,6 +678,7 @@ mod tests {
         assert_eq!(
             page[1].reply,
             Some(SpikeReplyDto {
+                pk: None,
                 sender: "b@c.us".into(),
                 body: "Coming?".into(),
                 has_media: false,
@@ -594,6 +687,7 @@ mod tests {
         assert_eq!(
             page[0].reply,
             Some(SpikeReplyDto {
+                pk: None,
                 sender: "c@c.us".into(),
                 body: String::new(),
                 has_media: true,
@@ -713,6 +807,319 @@ mod tests {
         assert_eq!(pks(&slot.page(None, 50).expect("a page")), [1]);
     }
 
+    // P0-11 (#12): jump-to and paging newer.
+
+    /// `n` text messages, pks 1 to `n`, one a minute.
+    fn many(n: i64) -> (Fixture, SpikeChat) {
+        let dir = fixture_dir();
+        let lines: Vec<String> = (1..=n)
+            .map(|i| text(1000 + 60 * i, "a@c.us", "x"))
+            .collect();
+        write_chat(&dir, &lines);
+        let chat = SpikeChat::open(&dir).expect("opens");
+        (dir, chat)
+    }
+
+    #[test]
+    fn around_returns_the_target_and_its_neighbours_nearest_first() {
+        let (_, chat) = five();
+        let window = chat.around(3, 1).expect("pk 3 exists");
+        assert_eq!(window.target.pk, 3);
+        assert_eq!(window.target.body, "message 3");
+        assert_eq!(pks(&window.older), [2]);
+        assert_eq!(pks(&window.newer), [4]);
+        assert_eq!(
+            (window.reached_oldest, window.reached_newest),
+            (false, false)
+        );
+
+        let window = chat.around(3, 2).expect("pk 3 exists");
+        assert_eq!(pks(&window.older), [2, 1]);
+        assert_eq!(pks(&window.newer), [4, 5]);
+        assert_eq!((window.reached_oldest, window.reached_newest), (true, true));
+    }
+
+    #[test]
+    fn around_the_oldest_message_has_nothing_older() {
+        let (_, chat) = five();
+        let window = chat.around(1, 2).expect("pk 1 exists");
+        assert_eq!(window.target.pk, 1);
+        assert!(window.older.is_empty());
+        assert_eq!(pks(&window.newer), [2, 3]);
+        assert_eq!(
+            (window.reached_oldest, window.reached_newest),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn around_the_newest_message_has_nothing_newer() {
+        let (_, chat) = five();
+        let window = chat.around(5, 2).expect("pk 5 exists");
+        assert_eq!(window.target.pk, 5);
+        assert_eq!(pks(&window.older), [4, 3]);
+        assert!(window.newer.is_empty());
+        assert_eq!(
+            (window.reached_oldest, window.reached_newest),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn around_with_radius_zero_is_the_target_alone() {
+        let (_, chat) = five();
+        let window = chat.around(3, 0).expect("pk 3 exists");
+        assert_eq!(window.target.pk, 3);
+        assert!(window.older.is_empty() && window.newer.is_empty());
+        assert_eq!(
+            (window.reached_oldest, window.reached_newest),
+            (false, false)
+        );
+        let window = chat.around(1, 0).expect("pk 1 exists");
+        assert!(window.reached_oldest);
+    }
+
+    #[test]
+    fn around_an_unknown_pk_is_no_such_message() {
+        let (_, chat) = five();
+        for pk in [0, -1, 6, i64::MAX, i64::MIN] {
+            assert_eq!(
+                chat.around(pk, 2),
+                Err(SpikeError::NoSuchMessage),
+                "pk {pk}"
+            );
+        }
+    }
+
+    #[test]
+    fn around_caps_the_radius() {
+        let (_, chat) = many(1200);
+        let window = chat.around(600, u32::MAX).expect("pk 600 exists");
+        assert_eq!(window.older.len(), MAX_PAGE as usize);
+        assert_eq!(window.newer.len(), MAX_PAGE as usize);
+        assert_eq!((window.older[0].pk, window.newer[0].pk), (599, 601));
+    }
+
+    #[test]
+    fn page_newer_returns_only_newer_messages_oldest_first() {
+        let (_, chat) = five();
+        assert_eq!(pks(&chat.page_newer(2, 2)), [3, 4]);
+        assert_eq!(pks(&chat.page_newer(4, 50)), [5]);
+        assert!(chat.page_newer(5, 50).is_empty());
+    }
+
+    #[test]
+    fn page_newer_gives_sensible_pages_for_odd_arguments() {
+        let (_, chat) = five();
+        assert_eq!(pks(&chat.page_newer(0, 2)), [1, 2]);
+        assert_eq!(pks(&chat.page_newer(-3, 2)), [1, 2]);
+        assert_eq!(pks(&chat.page_newer(i64::MIN, 1)), [1]);
+        assert!(chat.page_newer(999, 2).is_empty());
+        assert!(chat.page_newer(i64::MAX, 2).is_empty());
+        assert!(chat.page_newer(2, 0).is_empty());
+    }
+
+    #[test]
+    fn page_newer_caps_the_limit() {
+        let (_, chat) = many(600);
+        let page = chat.page_newer(0, u32::MAX);
+        assert_eq!(page.len(), MAX_PAGE as usize);
+        assert_eq!((page[0].pk, page[499].pk), (1, 500));
+    }
+
+    /// 2025-01-01 00:00 UTC.
+    const DAY_1: i64 = 1_735_689_600;
+    const DAY: i64 = 86_400;
+    const HOUR: i64 = 3_600;
+
+    /// Two messages on day 1, none on day 2, three on day 3 (two of them in
+    /// the same second).
+    fn three_days() -> (Fixture, SpikeChat) {
+        let dir = fixture_dir();
+        let times = [
+            DAY_1 + 10 * HOUR,
+            DAY_1 + 20 * HOUR,
+            DAY_1 + 2 * DAY + 9 * HOUR,
+            DAY_1 + 2 * DAY + 9 * HOUR,
+            DAY_1 + 2 * DAY + 23 * HOUR,
+        ];
+        let lines: Vec<String> = times.iter().map(|&ts| text(ts, "a@c.us", "x")).collect();
+        write_chat(&dir, &lines);
+        let chat = SpikeChat::open(&dir).expect("opens");
+        (dir, chat)
+    }
+
+    #[test]
+    fn first_pk_on_the_first_day_is_the_first_message() {
+        let (_, chat) = three_days();
+        assert_eq!(chat.first_pk_on_or_after(DAY_1), Some(1));
+        assert_eq!(chat.first_pk_on_or_after(DAY_1 - 365 * DAY), Some(1));
+        assert_eq!(chat.first_pk_on_or_after(DAY_1 + 10 * HOUR), Some(1));
+        assert_eq!(chat.first_pk_on_or_after(DAY_1 + 10 * HOUR + 1), Some(2));
+    }
+
+    #[test]
+    fn first_pk_on_a_day_with_no_messages_is_the_next_days_first() {
+        let (_, chat) = three_days();
+        assert_eq!(chat.first_pk_on_or_after(DAY_1 + DAY), Some(3));
+        assert_eq!(
+            chat.first_pk_on_or_after(DAY_1 + 2 * DAY + 9 * HOUR),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn first_pk_after_the_last_message_is_none() {
+        let (_, chat) = three_days();
+        assert_eq!(
+            chat.first_pk_on_or_after(DAY_1 + 2 * DAY + 23 * HOUR),
+            Some(5)
+        );
+        assert_eq!(
+            chat.first_pk_on_or_after(DAY_1 + 2 * DAY + 23 * HOUR + 1),
+            None
+        );
+        assert_eq!(chat.first_pk_on_or_after(DAY_1 + 3 * DAY), None);
+        assert_eq!(chat.first_pk_on_or_after(i64::MAX), None);
+    }
+
+    #[test]
+    fn bare_id_is_the_third_part_of_a_serialized_id() {
+        assert_eq!(
+            bare_id("false_120363000000000002@g.us_D4CF43B2B7FA0C04E7CE_22222222201@c.us"),
+            Some("D4CF43B2B7FA0C04E7CE")
+        );
+        assert_eq!(bare_id("true_11111111111@c.us_4CC5"), Some("4CC5"));
+        assert_eq!(bare_id("D4CF43B2B7FA0C04E7CE"), None);
+        assert_eq!(bare_id("false_11111111111@c.us"), None);
+        assert_eq!(bare_id("false_11111111111@c.us_"), None);
+        assert_eq!(bare_id(""), None);
+    }
+
+    #[test]
+    fn a_reply_points_at_the_quoted_message_by_its_bare_id() {
+        let dir = fixture_dir();
+        write_chat(
+            &dir,
+            &[
+                r#"{"id":"false_g@g.us_AAAA_b@c.us","timestamp":1,"from":"g@g.us","participant":"b@c.us","body":"Coming?"}"#.into(),
+                r#"{"id":"true_g@g.us_BBBB","timestamp":2,"from":"me@c.us","fromMe":true,"body":"maybe"}"#.into(),
+                r#"{"id":"false_g@g.us_CCCC_a@c.us","timestamp":3,"from":"g@g.us","participant":"a@c.us","body":"yes","replyTo":{"id":"AAAA","participant":"b@c.us","body":"Coming?"}}"#.into(),
+                r#"{"id":"false_g@g.us_DDDD_a@c.us","timestamp":4,"from":"g@g.us","participant":"a@c.us","body":"ok","replyTo":{"id":"BBBB","body":"maybe"}}"#.into(),
+                r#"{"id":"false_g@g.us_EEEE_a@c.us","timestamp":5,"from":"g@g.us","participant":"a@c.us","body":"?","replyTo":{"id":"ZZZZ","body":"gone"}}"#.into(),
+                r#"{"id":"false_g@g.us_FFFF_a@c.us","timestamp":6,"from":"g@g.us","participant":"a@c.us","body":"?","replyTo":{"body":"no id"}}"#.into(),
+            ],
+        );
+        let page = SpikeChat::open(&dir).expect("opens").page(None, 6);
+        let quoted = |pk: i64| {
+            page[usize::try_from(6 - pk).expect("pk")]
+                .reply
+                .as_ref()
+                .map(|r| r.pk)
+        };
+        assert_eq!(quoted(3), Some(Some(1)));
+        assert_eq!(quoted(4), Some(Some(2)));
+        assert_eq!(quoted(5), Some(None), "not in this chat");
+        assert_eq!(quoted(6), Some(None), "no id");
+    }
+
+    #[test]
+    fn a_quote_can_point_at_a_later_line() {
+        let dir = fixture_dir();
+        write_chat(
+            &dir,
+            &[
+                r#"{"id":"false_g@g.us_AAAA_a@c.us","timestamp":1,"body":"see below","replyTo":{"id":"BBBB","body":"later"}}"#.into(),
+                r#"{"id":"false_g@g.us_BBBB_b@c.us","timestamp":2,"body":"later"}"#.into(),
+            ],
+        );
+        let page = SpikeChat::open(&dir).expect("opens").page(None, 2);
+        assert_eq!(page[1].reply.as_ref().and_then(|r| r.pk), Some(2));
+    }
+
+    #[test]
+    fn a_repeated_bare_id_points_at_its_first_message() {
+        let dir = fixture_dir();
+        write_chat(
+            &dir,
+            &[
+                r#"{"id":"false_g@g.us_AAAA_a@c.us","timestamp":1,"body":"first"}"#.into(),
+                r#"{"id":"true_g@g.us_AAAA","timestamp":2,"body":"same id"}"#.into(),
+                r#"{"id":"false_g@g.us_CCCC_a@c.us","timestamp":3,"body":"?","replyTo":{"id":"AAAA"}}"#.into(),
+            ],
+        );
+        let page = SpikeChat::open(&dir).expect("opens").page(None, 1);
+        assert_eq!(page[0].reply.as_ref().and_then(|r| r.pk), Some(1));
+    }
+
+    #[test]
+    fn a_quote_with_a_serialized_id_is_found_too() {
+        let dir = fixture_dir();
+        write_chat(
+            &dir,
+            &[
+                r#"{"id":"false_g@g.us_AAAA_a@c.us","timestamp":1,"body":"first"}"#.into(),
+                r#"{"id":"false_g@g.us_CCCC_a@c.us","timestamp":2,"body":"?","replyTo":{"id":"false_g@g.us_AAAA_a@c.us"}}"#.into(),
+            ],
+        );
+        let page = SpikeChat::open(&dir).expect("opens").page(None, 1);
+        assert_eq!(page[0].reply.as_ref().and_then(|r| r.pk), Some(1));
+    }
+
+    #[test]
+    fn first_pk_with_timestamps_out_of_order_is_the_earliest_on_or_after() {
+        let dir = fixture_dir();
+        let lines: Vec<String> = [DAY_1 + 5 * DAY, DAY_1 + HOUR, DAY_1 + 2 * HOUR]
+            .iter()
+            .map(|&ts| text(ts, "a@c.us", "x"))
+            .collect();
+        write_chat(&dir, &lines);
+        let chat = SpikeChat::open(&dir).expect("opens");
+        // pk 1 was sent days later than pk 2, which is on the chosen day.
+        assert_eq!(chat.first_pk_on_or_after(DAY_1), Some(2));
+        assert_eq!(chat.first_pk_on_or_after(DAY_1 + DAY), Some(1));
+    }
+
+    #[test]
+    fn around_the_newest_message_with_radius_zero_reaches_the_newest() {
+        let (_, chat) = five();
+        let window = chat.around(5, 0).expect("pk 5 exists");
+        assert_eq!(
+            (window.reached_oldest, window.reached_newest),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn an_empty_chat_has_nothing_to_jump_to() {
+        let dir = fixture_dir();
+        write_chat(&dir, &[]);
+        let chat = SpikeChat::open(&dir).expect("opens");
+        assert_eq!(chat.info().message_count, 0);
+        assert_eq!(chat.around(1, 5), Err(SpikeError::NoSuchMessage));
+        assert!(chat.page_newer(0, 5).is_empty());
+        assert_eq!(chat.first_pk_on_or_after(0), None);
+    }
+
+    #[test]
+    fn the_slot_jumps_only_after_a_chat_is_set() {
+        let slot = SpikeSlot::new();
+        assert_eq!(
+            slot.with_chat(|chat| chat.page_newer(0, 1)).err(),
+            Some(SpikeError::NotOpened)
+        );
+        slot.set(five().1);
+        let window = slot
+            .with_chat(|chat| chat.around(2, 1))
+            .expect("opened")
+            .expect("pk 2 exists");
+        assert_eq!(window.target.pk, 2);
+        assert_eq!(
+            slot.with_chat(|chat| chat.first_pk_on_or_after(0)),
+            Ok(Some(1))
+        );
+    }
+
     /// The real 10k chat from `just fixtures`. Ignored by default, because
     /// the generated folder is git-ignored and CI doesn't generate it:
     /// `cargo test -p switchloft-bridge -- --ignored real_tenk`.
@@ -753,7 +1160,30 @@ mod tests {
                 .clone()
                 .all(|m| m.media_path.is_some() && m.duration_ms.is_some())
         );
+        // P0-11: every quote points at an earlier message, and jumps work
+        // anywhere in the chat.
+        let replies = all
+            .iter()
+            .filter_map(|m| Some((m.pk, m.reply.as_ref()?.pk)));
+        assert_eq!(replies.clone().count() as u64, count("replies"));
+        assert!(
+            replies
+                .clone()
+                .all(|(pk, quoted)| quoted.is_some_and(|q| q < pk)),
+            "every quote resolves to an earlier message"
+        );
+        let oldest = chat.around(1, 0).expect("pk 1 exists").target;
+        assert_eq!(chat.first_pk_on_or_after(oldest.ts), Some(1));
+        let started = std::time::Instant::now();
+        let window = chat.around(5_000, 50).expect("pk 5000 exists");
+        let jump = started.elapsed();
+        assert_eq!((window.older.len(), window.newer.len()), (50, 50));
+        let started = std::time::Instant::now();
+        let day = chat.first_pk_on_or_after(oldest.ts + 200 * 86_400);
+        let date = started.elapsed();
+        assert!(day.is_some());
         eprintln!("opened 10k messages in {took:?}");
+        eprintln!("a jump window of 101 messages in {jump:?}, a date in {date:?}");
     }
 
     mod api {

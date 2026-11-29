@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,18 +12,56 @@ import 'fake_thread_source.dart';
 void main() {
   Future<ThreadSpikeScreenState> pumpThread(
     WidgetTester tester,
-    FakeThreadSource source,
-  ) async {
+    FakeThreadSource source, {
+    math.Random? random,
+    DatePicker? pickDate,
+    int pageSize = 50,
+    int radius = 50,
+    bool answerFirstPage = true,
+  }) async {
     tester.view.physicalSize = const Size(800, 600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      MaterialApp(home: ThreadSpikeScreen(source: source)),
+      MaterialApp(
+        home: ThreadSpikeScreen(
+          source: source,
+          random: random,
+          pickDate: pickDate,
+          pageSize: pageSize,
+          radius: radius,
+        ),
+      ),
     );
-    if (source.manual) source.completeNext();
+    if (source.manual && answerFirstPage) source.completeNext();
     await tester.pump();
     await tester.pump();
     return tester.state<ThreadSpikeScreenState>(find.byType(ThreadSpikeScreen));
+  }
+
+  Rect viewportOf(WidgetTester tester) =>
+      tester.getRect(find.byType(CustomScrollView));
+
+  Rect rectOf(WidgetTester tester, int pk) =>
+      tester.getRect(find.byKey(ValueKey<int>(pk)));
+
+  bool inside(Rect viewport, Rect rect) =>
+      rect.top >= viewport.top - 0.5 && rect.bottom <= viewport.bottom + 0.5;
+
+  double highlightOf(WidgetTester tester, int pk) =>
+      tester.widget<ColoredBox>(find.byKey(ValueKey('highlight-$pk'))).color.a;
+
+  /// Jumps with an automatic source and lets the new layout settle.
+  Future<void> jump(
+    WidgetTester tester,
+    ThreadSpikeScreenState state,
+    int pk,
+  ) async {
+    final jumped = state.controller.jumpTo(pk);
+    await tester.pump();
+    expect(await jumped, isTrue);
+    await tester.pump();
+    await tester.pump();
   }
 
   /// The top-left corner of every bubble on screen, by pk.
@@ -265,5 +305,309 @@ void main() {
     expect(state.scrollController.position.pixels, 0);
     // flutter_test produces no FrameTimings, so the report is empty here.
     expect((await run).frames, 0);
+  });
+
+  group('jump-to (P0-11)', () {
+    testWidgets('a jump shows the target in the upper third, highlighted, '
+        'and the highlight fades in about 1.5 s (R2, R6, AC1)', (tester) async {
+      final state = await pumpThread(tester, FakeThreadSource(10000));
+      await jump(tester, state, 5000);
+
+      final viewport = viewportOf(tester);
+      final target = rectOf(tester, 5000);
+      expect(inside(viewport, target), isTrue, reason: '$target in $viewport');
+      expect(target.top, closeTo(viewport.top + 0.3 * viewport.height, 0.5));
+      expect(highlightOf(tester, 5000), greaterThan(0));
+      expect(highlightOf(tester, 5001), 0, reason: 'only the target');
+
+      await tester.pump(const Duration(milliseconds: 800));
+      final halfway = highlightOf(tester, 5000);
+      expect(halfway, greaterThan(0));
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(highlightOf(tester, 5000), 0);
+    });
+
+    testWidgets('pages older twice and newer twice without moving the target '
+        '(R3, AC2)', (tester) async {
+      // Small pages, so that more load at once on both sides without
+      // scrolling, while the target stays on screen.
+      final source = FakeThreadSource(10000, manual: true);
+      final state = await pumpThread(
+        tester,
+        source,
+        pageSize: 5,
+        radius: 5,
+        answerFirstPage: false,
+      );
+      final jumped = state.controller.jumpTo(5000);
+      source.completeNext(FakeRequest.around);
+      expect(await jumped, isTrue);
+      source.completeNext(FakeRequest.page); // asked before the jump: dropped
+      await tester.pump();
+      await tester.pump();
+      final place = tester.getTopLeft(find.byKey(const ValueKey<int>(5000)));
+      expect(inside(viewportOf(tester), rectOf(tester, 5000)), isTrue);
+
+      var older = 0;
+      var newer = 0;
+      while (older < 2 || newer < 2) {
+        final kinds = source.waitingKinds;
+        final FakeRequest kind;
+        if (older < 2 && kinds.contains(FakeRequest.page)) {
+          kind = FakeRequest.page;
+          older++;
+        } else if (newer < 2 && kinds.contains(FakeRequest.newer)) {
+          kind = FakeRequest.newer;
+          newer++;
+        } else {
+          fail('no page to answer: $kinds');
+        }
+        source.completeNext(kind);
+        await tester.pump();
+        await tester.pump();
+        expect(
+          tester.getTopLeft(find.byKey(const ValueKey<int>(5000))),
+          place,
+          reason: 'after $older older and $newer newer pages',
+        );
+      }
+      // The first older request came before the jump and was dropped.
+      expect(source.requests.skip(1).take(2), [(4995, 5), (4990, 5)]);
+      expect(source.newerRequests.take(2), [(5005, 5), (5010, 5)]);
+      expect(state.controller.length, 11 + 20);
+    });
+
+    testWidgets('scrolling from a jump target to the newest message switches '
+        'to the live layout without moving the bottom message (R4, AC3)', (
+      tester,
+    ) async {
+      final source = FakeThreadSource(10000, manual: true);
+      final state = await pumpThread(tester, source);
+      final controller = state.controller;
+      final jumped = controller.jumpTo(9800);
+      source.completeNext(FakeRequest.around);
+      expect(await jumped, isTrue);
+      await tester.pump();
+      await tester.pump();
+      expect(controller.live, isFalse);
+      expect(find.byKey(const ValueKey('scroll-latest')), findsOneWidget);
+
+      bool hasNewest() => controller.newer.last.pk == 10000;
+      bool atBottom() {
+        final p = state.scrollController.position;
+        return p.pixels <= p.minScrollExtent + 0.5;
+      }
+
+      // Scroll down, answering newer pages, until the newest message is at
+      // the bottom and the screen has asked whether there is anything newer.
+      for (var i = 0; i < 400; i++) {
+        if (hasNewest() &&
+            atBottom() &&
+            source.waitingKinds.contains(FakeRequest.newer)) {
+          break;
+        }
+        if (!hasNewest() && source.waitingKinds.contains(FakeRequest.newer)) {
+          source.completeNext(FakeRequest.newer);
+        }
+        final p = state.scrollController.position;
+        state.scrollController.jumpTo(
+          math.max(p.minScrollExtent, p.pixels - 200),
+        );
+        await tester.pump();
+        await tester.pump();
+      }
+      expect(hasNewest() && atBottom(), isTrue);
+      expect(controller.live, isFalse);
+
+      final viewport = viewportOf(tester);
+      final bottom = rectOf(tester, 10000);
+      expect(bottom.bottom, closeTo(viewport.bottom, 0.5));
+      final before = bubblesOnScreen(tester);
+
+      source.completeNext(FakeRequest.newer); // empty: nothing newer
+      await tester.pump();
+      await tester.pump();
+      expect(controller.live, isTrue);
+      expectSamePlaces(before, bubblesOnScreen(tester));
+      expect(rectOf(tester, 10000), bottom);
+      expect(find.byKey(const ValueKey('scroll-latest')), findsNothing);
+
+      // Live as in P0-10: a new message shows at the bottom.
+      await tester.tap(find.byKey(const ValueKey('add-message')));
+      await tester.pump();
+      await tester.pump();
+      expect(rectOf(tester, 10001).bottom, closeTo(viewport.bottom, 0.5));
+    });
+
+    testWidgets('a jump near the newest message leaves no gap below it (R2)', (
+      tester,
+    ) async {
+      final state = await pumpThread(tester, FakeThreadSource(10000));
+      await jump(tester, state, 9999);
+      final viewport = viewportOf(tester);
+      expect(rectOf(tester, 10000).bottom, closeTo(viewport.bottom, 0.5));
+      expect(inside(viewport, rectOf(tester, 9999)), isTrue);
+      expect(highlightOf(tester, 9999), greaterThan(0));
+    });
+
+    testWidgets('a jump rebuilds the reversed view around the target: newer '
+        'below the centre, older as the centre (R2, deviation)', (
+      tester,
+    ) async {
+      final state = await pumpThread(tester, FakeThreadSource(10000));
+      final firstKey = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .key;
+      await jump(tester, state, 5000);
+      final view = tester.widget<CustomScrollView>(
+        find.byType(CustomScrollView),
+      );
+      expect(view.key, isNot(firstKey), reason: 'a fresh layout');
+      expect(view.reverse, isTrue);
+      expect(view.anchor, 0);
+      final [newer, older] = view.slivers;
+      expect(view.center, older.key);
+      expect(
+        delegateOf(newer).findChildIndexCallback!(const ValueKey<int>(5000)),
+        0,
+      );
+      expect(
+        delegateOf(newer).findChildIndexCallback!(const ValueKey<int>(5001)),
+        1,
+      );
+      expect(
+        delegateOf(older).findChildIndexCallback!(const ValueKey<int>(4999)),
+        0,
+      );
+      expect(
+        delegateOf(older).findChildIndexCallback!(const ValueKey<int>(5000)),
+        isNull,
+      );
+    });
+
+    testWidgets('jump to a random message (R5)', (tester) async {
+      final expected = 1 + math.Random(7).nextInt(10000);
+      final state = await pumpThread(
+        tester,
+        FakeThreadSource(10000),
+        random: math.Random(7),
+      );
+      await tester.tap(find.byKey(const ValueKey('jump-random')));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(state.controller.target, expected);
+      expect(inside(viewportOf(tester), rectOf(tester, expected)), isTrue);
+    });
+
+    testWidgets('tapping a quote jumps to the quoted message (R5)', (
+      tester,
+    ) async {
+      final state = await pumpThread(
+        tester,
+        FakeThreadSource(10000, quotes: {9998: 9900}),
+      );
+      await tester.tap(find.byKey(const ValueKey('quote-9998')));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(state.controller.target, 9900);
+      expect(inside(viewportOf(tester), rectOf(tester, 9900)), isTrue);
+      expect(highlightOf(tester, 9900), greaterThan(0));
+    });
+
+    testWidgets('jump to a date: the first message on or after local '
+        'midnight (R5)', (tester) async {
+      // A day in the middle of the fake chat (one message a minute).
+      final middle = DateTime.fromMillisecondsSinceEpoch(
+        (fakeEpoch + 5000 * 60) * 1000,
+      );
+      final day = DateTime(middle.year, middle.month, middle.day, 15, 30);
+      final midnight =
+          DateTime(day.year, day.month, day.day).millisecondsSinceEpoch ~/ 1000;
+      final expected = ((midnight - fakeEpoch) / 60).ceil();
+      DateTime? initial;
+      final state = await pumpThread(
+        tester,
+        FakeThreadSource(10000),
+        pickDate: (context, shown) async {
+          initial = shown;
+          return day;
+        },
+      );
+      await tester.tap(find.byKey(const ValueKey('jump-date')));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(initial, isNotNull);
+      expect(state.controller.target, expected);
+      expect(inside(viewportOf(tester), rectOf(tester, expected)), isTrue);
+    });
+
+    testWidgets('a date after the last message leaves the view alone and '
+        'says so (R7)', (tester) async {
+      final source = FakeThreadSource(10000);
+      final state = await pumpThread(
+        tester,
+        source,
+        pickDate: (context, shown) async => DateTime(2099),
+      );
+      final generation = state.controller.generation;
+      final before = bubblesOnScreen(tester);
+      await tester.tap(find.byKey(const ValueKey('jump-date')));
+      await tester.pump();
+      await tester.pump();
+      expect(source.aroundRequests, isEmpty);
+      expect(state.controller.generation, generation);
+      expectSamePlaces(before, bubblesOnScreen(tester));
+      expect(find.byKey(const ValueKey('no-messages-notice')), findsOneWidget);
+    });
+
+    testWidgets('the latest button reloads the newest page after a far jump '
+        '(R5)', (tester) async {
+      final source = FakeThreadSource(10000);
+      final state = await pumpThread(tester, source);
+      expect(find.byKey(const ValueKey('scroll-latest')), findsNothing);
+      await jump(tester, state, 5000);
+      await tester.tap(find.byKey(const ValueKey('scroll-latest')));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(state.controller.target, isNull);
+      expect(state.controller.live, isTrue);
+      expect(source.requests.last, (null, 50));
+      expect(
+        rectOf(tester, 10000).bottom,
+        closeTo(viewportOf(tester).bottom, 0.5),
+      );
+      expect(find.byKey(const ValueKey('scroll-latest')), findsNothing);
+    });
+
+    testWidgets('when live and scrolled up, the latest button scrolls down '
+        'without loading (R5)', (tester) async {
+      final source = FakeThreadSource(10000);
+      final state = await pumpThread(tester, source);
+      state.scrollController.jumpTo(1500);
+      await tester.pump();
+      expect(find.byKey(const ValueKey('scroll-latest')), findsOneWidget);
+      final requests = source.requests.length;
+      await tester.tap(find.byKey(const ValueKey('scroll-latest')));
+      await tester.pumpAndSettle();
+      expect(source.requests, hasLength(requests));
+      expect(state.scrollController.position.pixels, 0);
+      expect(find.byKey(const ValueKey('scroll-latest')), findsNothing);
+    });
+
+    test('no positioned-list package (R8, AC5)', () {
+      for (final file in ['pubspec.yaml', 'pubspec.lock']) {
+        final text = File(file).readAsStringSync();
+        expect(
+          text,
+          isNot(contains('scrollable_positioned_list')),
+          reason: file,
+        );
+        expect(text, isNot(contains('super_sliver_list')), reason: file);
+      }
+    });
   });
 }

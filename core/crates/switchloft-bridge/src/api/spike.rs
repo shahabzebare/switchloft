@@ -1,6 +1,7 @@
-//! **Spike code (P0-10, #11).** A temporary API that serves the generated
-//! 10k-message fixture chat (`just fixtures`) to the thread spike, one page
-//! at a time. It reads files, not the store, and has no WAHA client.
+//! **Spike code (P0-10 #11, P0-11 #12).** A temporary API that serves the
+//! generated 10k-message fixture chat (`just fixtures`) to the thread spike,
+//! one page at a time, and finds messages to jump to. It reads files, not the
+//! store, and has no WAHA client.
 //!
 //! #73 removes this module, `crate::spike` and the Dart `lib/spikes/` folder.
 
@@ -33,6 +34,10 @@ pub enum SpikeMessageKind {
 /// The quoted message above a reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpikeReplyDto {
+    /// The quoted message's pk, when it is in this chat. WAHA's `replyTo.id`
+    /// is the bare WhatsApp ID of the quoted message, the third part of its
+    /// serialized ID (`{fromMe}_{chatId}_{id}[_{participant}]`).
+    pub pk: Option<i64>,
     /// Who wrote the quoted message (a WhatsApp ID).
     pub sender: String,
     /// The quoted text. Empty when the quoted message is media only.
@@ -68,13 +73,34 @@ pub struct SpikeMessageDto {
     pub duration_ms: Option<u32>,
 }
 
+/// The messages around a jump target, from [`spike_messages_around`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpikeWindow {
+    /// The message jumped to.
+    pub target: SpikeMessageDto,
+    /// Up to `radius` messages older than the target, newest first: the one
+    /// just before the target comes first.
+    pub older: Vec<SpikeMessageDto>,
+    /// Up to `radius` messages newer than the target, oldest first: the one
+    /// just after the target comes first.
+    pub newer: Vec<SpikeMessageDto>,
+    /// Whether nothing is older than `older` (or than the target, when
+    /// `older` is empty).
+    pub reached_oldest: bool,
+    /// Whether nothing is newer than `newer` (or than the target, when
+    /// `newer` is empty).
+    pub reached_newest: bool,
+}
+
 /// Errors from the spike API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpikeError {
     /// Called before `init`, so there is no core runtime to read files on.
     NotInitialized,
-    /// [`spike_page`] was called before [`spike_open_chat`] succeeded.
+    /// A page or jump was asked for before [`spike_open_chat`] succeeded.
     NotOpened,
+    /// [`spike_messages_around`] was given a pk that isn't in the chat.
+    NoSuchMessage,
     /// The folder, `messages.jsonl` or `chat.json` doesn't exist or can't be
     /// read.
     FixtureMissing,
@@ -85,7 +111,8 @@ pub enum SpikeError {
 }
 
 /// Loads the generated fixture chat in `dir` (a `generated/tenk` folder laid
-/// out like `tools/fixtures/`) and makes it the chat [`spike_page`] serves.
+/// out like `tools/fixtures/`) and makes it the chat the other spike
+/// functions read.
 /// Reads every line once, and reads each image's size and each voice note's
 /// length from its file.
 ///
@@ -111,6 +138,41 @@ pub async fn spike_page(
     limit: u32,
 ) -> Result<Vec<SpikeMessageDto>, SpikeError> {
     SLOT.page(before_pk, limit)
+}
+
+/// The message with `pk` and up to `radius` messages on each side of it, for
+/// jumping to it (plan §4.10 `messages_around`). `radius` is capped at 500.
+///
+/// # Errors
+/// [`SpikeError::NoSuchMessage`] when no message has `pk`, and
+/// [`SpikeError::NotOpened`] before [`spike_open_chat`] succeeded.
+pub async fn spike_messages_around(pk: i64, radius: u32) -> Result<SpikeWindow, SpikeError> {
+    SLOT.with_chat(|chat| chat.around(pk, radius))?
+}
+
+/// Up to `limit` messages newer than `after_pk`, oldest first. `limit` is
+/// capped at 500. For a `limit` from 1 to 500, fewer than `limit` messages
+/// means the newest message is among them, and an empty list means there
+/// is nothing newer. (Above 500, compare with 500.)
+///
+/// # Errors
+/// [`SpikeError::NotOpened`] before [`spike_open_chat`] succeeded.
+pub async fn spike_page_newer(
+    after_pk: i64,
+    limit: u32,
+) -> Result<Vec<SpikeMessageDto>, SpikeError> {
+    SLOT.with_chat(|chat| chat.page_newer(after_pk, limit))
+}
+
+/// The pk of the earliest message sent at or after `ts` (Unix seconds), the
+/// lowest pk among messages sent in the same second. `None` when every
+/// message is older. For jump-to-date, Dart passes local midnight of the
+/// chosen day.
+///
+/// # Errors
+/// [`SpikeError::NotOpened`] before [`spike_open_chat`] succeeded.
+pub async fn spike_first_pk_on_or_after(ts: i64) -> Result<Option<i64>, SpikeError> {
+    SLOT.with_chat(|chat| chat.first_pk_on_or_after(ts))
 }
 
 /// [`spike_open_chat`] with its state passed in, for tests. The file reads

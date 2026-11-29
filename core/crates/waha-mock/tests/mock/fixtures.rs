@@ -447,24 +447,33 @@ fn committed_fixtures_stay_under_one_megabyte() {
     assert!(bytes < 1_048_576, "committed fixtures are {bytes} bytes");
 }
 
-/// Generated 10k output belongs only in the git-ignored
-/// `tools/fixtures/generated/` (R9). A stray `gen-fixtures` run with a
-/// relative `--out` once wrote `./tenk` into the crate and it got committed.
-#[test]
-fn no_generated_output_is_tracked_by_git() {
+/// Every file git tracks, as paths from the repo root with `/` between
+/// folders.
+fn tracked_files() -> Vec<String> {
     let listed = std::process::Command::new("git")
         .args(["ls-files", "-z"])
         .current_dir(repo_root())
         .output()
         .expect("git runs (CI checkouts and dev machines have it)");
     assert!(listed.status.success(), "git ls-files failed");
-    let tracked = String::from_utf8_lossy(&listed.stdout).into_owned();
-    let generated: Vec<&str> = tracked
+    String::from_utf8_lossy(&listed.stdout)
         .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Generated 10k output belongs only in the git-ignored
+/// `tools/fixtures/generated/` (R9). A stray `gen-fixtures` run with a
+/// relative `--out` once wrote `./tenk` into the crate and it got committed.
+#[test]
+fn no_generated_output_is_tracked_by_git() {
+    let generated: Vec<String> = tracked_files()
+        .into_iter()
         .filter(|path| {
             path.starts_with("tools/fixtures/generated/")
                 || path.ends_with("/messages.jsonl")
-                || path == &"messages.jsonl"
+                || path == "messages.jsonl"
                 || path.contains("/tenk/")
                 || path.starts_with("tenk/")
         })
@@ -473,4 +482,75 @@ fn no_generated_output_is_tracked_by_git() {
         generated.is_empty(),
         "generated output is tracked: {generated:?}"
     );
+}
+
+/// True for a file name whose stem ends in a number after a space: ` (1)`
+/// or ` 2`, as copies get named when a sync conflicts or a file is saved
+/// twice.
+/// - ` (1)` counts before any dot, so `.env (1)` and `archive (1).tar.gz`
+///   are copies.
+/// - ` 2` counts only at the end of the name or before its last dot, so
+///   `.env 2` and `tenk 2.rs` are copies but a macOS screenshot,
+///   `Screenshot 2026-11-28 at 10.15.32.png`, is not.
+fn is_numbered_copy(name: &str) -> bool {
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let in_parens = |stem: &str| {
+        stem.strip_suffix(')')
+            .and_then(|rest| rest.rsplit_once(" ("))
+            .is_some_and(|(_, n)| digits(n))
+    };
+    let after_space = |stem: &str| stem.rsplit_once(' ').is_some_and(|(_, n)| digits(n));
+    let last_stem = name.rsplit_once('.').map(|(stem, _)| stem);
+    in_parens(name)
+        || name.match_indices('.').any(|(i, _)| in_parens(&name[..i]))
+        || after_space(name)
+        || last_stem.is_some_and(after_space)
+}
+
+#[test]
+fn numbered_copies_are_recognised_by_name() {
+    let copies = [
+        "tenk (1).rs",
+        "tenk 2.rs",
+        "Makefile (2)",
+        "x 3",
+        ".env (1)",
+        ".env 2",
+        "archive (1).tar.gz",
+        "v1.2 (1)",
+        "notes (12).md",
+        "مرحبا (1).txt",
+    ];
+    for name in copies {
+        assert!(is_numbered_copy(name), "{name} is a numbered copy");
+    }
+    let originals = [
+        "tenk.rs",
+        ".env",
+        ".env.local",
+        "f().rs",
+        "a ().rs",
+        "notes (draft).md",
+        "v1.2.rs",
+        "P0-11-jump.md",
+        "Cargo.lock",
+        "Screenshot 2026-11-28 at 10.15.32.png",
+        "Screen Recording 2026-11-28 at 10.15.32.mov",
+        "",
+    ];
+    for name in originals {
+        assert!(!is_numbered_copy(name), "{name} is not a numbered copy");
+    }
+}
+
+/// No numbered copy of a file is tracked. Two stale copies of this crate's
+/// test files, `fixtures (1).rs` and `tenk (1).rs`, were once committed by
+/// mistake; nothing compiled them, so nothing else would notice.
+#[test]
+fn no_numbered_copies_are_tracked_by_git() {
+    let copies: Vec<String> = tracked_files()
+        .into_iter()
+        .filter(|path| is_numbered_copy(path.rsplit_once('/').map_or(path, |(_, name)| name)))
+        .collect();
+    assert!(copies.is_empty(), "numbered copies are tracked: {copies:?}");
 }

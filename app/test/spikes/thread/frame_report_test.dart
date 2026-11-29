@@ -31,6 +31,8 @@ void main() {
     );
     expect(report.shareOver(1000 / 60), 0.5);
     expect(report.shareOver(8.3), 0.75);
+    expect(report.countOver(1000 / 60), 2);
+    expect(report.countOver(8.3), 3);
   });
 
   test('no frames gives zeros, not an error', () {
@@ -38,6 +40,7 @@ void main() {
     expect(report.frames, 0);
     expect(report.build.p99, 0);
     expect(report.shareOver(16.7), 0);
+    expect(report.countOver(16.7), 0);
   });
 
   test('build and raster lists must match', () {

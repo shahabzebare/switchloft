@@ -8,10 +8,11 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `open_chat_with`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Loads the generated fixture chat in `dir` (a `generated/tenk` folder laid
-/// out like `tools/fixtures/`) and makes it the chat [`spike_page`] serves.
+/// out like `tools/fixtures/`) and makes it the chat the other spike
+/// functions read.
 /// Reads every line once, and reads each image's size and each voice note's
 /// length from its file.
 ///
@@ -38,6 +39,45 @@ Future<List<SpikeMessageDto>> spikePage({
   beforePk: beforePk,
   limit: limit,
 );
+
+/// The message with `pk` and up to `radius` messages on each side of it, for
+/// jumping to it (plan §4.10 `messages_around`). `radius` is capped at 500.
+///
+/// # Errors
+/// [`SpikeError::NoSuchMessage`] when no message has `pk`, and
+/// [`SpikeError::NotOpened`] before [`spike_open_chat`] succeeded.
+Future<SpikeWindow> spikeMessagesAround({
+  required PlatformInt64 pk,
+  required int radius,
+}) => RustLib.instance.api.crateApiSpikeSpikeMessagesAround(
+  pk: pk,
+  radius: radius,
+);
+
+/// Up to `limit` messages newer than `after_pk`, oldest first. `limit` is
+/// capped at 500. For a `limit` from 1 to 500, fewer than `limit` messages
+/// means the newest message is among them, and an empty list means there
+/// is nothing newer. (Above 500, compare with 500.)
+///
+/// # Errors
+/// [`SpikeError::NotOpened`] before [`spike_open_chat`] succeeded.
+Future<List<SpikeMessageDto>> spikePageNewer({
+  required PlatformInt64 afterPk,
+  required int limit,
+}) => RustLib.instance.api.crateApiSpikeSpikePageNewer(
+  afterPk: afterPk,
+  limit: limit,
+);
+
+/// The pk of the earliest message sent at or after `ts` (Unix seconds), the
+/// lowest pk among messages sent in the same second. `None` when every
+/// message is older. For jump-to-date, Dart passes local midnight of the
+/// chosen day.
+///
+/// # Errors
+/// [`SpikeError::NotOpened`] before [`spike_open_chat`] succeeded.
+Future<PlatformInt64?> spikeFirstPkOnOrAfter({required PlatformInt64 ts}) =>
+    RustLib.instance.api.crateApiSpikeSpikeFirstPkOnOrAfter(ts: ts);
 
 /// What [`spike_open_chat`] returns.
 class SpikeChatInfo {
@@ -74,8 +114,11 @@ enum SpikeError {
   /// Called before `init`, so there is no core runtime to read files on.
   notInitialized,
 
-  /// [`spike_page`] was called before [`spike_open_chat`] succeeded.
+  /// A page or jump was asked for before [`spike_open_chat`] succeeded.
   notOpened,
+
+  /// [`spike_messages_around`] was given a pk that isn't in the chat.
+  noSuchMessage,
 
   /// The folder, `messages.jsonl` or `chat.json` doesn't exist or can't be
   /// read.
@@ -184,6 +227,11 @@ enum SpikeMessageKind {
 
 /// The quoted message above a reply.
 class SpikeReplyDto {
+  /// The quoted message's pk, when it is in this chat. WAHA's `replyTo.id`
+  /// is the bare WhatsApp ID of the quoted message, the third part of its
+  /// serialized ID (`{fromMe}_{chatId}_{id}[_{participant}]`).
+  final PlatformInt64? pk;
+
   /// Who wrote the quoted message (a WhatsApp ID).
   final String sender;
 
@@ -194,20 +242,72 @@ class SpikeReplyDto {
   final bool hasMedia;
 
   const SpikeReplyDto({
+    this.pk,
     required this.sender,
     required this.body,
     required this.hasMedia,
   });
 
   @override
-  int get hashCode => sender.hashCode ^ body.hashCode ^ hasMedia.hashCode;
+  int get hashCode =>
+      pk.hashCode ^ sender.hashCode ^ body.hashCode ^ hasMedia.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is SpikeReplyDto &&
           runtimeType == other.runtimeType &&
+          pk == other.pk &&
           sender == other.sender &&
           body == other.body &&
           hasMedia == other.hasMedia;
+}
+
+/// The messages around a jump target, from [`spike_messages_around`].
+class SpikeWindow {
+  /// The message jumped to.
+  final SpikeMessageDto target;
+
+  /// Up to `radius` messages older than the target, newest first: the one
+  /// just before the target comes first.
+  final List<SpikeMessageDto> older;
+
+  /// Up to `radius` messages newer than the target, oldest first: the one
+  /// just after the target comes first.
+  final List<SpikeMessageDto> newer;
+
+  /// Whether nothing is older than `older` (or than the target, when
+  /// `older` is empty).
+  final bool reachedOldest;
+
+  /// Whether nothing is newer than `newer` (or than the target, when
+  /// `newer` is empty).
+  final bool reachedNewest;
+
+  const SpikeWindow({
+    required this.target,
+    required this.older,
+    required this.newer,
+    required this.reachedOldest,
+    required this.reachedNewest,
+  });
+
+  @override
+  int get hashCode =>
+      target.hashCode ^
+      older.hashCode ^
+      newer.hashCode ^
+      reachedOldest.hashCode ^
+      reachedNewest.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SpikeWindow &&
+          runtimeType == other.runtimeType &&
+          target == other.target &&
+          older == other.older &&
+          newer == other.newer &&
+          reachedOldest == other.reachedOldest &&
+          reachedNewest == other.reachedNewest;
 }
