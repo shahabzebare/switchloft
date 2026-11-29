@@ -40,6 +40,8 @@ pub use session::{
     PasskeyCredential, ReachoutTimelock, SessionStatus, SessionStatusBody, StatusData, StatusEntry,
 };
 
+pub mod redact;
+
 /// The crate's package name, used by the workspace smoke tests.
 pub fn crate_name() -> &'static str {
     env!("CARGO_PKG_NAME")
