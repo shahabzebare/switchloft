@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
@@ -39,6 +40,8 @@ class ThreadController extends ChangeNotifier {
   final List<SpikeMessageDto> _newer = [];
   Future<void>? _olderInFlight;
   Future<void>? _newerInFlight;
+  Future<void>? _jumpInFlight;
+  int _jumps = 0;
   bool _reachedOldest = false;
   bool _reachedNewest = true;
   bool _disposed = false;
@@ -65,8 +68,9 @@ class ThreadController extends ChangeNotifier {
   /// The pk jumped to last, or null in the layout the screen opened with.
   int? get target => _target;
 
-  /// Whether a page request is out.
-  bool get loading => _olderInFlight != null || _newerInFlight != null;
+  /// Whether a page or jump request is out.
+  bool get loading =>
+      _olderInFlight != null || _newerInFlight != null || _jumpInFlight != null;
 
   bool get loadingOlder => _olderInFlight != null;
   bool get loadingNewer => _newerInFlight != null;
@@ -98,10 +102,10 @@ class ThreadController extends ChangeNotifier {
       : (_older.isNotEmpty ? _older.first : null);
 
   /// Asks for the next older page, unless one is already out (R3), the
-  /// oldest message is loaded, or the last request failed.
+  /// oldest message is loaded, a jump is out, or the last request failed.
   Future<void> loadOlder() {
     if (_olderInFlight case final inFlight?) return inFlight;
-    if (_reachedOldest || _error != null || _disposed) return Future.value();
+    if (_reachedOldest || _blocked) return Future.value();
     final load = _olderInFlight = _loadOlder(_generation);
     notifyListeners(); // after _olderInFlight is set, so listeners see loading
     return load;
@@ -124,14 +128,102 @@ class ThreadController extends ChangeNotifier {
     }
   }
 
-  /// Asks for the next newer page after a jump (P0-11 R3).
-  Future<void> loadNewer() => Future.value(); // stub
+  bool get _blocked => _error != null || _jumpInFlight != null || _disposed;
 
-  /// Jumps to the message with [pk] (P0-11 R2). True when it did.
-  Future<bool> jumpTo(int pk) => Future.value(false); // stub
+  /// Asks for the next newer page after a jump (P0-11 R3), unless one is
+  /// already out, the newest message is loaded, a jump is out, or the last
+  /// request failed.
+  Future<void> loadNewer() {
+    if (_newerInFlight case final inFlight?) return inFlight;
+    if (_reachedNewest || _blocked || _newer.isEmpty) return Future.value();
+    final load = _newerInFlight = _loadNewer(_generation);
+    notifyListeners();
+    return load;
+  }
 
-  /// Goes back to the newest page, in the live layout (P0-11 R5).
-  Future<void> showLatest() => Future.value(); // stub
+  Future<void> _loadNewer(int generation) async {
+    try {
+      final page = await source.newer(afterPk: _newer.last.pk, limit: pageSize);
+      if (_disposed || generation != _generation) return;
+      _newer.addAll(page);
+      if (page.length < pageSize) _reachedNewest = true;
+    } catch (error) {
+      if (_disposed || generation != _generation) return;
+      _error = error;
+    } finally {
+      if (generation == _generation) {
+        _newerInFlight = null;
+        if (!_disposed) notifyListeners();
+      }
+    }
+  }
+
+  /// Jumps to the message with [pk] (P0-11 R2): loads it with up to
+  /// [radius] messages on each side and replaces the loaded lists, so the
+  /// screen lays the thread out afresh around it. True when it jumped;
+  /// false when it failed (see [error]) or a later jump or [showLatest]
+  /// replaced it.
+  Future<bool> jumpTo(int pk) => _replace(() async {
+    final window = await source.around(pk, radius: radius);
+    return () {
+      _older
+        ..clear()
+        ..addAll(window.older);
+      _newer
+        ..clear()
+        ..add(window.target)
+        ..addAll(window.newer);
+      _reachedOldest = window.reachedOldest;
+      _reachedNewest = window.reachedNewest;
+      _target = pk;
+    };
+  });
+
+  /// Goes back to the newest page, in the live layout the screen opened
+  /// with (P0-11 R5).
+  Future<bool> showLatest() => _replace(() async {
+    final page = await source.page(limit: pageSize);
+    return () {
+      _older
+        ..clear()
+        ..addAll(page);
+      _newer.clear();
+      _reachedOldest = page.length < pageSize;
+      _reachedNewest = true;
+      _target = null;
+    };
+  });
+
+  /// Runs [fetch], then applies what it returns, unless a later
+  /// replacement started meanwhile (the last one wins). Pages that were
+  /// out are dropped when they arrive.
+  Future<bool> _replace(Future<void Function()> Function() fetch) {
+    final jump = ++_jumps;
+    _error = null;
+    final done = Completer<bool>();
+    _jumpInFlight = done.future;
+    notifyListeners();
+    () async {
+      try {
+        final apply = await fetch();
+        if (_disposed || jump != _jumps) return done.complete(false);
+        _generation++;
+        _olderInFlight = null;
+        _newerInFlight = null;
+        apply();
+        done.complete(true);
+      } catch (error) {
+        if (!_disposed && jump == _jumps) _error = error;
+        done.complete(false);
+      } finally {
+        if (jump == _jumps) {
+          _jumpInFlight = null;
+          if (!_disposed) notifyListeners();
+        }
+      }
+    }();
+    return done.future;
+  }
 
   /// Clears the error and loads again.
   Future<void> retry() {

@@ -7,10 +7,12 @@ import 'package:material_ui/material_ui.dart';
 import '../../src/rust/api/spike.dart';
 import 'bubbles.dart';
 import 'frame_report.dart';
+import 'jump_scroll_controller.dart';
 import 'thread_controller.dart';
 import 'thread_source.dart';
 
-// Spike code (P0-10, #11). #73 turns this into the production thread.
+// Spike code (P0-10 #11, P0-11 #12). #73 turns this into the production
+// thread.
 
 /// Asks the user for a day, starting at [initial]. Null when cancelled.
 typedef DatePicker = Future<DateTime?> Function(
@@ -18,8 +20,25 @@ typedef DatePicker = Future<DateTime?> Function(
   DateTime initial,
 );
 
-/// The thread spike: one reversed `SliverList` over the loaded messages
-/// (plan §5.4), paging older messages in as the top comes near.
+/// The Material date picker, from 2009 (WhatsApp's first year) to the end of
+/// next year.
+Future<DateTime?> pickDateWithMaterial(BuildContext context, DateTime initial) {
+  final first = DateTime(2009);
+  final last = DateTime(DateTime.now().year + 1, 12, 31);
+  return showDatePicker(
+    context: context,
+    initialDate: initial.isBefore(first)
+        ? first
+        : (initial.isAfter(last) ? last : initial),
+    firstDate: first,
+    lastDate: last,
+  );
+}
+
+/// The thread spike: a reversed `CustomScrollView` with two `SliverList`s
+/// around a centre key (plan §5.4). It pages older messages in near the top,
+/// newer ones near the bottom after a jump, and jumps to any message or date
+/// by laying the thread out afresh around the target.
 class ThreadSpikeScreen extends StatefulWidget {
   const ThreadSpikeScreen({
     super.key,
@@ -37,31 +56,58 @@ class ThreadSpikeScreen extends StatefulWidget {
   /// Picks the message for "jump to a random message". Tests seed it.
   final math.Random? random;
 
-  /// Asks for the day to jump to. Defaults to the Material date picker.
+  /// Asks for the day to jump to. Defaults to [pickDateWithMaterial].
   final DatePicker? pickDate;
 
-  /// Messages per page, and on each side of a jump target.
+  /// Messages per page (R3).
   final int pageSize;
+
+  /// Messages loaded on each side of a jump target (P0-11 R1).
   final int radius;
 
   @override
   State<ThreadSpikeScreen> createState() => ThreadSpikeScreenState();
 }
 
-/// Public so tests and the measurement run can reach the controllers.
-class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
+/// Public so tests and the measurement runs can reach the controllers.
+class ThreadSpikeScreenState extends State<ThreadSpikeScreen>
+    with SingleTickerProviderStateMixin {
   late final ThreadController controller;
-  final ScrollController scrollController = ScrollController();
+  JumpScrollController _scroll = JumpScrollController();
+
+  /// The scroll controller of the thread on screen. A jump replaces it.
+  ScrollController get scrollController => _scroll;
 
   /// Load the next page when less than this many viewports of content are
-  /// left above the visible area (R3).
+  /// left beyond the visible area, in either direction (R3).
   static const double pageAhead = 1.5;
 
+  /// After a jump, the target's top edge sits this far down the viewport
+  /// (P0-11 R2), unless there is too little below it to fill the rest.
+  static const double jumpAnchor = 0.3;
+
+  /// How long the jump target's highlight takes to fade (P0-11 R6).
+  static const Duration highlightDuration = Duration(milliseconds: 1500);
+
+  /// The centre sliver: [ThreadController.older].
+  static const Key _centreKey = ValueKey('history');
+
+  late final AnimationController _highlight = AnimationController(
+    vsync: this,
+    duration: highlightDuration,
+  );
+
+  /// Run backwards from 1 to 0, so the highlight holds, then fades.
+  late final Animation<double> _highlightStrength = CurvedAnimation(
+    parent: _highlight,
+    curve: Curves.easeOut,
+  );
+
+  late final math.Random _random = widget.random ?? math.Random();
+  int _generation = 0;
+  bool _atBottom = true;
   int _added = 0;
   bool _measuring = false;
-
-  /// The centre sliver: the loaded history.
-  static const Key _historyKey = ValueKey('history');
 
   @override
   void initState() {
@@ -71,7 +117,7 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
       pageSize: widget.pageSize,
       radius: widget.radius,
     )..addListener(_onMessages);
-    scrollController.addListener(_maybeLoadOlder);
+    _scroll.addListener(_onScroll);
     unawaited(controller.loadOlder());
   }
 
@@ -80,51 +126,175 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
     controller
       ..removeListener(_onMessages)
       ..dispose();
-    scrollController.dispose();
+    _scroll.dispose();
+    _highlight.dispose();
     super.dispose();
   }
 
   void _onMessages() {
+    if (controller.generation != _generation) _startLayout();
     setState(() {});
     // A page may not fill the screen: check again once it is laid out.
-    SchedulerBinding.instance.addPostFrameCallback((_) => _maybeLoadOlder());
+    SchedulerBinding.instance.addPostFrameCallback((_) => _onScroll());
   }
 
-  void _maybeLoadOlder() {
-    if (!mounted || !scrollController.hasClients) return;
-    if (controller.loading ||
-        controller.reachedOldest ||
-        controller.error != null) {
+  /// The lists were replaced (a jump, or back to the newest page): the
+  /// build gives the scroll view a new key and this new controller, so the
+  /// thread is laid out afresh (P0-11 R2).
+  void _startLayout() {
+    _generation = controller.generation;
+    final old = _scroll..removeListener(_onScroll);
+    final jumped = controller.target != null;
+    _scroll = JumpScrollController(
+      startAt: jumped ? (height) => -(1 - jumpAnchor) * height : null,
+    )..addListener(_onScroll);
+    // The old view lets go of it when the new one replaces it.
+    SchedulerBinding.instance.addPostFrameCallback((_) => old.dispose());
+    if (jumped) {
+      unawaited(_highlight.reverse(from: 1));
+    } else {
+      _highlight.value = 0;
+    }
+  }
+
+  void _onScroll() {
+    if (!mounted || !_scroll.hasClients) return;
+    final position = _scroll.position;
+    if (!position.hasContentDimensions || !position.hasViewportDimension) {
       return;
     }
-    final position = scrollController.position;
-    final above = position.maxScrollExtent - position.pixels;
-    if (above < pageAhead * position.viewportDimension) {
+    final atBottom = position.pixels <= position.minScrollExtent + 1;
+    if (atBottom != _atBottom) setState(() => _atBottom = atBottom);
+    _maybeLoad(position);
+  }
+
+  /// Loads the next page on a side where less than [pageAhead] viewports
+  /// of content are left (R3).
+  void _maybeLoad(ScrollPosition position) {
+    if (controller.error != null) return;
+    final ahead = pageAhead * position.viewportDimension;
+    if (!controller.reachedOldest &&
+        !controller.loadingOlder &&
+        position.maxScrollExtent - position.pixels < ahead) {
       unawaited(controller.loadOlder());
+    }
+    if (!controller.reachedNewest &&
+        !controller.loadingNewer &&
+        position.pixels - position.minScrollExtent < ahead) {
+      unawaited(controller.loadNewer());
     }
   }
 
-  /// R5: a new message shows at the bottom. It goes at the end of the
+  /// P0-10 R5: a new message shows at the bottom. It goes at the end of the
   /// sliver below the centre, so no item changes index and nothing on screen
   /// moves. If the list was at the bottom, it then scrolls to the new bottom,
   /// so the message is in view.
   void _addMessage() {
     final atBottom =
-        !scrollController.hasClients ||
-        scrollController.position.pixels <=
-            scrollController.position.minScrollExtent + 1;
+        !_scroll.hasClients ||
+        _scroll.position.pixels <= _scroll.position.minScrollExtent + 1;
     _added++;
     controller.addMessage('New message $_added, *from the debug button*');
     if (!atBottom) return;
     SchedulerBinding.instance.addPostFrameCallback((_) {
-      if (mounted && scrollController.hasClients) {
-        scrollController.jumpTo(scrollController.position.minScrollExtent);
+      if (mounted && _scroll.hasClients) {
+        _scroll.jumpTo(_scroll.position.minScrollExtent);
       }
     });
   }
 
-  /// R11: scrolls by itself from the newest message to the oldest (loading
-  /// pages on the way) and back, while collecting the engine's frame timings.
+  /// P0-11 R5: jumps to a random message of the chat.
+  Future<void> jumpToRandom() async {
+    final int count;
+    try {
+      count = await widget.source.messageCount();
+    } catch (error) {
+      _notify('Could not jump: $error');
+      return;
+    }
+    if (count < 1 || !mounted) return;
+    await controller.jumpTo(1 + _random.nextInt(count));
+  }
+
+  /// P0-11 R5, R7: jumps to the first message on or after local midnight of
+  /// [day], or stays and says so when every message is older.
+  Future<void> jumpToDay(DateTime day) async {
+    final midnight = DateTime(day.year, day.month, day.day);
+    final int? pk;
+    try {
+      pk = await widget.source.firstPkOnOrAfter(
+        midnight.millisecondsSinceEpoch ~/ 1000,
+      );
+    } catch (error) {
+      _notify('Could not jump: $error');
+      return;
+    }
+    if (!mounted) return;
+    if (pk == null) {
+      _notify(
+        'No messages on or after ${_formatDay(midnight)}',
+        key: const ValueKey('no-messages-notice'),
+      );
+      return;
+    }
+    await controller.jumpTo(pk);
+  }
+
+  Future<void> _pickDayAndJump() async {
+    final shown = controller.target != null
+        ? controller.newer.firstOrNull
+        : (controller.newer.lastOrNull ?? controller.older.firstOrNull);
+    final initial = shown == null
+        ? DateTime.now()
+        : DateTime.fromMillisecondsSinceEpoch(shown.ts * 1000);
+    final day = await (widget.pickDate ?? pickDateWithMaterial)(
+      context,
+      initial,
+    );
+    if (day == null || !mounted) return;
+    await jumpToDay(day);
+  }
+
+  /// P0-11 R5: when the newest message is loaded, scrolls down to it.
+  /// Otherwise loads the newest page, in the live layout.
+  Future<void> scrollToLatest() async {
+    if (!controller.live) {
+      await controller.showLatest();
+      return;
+    }
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    final distance = position.pixels - position.minScrollExtent;
+    if (distance > 5 * position.viewportDimension) {
+      _scroll.jumpTo(position.minScrollExtent);
+    } else {
+      await _scroll.animateTo(
+        position.minScrollExtent,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _notify(String text, {Key? key}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        key: key,
+        content: Text(text),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  static String _formatDay(DateTime day) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${day.year}-${two(day.month)}-${two(day.day)}';
+  }
+
+  /// P0-10 R11: scrolls by itself to the oldest message (loading pages on
+  /// the way) and then to the newest, while collecting the engine's frame
+  /// timings.
   ///
   /// It moves the same distance every frame, [pixelsPerSecond] divided by
   /// the display's refresh rate, so each frame does the work of smooth
@@ -140,14 +310,16 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
     setState(() => _measuring = true);
     try {
       await _scrollEachFrame(step, () {
-        final position = scrollController.position;
+        final position = _scroll.position;
         return controller.error != null ||
             (controller.reachedOldest &&
                 position.pixels >= position.maxScrollExtent - 1);
       });
       await _scrollEachFrame(-step, () {
-        final position = scrollController.position;
-        return position.pixels <= position.minScrollExtent + 1;
+        final position = _scroll.position;
+        return controller.error != null ||
+            (controller.reachedNewest &&
+                position.pixels <= position.minScrollExtent + 1);
       });
       // Timings arrive in batches; wait for the last one.
       await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -159,23 +331,23 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
   }
 
   /// Moves the list by [step] pixels at the start of every frame until
-  /// [done]. At the top it waits for the next page.
+  /// [done]. At an end it waits for the next page.
   Future<void> _scrollEachFrame(double step, bool Function() done) {
     final finished = Completer<void>();
     void onFrame(Duration _) {
-      if (!mounted || !scrollController.hasClients || done()) {
+      if (!mounted || !_scroll.hasClients || done()) {
         finished.complete();
         return;
       }
-      final position = scrollController.position;
+      final position = _scroll.position;
       final target = (position.pixels + step).clamp(
         position.minScrollExtent,
         position.maxScrollExtent,
       );
       if (target != position.pixels) {
-        scrollController.jumpTo(target);
+        _scroll.jumpTo(target);
       } else {
-        _maybeLoadOlder(); // at the top, waiting for a page
+        _maybeLoad(position); // at an end, waiting for a page
       }
       SchedulerBinding.instance.scheduleFrameCallback(onFrame);
     }
@@ -212,10 +384,23 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final error = controller.error;
+    final showLatest = !controller.live || !_atBottom;
     return Scaffold(
       appBar: AppBar(
         title: Text('Thread spike · ${controller.length} loaded'),
         actions: [
+          IconButton(
+            key: const ValueKey('jump-random'),
+            tooltip: 'Jump to a random message',
+            icon: const Icon(Icons.shuffle),
+            onPressed: () => unawaited(jumpToRandom()),
+          ),
+          IconButton(
+            key: const ValueKey('jump-date'),
+            tooltip: 'Jump to a date',
+            icon: const Icon(Icons.event),
+            onPressed: () => unawaited(_pickDayAndJump()),
+          ),
           IconButton(
             key: const ValueKey('add-message'),
             tooltip: 'Add a message (debug)',
@@ -254,45 +439,24 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
                 ],
               ),
             Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final maxWidth = math.min(constraints.maxWidth * 0.72, 480.0);
-                  Widget bubble(SpikeMessageDto message) => MessageBubble(
-                    key: ValueKey<int>(message.pk),
-                    message: message,
-                    maxWidth: maxWidth,
-                    launchLink: widget.launchLink,
-                  );
-                  final older = controller.older;
-                  final newer = controller.newer;
-                  // Two slivers around a centre (plan §5.4), so that no item
-                  // ever changes index: older messages (newest first, older
-                  // pages appended at the end, growing up) and, below the
-                  // centre, newer ones (oldest first, appended at the end,
-                  // growing down).
-                  return CustomScrollView(
-                    controller: scrollController,
-                    reverse: true,
-                    center: _historyKey,
-                    slivers: [
-                      SliverList.builder(
-                        itemCount: newer.length,
-                        findChildIndexCallback: (key) => key is ValueKey<int>
-                            ? controller.newerIndexOf(key.value)
-                            : null,
-                        itemBuilder: (context, i) => bubble(newer[i]),
+              child: Stack(
+                children: [
+                  Positioned.fill(child: _thread()),
+                  // In the body rather than the Scaffold's FAB slot, so it
+                  // comes and goes without an animation.
+                  if (showLatest)
+                    PositionedDirectional(
+                      end: 16,
+                      bottom: 16,
+                      child: FloatingActionButton.small(
+                        key: const ValueKey('scroll-latest'),
+                        heroTag: null,
+                        tooltip: 'Scroll to the latest message',
+                        onPressed: () => unawaited(scrollToLatest()),
+                        child: const Icon(Icons.keyboard_double_arrow_down),
                       ),
-                      SliverList.builder(
-                        key: _historyKey,
-                        itemCount: older.length,
-                        findChildIndexCallback: (key) => key is ValueKey<int>
-                            ? controller.olderIndexOf(key.value)
-                            : null,
-                        itemBuilder: (context, i) => bubble(older[i]),
-                      ),
-                    ],
-                  );
-                },
+                    ),
+                ],
               ),
             ),
           ],
@@ -300,4 +464,54 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen> {
       ),
     );
   }
+
+  Widget _thread() => LayoutBuilder(
+    builder: (context, constraints) {
+      final maxWidth = math.min(constraints.maxWidth * 0.72, 480.0);
+      final target = controller.target;
+      Widget bubble(SpikeMessageDto message) => MessageBubble(
+        key: ValueKey<int>(message.pk),
+        message: message,
+        maxWidth: maxWidth,
+        launchLink: widget.launchLink,
+        highlight: message.pk == target ? _highlightStrength : null,
+        onQuoteTap: (pk) => unawaited(controller.jumpTo(pk)),
+      );
+      final older = controller.older;
+      final newer = controller.newer;
+      // Two slivers around a centre (plan §5.4), so that no item ever
+      // changes index:
+      // - the centre: older messages, newest first, with older pages
+      //   appended at the end (growing up);
+      // - below it: newer messages, oldest first, with newer pages and new
+      //   messages appended at the end (growing down).
+      // When the screen opens, the centre is the newest page and nothing is
+      // below it. After a jump, the target is the first message below the
+      // centre, so the live layout and the jump layout are the same shape
+      // (P0-11 R4).
+      return CustomScrollView(
+        key: ValueKey('thread-${controller.generation}'),
+        controller: _scroll,
+        reverse: true,
+        center: _centreKey,
+        slivers: [
+          SliverList.builder(
+            itemCount: newer.length,
+            findChildIndexCallback: (key) => key is ValueKey<int>
+                ? controller.newerIndexOf(key.value)
+                : null,
+            itemBuilder: (context, i) => bubble(newer[i]),
+          ),
+          SliverList.builder(
+            key: _centreKey,
+            itemCount: older.length,
+            findChildIndexCallback: (key) => key is ValueKey<int>
+                ? controller.olderIndexOf(key.value)
+                : null,
+            itemBuilder: (context, i) => bubble(older[i]),
+          ),
+        ],
+      );
+    },
+  );
 }

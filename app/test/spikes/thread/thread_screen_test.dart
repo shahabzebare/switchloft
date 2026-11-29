@@ -371,9 +371,10 @@ void main() {
           reason: 'after $older older and $newer newer pages',
         );
       }
-      expect(source.requests.skip(1), [(4995, 5), (4990, 5)]);
+      // The first older request came before the jump and was dropped.
+      expect(source.requests.skip(1).take(2), [(4995, 5), (4990, 5)]);
       expect(source.newerRequests.take(2), [(5005, 5), (5010, 5)]);
-      expect(state.controller.messages.length, 11 + 20);
+      expect(state.controller.length, 11 + 20);
     });
 
     testWidgets('scrolling from a jump target to the newest message switches '
