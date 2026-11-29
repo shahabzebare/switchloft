@@ -32,7 +32,9 @@ tokio = { version = "=1.54.1", default-features = false }
 # FRB's async calls onto bridge::init's runtime is a follow-up for M1-16.
 flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "rust-async", "thread-pool", "user-utils"] }
 serde = { version = "=1.0.229", default-features = false, features = ["std", "derive"] }
-serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
+# `float_roundtrip` parses every double exactly, so engine `_data` re-encodes
+# to the same values (spec M1-01, AC6). It adds no dependencies.
+serde_json = { version = "=1.0.154", default-features = false, features = ["std", "float_roundtrip"] }
 thiserror = { version = "=2.0.21", default-features = false, features = ["std"] }
 ulid = { version = "=3.0.0", default-features = false }
 # waha-mock only (Plan §4.11): HTTP + WebSocket server.

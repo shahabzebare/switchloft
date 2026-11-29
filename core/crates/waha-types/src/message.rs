@@ -13,8 +13,12 @@ use crate::ack::Ack;
 /// `WAMessage`: the `message` and `message.any` payload, and the message in
 /// chat history (research receiving §4.2, sending §5.11).
 ///
-/// Unknown fields are ignored. `_data` is the engine's raw data and is kept
-/// as it came, so re-encoding leaves it unchanged. A nested field that
+/// Unknown fields are ignored. `_data` is the engine's raw data, kept as a
+/// JSON [`Value`], so re-encoding gives the same JSON value: every string,
+/// bool, 64-bit integer and double comes back exactly (serde_json is built
+/// with `float_roundtrip`). Two things are not kept: object keys come back
+/// sorted, and an integer outside the 64-bit range becomes the nearest
+/// double, which is the value a JS engine held anyway. A nested field that
 /// doesn't decode (`media`, `location`, `vCards`, `replyTo`) gives `None`
 /// instead of failing the message.
 ///
@@ -78,8 +82,9 @@ pub struct WaMessage {
     /// The quoted message.
     #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub reply_to: Option<WaReplyTo>,
-    /// `_data`: raw engine data, unstable and engine-specific. `null` when
-    /// missing.
+    /// `_data`: raw engine data, unstable and engine-specific, kept as a
+    /// JSON value (see the type's docs for what re-encoding keeps). `null`
+    /// when missing.
     #[serde(rename = "_data", default)]
     pub data: Value,
 }
@@ -144,7 +149,8 @@ pub struct WaReplyTo {
     /// The quoted media (since WAHA 2026.4.1).
     #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub media: Option<WaMedia>,
-    /// `_data`: raw engine data, kept as it came. `null` when missing.
+    /// `_data`: raw engine data, kept as a JSON value like
+    /// [`WaMessage::data`]. `null` when missing.
     #[serde(rename = "_data", default)]
     pub data: Value,
 }
