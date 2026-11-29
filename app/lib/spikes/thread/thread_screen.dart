@@ -8,6 +8,7 @@ import '../../src/rust/api/spike.dart';
 import 'bubbles.dart';
 import 'frame_report.dart';
 import 'jump_scroll_controller.dart';
+import 'selection/thread_selection.dart';
 import 'thread_controller.dart';
 import 'thread_source.dart';
 
@@ -48,6 +49,7 @@ class ThreadSpikeScreen extends StatefulWidget {
     this.pickDate,
     this.pageSize = 50,
     this.radius = 50,
+    this.selectionMode = SelectionMode.area,
   });
 
   final ThreadSource source;
@@ -64,6 +66,10 @@ class ThreadSpikeScreen extends StatefulWidget {
 
   /// Messages loaded on each side of a jump target (P0-11 R1).
   final int radius;
+
+  /// How text is selected when the screen opens (P0-12 R1). The toolbar
+  /// toggles it.
+  final SelectionMode selectionMode;
 
   @override
   State<ThreadSpikeScreen> createState() => ThreadSpikeScreenState();
@@ -104,6 +110,10 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen>
   );
 
   late final math.Random _random = widget.random ?? math.Random();
+  late SelectionMode _selectionMode = widget.selectionMode;
+
+  /// How text is selected now (P0-12 R1).
+  SelectionMode get selectionMode => _selectionMode;
   int _generation = 0;
   bool _atBottom = true;
   int _added = 0;
@@ -406,6 +416,23 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen>
             tooltip: 'Add a message (debug)',
             icon: const Icon(Icons.add_comment_outlined),
             onPressed: controller.canAddMessage ? _addMessage : null,
+          ),
+          IconButton(
+            key: const ValueKey('selection-mode'),
+            tooltip: switch (_selectionMode) {
+              SelectionMode.area => 'Switch to selection per bubble',
+              SelectionMode.perBubble => 'Switch to selection across bubbles',
+            },
+            icon: Icon(switch (_selectionMode) {
+              SelectionMode.area => Icons.select_all,
+              SelectionMode.perBubble => Icons.crop_square,
+            }),
+            onPressed: () => setState(
+              () => _selectionMode = switch (_selectionMode) {
+                SelectionMode.area => SelectionMode.perBubble,
+                SelectionMode.perBubble => SelectionMode.area,
+              },
+            ),
           ),
           IconButton(
             key: const ValueKey('auto-scroll'),
