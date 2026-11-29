@@ -122,11 +122,18 @@ impl fmt::Debug for Secret {
 /// The name a server's API key is stored under: `waha-api-key/<server id>`
 /// (spec M1-12, R3). It goes into the `servers.key_ref` column instead of the
 /// key, so it is built from the server ID only, never from the key.
+///
+/// There is no parser: the stored `servers.key_ref` column (#30) is never
+/// read back into a `KeyRef`. Callers recompute it from the server ID with
+/// [`KeyRef::for_server`] every time. So the `waha-api-key/` prefix must
+/// never change: keys already in the keychain or the secrets file under the
+/// old name would be orphaned, and no code would find or delete them.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct KeyRef(String);
 
 impl KeyRef {
-    /// The prefix every key reference starts with.
+    /// The prefix every key reference starts with. Never change it: stored
+    /// keys are found only by recomputing their name (see [`KeyRef`]).
     pub(crate) const PREFIX: &'static str = "waha-api-key/";
 
     /// The key reference for a server, `waha-api-key/<server_id>`.
