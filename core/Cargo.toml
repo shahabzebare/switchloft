@@ -85,6 +85,14 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# Argon2 (the Linux secrets file, spec M1-12) is many times slower unoptimized,
+# so debug builds and tests optimize it and its hash, as release builds do.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 # Plan §10
 [profile.release]
 lto = "thin"

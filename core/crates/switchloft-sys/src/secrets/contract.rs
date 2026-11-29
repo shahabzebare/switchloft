@@ -127,7 +127,6 @@ secret_store_contract!(
     }
 );
 
-#[cfg(feature = "file-fallback")]
 secret_store_contract!(file, {
     let dir = TestDir::new("contract-file");
     let store =

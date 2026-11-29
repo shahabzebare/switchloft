@@ -21,6 +21,11 @@ impl KeychainStore {
     /// The platform keychain, if one is reachable. On Linux this connects to
     /// the Secret Service over D-Bus, so it can block. The platform store is
     /// chosen once per process; later calls return the same answer.
+    ///
+    /// # Errors
+    ///
+    /// [`SecretError::Unavailable`] when no platform keychain is reachable
+    /// (on Linux: no session bus, or no Secret Service on it).
     pub fn platform() -> Result<Self, SecretError> {
         // `keyring` (feature `v1`) builds the platform store once per process
         // and installs it as keyring-core's default store. On Linux that
@@ -80,10 +85,13 @@ impl SecretStore for KeychainStore {
     }
 }
 
-/// Logs why no OS keychain is reachable.
-/// RED stub (M1-12 review fixes): logs only the kind.
+/// Logs why no OS keychain is reachable: the kind as a warning, and the
+/// platform's message at debug level. Starting the store involves no secret
+/// and no key reference, and the message (no session bus, no Secret Service,
+/// a sandbox) is the only clue to why the app fell back to the secrets file.
 fn report_unavailable(err: &KeyringError) {
     tracing::warn!(kind = %kind_of(err), "no OS keychain is reachable");
+    tracing::debug!(error = %err, "the OS keychain failed to start");
 }
 
 /// Turns a keychain error into a [`SecretError`] that holds only the key

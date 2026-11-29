@@ -2,8 +2,8 @@
 //!
 //! Keys live in the OS keychain: macOS Keychain, Windows Credential Manager or
 //! the Linux Secret Service ([`KeychainStore`]). On Linux without a Secret
-//! Service, [`open`] returns an encrypted file instead ([`FileStore`]), which
-//! stays locked until the user's passphrase unlocks it.
+//! Service, [`open`] returns an encrypted file instead (`FileStore`, built on
+//! Linux only), which stays locked until the user's passphrase unlocks it.
 //!
 //! Threat model and rules:
 //! - Secrets never cross the bridge (Plan §2, principle 2). The database keeps
@@ -15,10 +15,17 @@
 //!   [`KeyRef`] and an error kind; payloads from the keychain library (which
 //!   can hold the secret's bytes) are dropped.
 //! - Every [`SecretStore`] call blocks (keychain IPC, Argon2, file I/O), so
-//!   async code calls it from `tokio::task::spawn_blocking`.
+//!   async code calls it from `tokio::task::spawn_blocking`. A keychain call
+//!   can wait as long as the OS shows an access or unlock prompt, so don't
+//!   wrap it in a short timeout that would cancel a prompt the user is
+//!   answering.
 //! - Unsigned macOS dev builds may show a Keychain access prompt on first use.
 
-#[cfg(feature = "file-fallback")]
+// The secrets file is built where `open` can use it (Linux with the
+// `file-fallback` feature) and in every test build, so its tests run on every
+// OS. macOS and Windows always have a keychain, so their builds leave it and
+// its crypto crates out.
+#[cfg(any(test, all(target_os = "linux", feature = "file-fallback")))]
 mod file;
 mod keychain;
 mod memory;
@@ -33,7 +40,7 @@ use std::path::Path;
 
 use zeroize::Zeroizing;
 
-#[cfg(feature = "file-fallback")]
+#[cfg(any(test, all(target_os = "linux", feature = "file-fallback")))]
 pub use file::FileStore;
 pub use keychain::KeychainStore;
 pub use memory::MemoryStore;
@@ -46,13 +53,39 @@ pub(crate) const SECRETS_FILE_NAME: &str = "secrets.enc";
 
 /// A store of API keys, addressed by [`KeyRef`] (spec M1-12, R1).
 ///
-/// Every call blocks; call it from `spawn_blocking` in async code.
+/// Every call blocks; call it from `spawn_blocking` in async code. A
+/// keychain call can wait while the OS shows an access or unlock prompt.
 pub trait SecretStore: Send + Sync {
     /// Saves `secret` under `key_ref`, replacing any earlier value.
+    ///
+    /// # Errors
+    ///
+    /// - [`SecretError::Keychain`]: the OS keychain refused the write.
+    /// - [`SecretError::Locked`]: the secrets file is not unlocked, or was
+    ///   created again under a passphrase this session doesn't have.
+    /// - [`SecretError::WrongPassphrase`] or [`SecretError::Corrupt`]: the
+    ///   secrets file on disk was changed and no longer decrypts or parses.
+    /// - [`SecretError::Io`]: the secrets file can't be read or written, or
+    ///   would grow over 1 MiB (`FileTooLarge`).
+    /// - [`SecretError::Crypto`]: the random number generator or the cipher
+    ///   failed.
     fn put(&self, key_ref: &KeyRef, secret: &Secret) -> Result<(), SecretError>;
     /// Reads the secret under `key_ref`. A missing entry is `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// - [`SecretError::Keychain`]: the OS keychain refused the read, or the
+    ///   stored value is not valid UTF-8.
+    /// - [`SecretError::Locked`], [`SecretError::WrongPassphrase`],
+    ///   [`SecretError::Corrupt`], [`SecretError::Io`],
+    ///   [`SecretError::Crypto`]: the secrets file can't be read, as for
+    ///   [`SecretStore::put`].
     fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError>;
     /// Deletes the secret under `key_ref`. Deleting a missing entry succeeds.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`SecretStore::put`].
     fn delete(&self, key_ref: &KeyRef) -> Result<(), SecretError>;
 }
 
@@ -95,6 +128,9 @@ impl KeyRef {
     ///
     /// `server_id` is the server's ID (`ServerId` once #21 lands). A [`Secret`]
     /// cannot be passed here: it has no `Display`.
+    // TODO(#21): take `&waha_types::ServerId` once it exists, so the types
+    // enforce R3 ("never derived from the key"). Until then any `Display`
+    // value compiles here, `secret.expose()` included.
     pub fn for_server(server_id: &impl fmt::Display) -> Self {
         Self(format!("{}{server_id}", Self::PREFIX))
     }
@@ -116,15 +152,16 @@ impl fmt::Display for KeyRef {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SecretError {
-    /// The secrets file has not been unlocked with the passphrase yet.
+    /// The secrets file has not been unlocked with the passphrase yet, or it
+    /// was created again under a passphrase this session doesn't have.
     #[error("the secrets file is locked; unlock it with the passphrase first")]
     Locked,
     /// The secrets file did not decrypt: the passphrase is wrong, or the file
     /// was changed. The cipher cannot tell these two apart.
     #[error("wrong passphrase, or the secrets file was changed")]
     WrongPassphrase,
-    /// The secrets file has an unknown format, version or KDF setting, or its
-    /// decrypted contents are not valid.
+    /// The secrets file has an unknown format, version or KDF setting, is
+    /// too large, or its decrypted contents are not valid.
     #[error("the secrets file is corrupt or has an unknown format")]
     Corrupt,
     /// No OS keychain is reachable (and no fallback applies).
@@ -144,7 +181,9 @@ pub enum SecretError {
         /// The I/O error kind.
         kind: std::io::ErrorKind,
     },
-    /// The system random number generator or the cipher failed.
+    /// A cryptographic step failed: the system random number generator, the
+    /// key derivation (settings Argon2 rejects), the cipher, or encoding the
+    /// plaintext.
     #[error("cryptography error")]
     Crypto,
 }
@@ -197,42 +236,61 @@ impl fmt::Display for KeychainErrorKind {
     }
 }
 
-/// The store [`open`] picked.
+/// The store [`open`] picked: the OS keychain, or the encrypted secrets file
+/// (Linux without a Secret Service). Either way it is a [`SecretStore`]. Keep
+/// this one handle; when [`OpenedStore::needs_unlock`] says so, unlock the
+/// file through `OpenedStore::file_store` (Linux builds) with the user's
+/// passphrase.
 #[derive(Debug)]
-pub enum OpenedStore {
-    /// The OS keychain.
+pub struct OpenedStore {
+    backend: Backend,
+    ignored_secrets_file: bool,
+}
+
+#[derive(Debug)]
+enum Backend {
     Keychain(KeychainStore),
-    /// The encrypted secrets file (Linux without a Secret Service). It starts
-    /// locked; call [`FileStore::unlock`] with the user's passphrase.
-    #[cfg(feature = "file-fallback")]
+    #[cfg(any(test, all(target_os = "linux", feature = "file-fallback")))]
     File(FileStore),
 }
 
 impl OpenedStore {
-    /// The encrypted secrets file, when [`open`] fell back to it.
-    /// RED stub (M1-12 review fixes): always `None`.
-    #[cfg(feature = "file-fallback")]
+    /// The encrypted secrets file, when [`open`] fell back to it. Unlock it
+    /// with [`FileStore::unlock`] before use.
+    #[cfg(any(test, all(target_os = "linux", feature = "file-fallback")))]
     pub fn file_store(&self) -> Option<&FileStore> {
-        None
+        match &self.backend {
+            Backend::File(store) => Some(store),
+            Backend::Keychain(_) => None,
+        }
     }
 
-    /// True while the store needs the user's passphrase.
-    /// RED stub (M1-12 review fixes): always `false`.
+    /// True while the store can't be used until the user's passphrase
+    /// unlocks it: it is the secrets file, and it is locked. Always false for
+    /// the OS keychain.
     pub fn needs_unlock(&self) -> bool {
-        false
+        match &self.backend {
+            Backend::Keychain(_) => false,
+            #[cfg(any(test, all(target_os = "linux", feature = "file-fallback")))]
+            Backend::File(store) => store.is_locked(),
+        }
     }
 
-    /// True when [`open`] picked the OS keychain although a secrets file
-    /// exists. RED stub (M1-12 review fixes): always `false`.
+    /// True when [`open`] picked the OS keychain although
+    /// `<data_dir>/secrets.enc` exists: a Secret Service appeared after keys
+    /// were saved in the file, or it failed once at startup and keys were
+    /// saved in the file then. The keys in the file are not read, so the
+    /// caller should offer to move them into the keychain, or warn the user,
+    /// rather than let those servers look as if their keys were lost.
     pub fn ignored_secrets_file(&self) -> bool {
-        false
+        self.ignored_secrets_file
     }
 
     fn inner(&self) -> &dyn SecretStore {
-        match self {
-            Self::Keychain(store) => store,
-            #[cfg(feature = "file-fallback")]
-            Self::File(store) => store,
+        match &self.backend {
+            Backend::Keychain(store) => store,
+            #[cfg(any(test, all(target_os = "linux", feature = "file-fallback")))]
+            Backend::File(store) => store,
         }
     }
 }
@@ -258,11 +316,17 @@ const FILE_FALLBACK_ALLOWED: bool = cfg!(all(target_os = "linux", feature = "fil
 /// Opens the secret store for this machine (spec M1-12, R6).
 ///
 /// Returns the OS keychain when it is reachable. On Linux without a Secret
-/// Service, returns a locked [`FileStore`] at `<data_dir>/secrets.enc`.
-/// Otherwise fails with [`SecretError::Unavailable`].
+/// Service, returns the secrets file at `<data_dir>/secrets.enc`, locked (see
+/// [`OpenedStore::needs_unlock`]).
 ///
 /// The keychain is detected once per process. This call blocks (it may talk
 /// to D-Bus on Linux); use `spawn_blocking` in async code.
+///
+/// # Errors
+///
+/// [`SecretError::Unavailable`] when no OS keychain is reachable and the
+/// secrets file doesn't apply: not Linux, or the `file-fallback` feature is
+/// off.
 pub fn open(data_dir: &Path) -> Result<OpenedStore, SecretError> {
     open_with(data_dir, KeychainStore::platform, FILE_FALLBACK_ALLOWED)
 }
@@ -274,29 +338,34 @@ pub(crate) fn open_with(
     platform: impl FnOnce() -> Result<KeychainStore, SecretError>,
     allow_file_fallback: bool,
 ) -> Result<OpenedStore, SecretError> {
-    match platform() {
+    let (backend, ignored_secrets_file) = match platform() {
         Ok(store) => {
-            if data_dir.join(SECRETS_FILE_NAME).exists() {
+            let ignored = data_dir.join(SECRETS_FILE_NAME).is_file();
+            if ignored {
                 tracing::warn!(
                     file = SECRETS_FILE_NAME,
                     "using the OS keychain; keys saved earlier in secrets.enc are not read"
                 );
             }
-            Ok(OpenedStore::Keychain(store))
+            (Backend::Keychain(store), ignored)
         }
-        #[cfg(feature = "file-fallback")]
+        #[cfg(any(test, all(target_os = "linux", feature = "file-fallback")))]
         Err(_) if allow_file_fallback => {
             tracing::warn!(
                 file = SECRETS_FILE_NAME,
                 "no Secret Service is reachable; using the encrypted secrets file"
             );
-            Ok(OpenedStore::File(FileStore::new(data_dir)))
+            (Backend::File(FileStore::new(data_dir)), false)
         }
         Err(err) => {
             let _ = allow_file_fallback;
-            Err(err)
+            return Err(err);
         }
-    }
+    };
+    Ok(OpenedStore {
+        backend,
+        ignored_secrets_file,
+    })
 }
 
 #[cfg(test)]
@@ -372,7 +441,6 @@ mod tests {
         assert_store::<MemoryStore>();
         assert_store::<KeychainStore>();
         assert_store::<OpenedStore>();
-        #[cfg(feature = "file-fallback")]
         assert_store::<FileStore>();
         let _: fn(&dyn SecretStore) = |_| {};
         let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::default());
@@ -389,7 +457,6 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "file-fallback")]
     #[test]
     fn open_falls_back_to_file_store_when_platform_store_is_unavailable() {
         let dir = TestDir::new("open-fallback");
@@ -408,7 +475,6 @@ mod tests {
 
     /// The caller keeps one handle: it learns the store needs the
     /// passphrase, unlocks it through the same handle, and uses it.
-    #[cfg(feature = "file-fallback")]
     #[test]
     fn opened_file_store_needs_unlock_until_unlocked() {
         let dir = TestDir::new("open-unlock");
@@ -457,7 +523,6 @@ mod tests {
         for allow_file_fallback in [false, true] {
             let opened = open_with(dir.path(), || Ok(mock_keychain()), allow_file_fallback)
                 .expect("the keychain is reachable");
-            #[cfg(feature = "file-fallback")]
             assert!(opened.file_store().is_none(), "{opened:?}");
             assert!(!opened.needs_unlock());
             assert!(!opened.ignored_secrets_file());
@@ -499,7 +564,6 @@ mod tests {
         assert!(logs.text().contains("secrets.enc"), "{}", logs.text());
 
         // The fallback reads the file, so nothing is ignored then.
-        #[cfg(feature = "file-fallback")]
         {
             let opened = open_with(dir.path(), || Err(SecretError::Unavailable), true)
                 .expect("falls back to the file store");
@@ -578,7 +642,6 @@ mod tests {
         }
 
         // File store: locked, then a failed write.
-        #[cfg(feature = "file-fallback")]
         {
             let dir = TestDir::new("log-file");
             let store = FileStore::with_kdf_params(dir.path(), file::TEST_KDF);
@@ -608,7 +671,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "file-fallback")]
     #[test]
     fn failing_unlock_logs_no_passphrase() {
         let dir = TestDir::new("log-unlock");
@@ -644,7 +706,6 @@ mod tests {
         let opened = open_with(dir.path(), || Ok(keychain), false).expect("keychain");
         assert!(!format!("{opened:?}").contains(LEAKY));
 
-        #[cfg(feature = "file-fallback")]
         {
             let dir = TestDir::new("debug-file");
             let store = FileStore::with_kdf_params(dir.path(), file::TEST_KDF);

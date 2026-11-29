@@ -1,5 +1,6 @@
 //! The encrypted secrets file, used on Linux when no Secret Service is
-//! reachable (spec M1-12, R6). Feature `file-fallback`.
+//! reachable (spec M1-12, R6). Feature `file-fallback`; it is built on Linux
+//! only, and on every OS for tests.
 //!
 //! File format, version 1 (all integers little-endian):
 //!
@@ -18,14 +19,22 @@
 //! The whole 62-byte header is the AEAD associated data, so changing any
 //! header byte makes decryption fail. KDF settings outside sane bounds are
 //! rejected before any key derivation, so a changed header can't make the
-//! app allocate huge amounts of memory.
+//! app allocate huge amounts of memory. A file over 1 MiB is rejected before
+//! it is read in full, and no write makes the file bigger than that.
+//!
+//! Several stores can share one file: two app instances, or two `open`
+//! calls. Every read holds a shared lock, and every change an exclusive
+//! lock, on `secrets.enc.lock` next to the file. A change first reloads the
+//! file if another store wrote it, so no write is lost. Each write goes to
+//! its own temp file, `secrets.enc.<random>.tmp`, which is synced and then
+//! renamed over the file.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::XChaCha20Poly1305;
@@ -51,6 +60,10 @@ pub(crate) const OFFSET_P_COST: usize = 18;
 pub(crate) const OFFSET_SALT: usize = 22;
 pub(crate) const OFFSET_NONCE: usize = OFFSET_SALT + SALT_LEN;
 pub(crate) const HEADER_LEN: usize = OFFSET_NONCE + NONCE_LEN;
+
+/// The largest secrets file read or written: 1 MiB, room for thousands of
+/// keys. A bigger file is not one this app wrote.
+const MAX_FILE_LEN: usize = 1024 * 1024;
 
 /// Argon2id settings, stored in the file header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +118,19 @@ struct Unlocked {
     key: Zeroizing<[u8; KEY_LEN]>,
     salt: [u8; SALT_LEN],
     kdf: KdfParams,
+    /// The nonce of the file version `entries` matches. Every write uses a
+    /// fresh nonce, so a different one on disk means another store wrote.
+    nonce: [u8; NONCE_LEN],
     entries: Entries,
+}
+
+/// How [`FileStore::lock`] locks the lock file.
+#[derive(Clone, Copy)]
+enum LockMode {
+    /// To read the secrets file; other readers may hold it too.
+    Shared,
+    /// To create or replace the secrets file.
+    Exclusive,
 }
 
 /// All secrets in one encrypted file, `<data dir>/secrets.enc`, under a key
@@ -114,9 +139,15 @@ struct Unlocked {
 /// It starts locked: every call returns [`SecretError::Locked`] until
 /// [`FileStore::unlock`] succeeds. The passphrase is never stored; the derived
 /// key stays in memory for the app session and is wiped on drop. Unlocking
-/// and every write run Argon2 or file I/O and block.
+/// and every call run Argon2 or file I/O and block.
+///
+/// The file is the source of truth: several stores (two app instances, or
+/// two `open` calls) can share it, and each sees the others' writes. If the
+/// file is created again under a new salt, the session key can't read it,
+/// so the store locks itself and the user must unlock it again.
 pub struct FileStore {
     path: PathBuf,
+    lock_path: PathBuf,
     kdf: KdfParams,
     state: Mutex<State>,
 }
@@ -130,8 +161,10 @@ impl FileStore {
     /// A locked store that creates new files with `kdf` (tests use cheap
     /// settings). Existing files keep the settings in their header.
     pub(crate) fn with_kdf_params(data_dir: &Path, kdf: KdfParams) -> Self {
+        let path = data_dir.join(SECRETS_FILE_NAME);
         Self {
-            path: data_dir.join(SECRETS_FILE_NAME),
+            lock_path: with_suffix(&path, ".lock"),
+            path,
             kdf,
             state: Mutex::new(State::Locked),
         }
@@ -142,18 +175,34 @@ impl FileStore {
         &self.path
     }
 
-    /// True until [`FileStore::unlock`] succeeds.
+    /// True until [`FileStore::unlock`] succeeds, and again if the file is
+    /// replaced by one the session key can't read.
     pub fn is_locked(&self) -> bool {
         matches!(*self.state(), State::Locked)
     }
 
     /// Unlocks the store with the user's passphrase.
     ///
-    /// If the file exists, the passphrase must decrypt it; otherwise this
-    /// fails with [`SecretError::WrongPassphrase`] (or
-    /// [`SecretError::Corrupt`]) and the store keeps its current state. If
-    /// the file does not exist, it is created, empty, under this passphrase
-    /// (with the data folder, if needed).
+    /// If the file exists, the passphrase must decrypt it. If it does not
+    /// exist, it is created, empty, under this passphrase (with the data
+    /// folder, if needed).
+    ///
+    /// Any passphrase is accepted, even an empty one. The prompt that asks
+    /// for it (no task owns it yet; spec M1-12, open questions) must ask for
+    /// a strong one when the file is new.
+    ///
+    /// # Errors
+    ///
+    /// On any error the store keeps its current state: still locked, or
+    /// still unlocked with the earlier key.
+    /// - [`SecretError::WrongPassphrase`]: the passphrase does not decrypt
+    ///   the file, or the file was changed.
+    /// - [`SecretError::Corrupt`]: the file has an unknown format, version
+    ///   or KDF setting, is over 1 MiB, or its contents are not valid.
+    /// - [`SecretError::Io`]: the data folder, the lock file or the secrets
+    ///   file can't be read or written.
+    /// - [`SecretError::Crypto`]: the random number generator, the key
+    ///   derivation or the cipher failed.
     pub fn unlock(&self, passphrase: &Secret) -> Result<(), SecretError> {
         // Held for the whole unlock so a concurrent put can't write between
         // reading and replacing the state.
@@ -173,36 +222,64 @@ impl FileStore {
 
     /// Opens the existing file, or creates an empty one.
     fn load_or_create(&self, passphrase: &[u8]) -> Result<Unlocked, SecretError> {
-        match fs::read(&self.path) {
-            Ok(bytes) => open_file(&bytes, passphrase),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                if let Some(parent) = self.path.parent() {
-                    fs::create_dir_all(parent).map_err(io_error)?;
-                }
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent).map_err(io_error)?;
+        }
+        // Exclusive: another store may be creating or replacing the file.
+        let _lock = self.lock(LockMode::Exclusive)?;
+        match read_file(&self.path)? {
+            Some(bytes) => open_file(&bytes, passphrase),
+            None => {
                 let mut salt = [0u8; SALT_LEN];
                 fill_random(&mut salt)?;
-                let unlocked = Unlocked {
+                let mut unlocked = Unlocked {
                     key: derive_key(passphrase, &salt, self.kdf)?,
                     salt,
                     kdf: self.kdf,
+                    nonce: [0u8; NONCE_LEN],
                     entries: Entries::new(),
                 };
-                self.write(&unlocked, &unlocked.entries)?;
+                unlocked.nonce = self.write(&unlocked, &unlocked.entries)?;
                 Ok(unlocked)
             }
-            Err(err) => Err(io_error(err)),
         }
     }
 
-    /// Encrypts `entries` and replaces the file atomically.
-    fn write(&self, unlocked: &Unlocked, entries: &Entries) -> Result<(), SecretError> {
-        let bytes = seal(&unlocked.key, &unlocked.salt, unlocked.kdf, entries)?;
-        write_atomic(&self.path, &bytes)
+    /// Encrypts `entries` and replaces the file atomically. Returns the
+    /// nonce of the version written.
+    fn write(
+        &self,
+        unlocked: &Unlocked,
+        entries: &Entries,
+    ) -> Result<[u8; NONCE_LEN], SecretError> {
+        let (bytes, nonce) = seal(&unlocked.key, &unlocked.salt, unlocked.kdf, entries)?;
+        write_atomic(&self.path, &bytes)?;
+        Ok(nonce)
     }
 
-    /// Applies `change` to a copy of the entries, writes the copy, and keeps
-    /// it only if the write succeeded, so memory always matches the file.
-    /// `change` returns false when nothing changed (no write needed).
+    /// Brings `unlocked` up to date with the file, which another store may
+    /// have written since. Call it with the lock file locked. A missing file
+    /// leaves memory as it is: the next write creates the file again.
+    fn refresh(&self, unlocked: &mut Unlocked) -> Result<(), SecretError> {
+        let Some(bytes) = read_file(&self.path)? else {
+            return Ok(());
+        };
+        let header = parse_header(&bytes)?;
+        if header.salt != unlocked.salt || header.kdf != unlocked.kdf {
+            // Created again under a new salt (and maybe another
+            // passphrase): the session key can't read it.
+            return Err(SecretError::Locked);
+        }
+        if header.nonce != unlocked.nonce {
+            unlocked.entries = decrypt(&unlocked.key, &header, &bytes)?;
+            unlocked.nonce = header.nonce;
+        }
+        Ok(())
+    }
+
+    /// Applies `change` to a copy of the latest entries, writes the copy,
+    /// and keeps it only if the write succeeded, so memory always matches
+    /// the file. `change` returns false when nothing changed (no write).
     fn update(
         &self,
         key_ref: &KeyRef,
@@ -212,24 +289,64 @@ impl FileStore {
         let mut state = self.state();
         let result = match &mut *state {
             State::Locked => Err(SecretError::Locked),
-            State::Unlocked(unlocked) => {
-                let mut entries = unlocked.entries.clone();
-                if change(&mut entries) {
-                    self.write(unlocked, &entries)
-                        .map(|()| unlocked.entries = entries)
-                } else {
-                    Ok(())
-                }
-            }
+            State::Unlocked(unlocked) => self.update_unlocked(unlocked, change),
         };
-        if let Err(err) = &result {
-            log_failure(key_ref, op, err);
+        finish(&mut state, key_ref, op, result)
+    }
+
+    fn update_unlocked(
+        &self,
+        unlocked: &mut Unlocked,
+        change: impl FnOnce(&mut Entries) -> bool,
+    ) -> Result<(), SecretError> {
+        // Held from reading the file to replacing it, so no other store
+        // writes in between and no write is lost.
+        let _lock = self.lock(LockMode::Exclusive)?;
+        self.refresh(unlocked)?;
+        let mut entries = unlocked.entries.clone();
+        if change(&mut entries) {
+            let nonce = self.write(unlocked, &entries)?;
+            unlocked.entries = entries;
+            unlocked.nonce = nonce;
         }
-        result
+        Ok(())
+    }
+
+    fn get_unlocked(
+        &self,
+        unlocked: &mut Unlocked,
+        key_ref: &KeyRef,
+    ) -> Result<Option<Secret>, SecretError> {
+        let _lock = self.lock(LockMode::Shared)?;
+        self.refresh(unlocked)?;
+        Ok(unlocked
+            .entries
+            .get(key_ref.as_str())
+            .map(|value| Secret::new(value.as_str().to_owned())))
+    }
+
+    /// Locks `secrets.enc.lock` (created if needed, owner-only on Unix).
+    /// The lock is released when the returned file is dropped. Blocks while
+    /// another store holds it in a conflicting mode.
+    fn lock(&self, mode: LockMode) -> Result<fs::File, SecretError> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let file = options.open(&self.lock_path).map_err(io_error)?;
+        match mode {
+            LockMode::Shared => file.lock_shared(),
+            LockMode::Exclusive => file.lock(),
+        }
+        .map_err(io_error)?;
+        Ok(file)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        // Every state change is a single assignment after all fallible work,
+        // Every state change is a plain assignment after all fallible work,
         // so a poisoned lock still holds a consistent state.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -237,10 +354,22 @@ impl FileStore {
 
 impl fmt::Debug for FileStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FileStore")
-            .field("path", &self.path)
-            .field("locked", &self.is_locked())
-            .finish()
+        // Never waits for the state lock: an unlock holds it through Argon2,
+        // and the thread formatting the store may hold it already.
+        let locked = match self.state.try_lock() {
+            Ok(state) => Some(matches!(*state, State::Locked)),
+            Err(TryLockError::Poisoned(poisoned)) => {
+                Some(matches!(*poisoned.into_inner(), State::Locked))
+            }
+            Err(TryLockError::WouldBlock) => None,
+        };
+        let mut out = f.debug_struct("FileStore");
+        out.field("path", &self.path);
+        match locked {
+            Some(locked) => out.field("locked", &locked),
+            None => out.field("locked", &"busy"),
+        };
+        out.finish()
     }
 }
 
@@ -256,17 +385,12 @@ impl SecretStore for FileStore {
     }
 
     fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError> {
-        match &*self.state() {
-            State::Locked => {
-                let err = SecretError::Locked;
-                log_failure(key_ref, "get", &err);
-                Err(err)
-            }
-            State::Unlocked(unlocked) => Ok(unlocked
-                .entries
-                .get(key_ref.as_str())
-                .map(|value| Secret::new(value.as_str().to_owned()))),
-        }
+        let mut state = self.state();
+        let result = match &mut *state {
+            State::Locked => Err(SecretError::Locked),
+            State::Unlocked(unlocked) => self.get_unlocked(unlocked, key_ref),
+        };
+        finish(&mut state, key_ref, "get", result)
     }
 
     fn delete(&self, key_ref: &KeyRef) -> Result<(), SecretError> {
@@ -276,9 +400,22 @@ impl SecretStore for FileStore {
     }
 }
 
-/// Logs a failed operation with the key reference and the error kind only.
-fn log_failure(key_ref: &KeyRef, op: &'static str, err: &SecretError) {
-    tracing::warn!(key_ref = %key_ref, kind = %err, op, "secrets file operation failed");
+/// Ends an operation: [`SecretError::Locked`] from an unlocked store means
+/// the file was created again under a new salt, so the store locks itself.
+/// A failure is logged with the key reference and the error kind only.
+fn finish<T>(
+    state: &mut State,
+    key_ref: &KeyRef,
+    op: &'static str,
+    result: Result<T, SecretError>,
+) -> Result<T, SecretError> {
+    if let Err(err) = &result {
+        if matches!(err, SecretError::Locked) {
+            *state = State::Locked;
+        }
+        tracing::warn!(key_ref = %key_ref, kind = %err, op, "secrets file operation failed");
+    }
+    result
 }
 
 fn io_error(err: io::Error) -> SecretError {
@@ -289,14 +426,24 @@ fn fill_random(buf: &mut [u8]) -> Result<(), SecretError> {
     getrandom::fill(buf).map_err(|_| SecretError::Crypto)
 }
 
+/// `path` with `suffix` appended to its file name.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
 /// Derives the file key from the passphrase with Argon2id v0x13.
 fn derive_key(
     passphrase: &[u8],
     salt: &[u8; SALT_LEN],
     kdf: KdfParams,
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, SecretError> {
+    // A file's settings are checked against bounds inside Argon2's limits
+    // before this, so a rejection means the app's own settings are wrong,
+    // never that the file is corrupt.
     let params = Params::new(kdf.m_cost_kib, kdf.t_cost, kdf.p_cost, Some(KEY_LEN))
-        .map_err(|_| SecretError::Corrupt)?;
+        .map_err(|_| SecretError::Crypto)?;
     let mut key = Zeroizing::new([0u8; KEY_LEN]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(passphrase, salt, &mut key[..])
@@ -359,14 +506,21 @@ fn parse_header(bytes: &[u8]) -> Result<Header, SecretError> {
 }
 
 /// Encrypts `entries` into the full file bytes (header and ciphertext), under
-/// a fresh random nonce. The header is the associated data.
+/// a fresh random nonce, which it also returns. The header is the associated
+/// data. A file over 1 MiB could not be read back, so it is refused with
+/// [`io::ErrorKind::FileTooLarge`].
 fn seal(
     key: &[u8; KEY_LEN],
     salt: &[u8; SALT_LEN],
     kdf: KdfParams,
     entries: &Entries,
-) -> Result<Vec<u8>, SecretError> {
+) -> Result<(Vec<u8>, [u8; NONCE_LEN]), SecretError> {
     let plaintext = encode_entries(entries)?;
+    if HEADER_LEN + plaintext.len() + TAG_LEN > MAX_FILE_LEN {
+        return Err(SecretError::Io {
+            kind: io::ErrorKind::FileTooLarge,
+        });
+    }
     let mut nonce = [0u8; NONCE_LEN];
     fill_random(&mut nonce)?;
     let mut bytes = encode_header(kdf, salt, &nonce);
@@ -380,15 +534,27 @@ fn seal(
         )
         .map_err(|_| SecretError::Crypto)?;
     bytes.extend_from_slice(&ciphertext);
-    Ok(bytes)
+    Ok((bytes, nonce))
 }
 
 /// Parses, checks and decrypts the file bytes.
 fn open_file(bytes: &[u8], passphrase: &[u8]) -> Result<Unlocked, SecretError> {
     let header = parse_header(bytes)?;
     let key = derive_key(passphrase, &header.salt, header.kdf)?;
+    let entries = decrypt(&key, &header, bytes)?;
+    Ok(Unlocked {
+        key,
+        salt: header.salt,
+        kdf: header.kdf,
+        nonce: header.nonce,
+        entries,
+    })
+}
+
+/// Decrypts the entries of the file `bytes`, whose parsed header is `header`.
+fn decrypt(key: &[u8; KEY_LEN], header: &Header, bytes: &[u8]) -> Result<Entries, SecretError> {
     let plaintext = Zeroizing::new(
-        cipher(&key)?
+        cipher(key)?
             .decrypt(
                 (&header.nonce).into(),
                 Payload {
@@ -398,12 +564,7 @@ fn open_file(bytes: &[u8], passphrase: &[u8]) -> Result<Unlocked, SecretError> {
             )
             .map_err(|_| SecretError::WrongPassphrase)?,
     );
-    Ok(Unlocked {
-        key,
-        salt: header.salt,
-        kdf: header.kdf,
-        entries: decode_entries(&plaintext)?,
-    })
+    decode_entries(&plaintext)
 }
 
 /// The plaintext: a JSON object from key reference to secret. It is written
@@ -413,13 +574,17 @@ fn encode_entries(entries: &Entries) -> Result<Zeroizing<Vec<u8>>, SecretError> 
         .iter()
         .map(|(key_ref, secret)| (key_ref.as_str(), secret.as_str()))
         .collect();
-    let estimate = 2 + entries
+    // serde_json writes each byte of a string as at most 6 bytes (`\u001f`),
+    // plus 6 bytes of quotes, colon and comma per entry and 2 for the braces.
+    // The buffer never grows, so no unwiped copy of the plaintext is freed.
+    let capacity = 2 + entries
         .iter()
-        .map(|(key_ref, secret)| 2 * (key_ref.len() + secret.len()) + 8)
+        .map(|(key_ref, secret)| 6 * (key_ref.len() + secret.len()) + 6)
         .sum::<usize>();
-    let mut out = Zeroizing::new(Vec::with_capacity(estimate));
-    // Serializing a map of strings can't fail.
-    serde_json::to_writer(&mut *out, &view).map_err(|_| SecretError::Corrupt)?;
+    let mut out = Zeroizing::new(Vec::with_capacity(capacity));
+    // Serializing a map of strings into a Vec can't fail; if it ever did,
+    // the file would not be to blame, so it is not `Corrupt`.
+    serde_json::to_writer(&mut *out, &view).map_err(|_| SecretError::Crypto)?;
     Ok(out)
 }
 
@@ -433,38 +598,71 @@ fn decode_entries(plaintext: &[u8]) -> Result<Entries, SecretError> {
         .collect())
 }
 
-/// Writes `bytes` to a temp file next to `path` (owner-only on Unix), syncs
-/// it, then renames it over `path`. On failure the temp file is removed and
-/// `path` is unchanged.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SecretError> {
-    let mut temp_name = path.as_os_str().to_owned();
-    temp_name.push(".tmp");
-    let temp = PathBuf::from(temp_name);
-    let result = (|| -> io::Result<()> {
-        // A leftover from a crash could have other permissions.
-        match fs::remove_file(&temp) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)
-    })();
-    result.map_err(|err| {
-        let _ = fs::remove_file(&temp);
-        io_error(err)
-    })
+/// Reads the secrets file: `None` if there is none. A file over 1 MiB is
+/// [`SecretError::Corrupt`], found without reading it in full.
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>, SecretError> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(io_error(err)),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_LEN as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.len() > MAX_FILE_LEN {
+        return Err(SecretError::Corrupt);
+    }
+    Ok(Some(bytes))
 }
+
+/// Writes `bytes` to a new temp file next to `path`, named
+/// `secrets.enc.<random>.tmp` so no two writers share one (owner-only on
+/// Unix), syncs it, then renames it over `path`. On failure that temp file,
+/// and only that one, is removed, and `path` is unchanged.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SecretError> {
+    let mut random = [0u8; 8];
+    fill_random(&mut random)?;
+    let temp = with_suffix(path, &format!(".{:016x}.tmp", u64::from_le_bytes(random)));
+    let mut options = fs::OpenOptions::new();
+    // `create_new`: if the name were taken, this fails and removes nothing.
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(&temp).map_err(io_error)?;
+    if let Err(err) = write_and_sync(file, bytes).and_then(|()| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(&temp);
+        return Err(io_error(err));
+    }
+    sync_parent(path);
+    Ok(())
+}
+
+/// Writes and syncs `file`, then closes it (Windows can't rename an open
+/// file).
+fn write_and_sync(mut file: fs::File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Syncs the folder that holds `path`, so the rename itself survives a power
+/// loss (ext4 and similar file systems can otherwise undo it). Best effort:
+/// the new file is already complete, and a failure here loses only that
+/// guarantee. Unix only: Windows can't open a folder as a file.
+#[cfg(unix)]
+fn sync_parent(path: &Path) {
+    if let Some(parent) = path.parent()
+        && let Ok(folder) = fs::File::open(parent)
+    {
+        let _ = folder.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {
@@ -980,7 +1178,7 @@ mod tests {
         };
         let salt = [7u8; SALT_LEN];
         let key = derive_key(PASSPHRASE.as_bytes(), &salt, kdf).expect("derive");
-        let bytes = seal(&key, &salt, kdf, &Entries::new()).expect("seal");
+        let (bytes, _nonce) = seal(&key, &salt, kdf, &Entries::new()).expect("seal");
         std::fs::write(dir.path().join("secrets.enc"), bytes).expect("write");
         let store = FileStore::with_kdf_params(dir.path(), TEST_KDF);
         let err = store
