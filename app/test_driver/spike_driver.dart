@@ -157,9 +157,9 @@ Future<void> _writeJumpReport(String table, Map<String, dynamic> data) async {
     '- Display refresh rate: $rate Hz',
     '- Window: ${data['window']}',
     '- Build: profile (`just spike-jump`), commit ${host.commit}, ${_today()}',
-    '- Each jump: from the tap until the highlight has faded (about 1.7 s, '
-        'so most frames only fade the highlight). The slowest frame of a '
-        'jump is the first frame of its new layout.',
+    '- Each jump: from the call that starts it until the highlight has '
+        'faded (about 1.7 s, so most frames only fade the highlight). The '
+        'slowest frame of a jump is the first frame of its new layout.',
     '- Paging: after a jump to message 5,000, up 20 viewports and down 40, '
         'moving $step px every frame.',
     '- From the call to the new lists (the bridge round trip and the Dart '
