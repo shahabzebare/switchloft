@@ -378,6 +378,26 @@ mod tests {
         }
     }
 
+    /// Review finding: `environment` is on every envelope, so a missing
+    /// version or an odd worker must not fail it.
+    #[test]
+    fn waha_environment_survives_a_missing_version_and_an_odd_worker() {
+        let env: WahaEnvironment = serde_json::from_value(serde_json::json!({
+            "engine": "GOWS", "tier": "CORE", "worker": { "id": 1 }
+        }))
+        .expect("environment without a version decodes");
+        assert_eq!(
+            (env.engine, env.tier, env.worker.clone()),
+            (Engine::Gows, Tier::Core, None)
+        );
+        assert_eq!(env.waha_version(), Err(VersionError::NotCalVer));
+        let null_version: WahaEnvironment =
+            serde_json::from_value(serde_json::json!({ "version": null, "engine": "WEBJS" }))
+                .expect("environment with a null version decodes");
+        assert_eq!(null_version.waha_version(), Err(VersionError::NotCalVer));
+        assert_eq!(null_version.tier, Tier::Unknown);
+    }
+
     #[test]
     fn waha_environment_decodes_research_examples() {
         // receiving §2 / sessions §4.10, as in the fixtures (worker, null browser).

@@ -898,6 +898,112 @@ mod tests {
         );
     }
 
+    /// Review finding: Go writes an empty slice as `null`, so GOWS may send
+    /// `null` lists in the passkey challenge.
+    #[test]
+    fn passkey_challenge_treats_null_lists_as_empty() {
+        let challenge = StatusData::from_parts(
+            &SessionStatus::PasskeyRequired,
+            Some(json!({ "challenge": "c", "allowCredentials": null })),
+        );
+        match challenge {
+            StatusData::PasskeyChallenge(challenge) => {
+                assert!(challenge.allow_credentials.is_empty())
+            }
+            other => panic!("expected a typed challenge, got {other:?}"),
+        }
+        let credential = StatusData::from_parts(
+            &SessionStatus::PasskeyRequired,
+            Some(json!({ "challenge": "c",
+                         "allowCredentials": [{ "id": "x", "type": "public-key", "transports": null }] })),
+        );
+        match credential {
+            StatusData::PasskeyChallenge(challenge) => {
+                assert_eq!(challenge.allow_credentials.len(), 1);
+                assert!(challenge.allow_credentials[0].transports.is_empty());
+            }
+            other => panic!("expected a typed challenge, got {other:?}"),
+        }
+    }
+
+    /// Review finding: a malformed timelock must not hide a valid capping
+    /// (and the other way round).
+    #[test]
+    fn working_keeps_a_good_restriction_next_to_a_bad_one() {
+        let capping = json!({ "cappingStatus": "CAPPED", "totalQuota": 1000, "usedQuota": 1000 });
+        let bad_timelock = json!({ "enforcementType": "DEFAULT", "isActive": "yes" });
+        let mixed = StatusData::from_parts(
+            &SessionStatus::Working,
+            Some(json!({ "reachoutTimelock": bad_timelock, "messageCapping": capping })),
+        );
+        match mixed {
+            StatusData::Working {
+                reachout_timelock: None,
+                message_capping: Some(capping),
+            } => {
+                assert_eq!(capping.capping_status, CappingStatus::Capped);
+            }
+            other => panic!("expected the capping to survive, got {other:?}"),
+        }
+        let timelock = json!({ "enforcementType": "DEFAULT", "isActive": true });
+        let mixed = StatusData::from_parts(
+            &SessionStatus::Working,
+            Some(json!({ "reachoutTimelock": timelock, "messageCapping": { "cappingStatus": 1 } })),
+        );
+        assert!(matches!(
+            mixed,
+            StatusData::Working {
+                reachout_timelock: Some(_),
+                message_capping: None
+            }
+        ));
+        // When nothing decodes, the data is kept whole.
+        let both_bad = json!({ "reachoutTimelock": { "isActive": 1 }, "messageCapping": [] });
+        assert_eq!(
+            StatusData::from_parts(&SessionStatus::Working, Some(both_bad.clone())),
+            StatusData::Raw(both_bad)
+        );
+    }
+
+    /// Review finding: one odd `statuses` entry must not fail the event.
+    #[test]
+    fn odd_statuses_entries_are_skipped_or_kept_leniently() {
+        let decoded = body(json!({
+            "name": "default",
+            "status": "WORKING",
+            "statuses": [
+                { "status": null, "timestamp": 1 },
+                { "status": "STARTING", "timestamp": 1.7e12 },
+                { "status": "WORKING", "timestamp": "soon" },
+                "garbage",
+                { "status": "WORKING", "timestamp": 2 }
+            ]
+        }));
+        assert_eq!(decoded.status, SessionStatus::Working);
+        assert_eq!(
+            decoded.statuses,
+            [
+                StatusEntry {
+                    status: SessionStatus::Starting,
+                    timestamp: Some(1_700_000_000_000)
+                },
+                StatusEntry {
+                    status: SessionStatus::Working,
+                    timestamp: None
+                },
+                StatusEntry {
+                    status: SessionStatus::Working,
+                    timestamp: Some(2)
+                },
+            ]
+        );
+        assert!(
+            body(json!({ "status": "STOPPED", "statuses": "garbage" }))
+                .statuses
+                .is_empty()
+        );
+    }
+
     /// `me` is on every envelope, so a malformed restriction must not fail it.
     #[test]
     fn me_info_survives_malformed_restrictions() {

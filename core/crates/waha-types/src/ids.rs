@@ -811,10 +811,33 @@ mod tests {
         let jid = msg("false_123@s.whatsapp.net_AAAA");
         assert_eq!(jid.chat().to_string(), "123@c.us");
         assert_ne!(
-            jid,
-            msg("false_123@c.us_AAAA"),
-            "ids keep their exact input"
+            jid.to_string(),
+            "false_123@c.us_AAAA",
+            "Display keeps the exact input"
         );
+    }
+
+    /// Review finding: the `@s.whatsapp.net` and `@c.us` forms of one message
+    /// are the same id, as they are for `ChatId`.
+    #[test]
+    fn message_id_equality_uses_the_canonical_parts() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let hash = |id: &MessageId| {
+            let mut hasher = DefaultHasher::new();
+            id.hash(&mut hasher);
+            hasher.finish()
+        };
+        let jid = msg("false_123@s.whatsapp.net_AAAA");
+        let cus = msg("false_123@c.us_AAAA");
+        assert_eq!(jid, cus);
+        assert_eq!(hash(&jid), hash(&cus));
+        let group_jid = msg("true_1@g.us_AAAA_2@s.whatsapp.net");
+        assert_eq!(group_jid, msg("true_1@g.us_AAAA_2@c.us"));
+        assert_ne!(cus, msg("true_123@c.us_AAAA"));
+        assert_ne!(cus, msg("false_123@lid_AAAA"));
+        assert_ne!(cus, msg("false_123@c.us_AAAB"));
+        assert_ne!(group_jid, msg("true_1@g.us_AAAA_2@lid"));
     }
 
     #[test]

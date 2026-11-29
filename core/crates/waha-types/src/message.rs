@@ -396,6 +396,31 @@ mod tests {
         assert_eq!((missing.latitude, missing.longitude), (None, None));
     }
 
+    /// Review finding: a malformed nested field drops that field, not the
+    /// whole message.
+    #[test]
+    fn malformed_nested_fields_do_not_lose_the_message() {
+        let decoded = message(json!({
+            "id": "false_1@c.us_A", "timestamp": 1, "from": "1@c.us", "fromMe": false,
+            "body": "still here", "hasMedia": true,
+            "media": { "url": "u", "mimetype": "image/jpeg", "filename": 123 },
+            "location": { "latitude": "1", "longitude": "2", "live": "false" },
+            "vCards": [null],
+            "replyTo": { "id": "B", "body": "quoted", "media": { "url": 5 } },
+            "_data": {}
+        }));
+        assert_eq!(decoded.body.as_deref(), Some("still here"));
+        assert_eq!(
+            (decoded.media, decoded.location, decoded.v_cards),
+            (None, None, None)
+        );
+        let reply = decoded.reply_to.expect("replyTo keeps its good fields");
+        assert_eq!((reply.body.as_deref(), reply.media), (Some("quoted"), None));
+        let broken_reply =
+            message(json!({ "id": "false_1@c.us_A", "timestamp": 1, "replyTo": "B" }));
+        assert_eq!(broken_reply.reply_to, None);
+    }
+
     #[test]
     fn group_participant_decodes_roles_and_optional_pn() {
         // research contacts §4.6 and receiving §4.10.
