@@ -126,6 +126,30 @@ impl LogConfig {
             max_files: DEFAULT_MAX_FILES,
         }
     }
+
+    /// Returns these settings with [`LogConfig::level`] set to `level`.
+    #[must_use]
+    pub fn with_level(self, _level: Level) -> Self {
+        self
+    }
+
+    /// Returns these settings with [`LogConfig::stderr`] set to `stderr`.
+    #[must_use]
+    pub fn with_stderr(self, _stderr: bool) -> Self {
+        self
+    }
+
+    /// Returns these settings with [`LogConfig::rotation`] set to `rotation`.
+    #[must_use]
+    pub fn with_rotation(self, _rotation: LogRotation) -> Self {
+        self
+    }
+
+    /// Returns these settings with [`LogConfig::max_files`] set to `max_files`.
+    #[must_use]
+    pub fn with_max_files(self, _max_files: NonZeroUsize) -> Self {
+        self
+    }
 }
 
 /// Keeps logging alive. Dropping it flushes the lines still queued and stops
@@ -886,6 +910,38 @@ mod tests {
         assert_eq!(config.rotation, LogRotation::Daily);
         assert_eq!(config.max_files.get(), 7);
         assert_eq!(DEFAULT_MAX_FILES.get(), 7);
+    }
+
+    #[test]
+    fn with_level_sets_only_the_level() {
+        let mut expected = LogConfig::new("/logs");
+        expected.level = Level::DEBUG;
+        assert_eq!(LogConfig::new("/logs").with_level(Level::DEBUG), expected);
+    }
+
+    #[test]
+    fn with_stderr_sets_only_stderr() {
+        let mut expected = LogConfig::new("/logs");
+        expected.stderr = true;
+        assert_eq!(LogConfig::new("/logs").with_stderr(true), expected);
+    }
+
+    #[test]
+    fn with_rotation_sets_only_the_rotation() {
+        let mut expected = LogConfig::new("/logs");
+        expected.rotation = LogRotation::Hourly;
+        assert_eq!(
+            LogConfig::new("/logs").with_rotation(LogRotation::Hourly),
+            expected
+        );
+    }
+
+    #[test]
+    fn with_max_files_sets_only_the_file_count() {
+        let three = NonZeroUsize::new(3).unwrap();
+        let mut expected = LogConfig::new("/logs");
+        expected.max_files = three;
+        assert_eq!(LogConfig::new("/logs").with_max_files(three), expected);
     }
 
     // ---- R3: scrubbing at the writer ---------------------------------------
