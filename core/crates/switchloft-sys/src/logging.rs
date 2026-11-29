@@ -70,7 +70,9 @@ const WRITER_THREAD: &str = "switchloft-log";
 const SECS_PER_HOUR: u64 = 3_600;
 const SECS_PER_DAY: u64 = 86_400;
 
-/// Set by the first [`init`] call, before it does anything else.
+/// Set by an [`init`] call before it does anything else, and kept once that
+/// call installs logging. Cleared again when the call finds another global
+/// subscriber, because Switchloft logging was then never installed.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// How often a new log file starts. Periods are UTC.
@@ -179,16 +181,22 @@ pub enum LogInitError {
 ///
 /// # Errors
 ///
-/// [`LogInitError::AlreadyInitialized`] if `init` already ran in this process,
-/// and [`LogInitError::GlobalSubscriberAlreadySet`] if other code installed a
-/// global subscriber. Neither one touches the files or replaces the
-/// subscriber already in place.
+/// - [`LogInitError::AlreadyInitialized`] if `init` already installed logging
+///   in this process, or another call is running. It touches nothing.
+/// - [`LogInitError::GlobalSubscriberAlreadySet`] if other code installed a
+///   global subscriber first. A later call returns the same error. Usually
+///   it touches nothing, but if other code installs its subscriber while
+///   `init` runs, `init` may already have created the logs folder and
+///   deleted old log files.
+///
+/// Neither error replaces the subscriber already in place.
 pub fn init(config: LogConfig) -> Result<LogGuard, LogInitError> {
     // First, so a second call has no side effects at all.
     if INITIALIZED.swap(true, Ordering::SeqCst) {
         return Err(LogInitError::AlreadyInitialized);
     }
     if tracing::dispatcher::has_been_set() {
+        INITIALIZED.store(false, Ordering::SeqCst);
         return Err(LogInitError::GlobalSubscriberAlreadySet);
     }
 
@@ -220,8 +228,11 @@ pub fn init(config: LogConfig) -> Result<LogGuard, LogInitError> {
         .with(filter)
         .with(file.map(|w| fmt_layer(ScrubMakeWriter::new(w))))
         .with(stderr.map(|w| fmt_layer(ScrubMakeWriter::new(w))));
-    tracing::subscriber::set_global_default(subscriber)
-        .map_err(|_| LogInitError::GlobalSubscriberAlreadySet)?;
+    if tracing::subscriber::set_global_default(subscriber).is_err() {
+        // Other code won a race. The writer threads stop as `workers` drops.
+        INITIALIZED.store(false, Ordering::SeqCst);
+        return Err(LogInitError::GlobalSubscriberAlreadySet);
+    }
 
     for warning in &warnings {
         tracing::warn!("{warning}");
