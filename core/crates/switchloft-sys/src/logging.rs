@@ -664,17 +664,28 @@ mod tests {
         filter
     }
 
-    /// A fresh, empty folder under the system temp folder.
-    fn temp_dir(name: &str) -> PathBuf {
-        static FOLDERS: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "switchloft-sys-logging-{name}-{}-{}",
-            std::process::id(),
-            FOLDERS.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A fresh, empty folder under the system temp folder. It is removed on
+    /// drop, so a failing test cleans up too.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "switchloft-sys-logging-{name}-{}-{}",
+                std::process::id(),
+                FOLDERS.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
     /// Creates an empty file in `dir`.
@@ -1008,15 +1019,16 @@ mod tests {
 
     #[test]
     fn file_sink_writes_switchloft_dot_date_dot_log() {
-        let dir = temp_dir("sink");
+        let tmp = TempDir::new("sink");
+        let dir = &tmp.0;
         let before = SystemClock.now_secs();
         let (mut writer, warning) =
-            open_file_sink(&LogConfig::new(&dir), SystemClock).expect("file sink opens");
+            open_file_sink(&LogConfig::new(dir), SystemClock).expect("file sink opens");
         assert_eq!(warning, None);
         writer.write_all(b"one line\n").unwrap();
         writer.flush().unwrap();
         let after = SystemClock.now_secs();
-        let files = names(&dir);
+        let files = names(dir);
         assert_eq!(files.len(), 1, "{files:?}");
         // The appender names the file from the UTC date (allowing for midnight).
         let expected = [
@@ -1029,43 +1041,43 @@ mod tests {
             "one line\n"
         );
         drop(writer);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn prune_keeps_the_newest_files_by_date_in_the_name() {
-        let dir = temp_dir("prune-newest");
+        let tmp = TempDir::new("prune-newest");
+        let dir = &tmp.0;
         // Created newest first, so file times disagree with the names.
         for d in (1..=11).rev() {
-            touch(&dir, &day(d));
+            touch(dir, &day(d));
         }
-        prune(&dir, DEFAULT_MAX_FILES, &day(11)).unwrap();
+        prune(dir, DEFAULT_MAX_FILES, &day(11)).unwrap();
         let expected: Vec<String> = (5..=11).map(day).collect();
-        assert_eq!(names(&dir), expected);
-        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names(dir), expected);
     }
 
     #[test]
     fn prune_never_deletes_the_current_file() {
-        let dir = temp_dir("prune-current");
+        let tmp = TempDir::new("prune-current");
+        let dir = &tmp.0;
         // Seven files dated in the future, for example after a clock jump.
         for d in 1..=7 {
-            touch(&dir, &format!("switchloft.2099-01-{d:02}.log"));
+            touch(dir, &format!("switchloft.2099-01-{d:02}.log"));
         }
         let current = "switchloft.2026-11-29.log";
-        touch(&dir, current);
-        prune(&dir, DEFAULT_MAX_FILES, current).unwrap();
+        touch(dir, current);
+        prune(dir, DEFAULT_MAX_FILES, current).unwrap();
         let mut expected: Vec<String> = (2..=7)
             .map(|d| format!("switchloft.2099-01-{d:02}.log"))
             .collect();
         expected.insert(0, current.to_owned());
-        assert_eq!(names(&dir), expected);
-        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names(dir), expected);
     }
 
     #[test]
     fn prune_ignores_files_that_are_not_dated_logs() {
-        let dir = temp_dir("prune-ignore");
+        let tmp = TempDir::new("prune-ignore");
+        let dir = &tmp.0;
         let others = [
             "notes.txt",
             "switchloft.log",
@@ -1076,34 +1088,34 @@ mod tests {
             "switchloft.2001-01-01-1.log",
         ];
         for name in others {
-            touch(&dir, name);
+            touch(dir, name);
         }
         fs::create_dir(dir.join("switchloft.2001-01-02.log")).unwrap();
         for d in 3..=6 {
-            touch(&dir, &day(d));
+            touch(dir, &day(d));
         }
-        prune(&dir, NonZeroUsize::MIN, &day(7)).unwrap();
+        prune(dir, NonZeroUsize::MIN, &day(7)).unwrap();
         let mut expected: Vec<String> = others.iter().map(|s| (*s).to_owned()).collect();
         expected.push(day(2));
         expected.sort();
-        assert_eq!(names(&dir), expected);
-        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names(dir), expected);
     }
 
     #[test]
     fn prune_does_nothing_below_the_limit() {
-        let dir = temp_dir("prune-below");
+        let tmp = TempDir::new("prune-below");
+        let dir = &tmp.0;
         for d in 1..=7 {
-            touch(&dir, &day(d));
+            touch(dir, &day(d));
         }
-        prune(&dir, DEFAULT_MAX_FILES, &day(7)).unwrap();
-        assert_eq!(names(&dir), (1..=7).map(day).collect::<Vec<_>>());
-        fs::remove_dir_all(&dir).unwrap();
+        prune(dir, DEFAULT_MAX_FILES, &day(7)).unwrap();
+        assert_eq!(names(dir), (1..=7).map(day).collect::<Vec<_>>());
     }
 
     #[test]
     fn prune_counts_daily_and_hourly_files_together() {
-        let dir = temp_dir("prune-mixed");
+        let tmp = TempDir::new("prune-mixed");
+        let dir = &tmp.0;
         for name in [
             "switchloft.2001-01-01.log",
             "switchloft.2001-01-02.log",
@@ -1111,30 +1123,30 @@ mod tests {
             "switchloft.2001-01-03-00.log",
             "switchloft.2001-01-03-01.log",
         ] {
-            touch(&dir, name);
+            touch(dir, name);
         }
         prune(
-            &dir,
+            dir,
             NonZeroUsize::new(3).unwrap(),
             "switchloft.2001-01-03-01.log",
         )
         .unwrap();
         assert_eq!(
-            names(&dir),
+            names(dir),
             [
                 "switchloft.2001-01-02-05.log",
                 "switchloft.2001-01-03-00.log",
                 "switchloft.2001-01-03-01.log"
             ]
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn crossing_the_rotation_boundary_prunes_old_files() {
-        let dir = temp_dir("boundary");
+        let tmp = TempDir::new("boundary");
+        let dir = &tmp.0;
         for d in 1..=9 {
-            touch(&dir, &day(d));
+            touch(dir, &day(d));
         }
         let clock = FakeClock::at(NOV_29_13_45_10);
         let mut writer = RetentionWriter::new(
@@ -1147,28 +1159,28 @@ mod tests {
         // Before the boundary nothing is deleted.
         clock.set(NOV_30 - 1);
         writer.write_all(b"line\n").unwrap();
-        assert_eq!(names(&dir).len(), 9);
+        assert_eq!(names(dir).len(), 9);
         // At the boundary the appender opens the new day's file, then the
         // writer prunes down to the newest 7, counting that file.
-        touch(&dir, &LogRotation::Daily.file_name(NOV_30));
+        touch(dir, &LogRotation::Daily.file_name(NOV_30));
         clock.set(NOV_30);
         writer.write_all(b"line\n").unwrap();
         let mut expected: Vec<String> = (4..=9).map(day).collect();
         expected.push("switchloft.2026-11-30.log".to_owned());
-        assert_eq!(names(&dir), expected);
+        assert_eq!(names(dir), expected);
         // No second prune until the next boundary.
-        touch(&dir, &day(1));
+        touch(dir, &day(1));
         writer.write_all(b"line\n").unwrap();
-        assert_eq!(names(&dir).len(), 8);
-        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names(dir).len(), 8);
     }
 
     // ---- R7: fallback --------------------------------------------------------
 
     #[test]
     fn logs_dir_under_a_regular_file_falls_back_with_a_warning() {
-        let dir = temp_dir("under-file");
-        touch(&dir, "file");
+        let tmp = TempDir::new("under-file");
+        let dir = &tmp.0;
+        touch(dir, "file");
         let logs_dir = dir.join("file").join("logs");
         match open_file_sink(&LogConfig::new(&logs_dir), SystemClock) {
             Err(LogWarning::FileLoggingUnavailable {
@@ -1183,27 +1195,26 @@ mod tests {
                 other.map(|(_, w)| w)
             ),
         }
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn read_only_logs_dir_falls_back_with_a_warning() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = temp_dir("read-only");
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let tmp = TempDir::new("read-only");
+        let dir = &tmp.0;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
         // Root ignores permissions; skip rather than pass vacuously.
         if fs::write(dir.join("probe"), b"").is_ok() {
             eprintln!("skipped: this user can write to a read-only folder (root?)");
         } else {
-            let result = open_file_sink(&LogConfig::new(&dir), SystemClock);
+            let result = open_file_sink(&LogConfig::new(dir), SystemClock);
             assert!(
                 matches!(result, Err(LogWarning::FileLoggingUnavailable { .. })),
                 "{:?}",
                 result.map(|(_, w)| w)
             );
         }
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
