@@ -395,6 +395,7 @@ void main() {
       );
       expect(find.text('Coming?'), findsOneWidget);
       expect(find.byKey(const ValueKey('quote-7')), findsNothing);
+      await tester.tap(find.text('Coming?')); // onQuoteTap would fail
     });
 
     testWidgets('the highlight paints the row while it lasts (R6)', (
