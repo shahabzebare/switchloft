@@ -102,12 +102,20 @@ void main() {
     /// The frames from [action] until the highlight has faded. The engine
     /// sends timings in batches about once a second, and draws nothing
     /// while idle, so waiting after the fade collects them all.
-    Future<JumpRun> timed(Future<void> Function() action) async {
+    /// How long each jump took from the call to the new lists, in ms: the
+    /// bridge round trip, and the Dart work.
+    final waits = <int>[];
+    Future<JumpRun> timed(
+      Future<void> Function() action, {
+      bool isJump = true,
+    }) async {
       final timings = <FrameTiming>[];
       void collect(List<FrameTiming> batch) => timings.addAll(batch);
       SchedulerBinding.instance.addTimingsCallback(collect);
       try {
+        final watch = Stopwatch()..start();
         await action();
+        if (isJump) waits.add(watch.elapsedMilliseconds);
         await wait(1700 + 1300);
       } finally {
         SchedulerBinding.instance.removeTimingsCallback(collect);
@@ -134,7 +142,9 @@ void main() {
         quote.add(await timed(() => controller.jumpTo(pk!)));
         expect(controller.target, pk);
       }
-      if (i < 5) latest.add(await timed(state.scrollToLatest));
+      if (i < 5) {
+        latest.add(await timed(state.scrollToLatest, isJump: false));
+      }
     }
     for (final day in _days) {
       date.add(await timed(() => state.jumpToDay(day)));
@@ -148,7 +158,7 @@ void main() {
     final paging = await timed(() async {
       await _scrollBy(state, 20 * height, step);
       await _scrollBy(state, -40 * height, step);
-    });
+    }, isJump: false);
     expect(controller.older.last.pk, lessThan(4950), reason: 'paged older');
     expect(controller.newer.last.pk, greaterThan(5050), reason: 'newer');
 
@@ -276,6 +286,7 @@ void main() {
           '×${view.physicalSize.height ~/ view.devicePixelRatio} logical '
           'px at ${view.devicePixelRatio}×',
       'paging_step': step,
+      'jump_waits': waits,
       'recording_scale': _recordScale,
       'recordings': recordings,
     };

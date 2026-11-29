@@ -148,6 +148,8 @@ Future<void> _writeJumpReport(String table, Map<String, dynamic> data) async {
   final host = await _host();
   final rate = (data['refresh_rate'] as num).round();
   final step = (data['paging_step'] as num).round();
+  final waits = [...(data['jump_waits'] as List).cast<int>()]..sort();
+  final median = waits.isEmpty ? 0 : waits[(waits.length + 1) ~/ 2 - 1];
   _replaceSection(_jumpReport, _jumpBegin, _jumpEnd, [
     '',
     '- Machine: ${host.machine}',
@@ -160,6 +162,9 @@ Future<void> _writeJumpReport(String table, Map<String, dynamic> data) async {
         'jump is the first frame of its new layout.',
     '- Paging: after a jump to message 5,000, up 20 viewports and down 40, '
         'moving $step px every frame.',
+    '- From the call to the new lists (the bridge round trip and the Dart '
+        'work) over the ${waits.length} random, quote and date jumps: '
+        'median $median ms, slowest ${waits.isEmpty ? 0 : waits.last} ms.',
     '',
     table,
     '',
