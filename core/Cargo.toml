@@ -49,6 +49,19 @@ tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 # are plain text) and no `tracing-log` bridge.
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "env-filter"] }
 tracing-appender = { version = "=0.2.5", default-features = false }
+# switchloft-sys secrets (spec M1-12; Plan §4.1, §4.8). keyring `v1` picks the OS
+# store: macOS Keychain, Windows Credential Manager, Linux Secret Service (zbus,
+# pure Rust crypto, no OpenSSL). keyring-core is the API crate under it, used
+# directly for `Entry::new_in_store` and its mock store.
+keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
+keyring-core = { version = "=1.1.0", default-features = false }
+# The Linux encrypted-file fallback (spec M1-12, R6): Argon2id key derivation,
+# XChaCha20-Poly1305, OS randomness for salts and nonces.
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = { version = "=0.4.3", default-features = false }
+# Wipes secrets from memory on drop (spec M1-12, design notes).
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 # Tests only.
 insta = { version = "=1.49.0", default-features = false }
 # Property tests (spec M1-01). Only `std`: no fork or timeout runners.

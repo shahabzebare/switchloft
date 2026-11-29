@@ -7,12 +7,30 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["file-fallback"]
+# The encrypted secrets file used on Linux when no Secret Service is reachable
+# (spec M1-12, R6). Cargo can't turn a feature on for one OS only, so it is on
+# by default everywhere; `secrets::open` selects it only on Linux.
+file-fallback = ["dep:argon2", "dep:chacha20poly1305", "dep:getrandom", "dep:serde_json"]
+
 [dependencies]
+keyring.workspace = true
+keyring-core.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 waha-types.workspace = true
+zeroize.workspace = true
+argon2 = { workspace = true, optional = true }
+chacha20poly1305 = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Only for the check that `Secret` does not implement `Serialize` (spec M1-12, R5).
+serde.workspace = true
 
 [lints]
 workspace = true

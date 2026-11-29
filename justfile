@@ -58,6 +58,11 @@ fmt:
 check-deps:
     @if [ -f core/Cargo.toml ]; then sh tools/checks/check-deps.sh; else echo "skipped: the Cargo workspace arrives with P0-03 (#4)"; fi
 
+# Fail if the bridge mentions Secret, SecretStore or expose( (spec M1-12), after a self-test of the check
+check-secrets:
+    @sh tools/checks/check-secrets-selftest.sh
+    @sh tools/checks/check-secrets.sh
+
 # Run the desktop app in debug mode on this OS
 run:
     @if [ -f app/pubspec.yaml ]; then cd app && flutter run -d {{os()}}; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi

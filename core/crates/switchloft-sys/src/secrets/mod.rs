@@ -1,0 +1,559 @@
+//! Storage for WAHA API keys (spec M1-12; Plan §4.8, §8).
+//!
+//! Keys live in the OS keychain: macOS Keychain, Windows Credential Manager or
+//! the Linux Secret Service ([`KeychainStore`]). On Linux without a Secret
+//! Service, [`open`] returns an encrypted file instead ([`FileStore`]), which
+//! stays locked until the user's passphrase unlocks it.
+//!
+//! Threat model and rules:
+//! - Secrets never cross the bridge (Plan §2, principle 2). The database keeps
+//!   only a [`KeyRef`], which is derived from the server ID, never from the key.
+//! - [`Secret`] has no `Display` or `Serialize`, its `Debug` prints
+//!   `Secret(***)`, and its memory is wiped on drop. [`Secret::expose`] is the
+//!   only way to read it.
+//! - Nothing here logs a secret or a passphrase. Errors carry only the
+//!   [`KeyRef`] and an error kind; payloads from the keychain library (which
+//!   can hold the secret's bytes) are dropped.
+//! - Every [`SecretStore`] call blocks (keychain IPC, Argon2, file I/O), so
+//!   async code calls it from `tokio::task::spawn_blocking`.
+//! - Unsigned macOS dev builds may show a Keychain access prompt on first use.
+
+#[cfg(feature = "file-fallback")]
+mod file;
+mod keychain;
+mod memory;
+
+#[cfg(test)]
+mod contract;
+#[cfg(test)]
+mod test_support;
+
+use std::fmt;
+use std::path::Path;
+
+use zeroize::Zeroizing;
+
+#[cfg(feature = "file-fallback")]
+pub use file::FileStore;
+pub use keychain::KeychainStore;
+pub use memory::MemoryStore;
+
+/// The keychain service name every key is stored under (spec M1-12, R2).
+pub(crate) const SERVICE: &str = "app.switchloft.Switchloft";
+
+/// The name of the encrypted secrets file inside the app data folder.
+pub(crate) const SECRETS_FILE_NAME: &str = "secrets.enc";
+
+/// A store of API keys, addressed by [`KeyRef`] (spec M1-12, R1).
+///
+/// Every call blocks; call it from `spawn_blocking` in async code.
+pub trait SecretStore: Send + Sync {
+    /// Saves `secret` under `key_ref`, replacing any earlier value.
+    fn put(&self, key_ref: &KeyRef, secret: &Secret) -> Result<(), SecretError>;
+    /// Reads the secret under `key_ref`. A missing entry is `Ok(None)`.
+    fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError>;
+    /// Deletes the secret under `key_ref`. Deleting a missing entry succeeds.
+    fn delete(&self, key_ref: &KeyRef) -> Result<(), SecretError>;
+}
+
+/// A secret value such as a WAHA API key (spec M1-12, R5).
+///
+/// It has no `Display`, `Serialize`, `Clone` or `PartialEq`. `Debug` prints
+/// `Secret(***)`. The value is wiped from memory on drop.
+pub struct Secret(Zeroizing<String>);
+
+impl Secret {
+    /// Wraps a secret value. The `String` is moved, not copied.
+    pub fn new(value: String) -> Self {
+        Self(Zeroizing::new(value))
+    }
+
+    /// The secret value. Use it only where the key is sent (the HTTP header)
+    /// or stored; never log or display it.
+    pub fn expose(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // RED stub: the redacted placeholder is not written yet.
+        f.debug_tuple("Secret").finish()
+    }
+}
+
+/// The name a server's API key is stored under: `waha-api-key/<server id>`
+/// (spec M1-12, R3). It goes into the `servers.key_ref` column instead of the
+/// key, so it is built from the server ID only, never from the key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct KeyRef(String);
+
+impl KeyRef {
+    /// The prefix every key reference starts with.
+    pub(crate) const PREFIX: &'static str = "waha-api-key/";
+
+    /// The key reference for a server, `waha-api-key/<server_id>`.
+    ///
+    /// `server_id` is the server's ID (`ServerId` once #21 lands). A [`Secret`]
+    /// cannot be passed here: it has no `Display`.
+    pub fn for_server(server_id: &impl fmt::Display) -> Self {
+        // RED stub: the prefix is not added yet.
+        let _ = Self::PREFIX;
+        Self(server_id.to_string())
+    }
+
+    /// The key reference as a string, which is also the keychain account name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for KeyRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Why a secrets operation failed (spec M1-12, R7). No variant holds a secret,
+/// a passphrase or a platform error message: only a [`KeyRef`] and a kind.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SecretError {
+    /// The secrets file has not been unlocked with the passphrase yet.
+    #[error("the secrets file is locked; unlock it with the passphrase first")]
+    Locked,
+    /// The secrets file did not decrypt: the passphrase is wrong, or the file
+    /// was changed. The cipher cannot tell these two apart.
+    #[error("wrong passphrase, or the secrets file was changed")]
+    WrongPassphrase,
+    /// The secrets file has an unknown format, version or KDF setting, or its
+    /// decrypted contents are not valid.
+    #[error("the secrets file is corrupt or has an unknown format")]
+    Corrupt,
+    /// No OS keychain is reachable (and no fallback applies).
+    #[error("no OS keychain is available")]
+    Unavailable,
+    /// The OS keychain refused an operation on `key_ref`.
+    #[error("keychain error for {key_ref}: {kind}")]
+    Keychain {
+        /// The entry the operation was for.
+        key_ref: KeyRef,
+        /// What went wrong.
+        kind: KeychainErrorKind,
+    },
+    /// Reading or writing the secrets file failed.
+    #[error("secrets file I/O error: {kind}")]
+    Io {
+        /// The I/O error kind.
+        kind: std::io::ErrorKind,
+    },
+    /// The system random number generator or the cipher failed.
+    #[error("cryptography error")]
+    Crypto,
+}
+
+/// What a keychain error was about. The keychain library's details are
+/// dropped because they can include the secret's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeychainErrorKind {
+    /// The keychain is locked or the app has no access to it.
+    AccessDenied,
+    /// The platform keychain service failed.
+    Platform,
+    /// The stored value is not valid UTF-8.
+    BadEncoding,
+    /// The stored value has a format the keychain library doesn't expect.
+    BadData,
+    /// The keychain itself has an unexpected format.
+    BadStore,
+    /// The service or account name is longer than the platform allows.
+    TooLong,
+    /// The platform rejected a parameter.
+    Invalid,
+    /// More than one keychain item matches the entry.
+    Ambiguous,
+    /// No keychain store is configured.
+    NoStore,
+    /// The keychain does not support the operation.
+    Unsupported,
+    /// Any other keychain error.
+    Other,
+}
+
+impl fmt::Display for KeychainErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::AccessDenied => "access denied",
+            Self::Platform => "platform failure",
+            Self::BadEncoding => "stored value is not UTF-8",
+            Self::BadData => "stored value has an unexpected format",
+            Self::BadStore => "keychain has an unexpected format",
+            Self::TooLong => "name too long",
+            Self::Invalid => "invalid parameter",
+            Self::Ambiguous => "more than one matching item",
+            Self::NoStore => "no keychain store",
+            Self::Unsupported => "not supported",
+            Self::Other => "other error",
+        };
+        f.write_str(text)
+    }
+}
+
+/// The store [`open`] picked.
+#[derive(Debug)]
+pub enum OpenedStore {
+    /// The OS keychain.
+    Keychain(KeychainStore),
+    /// The encrypted secrets file (Linux without a Secret Service). It starts
+    /// locked; call [`FileStore::unlock`] with the user's passphrase.
+    #[cfg(feature = "file-fallback")]
+    File(FileStore),
+}
+
+impl OpenedStore {
+    fn inner(&self) -> &dyn SecretStore {
+        match self {
+            Self::Keychain(store) => store,
+            #[cfg(feature = "file-fallback")]
+            Self::File(store) => store,
+        }
+    }
+}
+
+impl SecretStore for OpenedStore {
+    fn put(&self, key_ref: &KeyRef, secret: &Secret) -> Result<(), SecretError> {
+        self.inner().put(key_ref, secret)
+    }
+
+    fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError> {
+        self.inner().get(key_ref)
+    }
+
+    fn delete(&self, key_ref: &KeyRef) -> Result<(), SecretError> {
+        self.inner().delete(key_ref)
+    }
+}
+
+/// Whether [`open`] may fall back to the secrets file: Linux only, and only
+/// with the `file-fallback` feature (spec M1-12, R6).
+const FILE_FALLBACK_ALLOWED: bool = cfg!(all(target_os = "linux", feature = "file-fallback"));
+
+/// Opens the secret store for this machine (spec M1-12, R6).
+///
+/// Returns the OS keychain when it is reachable. On Linux without a Secret
+/// Service, returns a locked [`FileStore`] at `<data_dir>/secrets.enc`.
+/// Otherwise fails with [`SecretError::Unavailable`].
+///
+/// The keychain is detected once per process. This call blocks (it may talk
+/// to D-Bus on Linux); use `spawn_blocking` in async code.
+pub fn open(data_dir: &Path) -> Result<OpenedStore, SecretError> {
+    open_with(data_dir, KeychainStore::platform, FILE_FALLBACK_ALLOWED)
+}
+
+/// [`open`] with the platform store and the fallback rule passed in, so tests
+/// can run every branch on every OS.
+pub(crate) fn open_with(
+    data_dir: &Path,
+    platform: impl FnOnce() -> Result<KeychainStore, SecretError>,
+    allow_file_fallback: bool,
+) -> Result<OpenedStore, SecretError> {
+    // RED stub: the detection is not written yet.
+    let _ = (data_dir, platform, allow_file_fallback);
+    Err(SecretError::Unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::marker::PhantomData;
+    use std::sync::Arc;
+
+    use super::test_support::{LogCapture, TestDir};
+    use super::*;
+
+    #[test]
+    fn key_ref_for_server_is_prefixed_server_id() {
+        let key_ref = KeyRef::for_server(&"01JD2V6Q9ZKX3Y8B5N7M4P1R0T");
+        assert_eq!(key_ref.as_str(), "waha-api-key/01JD2V6Q9ZKX3Y8B5N7M4P1R0T");
+        assert_eq!(key_ref.to_string(), "waha-api-key/01JD2V6Q9ZKX3Y8B5N7M4P1R0T");
+    }
+
+    #[test]
+    fn secret_debug_prints_redacted_placeholder() {
+        let secret = Secret::new("sk-live-1234567890".to_owned());
+        let debug = format!("{secret:?}");
+        assert_eq!(debug, "Secret(***)");
+        assert!(!debug.contains("sk-live"), "{debug}");
+        // Nested in other Debug output, too.
+        let nested = format!("{:?}", Some(&secret));
+        assert!(!nested.contains("sk-live"), "{nested}");
+    }
+
+    #[test]
+    fn secret_expose_returns_value() {
+        let secret = Secret::new("sk-live-1234567890".to_owned());
+        assert_eq!(secret.expose(), "sk-live-1234567890");
+    }
+
+    // Compile-time trait probes: an inherent associated const wins over the
+    // trait's default only when the bound holds, so `DISPLAY` is true exactly
+    // when `T: Display`.
+    trait NotDisplay {
+        const DISPLAY: bool = false;
+    }
+    struct DisplayProbe<T: ?Sized>(PhantomData<T>);
+    impl<T: ?Sized> NotDisplay for DisplayProbe<T> {}
+    impl<T: ?Sized + fmt::Display> DisplayProbe<T> {
+        const DISPLAY: bool = true;
+    }
+
+    trait NotSerialize {
+        const SERIALIZE: bool = false;
+    }
+    struct SerializeProbe<T: ?Sized>(PhantomData<T>);
+    impl<T: ?Sized> NotSerialize for SerializeProbe<T> {}
+    impl<T: ?Sized + serde::Serialize> SerializeProbe<T> {
+        const SERIALIZE: bool = true;
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)]
+    fn secret_implements_neither_display_nor_serialize() {
+        // The probes work: String has both.
+        assert!(DisplayProbe::<String>::DISPLAY);
+        assert!(SerializeProbe::<String>::SERIALIZE);
+        assert!(!DisplayProbe::<Secret>::DISPLAY);
+        assert!(!SerializeProbe::<Secret>::SERIALIZE);
+    }
+
+    fn assert_store<T: SecretStore + 'static>() {}
+
+    #[test]
+    fn secret_store_is_object_safe_send_sync() {
+        assert_store::<MemoryStore>();
+        assert_store::<KeychainStore>();
+        assert_store::<OpenedStore>();
+        #[cfg(feature = "file-fallback")]
+        assert_store::<FileStore>();
+        let _: fn(&dyn SecretStore) = |_| {};
+        let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::default());
+        let shared = Arc::clone(&store);
+        std::thread::spawn(move || shared.get(&KeyRef::for_server(&"a")).map(|s| s.is_none()))
+            .join()
+            .expect("the thread does not panic")
+            .expect("get succeeds");
+    }
+
+    fn mock_keychain() -> KeychainStore {
+        KeychainStore::with_credential_store(
+            keyring_core::mock::Store::new().expect("the mock store builds"),
+        )
+    }
+
+    #[cfg(feature = "file-fallback")]
+    #[test]
+    fn open_falls_back_to_file_store_when_platform_store_is_unavailable() {
+        let dir = TestDir::new("open-fallback");
+        let opened = open_with(dir.path(), || Err(SecretError::Unavailable), true)
+            .expect("falls back to the file store");
+        match opened {
+            OpenedStore::File(store) => {
+                assert!(store.is_locked());
+                assert_eq!(store.path(), dir.path().join("secrets.enc"));
+                assert!(matches!(
+                    store.get(&KeyRef::for_server(&"a")),
+                    Err(SecretError::Locked)
+                ));
+            }
+            other => panic!("expected the file store, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn open_reports_unavailable_when_fallback_is_off() {
+        let dir = TestDir::new("open-no-fallback");
+        let result = open_with(dir.path(), || Err(SecretError::Unavailable), false);
+        assert!(
+            matches!(result, Err(SecretError::Unavailable)),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn open_prefers_platform_store_when_reachable() {
+        let dir = TestDir::new("open-keychain");
+        for allow_file_fallback in [false, true] {
+            let opened = open_with(dir.path(), || Ok(mock_keychain()), allow_file_fallback)
+                .expect("the keychain is reachable");
+            assert!(
+                matches!(opened, OpenedStore::Keychain(_)),
+                "{opened:?}"
+            );
+            let key_ref = KeyRef::for_server(&"srv");
+            opened
+                .put(&key_ref, &Secret::new("value".to_owned()))
+                .expect("put through OpenedStore");
+            assert_eq!(
+                opened.get(&key_ref).expect("get").as_ref().map(Secret::expose),
+                Some("value")
+            );
+        }
+    }
+
+    #[test]
+    fn open_warns_when_a_secrets_file_is_ignored() {
+        let dir = TestDir::new("open-ignored-file");
+        std::fs::write(dir.path().join("secrets.enc"), b"x").expect("write a stand-in file");
+        let logs = LogCapture::default();
+        let opened = logs.run(|| open_with(dir.path(), || Ok(mock_keychain()), true));
+        assert!(matches!(opened, Ok(OpenedStore::Keychain(_))));
+        assert!(logs.text().contains("secrets.enc"), "{}", logs.text());
+    }
+
+    /// AC6: on Linux CI there is no Secret Service, so the real detection
+    /// fails and `open` returns the locked file store. Ignored by default
+    /// because a Linux desktop with GNOME Keyring has a Secret Service; the
+    /// Linux CI job runs it by name.
+    #[cfg(all(target_os = "linux", feature = "file-fallback"))]
+    #[test]
+    #[ignore = "needs a Linux machine without a Secret Service (Linux CI)"]
+    fn linux_without_secret_service_opens_locked_file_store() {
+        let dir = TestDir::new("open-linux");
+        match open(dir.path()).expect("open falls back") {
+            OpenedStore::File(store) => {
+                assert!(store.is_locked());
+                assert_eq!(store.path(), dir.path().join("secrets.enc"));
+            }
+            other => panic!("expected the file store, got {other:?}"),
+        }
+    }
+
+    const LEAKY: &str = "sk-live-LEAK-0123456789";
+
+    /// Asserts that neither the logs nor the error's Display or Debug contain
+    /// the secret (as text, or as the byte list a `Vec<u8>` Debug prints).
+    fn assert_no_leak(what: &str, logs: &str, err: &SecretError) {
+        let bytes = format!("{:?}", LEAKY.as_bytes());
+        let bytes_inner = bytes.trim_start_matches('[').trim_end_matches(']');
+        for text in [logs.to_owned(), err.to_string(), format!("{err:?}")] {
+            assert!(!text.contains(LEAKY), "{what}: secret in {text}");
+            assert!(!text.contains(bytes_inner), "{what}: secret bytes in {text}");
+        }
+    }
+
+    #[test]
+    fn failing_put_logs_no_secret() {
+        let key_ref = KeyRef::for_server(&"srv-log");
+        let secret = Secret::new(LEAKY.to_owned());
+
+        // Keychain: the platform error payloads carry the secret.
+        let mock_store = keyring_core::mock::Store::new().expect("mock store");
+        let keychain = KeychainStore::with_credential_store(mock_store.clone());
+        let injected: Vec<keyring_core::Error> = vec![
+            keyring_core::Error::BadEncoding(LEAKY.as_bytes().to_vec()),
+            keyring_core::Error::PlatformFailure(format!("failed on {LEAKY}").into()),
+            keyring_core::Error::NoStorageAccess(format!("locked {LEAKY}").into()),
+        ];
+        for error in injected {
+            let entry = keyring_core::Entry::new_in_store(
+                &(mock_store.clone() as Arc<keyring_core::CredentialStore>),
+                SERVICE,
+                key_ref.as_str(),
+            )
+            .expect("mock entry");
+            entry
+                .as_any()
+                .downcast_ref::<keyring_core::mock::Cred>()
+                .expect("a mock credential")
+                .set_error(error);
+            let logs = LogCapture::default();
+            let err = logs
+                .run(|| keychain.put(&key_ref, &secret))
+                .expect_err("the injected error fails the put");
+            let text = logs.text();
+            assert!(text.contains(key_ref.as_str()), "logs name the key_ref: {text}");
+            assert!(text.contains("kind"), "logs name the kind: {text}");
+            assert_no_leak("keychain put", &text, &err);
+        }
+
+        // File store: locked, then a failed write.
+        #[cfg(feature = "file-fallback")]
+        {
+            let dir = TestDir::new("log-file");
+            let store = FileStore::with_kdf_params(dir.path(), file::TEST_KDF);
+            let logs = LogCapture::default();
+            let err = logs
+                .run(|| store.put(&key_ref, &secret))
+                .expect_err("a locked store fails");
+            assert!(matches!(err, SecretError::Locked), "{err:?}");
+            let text = logs.text();
+            assert!(text.contains(key_ref.as_str()), "{text}");
+            assert_no_leak("locked file put", &text, &err);
+
+            store
+                .unlock(&Secret::new("passphrase".to_owned()))
+                .expect("unlock");
+            let path = store.path().to_path_buf();
+            std::fs::remove_file(&path).expect("remove the file");
+            std::fs::create_dir(&path).expect("a folder where the file was");
+            let logs = LogCapture::default();
+            let err = logs
+                .run(|| store.put(&key_ref, &secret))
+                .expect_err("the write fails");
+            assert!(matches!(err, SecretError::Io { .. }), "{err:?}");
+            let text = logs.text();
+            assert!(text.contains(key_ref.as_str()), "{text}");
+            assert_no_leak("failed file write", &text, &err);
+        }
+    }
+
+    #[cfg(feature = "file-fallback")]
+    #[test]
+    fn failing_unlock_logs_no_passphrase() {
+        let dir = TestDir::new("log-unlock");
+        let store = FileStore::with_kdf_params(dir.path(), file::TEST_KDF);
+        store
+            .unlock(&Secret::new("right passphrase".to_owned()))
+            .expect("first unlock creates the file");
+        let reopened = FileStore::with_kdf_params(dir.path(), file::TEST_KDF);
+        let logs = LogCapture::default();
+        let err = logs
+            .run(|| reopened.unlock(&Secret::new(LEAKY.to_owned())))
+            .expect_err("a wrong passphrase fails");
+        assert!(matches!(err, SecretError::WrongPassphrase), "{err:?}");
+        assert!(!logs.text().is_empty(), "the failure is logged");
+        assert_no_leak("failed unlock", &logs.text(), &err);
+    }
+
+    #[test]
+    fn store_debug_output_hides_secrets() {
+        let key_ref = KeyRef::for_server(&"srv-debug");
+        let secret = Secret::new(LEAKY.to_owned());
+
+        let memory = MemoryStore::default();
+        memory.put(&key_ref, &secret).expect("memory put");
+        assert_eq!(format!("{memory:?}"), "MemoryStore { entries: 1 }");
+
+        let keychain = mock_keychain();
+        keychain.put(&key_ref, &secret).expect("keychain put");
+        let debug = format!("{keychain:?}");
+        assert!(debug.starts_with("KeychainStore {"), "{debug}");
+        assert!(!debug.contains(LEAKY), "{debug}");
+        let opened = OpenedStore::Keychain(keychain);
+        assert!(!format!("{opened:?}").contains(LEAKY));
+
+        #[cfg(feature = "file-fallback")]
+        {
+            let dir = TestDir::new("debug-file");
+            let store = FileStore::with_kdf_params(dir.path(), file::TEST_KDF);
+            store
+                .unlock(&Secret::new("passphrase".to_owned()))
+                .expect("unlock");
+            store.put(&key_ref, &secret).expect("file put");
+            assert_eq!(
+                format!("{store:?}"),
+                format!("FileStore {{ path: {:?}, locked: false }}", store.path())
+            );
+        }
+    }
+}
