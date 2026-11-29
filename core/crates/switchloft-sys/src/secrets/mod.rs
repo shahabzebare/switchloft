@@ -209,6 +209,25 @@ pub enum OpenedStore {
 }
 
 impl OpenedStore {
+    /// The encrypted secrets file, when [`open`] fell back to it.
+    /// RED stub (M1-12 review fixes): always `None`.
+    #[cfg(feature = "file-fallback")]
+    pub fn file_store(&self) -> Option<&FileStore> {
+        None
+    }
+
+    /// True while the store needs the user's passphrase.
+    /// RED stub (M1-12 review fixes): always `false`.
+    pub fn needs_unlock(&self) -> bool {
+        false
+    }
+
+    /// True when [`open`] picked the OS keychain although a secrets file
+    /// exists. RED stub (M1-12 review fixes): always `false`.
+    pub fn ignored_secrets_file(&self) -> bool {
+        false
+    }
+
     fn inner(&self) -> &dyn SecretStore {
         match self {
             Self::Keychain(store) => store,
@@ -376,17 +395,50 @@ mod tests {
         let dir = TestDir::new("open-fallback");
         let opened = open_with(dir.path(), || Err(SecretError::Unavailable), true)
             .expect("falls back to the file store");
-        match opened {
-            OpenedStore::File(store) => {
-                assert!(store.is_locked());
-                assert_eq!(store.path(), dir.path().join("secrets.enc"));
-                assert!(matches!(
-                    store.get(&KeyRef::for_server(&"a")),
-                    Err(SecretError::Locked)
-                ));
-            }
-            other => panic!("expected the file store, got {other:?}"),
-        }
+        let store = opened.file_store().expect("the file store");
+        assert!(store.is_locked());
+        assert_eq!(store.path(), dir.path().join("secrets.enc"));
+        assert!(opened.needs_unlock());
+        assert!(!opened.ignored_secrets_file());
+        assert!(matches!(
+            opened.get(&KeyRef::for_server(&"a")),
+            Err(SecretError::Locked)
+        ));
+    }
+
+    /// The caller keeps one handle: it learns the store needs the
+    /// passphrase, unlocks it through the same handle, and uses it.
+    #[cfg(feature = "file-fallback")]
+    #[test]
+    fn opened_file_store_needs_unlock_until_unlocked() {
+        let dir = TestDir::new("open-unlock");
+        let passphrase = || Secret::new("the passphrase".to_owned());
+        // An existing file keeps its header's (cheap) KDF settings.
+        FileStore::with_kdf_params(dir.path(), file::TEST_KDF)
+            .unlock(&passphrase())
+            .expect("create the file");
+
+        let opened = open_with(dir.path(), || Err(SecretError::Unavailable), true)
+            .expect("falls back to the file store");
+        assert!(opened.needs_unlock());
+        opened
+            .file_store()
+            .expect("the file store")
+            .unlock(&passphrase())
+            .expect("unlock");
+        assert!(!opened.needs_unlock());
+        let key_ref = KeyRef::for_server(&"srv");
+        opened
+            .put(&key_ref, &Secret::new("value".to_owned()))
+            .expect("put");
+        assert_eq!(
+            opened
+                .get(&key_ref)
+                .expect("get")
+                .as_ref()
+                .map(Secret::expose),
+            Some("value")
+        );
     }
 
     #[test]
@@ -405,7 +457,10 @@ mod tests {
         for allow_file_fallback in [false, true] {
             let opened = open_with(dir.path(), || Ok(mock_keychain()), allow_file_fallback)
                 .expect("the keychain is reachable");
-            assert!(matches!(opened, OpenedStore::Keychain(_)), "{opened:?}");
+            #[cfg(feature = "file-fallback")]
+            assert!(opened.file_store().is_none(), "{opened:?}");
+            assert!(!opened.needs_unlock());
+            assert!(!opened.ignored_secrets_file());
             let key_ref = KeyRef::for_server(&"srv");
             opened
                 .put(&key_ref, &Secret::new("value".to_owned()))
@@ -421,14 +476,35 @@ mod tests {
         }
     }
 
+    /// When the keychain wins over an existing secrets file (a Secret
+    /// Service that appeared later, or one that failed once at startup),
+    /// the keys in the file are not read. The caller must be told, so it
+    /// can offer to move them or warn the user, not just a log line.
     #[test]
-    fn open_warns_when_a_secrets_file_is_ignored() {
+    fn open_reports_an_ignored_secrets_file() {
         let dir = TestDir::new("open-ignored-file");
+        let opened = open_with(dir.path(), || Ok(mock_keychain()), true).expect("keychain");
+        assert!(!opened.ignored_secrets_file(), "no file, nothing ignored");
+
         std::fs::write(dir.path().join("secrets.enc"), b"x").expect("write a stand-in file");
         let logs = LogCapture::default();
-        let opened = logs.run(|| open_with(dir.path(), || Ok(mock_keychain()), true));
-        assert!(matches!(opened, Ok(OpenedStore::Keychain(_))));
+        let opened = logs
+            .run(|| open_with(dir.path(), || Ok(mock_keychain()), true))
+            .expect("keychain");
+        assert!(!opened.needs_unlock());
+        assert!(
+            opened.ignored_secrets_file(),
+            "the caller learns that secrets.enc is ignored"
+        );
         assert!(logs.text().contains("secrets.enc"), "{}", logs.text());
+
+        // The fallback reads the file, so nothing is ignored then.
+        #[cfg(feature = "file-fallback")]
+        {
+            let opened = open_with(dir.path(), || Err(SecretError::Unavailable), true)
+                .expect("falls back to the file store");
+            assert!(!opened.ignored_secrets_file());
+        }
     }
 
     /// AC6: on Linux CI there is no Secret Service, so the real detection
@@ -440,13 +516,11 @@ mod tests {
     #[ignore = "needs a Linux machine without a Secret Service (Linux CI)"]
     fn linux_without_secret_service_opens_locked_file_store() {
         let dir = TestDir::new("open-linux");
-        match open(dir.path()).expect("open falls back") {
-            OpenedStore::File(store) => {
-                assert!(store.is_locked());
-                assert_eq!(store.path(), dir.path().join("secrets.enc"));
-            }
-            other => panic!("expected the file store, got {other:?}"),
-        }
+        let opened = open(dir.path()).expect("open falls back");
+        let store = opened.file_store().expect("the file store");
+        assert!(store.is_locked());
+        assert!(opened.needs_unlock());
+        assert_eq!(store.path(), dir.path().join("secrets.enc"));
     }
 
     const LEAKY: &str = "sk-live-LEAK-0123456789";
@@ -566,7 +640,8 @@ mod tests {
         let debug = format!("{keychain:?}");
         assert!(debug.starts_with("KeychainStore {"), "{debug}");
         assert!(!debug.contains(LEAKY), "{debug}");
-        let opened = OpenedStore::Keychain(keychain);
+        let dir = TestDir::new("debug-opened");
+        let opened = open_with(dir.path(), || Ok(keychain), false).expect("keychain");
         assert!(!format!("{opened:?}").contains(LEAKY));
 
         #[cfg(feature = "file-fallback")]

@@ -488,6 +488,197 @@ mod tests {
         bytes[..HEADER_LEN].to_vec()
     }
 
+    fn read(store: &FileStore, key_ref: &KeyRef) -> Option<String> {
+        store
+            .get(key_ref)
+            .expect("get succeeds")
+            .map(|secret| secret.expose().to_owned())
+    }
+
+    /// The temp files (`*.tmp`) in `dir`.
+    fn temp_files(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .expect("read the test folder")
+            .map(|entry| entry.expect("a folder entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+            .collect()
+    }
+
+    /// Two stores on one file, as two app instances (or two `open` calls)
+    /// have: each sees the other's writes, and neither write is lost.
+    #[test]
+    fn two_stores_on_one_file_keep_each_others_writes() {
+        let dir = TestDir::new("file-two-stores");
+        let first = unlocked_store(&dir);
+        let second = unlocked_store(&dir);
+        let a = KeyRef::for_server(&"srv-a");
+        let b = KeyRef::for_server(&"srv-b");
+
+        first.put(&a, &pass("value-a")).expect("put a");
+        second.put(&b, &pass("value-b")).expect("put b");
+        assert_eq!(
+            read(&first, &b).as_deref(),
+            Some("value-b"),
+            "the first store sees the second store's put"
+        );
+        assert_eq!(
+            read(&second, &a).as_deref(),
+            Some("value-a"),
+            "the second store's put kept the first store's entry"
+        );
+
+        second.delete(&a).expect("delete a");
+        assert_eq!(read(&first, &a), None, "the first store sees the delete");
+        first.put(&a, &pass("value-a2")).expect("put a again");
+
+        let reopened = unlocked_store(&dir);
+        assert_eq!(read(&reopened, &a).as_deref(), Some("value-a2"));
+        assert_eq!(read(&reopened, &b).as_deref(), Some("value-b"));
+    }
+
+    /// Writers on many threads, each with its own store on one file: every
+    /// put survives, the file still decrypts, and no temp file is left.
+    #[test]
+    fn concurrent_writers_lose_nothing() {
+        const WRITERS: usize = 8;
+        const PUTS: usize = 5;
+        let dir = TestDir::new("file-concurrent");
+        drop(unlocked_store(&dir));
+        let key = |w: usize, p: usize| KeyRef::for_server(&format!("srv-{w}-{p}"));
+        std::thread::scope(|scope| {
+            for w in 0..WRITERS {
+                let dir = &dir;
+                scope.spawn(move || {
+                    let store = unlocked_store(dir);
+                    for p in 0..PUTS {
+                        store
+                            .put(&key(w, p), &pass(&format!("value-{w}-{p}")))
+                            .expect("put");
+                    }
+                });
+            }
+        });
+
+        let store = unlocked_store(&dir);
+        for w in 0..WRITERS {
+            for p in 0..PUTS {
+                assert_eq!(
+                    read(&store, &key(w, p)),
+                    Some(format!("value-{w}-{p}")),
+                    "writer {w}, put {p}"
+                );
+            }
+        }
+        assert_eq!(temp_files(dir.path()), Vec::<PathBuf>::new());
+    }
+
+    /// A write never removes a temp file it did not create: it could be
+    /// another writer's file, half written.
+    #[test]
+    fn writes_leave_other_writers_temp_files_alone() {
+        let dir = TestDir::new("file-temp-decoy");
+        let store = unlocked_store(&dir);
+        let decoy = dir.path().join("secrets.enc.tmp");
+        std::fs::write(&decoy, b"another writer").expect("write the decoy");
+        store
+            .put(&KeyRef::for_server(&"srv"), &pass("v"))
+            .expect("put");
+        assert_eq!(
+            std::fs::read(&decoy).expect("the decoy is still there"),
+            b"another writer"
+        );
+    }
+
+    /// A file over 1 MiB is not a secrets file: it is rejected as corrupt.
+    #[test]
+    fn oversized_file_is_rejected_as_corrupt() {
+        let dir = TestDir::new("file-oversized");
+        unlocked_store(&dir)
+            .put(&KeyRef::for_server(&"srv"), &pass("v"))
+            .expect("put");
+        let path = dir.path().join("secrets.enc");
+        let mut bytes = std::fs::read(&path).expect("read");
+        bytes.resize(1024 * 1024 + 1, 0);
+        std::fs::write(&path, &bytes).expect("write the oversized file");
+
+        let store = FileStore::with_kdf_params(dir.path(), TEST_KDF);
+        let err = store
+            .unlock(&pass(PASSPHRASE))
+            .expect_err("an oversized file is rejected");
+        assert!(matches!(err, SecretError::Corrupt), "{err:?}");
+        assert!(store.is_locked());
+    }
+
+    /// A write that would make the file bigger than a file may be when it
+    /// is read back fails, and changes nothing.
+    #[test]
+    fn write_over_size_cap_fails_and_keeps_the_file() {
+        let dir = TestDir::new("file-too-large");
+        let store = unlocked_store(&dir);
+        let key_ref = KeyRef::for_server(&"srv");
+        let huge_ref = KeyRef::for_server(&"srv-huge");
+        store.put(&key_ref, &pass("small")).expect("put");
+
+        let err = store
+            .put(&huge_ref, &pass(&"x".repeat(1024 * 1024)))
+            .expect_err("a file over 1 MiB is not written");
+        assert!(
+            matches!(
+                err,
+                SecretError::Io {
+                    kind: io::ErrorKind::FileTooLarge
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(read(&store, &key_ref).as_deref(), Some("small"));
+        assert_eq!(read(&store, &huge_ref), None);
+        let reopened = unlocked_store(&dir);
+        assert_eq!(read(&reopened, &key_ref).as_deref(), Some("small"));
+        assert_eq!(read(&reopened, &huge_ref), None);
+    }
+
+    /// Settings Argon2 rejects come from the app, not the file, so they are
+    /// a crypto error, never "the file is corrupt".
+    #[test]
+    fn invalid_configured_kdf_is_a_crypto_error_not_corrupt() {
+        let dir = TestDir::new("file-bad-kdf");
+        let bad = KdfParams {
+            m_cost_kib: 1,
+            t_cost: 1,
+            p_cost: 1,
+        };
+        let store = FileStore::with_kdf_params(dir.path(), bad);
+        let err = store
+            .unlock(&pass(PASSPHRASE))
+            .expect_err("Argon2 rejects the settings");
+        assert!(matches!(err, SecretError::Crypto), "{err:?}");
+        assert!(!store.path().exists(), "no secrets file is created");
+    }
+
+    /// `Debug` must not wait for the state lock: an unlock (Argon2) on
+    /// another thread holds it for a long time, and formatting the store on
+    /// a thread that holds it would deadlock.
+    #[test]
+    fn debug_does_not_wait_for_a_busy_store() {
+        let dir = TestDir::new("file-debug-busy");
+        let store = std::sync::Arc::new(unlocked_store(&dir));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let guard = store.state();
+        let shared = std::sync::Arc::clone(&store);
+        let formatter = std::thread::spawn(move || {
+            let _ = tx.send(format!("{shared:?}"));
+        });
+        // A deadlock guard, not a delay: when Debug is right, it returns at once.
+        let debug = rx.recv_timeout(std::time::Duration::from_secs(10));
+        drop(guard);
+        formatter
+            .join()
+            .expect("the formatting thread does not panic");
+        let debug = debug.expect("Debug returns while the store is busy");
+        assert!(debug.contains("locked: \"busy\""), "{debug}");
+    }
+
     #[test]
     fn file_store_is_locked_until_unlock() {
         let dir = TestDir::new("file-locked");
@@ -779,15 +970,14 @@ mod tests {
         ];
         let check = |step: &str| {
             let files = read_all_files(dir.path());
-            let names: Vec<_> = files
+            let mut names: Vec<String> = files
                 .iter()
-                .map(|(path, _)| path.file_name().map(|n| n.to_owned()))
+                .filter_map(|(path, _)| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
                 .collect();
-            assert_eq!(
-                names,
-                [Some("secrets.enc".into())],
-                "{step}: no temp files left"
-            );
+            // The empty lock file may sit next to the secrets file.
+            names.retain(|name| name != "secrets.enc.lock");
+            assert_eq!(names, ["secrets.enc"], "{step}: no temp files left");
             for (path, bytes) in &files {
                 for needle in secrets.iter().chain([&PASSPHRASE]) {
                     assert!(
@@ -890,20 +1080,17 @@ mod tests {
         assert!(matches!(err, SecretError::Io { .. }), "{err:?}");
         assert!(store.put(&other, &pass("x")).is_err());
         assert!(store.delete(&key_ref).is_err());
+        assert_eq!(temp_files(dir.path()), Vec::<PathBuf>::new());
+
+        // With the file gone, the store has only its memory, which must
+        // still hold the last saved state.
+        std::fs::remove_dir(store.path()).expect("remove the folder");
         assert_eq!(
-            store
-                .get(&key_ref)
-                .expect("get")
-                .as_ref()
-                .map(Secret::expose),
+            read(&store, &key_ref).as_deref(),
             Some("old"),
             "memory keeps the last saved state"
         );
-        assert!(store.get(&other).expect("get").is_none());
-        assert!(
-            !dir.path().join("secrets.enc.tmp").exists(),
-            "the temp file is removed"
-        );
+        assert_eq!(read(&store, &other), None);
     }
 
     #[test]

@@ -27,7 +27,7 @@ impl KeychainStore {
         // connects to the Secret Service, so an error here means none is
         // reachable.
         if let Err(err) = keyring::Entry::store_status() {
-            tracing::warn!(kind = %kind_of(err), "no OS keychain is reachable");
+            report_unavailable(err);
             return Err(SecretError::Unavailable);
         }
         keyring_core::get_default_store()
@@ -80,6 +80,12 @@ impl SecretStore for KeychainStore {
     }
 }
 
+/// Logs why no OS keychain is reachable.
+/// RED stub (M1-12 review fixes): logs only the kind.
+fn report_unavailable(err: &KeyringError) {
+    tracing::warn!(kind = %kind_of(err), "no OS keychain is reachable");
+}
+
 /// Turns a keychain error into a [`SecretError`] that holds only the key
 /// reference and a kind, and logs the same. The error itself is dropped
 /// unlogged: its payload can hold the secret's bytes (`BadEncoding`,
@@ -128,6 +134,7 @@ mod tests {
     use keyring_core::Error as KeyringError;
     use keyring_core::mock;
 
+    use super::super::test_support::LogCapture;
     use super::super::{KeychainErrorKind, SERVICE};
     use super::*;
 
@@ -271,6 +278,32 @@ mod tests {
             KeyringError::NotSupportedByStore(s) => KeyringError::NotSupportedByStore(s.clone()),
             other => panic!("no clone for {other:?}"),
         }
+    }
+
+    /// When the keychain can't start, the platform's reason (no session
+    /// bus, no Secret Service, a sandbox) is the only clue to why the app
+    /// fell back to the secrets file. No secret or key reference is
+    /// involved at startup, so it is logged, at debug level only.
+    #[test]
+    fn unavailable_keychain_logs_the_platform_reason_at_debug() {
+        let logs = LogCapture::default();
+        logs.run(|| {
+            report_unavailable(&KeyringError::PlatformFailure(
+                "org.freedesktop.DBus.Error.ServiceUnknown: no secrets service".into(),
+            ));
+        });
+        let text = logs.text();
+        let reason: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("ServiceUnknown"))
+            .collect();
+        assert_eq!(reason.len(), 1, "the reason is logged once: {text}");
+        assert!(reason[0].starts_with("DEBUG"), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("WARN") && line.contains("platform failure")),
+            "the warning names the kind: {text}"
+        );
     }
 
     #[test]
