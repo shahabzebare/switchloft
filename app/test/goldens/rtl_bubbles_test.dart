@@ -137,7 +137,9 @@ void main() {
               theme: switchloftTheme(brightness),
               home: Directionality(
                 textDirection: direction,
-                child: ColoredBox(
+                // A Material, as in the thread screen's Scaffold: without
+                // one, Text gets the yellow-underlined fallback style.
+                child: Material(
                   color: SpikeColors.background(brightness),
                   child: Column(
                     children: [
