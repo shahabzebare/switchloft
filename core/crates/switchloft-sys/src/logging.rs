@@ -1240,6 +1240,45 @@ mod tests {
     }
 
     #[test]
+    fn prune_keeps_real_history_before_future_dated_files() {
+        let tmp = TempDir::new("prune-future");
+        let dir = &tmp.0;
+        // Seven files dated in the future, from a clock that ran fast for a
+        // while, and six real past days.
+        for d in 1..=7 {
+            touch(dir, &format!("switchloft.2099-01-{d:02}.log"));
+        }
+        for d in 1..=6 {
+            touch(dir, &day(d));
+        }
+        let current = "switchloft.2026-11-29.log";
+        touch(dir, current);
+        prune(dir, DEFAULT_MAX_FILES, current).unwrap();
+        // The future-dated files count as the oldest, so the real days stay.
+        let mut expected: Vec<String> = (1..=6).map(day).collect();
+        expected.push(current.to_owned());
+        assert_eq!(names(dir), expected);
+    }
+
+    #[test]
+    fn prune_treats_hourly_files_of_the_current_day_as_past() {
+        let tmp = TempDir::new("prune-same-day");
+        let dir = &tmp.0;
+        // The rotation changed from hourly to daily today.
+        for name in [
+            "switchloft.2001-01-01.log",
+            "switchloft.2026-11-29-05.log",
+            "switchloft.2026-11-30.log",
+        ] {
+            touch(dir, name);
+        }
+        let current = "switchloft.2026-11-29.log";
+        touch(dir, current);
+        prune(dir, NonZeroUsize::new(2).unwrap(), current).unwrap();
+        assert_eq!(names(dir), ["switchloft.2026-11-29-05.log", current]);
+    }
+
+    #[test]
     fn prune_ignores_files_that_are_not_dated_logs() {
         let tmp = TempDir::new("prune-ignore");
         let dir = &tmp.0;
