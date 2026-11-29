@@ -61,11 +61,20 @@ void main() {
       },
     );
 
-    // Errors are collected for R4, not thrown.
+    // Framework errors are collected for R4 and printed, not thrown. The
+    // test framework's own reports (a failed expect, an exception in the
+    // test) still fail the test.
     final errors = <String>[];
     final previousOnError = FlutterError.onError;
-    FlutterError.onError = (details) =>
-        errors.add(details.exceptionAsString().split('\n').first);
+    FlutterError.onError = (details) {
+      final first = details.exceptionAsString().split('\n').first;
+      debugPrint('P0-12 error (${details.library}): $first');
+      if (details.library == 'Flutter test framework') {
+        previousOnError?.call(details);
+      } else {
+        errors.add(first);
+      }
+    };
 
     final direction = ValueNotifier(TextDirection.ltr);
     try {
@@ -480,11 +489,17 @@ class _Run {
     await pumpFor(tester, const Duration(milliseconds: 300));
   }
 
-  /// Presses Cmd and [key].
+  /// Presses Cmd and [key] (C or A). The physical keys are given because
+  /// the simulator finds them by debug name, which profile builds drop.
   Future<void> pressWithMeta(LogicalKeyboardKey key) async {
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
-    await tester.sendKeyEvent(key);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+    const meta = LogicalKeyboardKey.metaLeft;
+    const physicalMeta = PhysicalKeyboardKey.metaLeft;
+    final physical = key == LogicalKeyboardKey.keyA
+        ? PhysicalKeyboardKey.keyA
+        : PhysicalKeyboardKey.keyC;
+    await tester.sendKeyDownEvent(meta, physicalKey: physicalMeta);
+    await tester.sendKeyEvent(key, physicalKey: physical);
+    await tester.sendKeyUpEvent(meta, physicalKey: physicalMeta);
     await pumpFor(tester, const Duration(milliseconds: 200));
   }
 
