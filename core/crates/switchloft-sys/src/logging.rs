@@ -133,7 +133,8 @@ impl LogConfig {
 #[must_use = "dropping the guard stops file logging; keep it until the app exits"]
 #[derive(Debug)]
 pub struct LogGuard {
-    /// Flushed and joined on drop.
+    /// On drop, each waits (up to 1 s) for its writer thread to write every
+    /// line queued so far; the thread is not joined.
     _workers: Vec<WorkerGuard>,
     warnings: Vec<LogWarning>,
 }
