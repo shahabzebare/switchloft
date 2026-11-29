@@ -409,16 +409,20 @@ fn non_blocking<W: Write + Send + 'static>(writer: W) -> (NonBlocking, WorkerGua
 /// to report if pruning failed, or the fallback warning if the folder can't
 /// be used.
 ///
-/// The clock is read once, before the appender reads its own, and that one
-/// reading sets both the startup prune's current file and the first rotation
-/// boundary. If UTC midnight passes between the two readings, the appender
-/// opens the new day's file: the startup prune keeps it as the newest other
-/// file (unless `max_files` is 1), and the first write prunes for it.
+/// The clock is read just before and just after the appender opens its file.
+/// The appender reads its own clock in between, so its file is the one named
+/// for one of the two readings, and the startup prune deletes neither: it
+/// takes the later reading as the current period and protects the file for
+/// the earlier one. So a UTC midnight (or hour) that passes while the appender
+/// opens can't delete the file being written. The first rotation boundary is
+/// the one after the earlier reading: if the appender opened the old period's
+/// file, it moves to the new one on the first write after that boundary, and
+/// that write prunes again.
 fn open_file_sink<C: Clock>(
     config: &LogConfig,
     clock: C,
 ) -> Result<(RetentionWriter<RollingFileAppender, C>, Option<LogWarning>), LogWarning> {
-    let now = clock.now_secs();
+    let before = clock.now_secs();
     let appender = RollingFileAppender::builder()
         .rotation(config.rotation.appender_rotation())
         .filename_prefix(FILE_PREFIX)
@@ -428,12 +432,12 @@ fn open_file_sink<C: Clock>(
             logs_dir: config.logs_dir.clone(),
             reason: error.to_string(),
         })?;
-    // The appender has just opened the current file.
+    let after = clock.now_secs();
     let warning = prune(
         &config.logs_dir,
         config.max_files,
-        &config.rotation.file_name(now),
-        &[],
+        &config.rotation.file_name(after),
+        &[&config.rotation.file_name(before)],
     )
     .err()
     .map(|error| LogWarning::PruneFailed {
@@ -443,7 +447,7 @@ fn open_file_sink<C: Clock>(
     let writer = RetentionWriter::new(
         appender,
         clock,
-        now,
+        before,
         config.logs_dir.clone(),
         config.rotation,
         config.max_files,
@@ -767,16 +771,21 @@ fn is_after(stamp: &str, now: &str) -> bool {
     stamp.as_bytes()[..n] > now.as_bytes()[..n]
 }
 
-/// Deletes the oldest log files in `dir` so that at most `keep` remain,
-/// counting `current` (the file being written), which is never deleted. Files
-/// are ordered by the date stamp in their names, which sorts as text; a daily
-/// file sorts before the hourly files of the same day. Files dated after the
-/// current period, written while the clock ran fast, count as older than
-/// every other file, so they can't crowd out real history. Only regular files
-/// named like a log file are touched (symlinks and folders are skipped).
-/// Every delete is attempted; the first error is returned.
-fn prune(dir: &Path, keep: NonZeroUsize, current: &str, _protected: &[&str]) -> io::Result<()> {
+/// Deletes the oldest log files in `dir` so that at most `keep` remain.
+/// `current` is the current period's file and `protected` names other files
+/// the appender may be writing; none of them is ever deleted. `current`
+/// always counts toward `keep` (the appender is writing it, or is about to),
+/// and so does each protected file that exists. Files are ordered by the date
+/// stamp in their names, which sorts as text; a daily file sorts before the
+/// hourly files of the same day. Files dated after the current period,
+/// written while the clock ran fast, count as older than every other file,
+/// so they can't crowd out real history. Only regular files named like a log
+/// file are touched (symlinks and folders are skipped). Every delete is
+/// attempted; the first error is returned.
+fn prune(dir: &Path, keep: NonZeroUsize, current: &str, protected: &[&str]) -> io::Result<()> {
     let current_stamp = log_stamp(current);
+    // `current`, then each protected file found.
+    let mut kept = 1;
     let mut logs: Vec<(bool, String, PathBuf)> = Vec::new();
     for entry in fs::read_dir(dir)?.flatten() {
         let Ok(name) = entry.file_name().into_string() else {
@@ -792,13 +801,17 @@ fn prune(dir: &Path, keep: NonZeroUsize, current: &str, _protected: &[&str]) -> 
         if !entry.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
+        if protected.contains(&name.as_str()) {
+            kept += 1;
+            continue;
+        }
         let future = current_stamp.is_some_and(|now| is_after(stamp, now));
         logs.push((future, stamp.to_owned(), entry.path()));
     }
     // Past files newest first, then future-dated files newest first.
     logs.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
     let mut first_error = None;
-    for (_, _, path) in logs.iter().skip(keep.get() - 1) {
+    for (_, _, path) in logs.iter().skip(keep.get().saturating_sub(kept)) {
         if let Err(error) = fs::remove_file(path) {
             first_error.get_or_insert(error);
         }
@@ -1666,21 +1679,22 @@ mod tests {
     const JAN_2_2100: u64 = 4_102_531_200;
 
     #[test]
-    fn startup_prune_and_first_rotation_share_one_clock_reading() {
-        let tmp = TempDir::new("one-reading");
+    fn first_rotation_boundary_follows_the_reading_before_the_appender_opens() {
+        let tmp = TempDir::new("first-boundary");
         let dir = &tmp.0;
-        let mut config = LogConfig::new(dir);
-        config.max_files = NonZeroUsize::new(2).unwrap();
-        // Startup reads 23:59:59 UTC, and midnight passes right after.
+        let config = LogConfig::new(dir).with_max_files(NonZeroUsize::new(2).unwrap());
+        // Startup reads 23:59:59 UTC before the appender opens its file, and
+        // midnight after it.
         let clock = TwoStepClock::new(JAN_2_2100 - 1, JAN_2_2100);
         let (mut writer, warning) = open_file_sink(&config, clock).expect("file sink opens");
         assert_eq!(warning, None);
         for d in 1..=3 {
             touch(dir, &day(d));
         }
-        // The first write is at the first boundary after the startup reading,
-        // so it prunes to 2 files: the new period's (not created here) and the
-        // newest other one (the real appender's file, or 2001-01-03).
+        // The first write is at the first boundary after the earlier reading
+        // (the appender may still be on the old day's file), so it prunes to
+        // 2 files: the new period's (not created here) and the newest other
+        // one (the real appender's file, or 2001-01-03).
         writer.write_all(b"line\n").unwrap();
         let files = names(dir);
         assert!(
