@@ -223,6 +223,19 @@ void main() {
       );
     });
 
+    testWidgets('the screen opens with selection per bubble, the default '
+        'after the macOS evaluation (R5)', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(home: ThreadSpikeScreen(source: FakeThreadSource(10))),
+      );
+      await tester.pump();
+      await tester.pump();
+      final state = tester.state<ThreadSpikeScreenState>(
+        find.byType(ThreadSpikeScreen),
+      );
+      expect(state.selectionMode, SelectionMode.perBubble);
+    });
+
     testWidgets('switching the mode keeps the scroll offset, both ways (R1)', (
       tester,
     ) async {
