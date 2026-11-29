@@ -5,7 +5,8 @@
 //!   [`LogConfig::logs_dir`] and starts a new file every UTC day;
 //! - only the newest [`LogConfig::max_files`] log files are kept (7 by
 //!   default). Older ones are deleted at startup and at each rotation, by the
-//!   date in their names. The current file is never deleted;
+//!   date in their names. The current file is never deleted, and files dated
+//!   after it (from a clock that ran fast) go first;
 //! - lines are plain text, one event per line: a UTC timestamp, the level,
 //!   the span scope with its fields, the target, the message and the fields;
 //! - the default filter is `info` for `switchloft_*` and `waha_*` targets and
@@ -684,14 +685,25 @@ fn log_stamp(name: &str) -> Option<&str> {
     (fits("dddd-dd-dd") || fits("dddd-dd-dd-dd")).then_some(stamp)
 }
 
+/// Whether the period of log stamp `stamp` starts after the period of `now`.
+/// Only the parts both stamps have are compared, so the hourly files of the
+/// current day are not after its daily file, and the other way round.
+fn is_after(stamp: &str, now: &str) -> bool {
+    let n = stamp.len().min(now.len());
+    stamp.as_bytes()[..n] > now.as_bytes()[..n]
+}
+
 /// Deletes the oldest log files in `dir` so that at most `keep` remain,
 /// counting `current` (the file being written), which is never deleted. Files
 /// are ordered by the date stamp in their names, which sorts as text; a daily
-/// file sorts before the hourly files of the same day. Only regular files
+/// file sorts before the hourly files of the same day. Files dated after the
+/// current period, written while the clock ran fast, count as older than
+/// every other file, so they can't crowd out real history. Only regular files
 /// named like a log file are touched (symlinks and folders are skipped).
 /// Every delete is attempted; the first error is returned.
 fn prune(dir: &Path, keep: NonZeroUsize, current: &str) -> io::Result<()> {
-    let mut logs: Vec<(String, PathBuf)> = Vec::new();
+    let current_stamp = log_stamp(current);
+    let mut logs: Vec<(bool, String, PathBuf)> = Vec::new();
     for entry in fs::read_dir(dir)?.flatten() {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
@@ -706,12 +718,13 @@ fn prune(dir: &Path, keep: NonZeroUsize, current: &str) -> io::Result<()> {
         if !entry.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
-        logs.push((stamp.to_owned(), entry.path()));
+        let future = current_stamp.is_some_and(|now| is_after(stamp, now));
+        logs.push((future, stamp.to_owned(), entry.path()));
     }
-    // Newest first.
-    logs.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    // Past files newest first, then future-dated files newest first.
+    logs.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
     let mut first_error = None;
-    for (_, path) in logs.iter().skip(keep.get() - 1) {
+    for (_, _, path) in logs.iter().skip(keep.get() - 1) {
         if let Err(error) = fs::remove_file(path) {
             first_error.get_or_insert(error);
         }
