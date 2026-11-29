@@ -1174,9 +1174,16 @@ mod tests {
         );
         let oldest = chat.around(1, 0).expect("pk 1 exists").target;
         assert_eq!(chat.first_pk_on_or_after(oldest.ts), Some(1));
+        let started = std::time::Instant::now();
         let window = chat.around(5_000, 50).expect("pk 5000 exists");
+        let jump = started.elapsed();
         assert_eq!((window.older.len(), window.newer.len()), (50, 50));
+        let started = std::time::Instant::now();
+        let day = chat.first_pk_on_or_after(oldest.ts + 200 * 86_400);
+        let date = started.elapsed();
+        assert!(day.is_some());
         eprintln!("opened 10k messages in {took:?}");
+        eprintln!("a jump window of 101 messages in {jump:?}, a date in {date:?}");
     }
 
     mod api {
