@@ -7,6 +7,7 @@
 //! stderr. Environment variables reach the child through `Command::env`.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -24,7 +25,7 @@ fn child_dir() -> Option<PathBuf> {
 
 /// Runs `test` alone in a child process, with `SWITCHLOFT_LOG` set to
 /// `log_env` or removed, and checks that it passed.
-fn run_child(test: &str, dir: &Path, log_env: Option<&str>) -> Output {
+fn run_child(test: &str, dir: &Path, log_env: Option<&OsStr>) -> Output {
     let exe = std::env::current_exe().expect("test binary path");
     let mut command = Command::new(exe);
     command
@@ -216,7 +217,7 @@ fn switchloft_log_debug_enables_debug_lines() {
     run_child(
         "switchloft_log_debug_enables_debug_lines",
         dir,
-        Some("debug"),
+        Some(OsStr::new("debug")),
     );
     let text = log_text(dir);
     assert!(
@@ -270,7 +271,7 @@ fn invalid_switchloft_log_starts_with_the_default_filter_and_a_warning() {
     run_child(
         "invalid_switchloft_log_starts_with_the_default_filter_and_a_warning",
         dir,
-        Some("switchloft_core=bogus"),
+        Some(OsStr::new("switchloft_core=bogus")),
     );
     let text = log_text(dir);
     // A constant message with the warning as a field, so the Diagnostics
@@ -327,10 +328,9 @@ fn startup_leaves_the_newest_seven_of_ten_dated_files() {
     assert!(text.contains("after-prune-marker"), "{text}");
 }
 
-/// The child body for the two unwritable-folder tests.
-fn log_with_unwritable_dir(dir: &Path, stderr: bool) {
-    let logs_dir = dir.join("file").join("logs");
-    let mut config = LogConfig::new(&logs_dir);
+/// The child body for the unwritable-folder tests.
+fn log_with_unwritable_dir(logs_dir: &Path, stderr: bool) {
+    let mut config = LogConfig::new(logs_dir);
     config.stderr = stderr;
     let guard = logging::init(config).expect("init never fails on a bad folder");
     assert!(
@@ -345,13 +345,20 @@ fn log_with_unwritable_dir(dir: &Path, stderr: bool) {
     drop(guard);
 }
 
-/// Parent side of the two unwritable-folder tests.
+/// Parent side of the two tests with a folder that can't be created.
 fn check_unwritable_dir(test: &str) {
     let tmp = TempDir::new(test);
     let dir = &tmp.0;
     // `logs_dir` is under a regular file, so it can't be created anywhere.
     fs::write(dir.join("file"), b"not a folder\n").expect("seed");
     let output = run_child(test, dir, None);
+    check_fallback_stderr(&output);
+    assert!(dir.join("file").is_file());
+}
+
+/// Asserts the child logged the scrubbed marker to stderr exactly once,
+/// after the fallback warning.
+fn check_fallback_stderr(output: &Output) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.matches("fallback-marker x-api-key=***").count(),
@@ -365,13 +372,12 @@ fn check_unwritable_dir(test: &str) {
         "{stderr}"
     );
     assert!(!stderr.contains("SECRET"), "{stderr}");
-    assert!(dir.join("file").is_file());
 }
 
 #[test]
 fn unwritable_logs_dir_still_logs_to_stderr_with_a_warning() {
     if let Some(dir) = child_dir() {
-        log_with_unwritable_dir(&dir, false);
+        log_with_unwritable_dir(&dir.join("file").join("logs"), false);
         return;
     }
     check_unwritable_dir("unwritable_logs_dir_still_logs_to_stderr_with_a_warning");
@@ -380,7 +386,7 @@ fn unwritable_logs_dir_still_logs_to_stderr_with_a_warning() {
 #[test]
 fn unwritable_logs_dir_with_stderr_set_logs_each_line_once() {
     if let Some(dir) = child_dir() {
-        log_with_unwritable_dir(&dir, true);
+        log_with_unwritable_dir(&dir.join("file").join("logs"), true);
         return;
     }
     check_unwritable_dir("unwritable_logs_dir_with_stderr_set_logs_each_line_once");
@@ -440,4 +446,109 @@ fn init_after_another_global_subscriber_fails_every_time_and_leaves_the_folder_a
         "init created the logs folder: {:?}",
         names(dir)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_logs_dir_still_logs_to_stderr_with_a_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(dir) = child_dir() {
+        log_with_unwritable_dir(&dir.join("logs"), false);
+        return;
+    }
+    let tmp = TempDir::new("read-only");
+    // The folder exists, but no file can be created in it. It stays empty,
+    // so TempDir can still remove it.
+    let logs_dir = tmp.0.join("logs");
+    fs::create_dir(&logs_dir).expect("seed");
+    fs::set_permissions(&logs_dir, fs::Permissions::from_mode(0o555)).expect("read-only");
+    // Root ignores permissions; skip rather than pass vacuously.
+    if fs::write(logs_dir.join("probe"), b"").is_ok() {
+        eprintln!("skipped: this user can write to a read-only folder (root?)");
+        return;
+    }
+    let output = run_child(
+        "read_only_logs_dir_still_logs_to_stderr_with_a_warning",
+        &tmp.0,
+        None,
+    );
+    check_fallback_stderr(&output);
+    assert!(names(&logs_dir).is_empty(), "{:?}", names(&logs_dir));
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_switchloft_log_starts_with_the_default_filter_and_a_warning() {
+    use std::os::unix::ffi::OsStrExt;
+    if let Some(dir) = child_dir() {
+        let guard = logging::init(LogConfig::new(&dir)).expect("init");
+        assert!(
+            matches!(
+                guard.warnings(),
+                [LogWarning::InvalidFilter { reason }] if reason.contains("UTF-8")
+            ),
+            "{:?}",
+            guard.warnings()
+        );
+        tracing::debug!(target: "switchloft_core", "core-debug-marker");
+        tracing::info!(target: "switchloft_core", "core-info-marker");
+        drop(guard);
+        return;
+    }
+    let tmp = TempDir::new("non-utf8-filter");
+    let dir = &tmp.0;
+    run_child(
+        "non_utf8_switchloft_log_starts_with_the_default_filter_and_a_warning",
+        dir,
+        Some(OsStr::from_bytes(b"debug\xff")),
+    );
+    let text = log_text(dir);
+    assert!(
+        text.contains(
+            "logging setup degraded warning=SWITCHLOFT_LOG is not a valid filter (the value is not valid UTF-8)"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("core-info-marker"), "{text}");
+    assert!(!text.contains("core-debug-marker"), "{text}");
+}
+
+/// The flush test logs from this many threads at once, so lines queue up
+/// faster than the one writer thread writes them.
+const LOGGING_THREADS: usize = 4;
+/// How many lines each of those threads logs.
+const LINES_PER_THREAD: usize = 1_000;
+/// How many lines the flush test queues before it drops the guard. Small
+/// enough that the writer drains them well within the guard's 1 s wait.
+const QUEUED_LINES: usize = LOGGING_THREADS * LINES_PER_THREAD;
+
+#[test]
+fn dropping_the_guard_writes_every_queued_line_before_it_returns() {
+    if let Some(dir) = child_dir() {
+        let guard = logging::init(LogConfig::new(&dir)).expect("init");
+        std::thread::scope(|scope| {
+            for thread in 0..LOGGING_THREADS {
+                scope.spawn(move || {
+                    for n in 0..LINES_PER_THREAD {
+                        tracing::info!(target: "switchloft_core", thread, n, "queued-line");
+                    }
+                });
+            }
+        });
+        drop(guard);
+        // Read in the child, before it exits: dropping the guard has already
+        // waited for the writer thread to write every queued line (R2).
+        let text = log_text(&dir);
+        assert_eq!(text.matches("queued-line").count(), QUEUED_LINES);
+        return;
+    }
+    let tmp = TempDir::new("flush");
+    let dir = &tmp.0;
+    run_child(
+        "dropping_the_guard_writes_every_queued_line_before_it_returns",
+        dir,
+        None,
+    );
+    let text = log_text(dir);
+    assert_eq!(text.matches("queued-line").count(), QUEUED_LINES);
 }
