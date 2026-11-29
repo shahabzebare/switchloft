@@ -481,6 +481,39 @@ mod tests {
         assert!(!SerializeProbe::<Secret>::SERIALIZE);
     }
 
+    trait NotClone {
+        const CLONE: bool = false;
+    }
+    struct CloneProbe<T: ?Sized>(PhantomData<T>);
+    impl<T: ?Sized> NotClone for CloneProbe<T> {}
+    impl<T: Clone> CloneProbe<T> {
+        const CLONE: bool = true;
+    }
+
+    trait NotEq {
+        const EQ: bool = false;
+    }
+    struct EqProbe<T: ?Sized>(PhantomData<T>);
+    impl<T: ?Sized> NotEq for EqProbe<T> {}
+    impl<T: ?Sized + Eq> EqProbe<T> {
+        const EQ: bool = true;
+    }
+
+    /// Callers (#34) can forward and compare errors, and share one keychain
+    /// handle. `Secret` stays neither `Clone` nor comparable (R5).
+    #[test]
+    #[allow(clippy::assertions_on_constants)]
+    fn errors_are_clone_and_comparable_and_keychain_store_is_clone() {
+        // The probes work: String has both.
+        assert!(CloneProbe::<String>::CLONE);
+        assert!(EqProbe::<String>::EQ);
+        assert!(CloneProbe::<SecretError>::CLONE, "SecretError: Clone");
+        assert!(EqProbe::<SecretError>::EQ, "SecretError: Eq");
+        assert!(CloneProbe::<KeychainStore>::CLONE, "KeychainStore: Clone");
+        assert!(!CloneProbe::<Secret>::CLONE, "Secret must not be Clone");
+        assert!(!EqProbe::<Secret>::EQ, "Secret must not be Eq");
+    }
+
     fn assert_store<T: SecretStore + 'static>() {}
 
     #[test]
