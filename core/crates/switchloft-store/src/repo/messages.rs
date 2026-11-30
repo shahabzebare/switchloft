@@ -640,38 +640,101 @@ mod tests {
     /// pages) without the app's own columns. A re-delivery must never unlink
     /// the optimistic send (`temp_id`) or the downloaded file (`media_hash`).
     #[test]
-    fn message_upsert_keeps_temp_id_and_media_hash() {
+    fn message_upsert_without_temp_id_or_media_hash_keeps_the_stored_ones() {
         let dir = TempDir::new("message-app-owned");
         let conn = support::migrated_conn(&dir);
         let key = support::seed_session(&conn);
         let message = full_message(&key);
         let pk = upsert(&WriteConn::new(&conn), &message).expect("inserts");
 
-        for (temp_id, media_hash) in [(None, None), (Some("tmp-2"), Some("hash-2"))] {
-            let redelivered = Message {
-                temp_id: temp_id.map(str::to_owned),
-                media_hash: media_hash.map(str::to_owned),
-                body: Some("edited".to_owned()),
-                ..message.clone()
-            };
-            assert_eq!(
-                upsert(&WriteConn::new(&conn), &redelivered).expect("updates"),
-                pk
-            );
-            let expected = Message {
-                temp_id: message.temp_id.clone(),
-                media_hash: message.media_hash.clone(),
-                ..redelivered
-            };
-            assert_eq!(
-                get(&ReadConn::new(&conn), &key, &message.id).expect("reads"),
-                Some(StoredMessage {
-                    pk,
-                    message: expected
-                }),
-                "re-delivered with {temp_id:?}, {media_hash:?}"
-            );
-        }
+        let redelivered = Message {
+            temp_id: None,
+            media_hash: None,
+            body: Some("edited".to_owned()),
+            ..message.clone()
+        };
+        assert_eq!(
+            upsert(&WriteConn::new(&conn), &redelivered).expect("updates"),
+            pk
+        );
+        let expected = Message {
+            temp_id: message.temp_id.clone(),
+            media_hash: message.media_hash.clone(),
+            ..redelivered
+        };
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key, &message.id).expect("reads"),
+            Some(StoredMessage {
+                pk,
+                message: expected
+            })
+        );
+    }
+
+    /// An upsert that does carry a `temp_id` or `media_hash` writes it, also
+    /// on a stored message: the value is never dropped without a word.
+    #[test]
+    fn message_upsert_with_temp_id_or_media_hash_writes_them() {
+        let dir = TempDir::new("message-app-owned-some");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let message = full_message(&key);
+        let pk = upsert(&WriteConn::new(&conn), &message).expect("inserts");
+
+        let linked = Message {
+            temp_id: Some("tmp-2".to_owned()),
+            media_hash: Some("hash-2".to_owned()),
+            ..message.clone()
+        };
+        assert_eq!(
+            upsert(&WriteConn::new(&conn), &linked).expect("updates"),
+            pk
+        );
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key, &message.id).expect("reads"),
+            Some(StoredMessage {
+                pk,
+                message: linked
+            })
+        );
+    }
+
+    /// The `message.any` of the app's own send can arrive before the send's
+    /// HTTP response. The message then exists without a `temp_id`, and the
+    /// response's upsert must still link it to the outbox entry.
+    #[test]
+    fn a_send_response_after_its_message_any_still_links_the_temp_id() {
+        let dir = TempDir::new("message-send-order");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("15550001111");
+        let from_ws = Message {
+            id: MessageId::parse(&format!("true_{chat}_3EB0SENT")).expect("valid"),
+            ack: Some(Ack::Server),
+            ..support::message(&key, &chat, "3EB0SENT", 10)
+        };
+        let pk = upsert(&WriteConn::new(&conn), &from_ws).expect("inserts");
+
+        let from_response = Message {
+            temp_id: Some("tmp-1".to_owned()),
+            ack: Some(Ack::Pending),
+            ..from_ws.clone()
+        };
+        assert_eq!(
+            upsert(&WriteConn::new(&conn), &from_response).expect("updates"),
+            pk
+        );
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key, &from_ws.id).expect("reads"),
+            Some(StoredMessage {
+                pk,
+                message: Message {
+                    temp_id: Some("tmp-1".to_owned()),
+                    ..from_ws
+                }
+            }),
+            "linked to the outbox, and the ack stays at Server"
+        );
     }
 
     /// Each setter changes its own column of one message in one session,
