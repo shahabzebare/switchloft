@@ -153,6 +153,10 @@ pub(crate) fn kind(chat_id: &ChatId) -> &'static str {
 /// Inserts the chat, or replaces every column of the stored one, which keeps
 /// its row id. Returns the row id.
 ///
+/// The app-local columns (`unread`, `unread_mentions`, `archived`, `pinned`,
+/// `muted_until`, `draft`) are replaced too: to keep them, [`get`] the row
+/// first in the same write operation.
+///
 /// # Errors
 ///
 /// A foreign key violation when the server doesn't exist, or any SQLite

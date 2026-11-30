@@ -164,6 +164,9 @@ pub(crate) const PAGE_NEWER_AFTER: &str = concat!(
 /// [`Ack::merge`]d with the new one, and a missing new ack keeps the stored
 /// one. Returns the row id.
 ///
+/// The app-local columns (`temp_id`, `media_hash`) are replaced like the
+/// rest: to keep them, [`get`] the row first in the same write operation.
+///
 /// # Errors
 ///
 /// A foreign key violation when the server doesn't exist,

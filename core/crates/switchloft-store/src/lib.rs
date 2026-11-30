@@ -167,7 +167,9 @@ impl Store {
     /// together (spawn or join them). One operation counts as one row
     /// towards the 500, however many rows it writes.
     ///
-    /// The returned future doesn't borrow the store.
+    /// The returned future doesn't borrow the store. Dropping it once the
+    /// operation is queued doesn't cancel the operation: it still runs and
+    /// commits, and only its result is lost.
     ///
     /// # Errors
     ///

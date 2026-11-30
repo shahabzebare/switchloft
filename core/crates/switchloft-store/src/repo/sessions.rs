@@ -73,7 +73,9 @@ pub struct Session {
     pub last_activity_at: Option<i64>,
 }
 
-/// Inserts the session, or replaces every column of the stored one.
+/// Inserts the session, or replaces every column of the stored one,
+/// including the app-local `color`: to keep it, [`get`] the row first in the
+/// same write operation.
 ///
 /// # Errors
 ///
