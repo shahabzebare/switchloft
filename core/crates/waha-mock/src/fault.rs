@@ -4,9 +4,9 @@
 //! The layer sits at the top of the router, inside the request log, so it
 //! also covers routes the mock doesn't implement (a 501 there tells a client
 //! the action is unsupported, as #33 learns at run time). It never touches
-//! `/_mock/*`, and on `/api/*` it acts only on calls with the right key, so a
-//! 401 never uses a fault up. Held calls give up with a 503 when the mock
-//! stops, so shutdown never waits for them.
+//! `/_mock/*`, and on `/api/*` and `/ws` it acts only on calls with the right
+//! key, so a 401 never uses a fault up. Held calls give up with a 503 when
+//! the mock stops, so shutdown never waits for them.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -271,8 +271,16 @@ pub(crate) async fn inject(
 ) -> Response {
     let path = request.uri().path();
     let control = path == "/_mock" || path.starts_with("/_mock/");
-    let api = path == "/api" || path.starts_with("/api/");
-    if control || (api && !crate::routes::has_valid_key(&request, &state.api_key)) {
+    // A call that gets a 401 never uses a fault up. `/api/*` takes the key
+    // in the header or the query, `/ws` only in the query.
+    let unauthorized = if path == "/api" || path.starts_with("/api/") {
+        !crate::routes::has_valid_key(&request, &state.api_key)
+    } else if path == "/ws" {
+        crate::routes::query_key(request.uri()).as_deref() != Some(state.api_key.as_str())
+    } else {
+        false
+    };
+    if control || unauthorized {
         return next.run(request).await;
     }
     let Some(action) = state.faults.take(path) else {

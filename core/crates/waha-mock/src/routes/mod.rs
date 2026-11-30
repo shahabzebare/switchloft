@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Map, Value, json};
 
-pub(crate) use auth::{KEY_PARAM, has_valid_key};
+pub(crate) use auth::{KEY_PARAM, has_valid_key, query_key};
 
 use crate::state::{Session, State};
 

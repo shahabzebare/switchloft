@@ -202,9 +202,9 @@ impl MockHandle {
     /// Injects `fault` into the next calls whose path matches
     /// `route_pattern`, in axum's syntax (`/api/{session}/chats/overview`,
     /// `/api/files/{*path}`), whatever the method (R8). Routes under
-    /// `/_mock/` are never faulted, and a call to `/api/…` without the right
-    /// key gets its 401 without using the fault up. When several faults
-    /// match, the oldest applies.
+    /// `/_mock/` are never faulted, and a call to `/api/…` or `/ws` without
+    /// the right key gets its 401 without using the fault up. When several
+    /// faults match, the oldest applies.
     ///
     /// # Errors
     ///
