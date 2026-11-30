@@ -207,6 +207,12 @@ impl Writer {
     /// One batch: `BEGIN IMMEDIATE`, operations until the row limit or the
     /// window, then `COMMIT` and the replies.
     async fn batch(&mut self, first: WriteOp, queue: &mut mpsc::Receiver<WriteOp>) {
+        if !self.conn.is_autocommit() {
+            // An earlier ROLLBACK failed and left a transaction open. Its
+            // callers were already told it failed, so undo it: otherwise
+            // every BEGIN from now on would fail.
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
         if let Err(error) = self.conn.execute_batch("BEGIN IMMEDIATE") {
             // Nothing ran: this operation fails alone, the next one retries.
             first.job.fail(StoreError::Sqlite(error));
