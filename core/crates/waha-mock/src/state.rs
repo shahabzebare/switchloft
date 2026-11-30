@@ -43,6 +43,14 @@ pub(crate) struct Session {
     /// `timestamps.activity`, in ms.
     pub(crate) activity_ms: Option<i64>,
     pub(crate) chats: Vec<Chat>,
+    /// `GET /api/contacts/all` entries (research contacts §4.1 shape).
+    pub(crate) contacts: Vec<Value>,
+    /// Known `(lid, pn)` pairs, for `/lids` and `merge`.
+    pub(crate) lid_pairs: Vec<(String, String)>,
+    /// `GroupInfo` values, for `/groups/{id}` and `participants/v2`.
+    pub(crate) groups: Vec<Value>,
+    /// Chat ids that have a profile picture.
+    pub(crate) pictures: Vec<String>,
 }
 
 pub(crate) struct Chat {
@@ -93,6 +101,20 @@ fn add_tenk_chat(sessions: &mut [Session], messages: Vec<Value>) {
             messages,
         });
     }
+}
+
+/// The bare `waId` of a serialized message id
+/// (`{fromMe}_{chatId}_{waId}[_{participant}]`), or `None` if `id` isn't one.
+pub(crate) fn bare_id(id: &str) -> Option<&str> {
+    let _ = id;
+    None
+}
+
+/// Whether a WAHA CalVer version (`2026.10.1`) is at least `min`. A version
+/// that doesn't parse counts as old.
+pub(crate) fn version_at_least(version: &str, min: (u32, u32, u32)) -> bool {
+    let _ = (version, min);
+    false
 }
 
 /// A message's `timestamp` in seconds; 0 if missing.
@@ -381,6 +403,30 @@ mod tests {
             Err(mpsc::error::TryRecvError::Disconnected),
             "the last socket is gone"
         );
+    }
+
+    #[test]
+    fn bare_id_is_the_third_part_of_a_serialized_id() {
+        assert_eq!(bare_id("false_2@c.us_3EB0AA"), Some("3EB0AA"));
+        assert_eq!(bare_id("true_1@g.us_3EB0BB_9@lid"), Some("3EB0BB"));
+        assert_eq!(bare_id("3EB0CC"), None, "already bare");
+        assert_eq!(bare_id("maybe_2@c.us_3EB0"), None);
+        assert_eq!(bare_id("true_2@c.us_"), None);
+        assert_eq!(bare_id("true__3EB0"), None);
+    }
+
+    #[test]
+    fn versions_compare_as_calver_and_garbage_counts_as_old() {
+        let min = (2026, 3, 1);
+        assert!(version_at_least("2026.3.1", min));
+        assert!(version_at_least("2026.10.1", min), "10 > 3, not as text");
+        assert!(version_at_least("2027.1.0", min));
+        assert!(version_at_least("2026.3.1-plus", min));
+        assert!(!version_at_least("2026.2.9", min));
+        assert!(!version_at_least("2025.12.2", min));
+        assert!(!version_at_least("latest", min));
+        assert!(!version_at_least("", min));
+        assert!(!version_at_least("2026.3", min));
     }
 
     #[test]

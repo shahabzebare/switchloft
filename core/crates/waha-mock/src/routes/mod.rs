@@ -3,6 +3,7 @@
 mod auth;
 mod chats;
 mod control;
+mod media;
 mod server;
 mod sessions;
 pub(crate) mod ws;

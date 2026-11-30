@@ -29,6 +29,8 @@ async fn main() -> ExitCode {
         version: options.version,
         seed: options.seed,
         log: Some(Arc::new(|line: &str| eprintln!("{line}"))),
+        files_lifetime: options.files_lifetime,
+        media_url_host: options.media_url_host,
         ..MockConfig::default()
     };
     let (engine, version, seed) = (config.engine, config.version.clone(), config.seed);

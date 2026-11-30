@@ -11,10 +11,15 @@
 //! # Ok(()) }
 //! ```
 
+pub mod builders;
 mod clock;
 mod config;
+mod fault;
 pub mod fixtures;
+mod foreign;
 mod log;
+mod percent;
+mod request_log;
 mod routes;
 pub mod seed;
 mod state;
@@ -25,8 +30,12 @@ use std::time::Duration;
 
 pub use clock::CLOCK_START_MS;
 pub use config::{
-    DEFAULT_API_KEY, DEFAULT_VERSION, Engine, LogSink, MockConfig, Seed, UnknownEngine, UnknownSeed,
+    DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, LogSink, MockConfig, Seed,
+    UnknownEngine, UnknownSeed,
 };
+pub use fault::Fault;
+pub use foreign::ForeignOrigin;
+pub use request_log::RequestRecord;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
@@ -40,6 +49,10 @@ pub enum MockError {
     /// (`id`, `timestamp`, `fromMe`, and `from` or `to`).
     #[error("message payload is missing {0}")]
     InvalidMessage(&'static str),
+    /// A fault that can't be applied: a bad route pattern, a status outside
+    /// 400 to 599, or a count of 0.
+    #[error("invalid fault: {0}")]
+    InvalidFault(String),
 }
 
 /// Starts mock servers.
@@ -148,6 +161,78 @@ impl MockHandle {
     /// messages). Nothing is sent in either case.
     pub fn emit(&self, session: &str, event: &str, payload: Value) -> Result<String, MockError> {
         self.state.emit(session, event, payload)
+    }
+
+    /// The engine the mock pretends to run.
+    pub fn engine(&self) -> Engine {
+        self.state.engine
+    }
+
+    /// Starts the foreign origin (R3), or returns the one already running:
+    /// a second server for S3-like and CDN-like URLs. Picture URLs and
+    /// `/_mock/redirect/…` point at it. It stops with the mock.
+    ///
+    /// # Errors
+    ///
+    /// Fails if no port can be bound, or if the mock is shutting down.
+    pub async fn start_foreign_origin(&self) -> std::io::Result<ForeignOrigin> {
+        Err(std::io::Error::other("not built yet"))
+    }
+
+    /// Every finished request so far, oldest first (R7). Requests to
+    /// `/_mock/emit`, `/_mock/fault` and `/_mock/requests` aren't recorded.
+    /// The log keeps the latest 10,000.
+    pub fn requests(&self) -> Vec<RequestRecord> {
+        Vec::new()
+    }
+
+    /// The most requests whose path starts with `path_prefix` that were in
+    /// flight at the same moment (R7). The prefix is compared with the raw
+    /// path and with its percent-decoded form.
+    pub fn max_in_flight(&self, path_prefix: &str) -> usize {
+        let _ = path_prefix;
+        0
+    }
+
+    /// Injects `fault` into the next calls whose path matches
+    /// `route_pattern`, in axum's syntax (`/api/{session}/chats/overview`,
+    /// `/api/files/{*path}`), whatever the method (R8). Routes under
+    /// `/_mock/` are never faulted, and a call to `/api/…` without the right
+    /// key gets its 401 without using the fault up. When several faults
+    /// match, the oldest applies.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::InvalidFault`] for a bad pattern, a status outside 400 to
+    /// 599, or a count of 0.
+    pub fn fault(&self, route_pattern: &str, fault: Fault) -> Result<(), MockError> {
+        let _ = (route_pattern, fault);
+        Ok(())
+    }
+
+    /// Adds `GET /api/contacts/all` entries to a session, for tests that need
+    /// many contacts. Each should have at least an `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::UnknownSession`] if no session has this name.
+    pub fn add_contacts(&self, session: &str, contacts: Vec<Value>) -> Result<(), MockError> {
+        let _ = (session, contacts);
+        Ok(())
+    }
+
+    /// Adds `(lid, pn)` pairs to a session, for tests that page `/lids`.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::UnknownSession`] if no session has this name.
+    pub fn add_lid_pairs(
+        &self,
+        session: &str,
+        pairs: Vec<(String, String)>,
+    ) -> Result<(), MockError> {
+        let _ = (session, pairs);
+        Ok(())
     }
 
     /// Stops the server: open sockets get a "going away" close frame, new

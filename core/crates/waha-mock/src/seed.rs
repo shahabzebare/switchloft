@@ -21,8 +21,18 @@ pub const ENGLISH_CHAT: &str = "22222222222@c.us";
 pub const ARABIC_CHAT: &str = "33333333333@c.us";
 /// A group chat.
 pub const GROUP_CHAT: &str = "120363000000000001@g.us";
-/// A group member besides [`ENGLISH_CHAT`]'s contact.
-const MEMBER: &str = "44444444444@c.us";
+/// A group member besides [`ENGLISH_CHAT`]'s contact. They have no direct
+/// chat and are known to the session only by [`MEMBER_LID`].
+pub const MEMBER: &str = "44444444444@c.us";
+/// [`ME`]'s LID.
+pub const ME_LID: &str = "100000000000001@lid";
+/// [`ENGLISH_CHAT`]'s LID. The same person also has a chat under this id,
+/// so `merge` has a pair to fold into one row (spec M3-02, R9).
+pub const LID_CHAT: &str = "100000000000022@lid";
+/// [`MEMBER`]'s LID.
+pub const MEMBER_LID: &str = "100000000000044@lid";
+/// A group participant whose phone number nobody knows.
+pub const UNKNOWN_LID: &str = "100000000000099@lid";
 
 /// Seconds between two seed messages. The last one is sent this long before
 /// the clock starts.
@@ -146,6 +156,10 @@ pub(crate) fn sessions(clock: &mut Clock) -> Vec<Session> {
             config: json!({ "metadata": { "switchloft.seed": "builtin" }, "debug": false }),
             activity_ms: Some(CLOCK_START_MS),
             chats,
+            contacts: Vec::new(),
+            lid_pairs: Vec::new(),
+            groups: Vec::new(),
+            pictures: Vec::new(),
         },
         Session {
             name: STOPPED_SESSION.to_owned(),
@@ -154,6 +168,10 @@ pub(crate) fn sessions(clock: &mut Clock) -> Vec<Session> {
             config: json!({ "metadata": { "team": "sales" }, "debug": false }),
             activity_ms: None,
             chats: Vec::new(),
+            contacts: Vec::new(),
+            lid_pairs: Vec::new(),
+            groups: Vec::new(),
+            pictures: Vec::new(),
         },
     ]
 }
@@ -209,6 +227,7 @@ fn message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::message_timestamp;
 
     #[test]
     fn every_seed_message_is_before_the_clock_starts() {
@@ -231,6 +250,110 @@ mod tests {
             .map(|chat| chat.messages.len())
             .sum();
         assert_eq!(stored, SCRIPT.len());
+    }
+
+    fn chat<'a>(session: &'a Session, id: &str) -> Option<&'a Chat> {
+        session.chats.iter().find(|chat| chat.id == id)
+    }
+
+    #[test]
+    fn seed_pair_person_has_both_chats_and_group_participants_are_lids() {
+        let sessions = sessions(&mut Clock::new(0));
+        let default = &sessions[0];
+        let english = chat(default, ENGLISH_CHAT).expect("the @c.us chat");
+        let lid = chat(default, LID_CHAT).expect("the @lid chat");
+        assert_eq!(lid.messages.len(), 2);
+        assert!(
+            default
+                .lid_pairs
+                .contains(&(LID_CHAT.to_owned(), ENGLISH_CHAT.to_owned())),
+            "the pair is known"
+        );
+        // One @lid message is older than the newest @c.us one, one is newer,
+        // and none share a timestamp with it (merge order is then unambiguous).
+        let newest_cus = english.last_timestamp().expect("messages");
+        let lid_times: Vec<i64> = lid.messages.iter().map(message_timestamp).collect();
+        assert!(lid_times.iter().any(|t| *t < newest_cus));
+        assert!(lid_times.iter().any(|t| *t > newest_cus));
+        let all_times: Vec<i64> = english.messages.iter().map(message_timestamp).collect();
+        assert!(lid_times.iter().all(|t| !all_times.contains(t)));
+
+        let group = default
+            .groups
+            .iter()
+            .find(|group| group["id"] == GROUP_CHAT)
+            .expect("the group's info");
+        let participants = group["participants"].as_array().expect("participants");
+        assert_eq!(participants.len(), 4);
+        for participant in participants {
+            let id = participant["id"].as_str().expect("an id");
+            assert!(id.ends_with("@lid"), "{id}");
+        }
+        assert!(
+            participants
+                .iter()
+                .any(|p| p["id"] == UNKNOWN_LID && p.get("pn").is_none()),
+            "one participant has no known phone number"
+        );
+    }
+
+    #[test]
+    fn seed_has_contacts_lid_pairs_pictures_and_a_failed_download() {
+        let sessions = sessions(&mut Clock::new(0));
+        let default = &sessions[0];
+        let contact_ids: Vec<&str> = default
+            .contacts
+            .iter()
+            .filter_map(|contact| contact["id"].as_str())
+            .collect();
+        for id in [ME, ENGLISH_CHAT, ARABIC_CHAT, MEMBER_LID, GROUP_CHAT] {
+            assert!(contact_ids.contains(&id), "{id} is a contact");
+        }
+        assert_eq!(default.lid_pairs.len(), 3);
+        assert!(default.pictures.contains(&ENGLISH_CHAT.to_owned()));
+        assert!(default.pictures.contains(&GROUP_CHAT.to_owned()));
+        assert!(!default.pictures.contains(&ARABIC_CHAT.to_owned()));
+        let failed = default
+            .chats
+            .iter()
+            .flat_map(|chat| &chat.messages)
+            .filter(|message| !message["media"]["error"].is_null() && message["media"].is_object())
+            .count();
+        assert_eq!(failed, 1, "one media download failed");
+        assert!(
+            sessions[1].contacts.is_empty(),
+            "the STOPPED session has none"
+        );
+    }
+
+    #[test]
+    fn the_seed_has_33_messages() {
+        let sessions = sessions(&mut Clock::new(0));
+        let stored: usize = sessions[0]
+            .chats
+            .iter()
+            .map(|chat| chat.messages.len())
+            .sum();
+        assert_eq!(stored, 33);
+    }
+
+    #[test]
+    fn seed_ids_keep_the_docs_style() {
+        // Runs of one digit (11111111111@c.us), never real-looking numbers.
+        for id in [ME, ENGLISH_CHAT, ARABIC_CHAT, MEMBER] {
+            let digits = id.trim_end_matches("@c.us");
+            assert_eq!(digits.len(), 11, "{id}");
+            assert!(
+                digits.chars().all(|c| c == digits.as_bytes()[0] as char),
+                "{id}"
+            );
+        }
+        for id in [ME_LID, LID_CHAT, MEMBER_LID, UNKNOWN_LID] {
+            assert!(
+                id.starts_with("1000000000000") && id.ends_with("@lid"),
+                "{id}"
+            );
+        }
     }
 
     #[test]

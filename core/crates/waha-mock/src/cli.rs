@@ -1,7 +1,9 @@
-//! The binary's flags: `--port`, `--api-key`, `--engine`, `--version` (P0-07, R7)
-//! and `--seed` (P0-08, R10).
+//! The binary's flags: `--port`, `--api-key`, `--engine`, `--version` (P0-07, R7),
+//! `--seed` (P0-08, R10), `--files-lifetime` and `--media-url-host` (M3-02, R2).
 
-use waha_mock::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine, Seed};
+use std::time::Duration;
+
+use waha_mock::{DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, Seed};
 
 pub(crate) const DEFAULT_PORT: u16 = 3000;
 
@@ -33,6 +35,8 @@ pub(crate) struct Options {
     pub(crate) engine: Engine,
     pub(crate) version: String,
     pub(crate) seed: Seed,
+    pub(crate) files_lifetime: Duration,
+    pub(crate) media_url_host: Option<String>,
 }
 
 impl Default for Options {
@@ -43,6 +47,8 @@ impl Default for Options {
             engine: Engine::default(),
             version: DEFAULT_VERSION.to_owned(),
             seed: Seed::Builtin,
+            files_lifetime: DEFAULT_FILES_LIFETIME,
+            media_url_host: None,
         }
     }
 }
@@ -56,6 +62,8 @@ impl std::fmt::Debug for Options {
             .field("engine", &self.engine)
             .field("version", &self.version)
             .field("seed", &self.seed)
+            .field("files_lifetime", &self.files_lifetime)
+            .field("media_url_host", &self.media_url_host)
             .finish()
     }
 }
@@ -133,6 +141,8 @@ mod tests {
                 engine: Engine::Gows,
                 version: "2026.10.1".to_owned(),
                 seed: Seed::Builtin,
+                files_lifetime: Duration::from_secs(180),
+                media_url_host: None,
             }))
         );
     }
@@ -145,6 +155,8 @@ mod tests {
             engine: Engine::Wpp,
             version: "2026.3.1".to_owned(),
             seed: Seed::Builtin,
+            files_lifetime: Duration::from_secs(180),
+            media_url_host: None,
         });
         let separate = [
             "--port",
@@ -217,6 +229,65 @@ mod tests {
         );
         assert!(seed("huge").is_err());
         assert!(matches!(parse_args(&[]), Ok(Command::Run(o)) if o.seed == Seed::Builtin));
+    }
+
+    fn run(args: &[&str]) -> Options {
+        match parse_args(args) {
+            Ok(Command::Run(options)) => options,
+            other => panic!("{args:?} should run, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn files_lifetime_and_media_url_host_flags_parse() {
+        let options = run(&[
+            "--files-lifetime",
+            "30",
+            "--media-url-host",
+            "localhost:3000",
+        ]);
+        assert_eq!(options.files_lifetime, Duration::from_secs(30));
+        assert_eq!(options.media_url_host.as_deref(), Some("localhost:3000"));
+        let inline = run(&["--files-lifetime=0", "--media-url-host=waha"]);
+        assert_eq!(inline.files_lifetime, Duration::ZERO, "0 means never");
+        assert_eq!(inline.media_url_host.as_deref(), Some("waha"));
+    }
+
+    #[test]
+    fn bad_files_lifetime_and_media_url_host_are_errors() {
+        for bad in [
+            &["--files-lifetime", "-1"][..],
+            &["--files-lifetime", "soon"],
+            &["--files-lifetime"],
+            &["--media-url-host", ""],
+            &["--media-url-host", "http://localhost:3000"],
+            &["--media-url-host", "localhost:3000/api"],
+        ] {
+            assert!(parse_args(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn new_flag_errors_never_repeat_the_key() {
+        let error = parse_args(&["--api-key", "s3cr3t", "--files-lifetime", "s3cr3t"])
+            .expect_err("not a number");
+        assert!(!error.contains("s3cr3t"), "{error}");
+        let error = parse_args(&["--api-key", "s3cr3t", "--media-url-host", "http://s3cr3t"])
+            .expect_err("has a scheme");
+        assert!(!error.contains("s3cr3t"), "{error}");
+    }
+
+    #[test]
+    fn usage_lists_the_new_flags_and_control_routes() {
+        for text in [
+            "--files-lifetime",
+            "--media-url-host",
+            "/_mock/fault",
+            "/_mock/requests",
+            "/_mock/redirect",
+        ] {
+            assert!(USAGE.contains(text), "{text} is missing from USAGE");
+        }
     }
 
     #[test]

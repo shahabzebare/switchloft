@@ -123,6 +123,64 @@ async fn seed_tenk_serves_the_10k_chat() {
     assert_eq!(page.as_array().map(Vec::len), Some(50));
 }
 
+/// `--media-url-host` shows in `media.url`, and `--files-lifetime` is
+/// accepted. The binary's mock clock never moves, so expiry itself is tested
+/// through the library (`tests/mock/media.rs`), not here.
+#[tokio::test]
+async fn the_binary_takes_media_url_host_and_files_lifetime() {
+    let args = [
+        "--port",
+        "0",
+        "--media-url-host",
+        "localhost:3000",
+        "--files-lifetime",
+        "0",
+    ]
+    .map(str::to_owned);
+    // Re-raise a failed start as is, so the binary's stderr prints readably.
+    let (_running, base) = tokio::task::spawn_blocking(move || spawn(&args))
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
+    let chat = waha_mock::seed::ENGLISH_CHAT.replace('@', "%40");
+    let (status, page) = get(
+        &base,
+        &format!("/api/default/chats/{chat}/messages?limit=100"),
+        "dev-key",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let url = page
+        .as_array()
+        .and_then(|messages| {
+            messages
+                .iter()
+                .find_map(|message| message["media"]["url"].as_str())
+        })
+        .expect("a media url")
+        .to_owned();
+    let path = url
+        .strip_prefix("http://localhost:3000")
+        .unwrap_or_else(|| panic!("{url} uses --media-url-host"));
+    let response = client()
+        .get(format!("{base}{path}"))
+        .header("X-Api-Key", "dev-key")
+        .send()
+        .await
+        .expect("the request completes");
+    assert_eq!(response.status(), StatusCode::OK, "the file is served");
+}
+
+#[test]
+fn a_bad_files_lifetime_exits_with_usage() {
+    let output = Command::new(env!("CARGO_BIN_EXE_waha-mock"))
+        .args(["--files-lifetime", "soon"])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--files-lifetime"), "{stderr}");
+}
+
 #[test]
 fn a_bad_flag_exits_with_usage() {
     let output = Command::new(env!("CARGO_BIN_EXE_waha-mock"))

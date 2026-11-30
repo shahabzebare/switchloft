@@ -28,7 +28,7 @@ pub(crate) async fn emit(
     match state.emit(&request.session, &request.event, request.payload) {
         Ok(id) => Json(json!({ "id": id })).into_response(),
         Err(MockError::UnknownSession(name)) => super::unknown_session(&name),
-        Err(error @ MockError::InvalidMessage(_)) => {
+        Err(error @ (MockError::InvalidMessage(_) | MockError::InvalidFault(_))) => {
             super::error(StatusCode::UNPROCESSABLE_ENTITY, &error.to_string())
         }
     }
