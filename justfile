@@ -41,6 +41,7 @@ test-app *ARGS:
 # Test the CI scripts in tools/ci against fake build folders
 test-ci:
     @sh tools/ci/cargokit-cache-report.test.sh
+    @sh tools/ci/cargokit-cache-prune.test.sh
 
 # (CI runs these three recipes as separate steps, not `just lint`.)
 # Run all linters (Rust, then Flutter), then check that secrets stay out of the bridge
