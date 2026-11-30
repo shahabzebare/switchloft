@@ -28,7 +28,8 @@ const CAPACITY: usize = 10_000;
 /// Control routes that aren't logged.
 const UNLOGGED: [&str; 3] = ["/_mock/emit", "/_mock/fault", "/_mock/requests"];
 
-/// One request the mock answered. Key values are never stored: the
+/// One request the mock received: answered, or abandoned by its client
+/// (`status` is then `None`). Key values are never stored: the
 /// `x-api-key` query value (any case) is `***`, any other copy of the key in
 /// the path or query is masked, and header values are not kept at all.
 #[derive(Debug, Clone, PartialEq, Eq)]

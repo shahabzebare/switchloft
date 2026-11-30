@@ -227,7 +227,7 @@ pub(crate) struct State {
     pub(crate) media_origin: String,
     /// Whether this version merges `@lid` and `@c.us` chats at all.
     merge_supported: bool,
-    /// Finished requests (R7).
+    /// Every request, answered or abandoned (R7).
     pub(crate) requests: RequestLog,
     /// Injected faults (R8).
     pub(crate) faults: FaultTable,
