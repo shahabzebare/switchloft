@@ -101,20 +101,28 @@ macro_rules! message_columns {
     };
 }
 
+/// On a conflict, only WAHA's columns change: the app-owned ones (`temp_id`,
+/// `media_hash`) keep their stored values.
 const UPSERT: &str = "INSERT INTO messages (server_id, session, chat_id, msg_id, short_id, \
      temp_id, from_me, sender_id, ts, kind, body, has_media, media_hash, quoted_msg_id, \
      quoted_body, ack, edited_at, revoked, source, extra_json, raw_json) \
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, \
      ?19, ?20, ?21) \
      ON CONFLICT (server_id, session, msg_id) DO UPDATE SET \
-     chat_id = excluded.chat_id, short_id = excluded.short_id, temp_id = excluded.temp_id, \
+     chat_id = excluded.chat_id, short_id = excluded.short_id, \
      from_me = excluded.from_me, sender_id = excluded.sender_id, ts = excluded.ts, \
      kind = excluded.kind, body = excluded.body, has_media = excluded.has_media, \
-     media_hash = excluded.media_hash, quoted_msg_id = excluded.quoted_msg_id, \
+     quoted_msg_id = excluded.quoted_msg_id, \
      quoted_body = excluded.quoted_body, ack = excluded.ack, edited_at = excluded.edited_at, \
      revoked = excluded.revoked, source = excluded.source, extra_json = excluded.extra_json, \
      raw_json = excluded.raw_json \
      RETURNING pk";
+
+const SET_TEMP_ID: &str =
+    "UPDATE messages SET temp_id = ?4 WHERE server_id = ?1 AND session = ?2 AND msg_id = ?3";
+
+const SET_MEDIA_HASH: &str =
+    "UPDATE messages SET media_hash = ?4 WHERE server_id = ?1 AND session = ?2 AND msg_id = ?3";
 
 const STORED_ACK: &str =
     "SELECT ack FROM messages WHERE server_id = ?1 AND session = ?2 AND msg_id = ?3";
@@ -159,13 +167,15 @@ pub(crate) const PAGE_NEWER_AFTER: &str = concat!(
      AND (ts, pk) > (?4, ?5) ORDER BY ts ASC, pk ASC LIMIT ?6"
 );
 
-/// Inserts the message, or replaces every column of the stored one, which
+/// Inserts the message, or updates WAHA's columns of the stored one, which
 /// keeps its row id. The ack never moves backwards: the stored ack is
 /// [`Ack::merge`]d with the new one, and a missing new ack keeps the stored
 /// one. Returns the row id.
 ///
-/// The app-local columns (`temp_id`, `media_hash`) are replaced like the
-/// rest: to keep them, [`get`] the row first in the same write operation.
+/// The app-owned columns (`temp_id`, `media_hash`) are written only when
+/// the message is new: a re-delivered message never unlinks its optimistic
+/// send or its downloaded file. Change them with [`set_temp_id`] and
+/// [`set_media_hash`].
 ///
 /// # Errors
 ///
@@ -214,6 +224,58 @@ pub fn upsert(conn: &WriteConn<'_>, message: &Message) -> Result<MessagePk, Stor
         |row| row.get(0),
     )?;
     Ok(MessagePk(pk))
+}
+
+/// Links the message to an optimistic send's outbox id, or unlinks it with
+/// `None`.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the message doesn't exist, or any SQLite
+/// error.
+pub fn set_temp_id(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    id: &MessageId,
+    temp_id: Option<&str>,
+) -> Result<(), StoreError> {
+    set(conn, SET_TEMP_ID, session, id, temp_id)
+}
+
+/// Links the message to its downloaded file's `media.hash`, or unlinks it
+/// with `None`.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the message doesn't exist, or any SQLite
+/// error.
+pub fn set_media_hash(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    id: &MessageId,
+    media_hash: Option<&str>,
+) -> Result<(), StoreError> {
+    set(conn, SET_MEDIA_HASH, session, id, media_hash)
+}
+
+/// Runs a setter: `?1` to `?3` are the message's key, `?4` the value.
+fn set(
+    conn: &WriteConn<'_>,
+    sql: &str,
+    session: &SessionKey,
+    id: &MessageId,
+    value: Option<&str>,
+) -> Result<(), StoreError> {
+    let changed = conn.inner.prepare_cached(sql)?.execute(rusqlite::params![
+        session.server.to_string(),
+        session.name,
+        id.canonical_string(),
+        value
+    ])?;
+    match changed {
+        0 => Err(StoreError::NotFound),
+        _ => Ok(()),
+    }
 }
 
 /// The message with this full id in the session, if any.
@@ -557,7 +619,6 @@ mod tests {
             body: Some("edited".to_owned()),
             edited_at: Some(1_767_139_400),
             has_media: false,
-            media_hash: None,
             ..message.clone()
         };
         let again = upsert(&WriteConn::new(&conn), &edited).expect("updates");
@@ -611,6 +672,59 @@ mod tests {
                 "re-delivered with {temp_id:?}, {media_hash:?}"
             );
         }
+    }
+
+    /// Each setter changes its own column of one message in one session,
+    /// and only that; a message that doesn't exist gives `NotFound`.
+    #[test]
+    fn message_setters_change_only_their_column() {
+        let dir = TempDir::new("message-setters");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let two = support::session_key(key.server, "work");
+        crate::repo::sessions::upsert(&WriteConn::new(&conn), &support::session(two.clone()))
+            .expect("inserts");
+        let chat = support::chat_id("15550001111");
+        let message = support::message(&key, &chat, "AAAA", 10);
+        let in_two = Message {
+            session: two.clone(),
+            ..message.clone()
+        };
+        upsert(&WriteConn::new(&conn), &message).expect("inserts");
+        upsert(&WriteConn::new(&conn), &in_two).expect("inserts");
+        let read = |session: &SessionKey| {
+            get(&ReadConn::new(&conn), session, &message.id)
+                .expect("reads")
+                .expect("exists")
+                .message
+        };
+
+        let w = WriteConn::new(&conn);
+        set_temp_id(&w, &key, &message.id, Some("tmp-1")).expect("sets");
+        set_media_hash(&w, &key, &message.id, Some("hash-1")).expect("sets");
+        assert_eq!(
+            read(&key),
+            Message {
+                temp_id: Some("tmp-1".to_owned()),
+                media_hash: Some("hash-1".to_owned()),
+                ..message.clone()
+            }
+        );
+        assert_eq!(read(&two), in_two, "the same id in another session");
+
+        set_temp_id(&w, &key, &message.id, None).expect("sets");
+        set_media_hash(&w, &key, &message.id, None).expect("sets");
+        assert_eq!(read(&key), message);
+
+        let missing = MessageId::parse("false_15550001111@c.us_NOPE").expect("valid");
+        assert!(matches!(
+            set_temp_id(&w, &key, &missing, Some("tmp-2")),
+            Err(StoreError::NotFound)
+        ));
+        assert!(matches!(
+            set_media_hash(&w, &key, &missing, Some("hash-2")),
+            Err(StoreError::NotFound)
+        ));
     }
 
     /// R8: the stored ack is `stored.merge(new)` for all 36 pairs, and a

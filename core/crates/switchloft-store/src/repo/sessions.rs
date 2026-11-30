@@ -18,6 +18,8 @@ macro_rules! session_columns {
     };
 }
 
+/// On a conflict, only WAHA's columns change: the app-owned `color` keeps
+/// its stored value.
 const UPSERT: &str = concat!(
     "INSERT INTO sessions (",
     session_columns!(),
@@ -26,9 +28,11 @@ const UPSERT: &str = concat!(
      status = excluded.status, status_data_json = excluded.status_data_json, \
      me_id = excluded.me_id, me_lid = excluded.me_lid, me_pushname = excluded.me_pushname, \
      metadata_json = excluded.metadata_json, config_json = excluded.config_json, \
-     config_hash = excluded.config_hash, color = excluded.color, \
+     config_hash = excluded.config_hash, \
      last_activity_at = excluded.last_activity_at"
 );
+
+const SET_COLOR: &str = "UPDATE sessions SET color = ?3 WHERE server_id = ?1 AND name = ?2";
 
 const DELETE: &str = "DELETE FROM sessions WHERE server_id = ?1 AND name = ?2";
 
@@ -126,9 +130,10 @@ impl fmt::Debug for JsonLength<'_> {
     }
 }
 
-/// Inserts the session, or replaces every column of the stored one,
-/// including the app-local `color`: to keep it, [`get`] the row first in the
-/// same write operation.
+/// Inserts the session, or updates WAHA's columns of the stored one.
+///
+/// The app-owned `color` is written only when the session is new: a resync
+/// never changes it. Change it with [`set_color`].
 ///
 /// # Errors
 ///
@@ -152,6 +157,28 @@ pub fn upsert(conn: &WriteConn<'_>, session: &Session) -> Result<(), StoreError>
             session.last_activity_at,
         ])?;
     Ok(())
+}
+
+/// Sets the session's color, an index into the session palette, or clears
+/// it with `None`.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the session doesn't exist, or any SQLite
+/// error.
+pub fn set_color(
+    conn: &WriteConn<'_>,
+    key: &SessionKey,
+    color: Option<u8>,
+) -> Result<(), StoreError> {
+    let changed = conn
+        .inner
+        .prepare_cached(SET_COLOR)?
+        .execute(rusqlite::params![key.server.to_string(), key.name, color])?;
+    match changed {
+        0 => Err(StoreError::NotFound),
+        _ => Ok(()),
+    }
 }
 
 /// Deletes the session row. Returns whether one was deleted.
@@ -303,11 +330,13 @@ mod tests {
         upsert(&WriteConn::new(&conn), &first).expect("inserts");
         assert_eq!(
             get(&ReadConn::new(&conn), &key).expect("reads"),
-            Some(first)
+            Some(first.clone())
         );
 
+        // Every WAHA column is replaced; the color stays (it is app-owned).
         let second = Session {
             status: SessionStatus::Unknown("NEW_STATUS".to_owned()),
+            color: first.color,
             ..support::session(key.clone())
         };
         upsert(&WriteConn::new(&conn), &second).expect("replaces");
@@ -352,6 +381,51 @@ mod tests {
                 "resynced with color {color:?}"
             );
         }
+    }
+
+    /// `set_color` changes one session's color, and only that; a session
+    /// that doesn't exist gives `NotFound`.
+    #[test]
+    fn session_set_color_changes_only_the_color() {
+        let dir = TempDir::new("session-set-color");
+        let conn = support::migrated_conn(&dir);
+        let server = support::server(1);
+        servers::insert(&WriteConn::new(&conn), &server).expect("inserts");
+        let key = support::session_key(server.id, "default");
+        let other = support::session_key(server.id, "work");
+        let first = full_session(key.clone());
+        upsert(&WriteConn::new(&conn), &first).expect("inserts");
+        upsert(&WriteConn::new(&conn), &full_session(other.clone())).expect("inserts");
+
+        let w = WriteConn::new(&conn);
+        set_color(&w, &key, Some(2)).expect("sets");
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key).expect("reads"),
+            Some(Session {
+                color: Some(2),
+                ..first.clone()
+            })
+        );
+        set_color(&w, &key, None).expect("clears");
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key).expect("reads"),
+            Some(Session {
+                color: None,
+                ..first
+            })
+        );
+        assert_eq!(
+            get(&ReadConn::new(&conn), &other)
+                .expect("reads")
+                .and_then(|s| s.color),
+            Some(4),
+            "the other session keeps its color"
+        );
+        let missing = support::session_key(server.id, "missing");
+        assert!(matches!(
+            set_color(&w, &missing, Some(1)),
+            Err(StoreError::NotFound)
+        ));
     }
 
     /// `Debug` never prints the JSON columns: the config can hold a proxy

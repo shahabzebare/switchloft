@@ -1,7 +1,7 @@
 //! The `chats` table: one row per chat per session, keyed by
 //! `(server_id, session, chat_id)`.
 
-use rusqlite::{OptionalExtension, Row};
+use rusqlite::{OptionalExtension, Row, ToSql};
 use waha_types::{ChatId, SessionKey};
 
 use crate::repo::messages::MessagePk;
@@ -93,16 +93,33 @@ macro_rules! chat_columns {
     };
 }
 
+/// On a conflict, only WAHA's columns change: the app-owned ones (`unread`,
+/// `unread_mentions`, `archived`, `pinned`, `muted_until`, `draft`) keep
+/// their stored values.
 const UPSERT: &str = "INSERT INTO chats (server_id, session, chat_id, kind, name, avatar_media, \
      last_msg_pk, last_ts, unread, unread_mentions, archived, pinned, muted_until, draft, raw_json) \
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
      ON CONFLICT (server_id, session, chat_id) DO UPDATE SET \
      kind = excluded.kind, name = excluded.name, avatar_media = excluded.avatar_media, \
-     last_msg_pk = excluded.last_msg_pk, last_ts = excluded.last_ts, unread = excluded.unread, \
-     unread_mentions = excluded.unread_mentions, archived = excluded.archived, \
-     pinned = excluded.pinned, muted_until = excluded.muted_until, draft = excluded.draft, \
+     last_msg_pk = excluded.last_msg_pk, last_ts = excluded.last_ts, \
      raw_json = excluded.raw_json \
      RETURNING pk";
+
+/// The `WHERE` clause of every setter: `?1` to `?3` are the chat's key.
+macro_rules! where_chat {
+    () => {
+        " WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3"
+    };
+}
+
+const SET_UNREAD: &str = concat!(
+    "UPDATE chats SET unread = ?4, unread_mentions = ?5",
+    where_chat!()
+);
+const SET_ARCHIVED: &str = concat!("UPDATE chats SET archived = ?4", where_chat!());
+const SET_PINNED: &str = concat!("UPDATE chats SET pinned = ?4", where_chat!());
+const SET_MUTED_UNTIL: &str = concat!("UPDATE chats SET muted_until = ?4", where_chat!());
+const SET_DRAFT: &str = concat!("UPDATE chats SET draft = ?4", where_chat!());
 
 const GET: &str = concat!(
     "SELECT ",
@@ -150,12 +167,13 @@ pub(crate) fn kind(chat_id: &ChatId) -> &'static str {
     }
 }
 
-/// Inserts the chat, or replaces every column of the stored one, which keeps
-/// its row id. Returns the row id.
+/// Inserts the chat, or updates WAHA's columns of the stored one, which
+/// keeps its row id. Returns the row id.
 ///
-/// The app-local columns (`unread`, `unread_mentions`, `archived`, `pinned`,
-/// `muted_until`, `draft`) are replaced too: to keep them, [`get`] the row
-/// first in the same write operation.
+/// The app-owned columns (`unread`, `unread_mentions`, `archived`, `pinned`,
+/// `muted_until`, `draft`) are written only when the chat is new: a
+/// re-delivered chat never wipes them. Change them with [`set_unread`],
+/// [`set_archived`], [`set_pinned`], [`set_muted_until`] and [`set_draft`].
 ///
 /// # Errors
 ///
@@ -183,6 +201,106 @@ pub fn upsert(conn: &WriteConn<'_>, chat: &Chat) -> Result<ChatPk, StoreError> {
         |row| row.get(0),
     )?;
     Ok(ChatPk(pk))
+}
+
+/// Sets the chat's locally counted unread messages and mentions.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
+/// error.
+pub fn set_unread(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    unread: u32,
+    unread_mentions: u32,
+) -> Result<(), StoreError> {
+    set(
+        conn,
+        SET_UNREAD,
+        session,
+        chat_id,
+        &[&unread, &unread_mentions],
+    )
+}
+
+/// Archives or unarchives the chat in the app.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
+/// error.
+pub fn set_archived(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    archived: bool,
+) -> Result<(), StoreError> {
+    set(conn, SET_ARCHIVED, session, chat_id, &[&archived])
+}
+
+/// Pins or unpins the chat in the app.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
+/// error.
+pub fn set_pinned(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    pinned: bool,
+) -> Result<(), StoreError> {
+    set(conn, SET_PINNED, session, chat_id, &[&pinned])
+}
+
+/// Mutes the chat until a time, in Unix seconds, or unmutes it with `None`.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
+/// error.
+pub fn set_muted_until(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    muted_until: Option<i64>,
+) -> Result<(), StoreError> {
+    set(conn, SET_MUTED_UNTIL, session, chat_id, &[&muted_until])
+}
+
+/// Stores the chat's unsent draft, or clears it with `None`.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
+/// error.
+pub fn set_draft(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    draft: Option<&str>,
+) -> Result<(), StoreError> {
+    set(conn, SET_DRAFT, session, chat_id, &[&draft])
+}
+
+/// Runs a setter: `?1` to `?3` are the chat's key, then `values` from `?4`.
+fn set(
+    conn: &WriteConn<'_>,
+    sql: &str,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    values: &[&dyn ToSql],
+) -> Result<(), StoreError> {
+    let server = session.server.to_string();
+    let chat = chat_id.to_string();
+    let mut params: Vec<&dyn ToSql> = vec![&server, &session.name, &chat];
+    params.extend_from_slice(values);
+    match conn.inner.prepare_cached(sql)?.execute(params.as_slice())? {
+        0 => Err(StoreError::NotFound),
+        _ => Ok(()),
+    }
 }
 
 /// The chat, if any.
@@ -380,7 +498,6 @@ mod tests {
         let changed = Chat {
             name: Some("Renamed".to_owned()),
             last_ts: 20,
-            unread: 3,
             ..support::chat(&key, &id, 10)
         };
         let second = upsert(&WriteConn::new(&conn), &changed).expect("replaces");
@@ -441,11 +558,71 @@ mod tests {
         };
         assert_eq!(
             get(&ReadConn::new(&conn), &key, &id).expect("reads"),
-            Some(StoredChat {
-                pk,
-                chat: expected
-            })
+            Some(StoredChat { pk, chat: expected })
         );
+    }
+
+    /// Each setter changes its own columns of one chat, and only those; a
+    /// chat that doesn't exist gives `NotFound`.
+    #[test]
+    fn chat_setters_change_only_their_columns() {
+        let dir = TempDir::new("chat-setters");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let id = support::chat_id("15550001111");
+        let other = support::chat_id("15550002222");
+        let pk = upsert(&WriteConn::new(&conn), &support::chat(&key, &id, 10)).expect("inserts");
+        upsert(&WriteConn::new(&conn), &support::chat(&key, &other, 10)).expect("inserts");
+        let read = |id: &ChatId| {
+            get(&ReadConn::new(&conn), &key, id)
+                .expect("reads")
+                .expect("exists")
+        };
+
+        let w = WriteConn::new(&conn);
+        set_unread(&w, &key, &id, 7, 2).expect("sets");
+        set_archived(&w, &key, &id, true).expect("sets");
+        set_pinned(&w, &key, &id, true).expect("sets");
+        set_muted_until(&w, &key, &id, Some(1_800_000_000)).expect("sets");
+        set_draft(&w, &key, &id, Some("half a thought")).expect("sets");
+        let expected = Chat {
+            unread: 7,
+            unread_mentions: 2,
+            archived: true,
+            pinned: true,
+            muted_until: Some(1_800_000_000),
+            draft: Some("half a thought".to_owned()),
+            ..support::chat(&key, &id, 10)
+        };
+        assert_eq!(
+            read(&id),
+            StoredChat {
+                pk,
+                chat: expected.clone()
+            }
+        );
+        assert_eq!(read(&other).chat, support::chat(&key, &other, 10));
+
+        set_unread(&w, &key, &id, 0, 0).expect("sets");
+        set_archived(&w, &key, &id, false).expect("sets");
+        set_pinned(&w, &key, &id, false).expect("sets");
+        set_muted_until(&w, &key, &id, None).expect("sets");
+        set_draft(&w, &key, &id, None).expect("sets");
+        assert_eq!(read(&id).chat, support::chat(&key, &id, 10));
+
+        let missing = support::chat_id("15550009999");
+        let elsewhere = support::session_key(key.server, "other");
+        for (session, chat) in [(&key, &missing), (&elsewhere, &id)] {
+            for result in [
+                set_unread(&w, session, chat, 1, 0),
+                set_archived(&w, session, chat, true),
+                set_pinned(&w, session, chat, true),
+                set_muted_until(&w, session, chat, Some(1)),
+                set_draft(&w, session, chat, Some("x")),
+            ] {
+                assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
+            }
+        }
     }
 
     #[test]
