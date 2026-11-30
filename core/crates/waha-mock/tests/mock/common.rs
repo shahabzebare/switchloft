@@ -72,6 +72,19 @@ fn client_with(redirects: Policy) -> reqwest::Client {
         .expect("the client builds")
 }
 
+/// Waits until `check` holds, giving the mock's tasks a turn between checks,
+/// for at most [`WAIT`]. For what the mock does after a client has gone away,
+/// which no answer can signal. It never sleeps.
+pub async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let waited = tokio::time::timeout(WAIT, async {
+        while !check() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "timed out waiting until {what}");
+}
+
 /// An id with `@` encoded, for a path segment.
 pub fn encoded(id: &str) -> String {
     id.replace('@', "%40")

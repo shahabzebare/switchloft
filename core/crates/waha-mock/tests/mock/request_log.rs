@@ -1,13 +1,16 @@
 //! The request log: what it records, `max_in_flight`, and that key values
 //! never reach it (M3-02: R7, AC5).
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
 use waha_mock::seed::SESSION;
 use waha_mock::{Fault, MockConfig};
 
 use crate::common::{
-    KEY, client, get, get_with_key, keys, post_json, start, start_with, ws, ws_connect,
+    KEY, client, eventually, get, get_with_key, keys, post_json, start, start_with, ws,
+    ws_connect,
 };
 
 fn pairs(query: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -101,6 +104,37 @@ async fn ten_parallel_calls_show_max_in_flight_ten() {
     assert_eq!(mock.max_in_flight(&overview), 10);
     assert_eq!(mock.max_in_flight("/api/"), 10);
     assert_eq!(mock.max_in_flight("/api/sessions"), 0);
+}
+
+#[tokio::test]
+async fn a_call_the_client_gives_up_on_is_still_logged() {
+    let mock = start().await;
+    // Held far longer than the client waits, so only the client going away
+    // ends the first call.
+    mock.fault("/api/sessions", Fault::delay(Duration::from_secs(600)))
+        .expect("a valid fault");
+    let impatient = reqwest::Client::builder()
+        .timeout(Duration::from_millis(250))
+        .no_proxy()
+        .build()
+        .expect("the client builds");
+    let gave_up = impatient
+        .get(format!("{}/api/sessions", mock.base_url()))
+        .header("X-Api-Key", KEY)
+        .send()
+        .await;
+    assert!(
+        gave_up.is_err_and(|error| error.is_timeout()),
+        "the client gives up"
+    );
+    // The retry: the fault is used up, so the mock answers it.
+    assert_eq!(get(&mock, "/api/sessions").await.0, 200);
+
+    eventually("both calls are logged", || mock.requests().len() == 2).await;
+    let (_, listed) = get(&mock, "/_mock/requests").await;
+    assert_eq!(listed[0]["path"], "/api/sessions", "{listed}");
+    assert_eq!(listed[0]["status"], Value::Null, "no answer was sent");
+    assert_eq!(listed[1]["status"], 200, "{listed}");
 }
 
 #[tokio::test]
