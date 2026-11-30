@@ -123,6 +123,7 @@ jobs:
           TOOLCHAIN_HASH: ${{ hashFiles('rust-toolchain.toml') }}
         # rust-toolchain.toml only says "stable", so the rustc release is in
         # the key too: a new stable Rust on the runner starts a new entry.
+        # The folder and the marker are named once here, for the steps below.
         run: |
           release=$(rustc -vV | tr -d '\r' | sed -n 's/^release: //p')
           if [ -z "$release" ]; then
@@ -130,11 +131,13 @@ jobs:
             exit 1
           fi
           echo "prefix=cargokit-$RUNNER_OS-$RUNNER_ARCH-flutter$FLUTTER_VERSION-rustc$release-$TOOLCHAIN_HASH-" >> "$GITHUB_OUTPUT"
+          printf 'CARGOKIT_BUILD_DIR=%s\n' "$RUNNER_TEMP/cargokit-build" >> "$GITHUB_ENV"
+          printf 'CARGOKIT_BUILD_MARKER=%s\n' "$RUNNER_TEMP/cargokit-build-start" >> "$GITHUB_ENV"
       - name: Cache the cargokit build folder
         id: cargokit-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/cargokit-build
+          path: ${{ env.CARGOKIT_BUILD_DIR }}
           key: ${{ steps.cargokit-key.outputs.prefix }}${{ hashFiles('core/Cargo.lock') }}
           # Without the lock hash: a Cargo.lock change reuses the newest entry
           # and rebuilds only the crates that changed.
@@ -147,46 +150,21 @@ jobs:
         # step tell this run's units from restored ones.
         run: |
           find core/crates -type f -exec touch {} +
-          touch "$RUNNER_TEMP/cargokit-build-start"
+          touch "$CARGOKIT_BUILD_MARKER"
       - name: Debug desktop build (also compiles the Rust core through cargokit)
         working-directory: app
         env:
-          CARGO_BUILD_BUILD_DIR: ${{ runner.temp }}/cargokit-build
+          CARGO_BUILD_BUILD_DIR: ${{ env.CARGOKIT_BUILD_DIR }}
           # rust-cache sets this for the job already. Repeated here because
           # incremental data would only make the cache entry bigger.
           CARGO_INCREMENTAL: 0
         # RUNNER_OS is Linux, macOS or Windows; flutter build takes it in lower case.
         run: flutter build "$(printf '%s' "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')" --debug
       - name: Report what cargo rebuilt for the bridge
-        # Cargokit hides cargo's output, so this lists the units cargo compiled
-        # in this run: their fingerprints are newer than the marker made just
-        # before the build. It fails if cargo didn't build in the cached folder,
-        # so a change in Flutter, cargokit or Cargo can't quietly turn the
-        # cache off (spec P0-06c).
+        # Fails if cargo didn't build in the cached folder (see the script).
         env:
-          BRIDGE_CARGO_BUILD_DIR: ${{ runner.temp }}/cargokit-build
           EXACT_HIT: ${{ steps.cargokit-cache.outputs.cache-hit == 'true' }}
-        run: |
-          dir=$BRIDGE_CARGO_BUILD_DIR
-          marker=$RUNNER_TEMP/cargokit-build-start
-          if command -v cygpath >/dev/null 2>&1; then
-            dir=$(cygpath -u "$dir")
-            marker=$(cygpath -u "$marker")
-          fi
-          triple=$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')
-          if [ ! -d "$dir/$triple/debug" ]; then
-            echo "::error title=cargokit cache::Cargo did not build the bridge in $dir, so the cargokit cache can't work. Check that CARGO_BUILD_BUILD_DIR reaches cargokit's cargo."
-            exit 1
-          fi
-          cd "$dir"
-          units=$(find . -path '*fingerprint*' -name '*.json' | sort)
-          rebuilt=$(find . -path '*fingerprint*' -name '*.json' -newer "$marker" | sort)
-          total=$(printf '%s' "$units" | grep -c . || true)
-          count=$(printf '%s' "$rebuilt" | grep -c . || true)
-          size=$(du -sm . | cut -f1)
-          echo "::notice title=cargokit cache::Cargo reused $((total - count)) and rebuilt $count of $total units for the bridge (exact cache hit: $EXACT_HIT; folder $size MB)."
-          echo "Rebuilt units:"
-          printf '%s\n' "$rebuilt"
+        run: sh tools/ci/cargokit-cache-report.sh "$CARGOKIT_BUILD_DIR" "$CARGOKIT_BUILD_MARKER" "$EXACT_HIT"
 
   codegen-drift:
     name: codegen drift
