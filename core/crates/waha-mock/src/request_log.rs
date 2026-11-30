@@ -35,7 +35,10 @@ const UNLOGGED: [&str; 3] = ["/_mock/emit", "/_mock/fault", "/_mock/requests"];
 pub struct RequestRecord {
     /// `GET`, `POST`, …
     pub method: String,
-    /// The raw path, as sent (`%40` stays encoded), with the key masked.
+    /// The raw path, as sent (`%40` stays encoded), with the key masked: a
+    /// segment that holds the key, even percent-encoded, becomes `***` as a
+    /// whole. A very short key, such as `k`, masks every segment that merely
+    /// contains it (`/api/***`), so tests should use a key no segment holds.
     pub path: String,
     /// The decoded query parameters, in order, with the key masked.
     pub query: Vec<(String, String)>,

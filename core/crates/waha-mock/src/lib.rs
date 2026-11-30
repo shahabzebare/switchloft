@@ -193,8 +193,11 @@ impl MockHandle {
     }
 
     /// The most requests whose path starts with `path_prefix` that were in
-    /// flight at the same moment (R7). The prefix is compared with the raw
-    /// path and with its percent-decoded form.
+    /// flight at the same moment (R7). The prefix is compared with the
+    /// logged path, which has the key masked (see [`RequestRecord::path`]),
+    /// raw and percent-decoded. With a very short key, such as `k`, the
+    /// masking also hides ordinary segments that contain it, and a prefix
+    /// naming them matches nothing: use a key no segment contains.
     pub fn max_in_flight(&self, path_prefix: &str) -> usize {
         self.state.requests.max_in_flight(path_prefix)
     }

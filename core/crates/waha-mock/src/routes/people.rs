@@ -5,6 +5,12 @@
 //! its key there is caught. Shapes the research leaves engine-specific
 //! (`GET /groups/{id}`, `GET /contacts/all`) use the documented shape on every
 //! engine until real captures (#64) replace them.
+//!
+//! This is a deviation from M3-02 R4, which asks for an engine-shaped
+//! `GET /groups/{id}`. The research marks that response "Untyped
+//! (engine-specific)" with no per-engine shapes (contacts §3.4 and §7,
+//! item 1) and lists recording them as an open question (§10), so the mock
+//! answers the `GroupInfo` shape of §4.6 on every engine rather than guess.
 
 use std::sync::Arc;
 
