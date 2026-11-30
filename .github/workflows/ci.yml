@@ -117,6 +117,35 @@ jobs:
         working-directory: app
         # RUNNER_OS is Linux, macOS or Windows; flutter build takes it in lower case.
         run: flutter build "$(printf '%s' "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')" --debug
+      - name: Report what cargo rebuilt for the bridge
+        # Cargokit hides cargo's output, so this lists the units cargo compiled
+        # in this run: their fingerprints are newer than the marker made just
+        # before the build. It fails if cargo didn't build in the cached folder,
+        # so a change in Flutter, cargokit or Cargo can't quietly turn the
+        # cache off (spec P0-06c).
+        env:
+          BRIDGE_CARGO_BUILD_DIR: ${{ runner.temp }}/cargokit-build
+        run: |
+          dir=$BRIDGE_CARGO_BUILD_DIR
+          marker=$RUNNER_TEMP/cargokit-build-start
+          if command -v cygpath >/dev/null 2>&1; then
+            dir=$(cygpath -u "$dir")
+            marker=$(cygpath -u "$marker")
+          fi
+          triple=$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')
+          if [ ! -d "$dir/$triple/debug" ]; then
+            echo "::error title=cargokit cache::Cargo did not build the bridge in $dir, so the cargokit cache can't work. Check that CARGO_BUILD_BUILD_DIR reaches cargokit's cargo."
+            exit 1
+          fi
+          cd "$dir"
+          units=$(find . -path '*fingerprint*' -name '*.json' | sort)
+          rebuilt=$(find . -path '*fingerprint*' -name '*.json' -newer "$marker" | sort)
+          total=$(printf '%s' "$units" | grep -c . || true)
+          count=$(printf '%s' "$rebuilt" | grep -c . || true)
+          size=$(du -sm . | cut -f1)
+          echo "::notice title=cargokit cache::Cargo reused $((total - count)) and rebuilt $count of $total units for the bridge (folder $size MB)."
+          echo "Rebuilt units:"
+          printf '%s\n' "$rebuilt"
 
   codegen-drift:
     name: codegen drift
