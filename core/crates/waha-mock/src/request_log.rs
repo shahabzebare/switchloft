@@ -218,11 +218,16 @@ pub(crate) fn masked_target(uri: &Uri, api_key: &str) -> (String, Vec<(String, S
 }
 
 /// The largest number of records whose `[started, ended]` intervals overlap
-/// at one moment. Intervals that only touch don't overlap.
+/// at one moment. Intervals that only touch don't overlap. A record that
+/// ended as it started lasts 1 ns, so its end can't come before its start.
 pub(crate) fn max_overlap<'a>(records: impl Iterator<Item = &'a RequestRecord>) -> usize {
+    const INSTANT: Duration = Duration::from_nanos(1);
     // (time, +1 for a start / -1 for an end); at equal times ends go first.
     let mut edges: Vec<(Duration, i8)> = records
-        .flat_map(|record| [(record.started, 1), (record.ended, -1)])
+        .flat_map(|record| {
+            let ended = record.ended.max(record.started + INSTANT);
+            [(record.started, 1), (ended, -1)]
+        })
         .collect();
     edges.sort_unstable();
     let (mut now, mut most) = (0_usize, 0_usize);
