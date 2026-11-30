@@ -27,8 +27,8 @@ dev-mock *ARGS:
 fixtures:
     @if [ -f core/Cargo.toml ]; then cd core && cargo run --release -p waha-mock --bin gen-fixtures; else echo "skipped: the Cargo workspace arrives with P0-03 (#4)"; fi
 
-# Run all tests (Rust, then Flutter)
-test: test-rust test-app
+# Run all tests (Rust, Flutter, then the CI scripts)
+test: test-rust test-app test-ci
 
 # Run the Rust tests
 test-rust:
@@ -37,6 +37,10 @@ test-rust:
 # Run the Flutter tests (extra args go to `flutter test`, e.g. --exclude-tags golden)
 test-app *ARGS:
     @if [ -f app/pubspec.yaml ]; then cd app && flutter test {{ARGS}}; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
+
+# Test the CI scripts in tools/ci against fake build folders
+test-ci:
+    @sh tools/ci/cargokit-cache-report.test.sh
 
 # (CI runs these three recipes as separate steps, not `just lint`.)
 # Run all linters (Rust, then Flutter), then check that secrets stay out of the bridge

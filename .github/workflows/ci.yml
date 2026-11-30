@@ -113,6 +113,8 @@ jobs:
       - name: Test
         # Golden tests render pixels and only run on Linux (spec P0-06, R4).
         run: just test-app ${{ runner.os != 'Linux' && '--exclude-tags golden' || '' }}
+      - name: Test the CI scripts (just test-ci)
+        run: just test-ci
       # Cargokit builds the bridge with its own --target-dir inside the Flutter
       # build tree, which rust-cache doesn't see (spec P0-06c). Cargo's
       # build.build-dir moves everything but the final libraries to a fixed

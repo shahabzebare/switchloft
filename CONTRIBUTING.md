@@ -30,7 +30,7 @@ Desktop build tools for your OS:
 | `just codegen` | Regenerates the flutter_rust_bridge bindings |
 | `just dev-mock` | Runs the mock WAHA server for UI work without a phone. `just dev-mock --seed tenk` adds a 10,000-message Arabic/English group chat |
 | `just fixtures` | Generates the 10k test chat (messages, images) into `tools/fixtures/generated/` (git-ignored). See `tools/fixtures/README.md` |
-| `just test` | Runs the Rust and Flutter tests |
+| `just test` | Runs the Rust and Flutter tests, then `just test-ci` (the tests of the CI scripts in `tools/ci`) |
 | `just fmt` | Formats Rust and Dart code |
 | `just lint` | Runs clippy (warnings as errors) and `flutter analyze`, then `just check-secrets` |
 | `just run` | Runs the desktop app in debug mode |
@@ -43,7 +43,7 @@ Desktop build tools for your OS:
 | Job | What it runs | Reproduce locally |
 |---|---|---|
 | `rust` (one per OS) | `cargo fmt --check`, clippy with warnings as errors, `cargo test`, the crate dependency check, the secrets-in-the-bridge check. On Linux also: the Secret Service fallback test | `just lint-rust && just test-rust && just check-deps && just check-secrets`. Linux only: `cd core && cargo test -p switchloft-sys --lib -- --ignored --exact secrets::tests::linux_without_secret_service_opens_locked_file_store` (needs a machine without a Secret Service) |
-| `app` (one per OS) | `just setup`, `dart format` check, `flutter analyze`, `flutter test` (golden tests on Linux only), and a debug desktop build that also compiles the Rust core (its Cargo build folder is cached, see **Caches** below) | `just setup && just lint-app && just test-app`, then `flutter build <os> --debug` in `app/` |
+| `app` (one per OS) | `just setup`, `dart format` check, `flutter analyze`, `flutter test` (golden tests on Linux only), `just test-ci`, and a debug desktop build that also compiles the Rust core (its Cargo build folder is cached, see **Caches** below) | `just setup && just lint-app && just test-app && just test-ci`, then `flutter build <os> --debug` in `app/` |
 | `codegen drift` (Linux) | Regenerates the flutter_rust_bridge code and fails if it differs from what's committed | `just codegen && git status --porcelain` (must print nothing) |
 | `ci-ok` | Passes only if every job above passed | |
 
