@@ -770,17 +770,28 @@ mod tests {
 
     #[test]
     fn chat_queries_use_their_indexes() {
+        // Pinned word for word (the SQLite build is bundled, so the text is
+        // the same on every OS). The cursor pages must show the cursor as
+        // an index constraint (`last_ts<?`): a deep page then seeks to the
+        // cursor instead of scanning every newer chat. Nothing sorts in a
+        // TEMP B-TREE.
+        const SESSION: &str = "SEARCH chats USING INDEX chats_by_session_last_ts \
+                               (server_id=? AND session=?";
         let dir = TempDir::new("chat-plans");
         let conn = support::migrated_conn(&dir);
-        for (sql, index) in [
-            (PAGE_ALL_FIRST, "chats_by_last_ts"),
-            (PAGE_ALL_AFTER, "chats_by_last_ts"),
-            (PAGE_SESSION_FIRST, "chats_by_session_last_ts"),
-            (PAGE_SESSION_AFTER, "chats_by_session_last_ts"),
+        for (sql, expected) in [
+            (
+                PAGE_ALL_FIRST,
+                "SCAN chats USING INDEX chats_by_last_ts".to_owned(),
+            ),
+            (
+                PAGE_ALL_AFTER,
+                "SEARCH chats USING INDEX chats_by_last_ts (last_ts<?)".to_owned(),
+            ),
+            (PAGE_SESSION_FIRST, format!("{SESSION})")),
+            (PAGE_SESSION_AFTER, format!("{SESSION} AND last_ts<?)")),
         ] {
-            let plan = support::query_plan(&conn, sql);
-            assert!(plan.contains(index), "{plan}");
-            assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+            assert_eq!(support::query_plan(&conn, sql), expected);
         }
     }
 }

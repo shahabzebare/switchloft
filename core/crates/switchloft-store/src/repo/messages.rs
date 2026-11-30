@@ -958,18 +958,28 @@ mod tests {
 
     #[test]
     fn message_queries_use_their_indexes() {
+        // Pinned word for word (the SQLite build is bundled, so the text is
+        // the same on every OS). The cursor pages must show the cursor as
+        // an index constraint (`ts<?`, `ts>?`): a deep page then seeks to
+        // the cursor instead of scanning every newer row. Nothing sorts in
+        // a TEMP B-TREE.
+        const CHAT: &str = "SEARCH messages USING INDEX messages_by_chat_ts \
+                            (server_id=? AND session=? AND chat_id=?";
         let dir = TempDir::new("message-plans");
         let conn = support::migrated_conn(&dir);
-        for (sql, index) in [
-            (BY_SHORT_ID, "messages_by_short_id"),
-            (PAGE_OLDER_FIRST, "messages_by_chat_ts"),
-            (PAGE_OLDER_AFTER, "messages_by_chat_ts"),
-            (PAGE_NEWER_FIRST, "messages_by_chat_ts"),
-            (PAGE_NEWER_AFTER, "messages_by_chat_ts"),
+        for (sql, expected) in [
+            (
+                BY_SHORT_ID,
+                "SEARCH messages USING INDEX messages_by_short_id \
+                 (server_id=? AND session=? AND short_id=?)"
+                    .to_owned(),
+            ),
+            (PAGE_OLDER_FIRST, format!("{CHAT})")),
+            (PAGE_OLDER_AFTER, format!("{CHAT} AND ts<?)")),
+            (PAGE_NEWER_FIRST, format!("{CHAT})")),
+            (PAGE_NEWER_AFTER, format!("{CHAT} AND ts>?)")),
         ] {
-            let plan = support::query_plan(&conn, sql);
-            assert!(plan.contains(index), "{plan}");
-            assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+            assert_eq!(support::query_plan(&conn, sql), expected);
         }
     }
 
