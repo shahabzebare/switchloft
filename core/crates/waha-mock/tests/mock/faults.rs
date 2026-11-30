@@ -175,6 +175,71 @@ async fn an_invalid_fault_is_rejected() {
 }
 
 #[tokio::test]
+async fn a_barrier_must_fill_every_group_it_holds() {
+    let mock = start().await;
+    // 5 calls at a barrier of 10, or a 4th call at a barrier of 3, would wait
+    // for calls that never come.
+    for fault in [Fault::barrier(10).times(5), Fault::barrier(3).times(4)] {
+        let result = mock.fault("/api/sessions", fault.clone());
+        assert!(
+            matches!(result, Err(MockError::InvalidFault(_))),
+            "{fault:?}: {result:?}"
+        );
+    }
+    let (status, _) = post_json(
+        &mock,
+        "/_mock/fault",
+        Some(KEY),
+        &json!({ "route": "/api/sessions", "barrier": 10, "times": 5 }),
+    )
+    .await;
+    assert_eq!(status, 422);
+    // Whole groups are fine: two groups of 2.
+    mock.fault("/api/sessions", Fault::barrier(2).times(4))
+        .expect("a valid fault");
+}
+
+#[tokio::test]
+async fn a_route_with_a_query_or_fragment_is_rejected() {
+    let mock = start().await;
+    // A path never holds `?` or `#`, so such a fault could never fire.
+    for pattern in ["/api/sessions?all=true", "/api/sessions#top"] {
+        let result = mock.fault(pattern, Fault::status(500));
+        assert!(
+            matches!(result, Err(MockError::InvalidFault(_))),
+            "{pattern}: {result:?}"
+        );
+    }
+    let (status, _) = post_json(
+        &mock,
+        "/_mock/fault",
+        Some(KEY),
+        &json!({ "route": "/api/sessions?all=true", "status": 500 }),
+    )
+    .await;
+    assert_eq!(status, 422);
+}
+
+#[tokio::test]
+async fn an_unknown_fault_field_is_rejected() {
+    let mock = start().await;
+    // A typo must not quietly inject a single fault.
+    let (status, answer) = post_json(
+        &mock,
+        "/_mock/fault",
+        Some(KEY),
+        &json!({ "route": "/api/sessions", "status": 500, "time": 3 }),
+    )
+    .await;
+    assert_eq!(status, 422, "{answer}");
+    assert_eq!(
+        statuses(&mock, "/api/sessions", 1).await,
+        [200],
+        "nothing was injected"
+    );
+}
+
+#[tokio::test]
 async fn a_request_without_the_key_does_not_use_up_a_fault() {
     let mock = start().await;
     mock.fault("/api/{session}/chats/overview", Fault::status(501))
