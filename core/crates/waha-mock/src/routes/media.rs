@@ -139,18 +139,20 @@ pub(crate) fn present(message: &Value, download: bool, state: &State, now_ms: i6
     message
 }
 
-/// `GET /api/files/{name}`: the file while it exists, else 404. The key
-/// check comes from the `/api` router.
+/// `GET /api/files/{name}`: the file while it exists, else 404. The name is
+/// looked up percent-decoded, like the names `State::file_name` stores. The
+/// key check comes from the `/api` router.
 pub(crate) async fn file(Shared(state): Shared<Arc<State>>, request: Request) -> Response {
     let path = request.uri().path();
-    let name = path
-        .strip_prefix("/api/files/")
-        .or_else(|| path.strip_prefix("/files/"))
-        .unwrap_or_default();
-    let Some(mimetype) = state.files.get(name, state.now_ms()) else {
+    let name = crate::percent::decode(
+        path.strip_prefix("/api/files/")
+            .or_else(|| path.strip_prefix("/files/"))
+            .unwrap_or_default(),
+    );
+    let Some(mimetype) = state.files.get(&name, state.now_ms()) else {
         return super::error(StatusCode::NOT_FOUND, "File not found");
     };
-    match state.placeholder.bytes_for(name, &mimetype).await {
+    match state.placeholder.bytes_for(&name, &mimetype).await {
         Ok(bytes) => file_response(&mimetype, bytes),
         Err(error) => super::error(StatusCode::INTERNAL_SERVER_ERROR, &error),
     }

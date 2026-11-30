@@ -309,14 +309,16 @@ impl State {
     }
 
     /// The `/api/files/` name that `url` points at: a path, or a full URL on
-    /// this mock or on the media host.
+    /// this mock or on the media host. The name is percent-decoded, as
+    /// `/api/files/{name}` looks names up, so `a b.ogg` and `a%20b.ogg` are
+    /// the same file.
     pub(crate) fn file_name(&self, url: &str) -> Option<String> {
         const FILES: &str = "/api/files/";
         let path = [self.base_url.as_str(), self.media_origin.as_str(), ""]
             .into_iter()
             .find_map(|origin| url.strip_prefix(origin)?.strip_prefix(FILES))?;
         let name = path.split(['?', '#']).next().unwrap_or_default();
-        (!name.is_empty()).then(|| name.to_owned())
+        (!name.is_empty()).then(|| crate::percent::decode(name))
     }
 
     /// Adds contacts to a session (a test hook).
@@ -647,6 +649,13 @@ mod tests {
                 "{url}"
             );
         }
+        assert_eq!(
+            state
+                .file_name("/api/files/default/a%20b%2Bc.jpg")
+                .as_deref(),
+            Some("default/a b+c.jpg"),
+            "decoded"
+        );
         assert_eq!(state.file_name("https://cdn.example/api/files/A.jpg"), None);
         assert_eq!(state.file_name("/api/files/"), None);
         assert_eq!(state.file_name("/elsewhere/A.jpg"), None);
