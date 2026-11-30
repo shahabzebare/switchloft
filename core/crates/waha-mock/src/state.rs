@@ -70,6 +70,8 @@ pub(crate) struct Chat {
     pub(crate) id: String,
     pub(crate) name: Option<String>,
     /// Oldest first. Messages with equal timestamps keep their arrival order.
+    /// [`interleave`] pages one chat in this stored order (and checks it in
+    /// debug builds), so add messages through [`Chat::insert`].
     pub(crate) messages: Vec<Value>,
 }
 
@@ -130,6 +132,10 @@ impl Session {
 pub(crate) fn interleave<'a>(chats: &[&'a Chat]) -> Vec<&'a Value> {
     // One chat is already in this order, so paging the 10k chat sorts nothing.
     if let [chat] = chats {
+        debug_assert!(
+            chat.messages.is_sorted_by_key(message_timestamp),
+            "Chat::messages is kept oldest first"
+        );
         return chat.messages.iter().collect();
     }
     let mut all: Vec<(i64, usize, usize, &Value)> = chats
@@ -154,6 +160,10 @@ fn add_tenk_chat(sessions: &mut [Session], messages: Vec<Value>) {
         .find(|session| session.name == crate::seed::SESSION)
     {
         // Generated oldest first with unique ids, so no sorting or dedupe is needed.
+        debug_assert!(
+            messages.is_sorted_by_key(message_timestamp),
+            "the 10k chat comes oldest first"
+        );
         session.chats.push(Chat {
             id: tenk::CHAT_ID.to_owned(),
             name: Some(tenk::CHAT_NAME.to_owned()),
