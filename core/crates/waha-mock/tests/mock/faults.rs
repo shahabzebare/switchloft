@@ -7,7 +7,7 @@ use serde_json::json;
 use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, SESSION};
 use waha_mock::{Fault, MockError, MockHandle};
 
-use crate::common::{KEY, encoded, get, get_with_key, post_json, start};
+use crate::common::{KEY, encoded, get, get_with_key, post_json, start, ws_connect};
 
 fn overview() -> String {
     format!("/api/{SESSION}/chats/overview")
@@ -249,6 +249,26 @@ async fn a_request_without_the_key_does_not_use_up_a_fault() {
     let (status, _) = get_with_key(&mock, &overview(), Some("wrong")).await;
     assert_eq!(status, 401);
     assert_eq!(statuses(&mock, &overview(), 2).await, [501, 200]);
+}
+
+#[tokio::test]
+async fn a_socket_without_the_key_does_not_use_up_a_fault() {
+    let mock = start().await;
+    mock.fault("/ws", Fault::status(503))
+        .expect("a valid fault");
+    for query in ["session=*", "x-api-key=wrong&session=*"] {
+        assert_eq!(
+            ws_connect(&mock, query).await.err(),
+            Some(401),
+            "{query}: the key check comes first"
+        );
+    }
+    let keyed = format!("x-api-key={KEY}&session=*");
+    assert_eq!(ws_connect(&mock, &keyed).await.err(), Some(503));
+    assert!(
+        ws_connect(&mock, &keyed).await.is_ok(),
+        "the fault is used up"
+    );
 }
 
 #[tokio::test]
