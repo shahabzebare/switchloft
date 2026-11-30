@@ -1,0 +1,102 @@
+---
+source: crates/waha-mock/tests/mock/builders.rs
+expression: "per_engine(|engine| group_v2_join(engine, &group(), AT))"
+---
+{
+  "GOWS": {
+    "_data": {},
+    "group": {
+      "description": "Planning and updates.",
+      "id": "120363000000000001@g.us",
+      "invite": "https://chat.whatsapp.com/MOCKINVITE0001",
+      "membersCanAddNewMember": false,
+      "membersCanSendMessages": true,
+      "newMembersApprovalRequired": false,
+      "participants": [
+        {
+          "id": "100000000000022@lid",
+          "pn": "22222222222@c.us",
+          "role": "admin"
+        },
+        {
+          "id": "100000000000099@lid",
+          "role": "participant"
+        }
+      ],
+      "subject": "Switchloft Team"
+    },
+    "timestamp": 1767225600
+  },
+  "NOWEB": {
+    "_data": {},
+    "group": {
+      "description": "Planning and updates.",
+      "id": "120363000000000001@g.us",
+      "invite": "https://chat.whatsapp.com/MOCKINVITE0001",
+      "membersCanAddNewMember": false,
+      "membersCanSendMessages": true,
+      "newMembersApprovalRequired": false,
+      "participants": [
+        {
+          "id": "100000000000022@lid",
+          "pn": "22222222222@c.us",
+          "role": "admin"
+        },
+        {
+          "id": "100000000000099@lid",
+          "role": "participant"
+        }
+      ],
+      "subject": "Switchloft Team"
+    },
+    "timestamp": 1767225600
+  },
+  "WEBJS": {
+    "_data": {},
+    "group": {
+      "description": "Planning and updates.",
+      "id": "120363000000000001@g.us",
+      "invite": "https://chat.whatsapp.com/MOCKINVITE0001",
+      "membersCanAddNewMember": false,
+      "membersCanSendMessages": true,
+      "newMembersApprovalRequired": false,
+      "participants": [
+        {
+          "id": "100000000000022@lid",
+          "pn": "22222222222@c.us",
+          "role": "admin"
+        },
+        {
+          "id": "100000000000099@lid",
+          "role": "participant"
+        }
+      ],
+      "subject": "Switchloft Team"
+    },
+    "timestamp": 1767225600
+  },
+  "WPP": {
+    "_data": {},
+    "group": {
+      "description": "Planning and updates.",
+      "id": "120363000000000001@g.us",
+      "invite": "https://chat.whatsapp.com/MOCKINVITE0001",
+      "membersCanAddNewMember": false,
+      "membersCanSendMessages": true,
+      "newMembersApprovalRequired": false,
+      "participants": [
+        {
+          "id": "100000000000022@lid",
+          "pn": "22222222222@c.us",
+          "role": "admin"
+        },
+        {
+          "id": "100000000000099@lid",
+          "role": "participant"
+        }
+      ],
+      "subject": "Switchloft Team"
+    },
+    "timestamp": 1767225600
+  }
+}

@@ -1,7 +1,11 @@
 //! `waha-mock`: a mock WAHA server (axum) for tests and UI development.
 //!
 //! It serves the minimum WAHA REST API and the `/ws` event feed (spec P0-07,
-//! Plan §4.11), with a deterministic clock and a small built-in seed.
+//! Plan §4.11), with a deterministic clock and a small built-in seed. For the
+//! M3 read path (spec M3-02) it adds the chats, media, people and presence
+//! endpoints, expiring `/api/files`, a foreign origin for S3-like and CDN
+//! URLs, fault injection ([`MockHandle::fault`]), a request log
+//! ([`MockHandle::requests`]) and event payload [`builders`].
 //!
 //! ```no_run
 //! # async fn demo() -> std::io::Result<()> {
@@ -11,10 +15,15 @@
 //! # Ok(()) }
 //! ```
 
+pub mod builders;
 mod clock;
 mod config;
+mod fault;
 pub mod fixtures;
+mod foreign;
 mod log;
+mod percent;
+mod request_log;
 mod routes;
 pub mod seed;
 mod state;
@@ -25,8 +34,12 @@ use std::time::Duration;
 
 pub use clock::CLOCK_START_MS;
 pub use config::{
-    DEFAULT_API_KEY, DEFAULT_VERSION, Engine, LogSink, MockConfig, Seed, UnknownEngine, UnknownSeed,
+    DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, LogSink, MockConfig, Seed,
+    UnknownEngine, UnknownSeed,
 };
+pub use fault::Fault;
+pub use foreign::ForeignOrigin;
+pub use request_log::RequestRecord;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
@@ -40,6 +53,11 @@ pub enum MockError {
     /// (`id`, `timestamp`, `fromMe`, and `from` or `to`).
     #[error("message payload is missing {0}")]
     InvalidMessage(&'static str),
+    /// A fault that can't be applied: a bad route pattern (or one with `?`
+    /// or `#`), a status outside 400 to 599, a count of 0, or a barrier
+    /// count that isn't a multiple of its size.
+    #[error("invalid fault: {0}")]
+    InvalidFault(String),
 }
 
 /// Starts mock servers.
@@ -148,6 +166,79 @@ impl MockHandle {
     /// messages). Nothing is sent in either case.
     pub fn emit(&self, session: &str, event: &str, payload: Value) -> Result<String, MockError> {
         self.state.emit(session, event, payload)
+    }
+
+    /// The engine the mock pretends to run.
+    pub fn engine(&self) -> Engine {
+        self.state.engine
+    }
+
+    /// Starts the foreign origin (R3), or returns the one already running:
+    /// a second server for S3-like and CDN-like URLs. Picture URLs and
+    /// `/_mock/redirect/…` point at it. It stops with the mock.
+    ///
+    /// # Errors
+    ///
+    /// Fails if no port can be bound, or if the mock is shutting down.
+    pub async fn start_foreign_origin(&self) -> std::io::Result<ForeignOrigin> {
+        self.state.foreign().await
+    }
+
+    /// Every request so far, oldest first (R7). A request is recorded once
+    /// it has an answer, or with no status once the mock notices that its
+    /// client went away. Requests to `/_mock/emit`, `/_mock/fault` and
+    /// `/_mock/requests` aren't recorded. The log keeps the latest 10,000.
+    pub fn requests(&self) -> Vec<RequestRecord> {
+        self.state.requests.records()
+    }
+
+    /// The most requests whose path starts with `path_prefix` that were in
+    /// flight at the same moment (R7). The prefix is compared with the
+    /// logged path, which has the key masked (see [`RequestRecord::path`]),
+    /// raw and percent-decoded. With a very short key, such as `k`, the
+    /// masking also hides ordinary segments that contain it, and a prefix
+    /// naming them matches nothing: use a key no segment contains.
+    pub fn max_in_flight(&self, path_prefix: &str) -> usize {
+        self.state.requests.max_in_flight(path_prefix)
+    }
+
+    /// Injects `fault` into the next calls whose path matches
+    /// `route_pattern`, in axum's syntax (`/api/{session}/chats/overview`,
+    /// `/api/files/{*path}`), whatever the method (R8). Routes under
+    /// `/_mock/` are never faulted, and a call to `/api/…` or `/ws` without
+    /// the right key gets its 401 without using the fault up. When several
+    /// faults match, the oldest applies.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::InvalidFault`] for a bad pattern (or one with `?` or
+    /// `#`), a status outside 400 to 599, a count of 0, or a barrier count
+    /// that isn't a multiple of its size.
+    pub fn fault(&self, route_pattern: &str, fault: Fault) -> Result<(), MockError> {
+        self.state.faults.add(route_pattern, &fault)
+    }
+
+    /// Adds `GET /api/contacts/all` entries to a session, for tests that need
+    /// many contacts. Each should have at least an `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::UnknownSession`] if no session has this name.
+    pub fn add_contacts(&self, session: &str, contacts: Vec<Value>) -> Result<(), MockError> {
+        self.state.add_contacts(session, contacts)
+    }
+
+    /// Adds `(lid, pn)` pairs to a session, for tests that page `/lids`.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::UnknownSession`] if no session has this name.
+    pub fn add_lid_pairs(
+        &self,
+        session: &str,
+        pairs: Vec<(String, String)>,
+    ) -> Result<(), MockError> {
+        self.state.add_lid_pairs(session, pairs)
     }
 
     /// Stops the server: open sockets get a "going away" close frame, new

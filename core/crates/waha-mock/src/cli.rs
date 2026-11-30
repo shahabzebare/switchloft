@@ -1,26 +1,42 @@
-//! The binary's flags: `--port`, `--api-key`, `--engine`, `--version` (P0-07, R7)
-//! and `--seed` (P0-08, R10).
+//! The binary's flags: `--port`, `--api-key`, `--engine`, `--version` (P0-07, R7),
+//! `--seed` (P0-08, R10), `--files-lifetime` and `--media-url-host` (M3-02, R2).
 
-use waha_mock::{DEFAULT_API_KEY, DEFAULT_VERSION, Engine, Seed};
+use std::time::Duration;
+
+use waha_mock::{DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, Seed};
 
 pub(crate) const DEFAULT_PORT: u16 = 3000;
 
 pub(crate) const USAGE: &str = r#"Usage: waha-mock [--port N] [--api-key KEY] [--engine ENGINE] [--version V]
+                 [--seed SEED] [--files-lifetime SECONDS] [--media-url-host HOST]
 
 A mock WAHA server with a small built-in seed, for tests and UI work.
 
-  --port N         port on 127.0.0.1 (default 3000; 0 picks a free one)
-  --api-key KEY    the key clients must send (default dev-key)
-  --engine ENGINE  GOWS (default), NOWEB, WEBJS or WPP
-  --version V      the WAHA version to report (default 2026.10.1)
-  --seed SEED      builtin (default): three small chats; tenk: also the
-                   10,000-message Arabic/English group chat
-  -h, --help       show this help
+  --port N                 port on 127.0.0.1 (default 3000; 0 picks a free one)
+  --api-key KEY            the key clients must send (default dev-key)
+  --engine ENGINE          GOWS (default), NOWEB, WEBJS or WPP
+  --version V              the WAHA version to report (default 2026.10.1)
+  --seed SEED              builtin (default): the small seed chats; tenk: also
+                           the 10,000-message Arabic/English group chat
+  --files-lifetime SECONDS how long a downloaded /api/files file lives on the
+                           mock clock (default 180; 0 = forever). The binary's
+                           clock never moves, so files don't expire here.
+  --media-url-host HOST    host[:port] for media.url instead of the mock's own,
+                           such as localhost:3000, to test URL rewriting
+  -h, --help               show this help
 
 Send an event to open /ws sockets (the key is required):
   curl -X POST localhost:3000/_mock/emit -H 'X-Api-Key: dev-key' \
     -H 'Content-Type: application/json' \
     -d '{"session":"default","event":"session.status","payload":{"status":"WORKING"}}'
+
+Fail the next 2 calls to a route (or {"route":…,"delayMs":500} to slow one):
+  curl -X POST localhost:3000/_mock/fault -H 'X-Api-Key: dev-key' \
+    -H 'Content-Type: application/json' \
+    -d '{"route":"/api/{session}/chats/overview","status":501,"times":2}'
+
+See every request so far (keys masked): GET /_mock/requests
+Redirect to a second, "foreign" origin: GET /_mock/redirect/any/path.jpg
 
 Watch events: websocat 'ws://localhost:3000/ws?x-api-key=dev-key&session=*&events=*'
 
@@ -33,6 +49,8 @@ pub(crate) struct Options {
     pub(crate) engine: Engine,
     pub(crate) version: String,
     pub(crate) seed: Seed,
+    pub(crate) files_lifetime: Duration,
+    pub(crate) media_url_host: Option<String>,
 }
 
 impl Default for Options {
@@ -43,6 +61,8 @@ impl Default for Options {
             engine: Engine::default(),
             version: DEFAULT_VERSION.to_owned(),
             seed: Seed::Builtin,
+            files_lifetime: DEFAULT_FILES_LIFETIME,
+            media_url_host: None,
         }
     }
 }
@@ -56,6 +76,8 @@ impl std::fmt::Debug for Options {
             .field("engine", &self.engine)
             .field("version", &self.version)
             .field("seed", &self.seed)
+            .field("files_lifetime", &self.files_lifetime)
+            .field("media_url_host", &self.media_url_host)
             .finish()
     }
 }
@@ -105,6 +127,23 @@ pub(crate) fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, 
             "--seed" => {
                 options.seed = value()?.parse().map_err(|e| format!("--seed: {e}"))?;
             }
+            // Neither error repeats the value: it could be a mistyped key.
+            "--files-lifetime" => {
+                let seconds: u64 = value()?
+                    .parse()
+                    .map_err(|_| "--files-lifetime needs a whole number of seconds".to_owned())?;
+                options.files_lifetime = Duration::from_secs(seconds);
+            }
+            "--media-url-host" => {
+                let host = value()?;
+                if host.is_empty() || host.contains('/') {
+                    return Err(
+                        "--media-url-host needs host or host:port, without a scheme or path"
+                            .to_owned(),
+                    );
+                }
+                options.media_url_host = Some(host);
+            }
             // Echo only flag-like tokens: a bare word could be a mistyped key.
             unknown if unknown.starts_with('-') => {
                 return Err(format!("unknown argument {unknown:?}"));
@@ -133,6 +172,8 @@ mod tests {
                 engine: Engine::Gows,
                 version: "2026.10.1".to_owned(),
                 seed: Seed::Builtin,
+                files_lifetime: Duration::from_secs(180),
+                media_url_host: None,
             }))
         );
     }
@@ -145,6 +186,8 @@ mod tests {
             engine: Engine::Wpp,
             version: "2026.3.1".to_owned(),
             seed: Seed::Builtin,
+            files_lifetime: Duration::from_secs(180),
+            media_url_host: None,
         });
         let separate = [
             "--port",
@@ -217,6 +260,65 @@ mod tests {
         );
         assert!(seed("huge").is_err());
         assert!(matches!(parse_args(&[]), Ok(Command::Run(o)) if o.seed == Seed::Builtin));
+    }
+
+    fn run(args: &[&str]) -> Options {
+        match parse_args(args) {
+            Ok(Command::Run(options)) => options,
+            other => panic!("{args:?} should run, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn files_lifetime_and_media_url_host_flags_parse() {
+        let options = run(&[
+            "--files-lifetime",
+            "30",
+            "--media-url-host",
+            "localhost:3000",
+        ]);
+        assert_eq!(options.files_lifetime, Duration::from_secs(30));
+        assert_eq!(options.media_url_host.as_deref(), Some("localhost:3000"));
+        let inline = run(&["--files-lifetime=0", "--media-url-host=waha"]);
+        assert_eq!(inline.files_lifetime, Duration::ZERO, "0 means never");
+        assert_eq!(inline.media_url_host.as_deref(), Some("waha"));
+    }
+
+    #[test]
+    fn bad_files_lifetime_and_media_url_host_are_errors() {
+        for bad in [
+            &["--files-lifetime", "-1"][..],
+            &["--files-lifetime", "soon"],
+            &["--files-lifetime"],
+            &["--media-url-host", ""],
+            &["--media-url-host", "http://localhost:3000"],
+            &["--media-url-host", "localhost:3000/api"],
+        ] {
+            assert!(parse_args(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn new_flag_errors_never_repeat_the_key() {
+        let error = parse_args(&["--api-key", "s3cr3t", "--files-lifetime", "s3cr3t"])
+            .expect_err("not a number");
+        assert!(!error.contains("s3cr3t"), "{error}");
+        let error = parse_args(&["--api-key", "s3cr3t", "--media-url-host", "http://s3cr3t"])
+            .expect_err("has a scheme");
+        assert!(!error.contains("s3cr3t"), "{error}");
+    }
+
+    #[test]
+    fn usage_lists_the_new_flags_and_control_routes() {
+        for text in [
+            "--files-lifetime",
+            "--media-url-host",
+            "/_mock/fault",
+            "/_mock/requests",
+            "/_mock/redirect",
+        ] {
+            assert!(USAGE.contains(text), "{text} is missing from USAGE");
+        }
     }
 
     #[test]

@@ -1,0 +1,46 @@
+---
+source: crates/waha-mock/tests/mock/builders.rs
+expression: "per_engine(|engine| message_ack(engine, SENT, ENGLISH_CHAT, ME, Ack::Device))"
+---
+{
+  "GOWS": {
+    "_data": {},
+    "ack": 2,
+    "ackName": "DEVICE",
+    "from": "22222222222@c.us",
+    "fromMe": true,
+    "id": "true_22222222222@c.us_AAAAAAAAAAAAAAAAAA10",
+    "participant": null,
+    "to": "11111111111@c.us"
+  },
+  "NOWEB": {
+    "_data": {},
+    "ack": 2,
+    "ackName": "DEVICE",
+    "from": "22222222222@c.us",
+    "fromMe": true,
+    "id": "true_22222222222@c.us_AAAAAAAAAAAAAAAAAA10",
+    "participant": null,
+    "to": "11111111111@c.us"
+  },
+  "WEBJS": {
+    "_data": {},
+    "ack": 2,
+    "ackName": "DEVICE",
+    "from": "22222222222@c.us",
+    "fromMe": true,
+    "id": "true_22222222222@c.us_AAAAAAAAAAAAAAAAAA10",
+    "participant": null,
+    "to": "11111111111@c.us"
+  },
+  "WPP": {
+    "_data": {},
+    "ack": 2,
+    "ackName": "DEVICE",
+    "from": "22222222222@c.us",
+    "fromMe": true,
+    "id": "true_22222222222@c.us_AAAAAAAAAAAAAAAAAA10",
+    "participant": null,
+    "to": "11111111111@c.us"
+  }
+}

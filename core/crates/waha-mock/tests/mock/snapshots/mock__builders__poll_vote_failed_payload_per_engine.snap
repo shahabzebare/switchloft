@@ -1,0 +1,61 @@
+---
+source: crates/waha-mock/tests/mock/builders.rs
+expression: "per_engine(|engine| poll_vote_failed(engine, &vote()).unwrap_or(Value::Null))"
+---
+{
+  "GOWS": {
+    "_data": {},
+    "poll": {
+      "from": "11111111111@c.us",
+      "fromMe": true,
+      "id": "true_120363000000000001@g.us_3EB000000000000POLL1",
+      "to": "120363000000000001@g.us"
+    },
+    "vote": {
+      "from": "120363000000000001@g.us",
+      "fromMe": false,
+      "id": "false_120363000000000001@g.us_3EB000000000000VOTE1_100000000000022@lid",
+      "participant": "100000000000022@lid",
+      "selectedOptions": [],
+      "timestamp": 1767225600,
+      "to": "11111111111@c.us"
+    }
+  },
+  "NOWEB": {
+    "_data": {},
+    "poll": {
+      "from": "11111111111@c.us",
+      "fromMe": true,
+      "id": "true_120363000000000001@g.us_3EB000000000000POLL1",
+      "to": "120363000000000001@g.us"
+    },
+    "vote": {
+      "from": "120363000000000001@g.us",
+      "fromMe": false,
+      "id": "false_120363000000000001@g.us_3EB000000000000VOTE1_100000000000022@lid",
+      "participant": "100000000000022@lid",
+      "selectedOptions": [],
+      "timestamp": 1767225600,
+      "to": "11111111111@c.us"
+    }
+  },
+  "WEBJS": {
+    "_data": {},
+    "poll": {
+      "from": "11111111111@c.us",
+      "fromMe": true,
+      "id": "true_120363000000000001@g.us_3EB000000000000POLL1",
+      "to": "120363000000000001@g.us"
+    },
+    "vote": {
+      "from": "120363000000000001@g.us",
+      "fromMe": false,
+      "id": "false_120363000000000001@g.us_3EB000000000000VOTE1_100000000000022@lid",
+      "participant": "100000000000022@lid",
+      "selectedOptions": [],
+      "timestamp": 1767225600,
+      "to": "11111111111@c.us"
+    }
+  },
+  "WPP": null
+}

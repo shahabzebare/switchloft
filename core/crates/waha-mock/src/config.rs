@@ -1,15 +1,21 @@
-//! How a mock server is set up: address, API key, engine and version (spec P0-07, R1 and R7).
+//! How a mock server is set up: address, API key, engine and version (spec P0-07, R1 and R7),
+//! plus media file lifetime and host (spec M3-02, R2).
 
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The API key the mock accepts unless told otherwise.
 pub const DEFAULT_API_KEY: &str = "dev-key";
 
 /// The WAHA version the mock reports unless told otherwise.
 pub const DEFAULT_VERSION: &str = "2026.10.1";
+
+/// How long a downloaded media file stays at `/api/files/…`, like WAHA's
+/// `WHATSAPP_FILES_LIFETIME` default of 180 s.
+pub const DEFAULT_FILES_LIFETIME: Duration = Duration::from_secs(180);
 
 /// Receives one line per request. Lines never contain the API key (R9).
 pub type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
@@ -128,6 +134,13 @@ pub struct MockConfig {
     pub seed: Seed,
     /// Gets one line per request, if set.
     pub log: Option<LogSink>,
+    /// How long a file under `/api/files/` lives after a download created it,
+    /// on the mock clock. [`Duration::ZERO`] means files never expire.
+    pub files_lifetime: Duration,
+    /// The `host[:port]` that `media.url` uses instead of the mock's own
+    /// address, for example `localhost:3000`, so clients must rewrite it. The
+    /// files are still served by the mock itself.
+    pub media_url_host: Option<String>,
 }
 
 impl Default for MockConfig {
@@ -140,6 +153,8 @@ impl Default for MockConfig {
             id_seed: 0,
             seed: Seed::default(),
             log: None,
+            files_lifetime: DEFAULT_FILES_LIFETIME,
+            media_url_host: None,
         }
     }
 }
@@ -154,6 +169,8 @@ impl fmt::Debug for MockConfig {
             .field("id_seed", &self.id_seed)
             .field("seed", &self.seed)
             .field("log", &self.log.is_some())
+            .field("files_lifetime", &self.files_lifetime)
+            .field("media_url_host", &self.media_url_host)
             .finish()
     }
 }
@@ -191,6 +208,8 @@ mod tests {
         assert_eq!(config.api_key, "dev-key");
         assert_eq!(config.engine, Engine::Gows);
         assert_eq!(config.version, "2026.10.1");
+        assert_eq!(config.files_lifetime, Duration::from_secs(180));
+        assert_eq!(config.media_url_host, None);
     }
 
     #[test]

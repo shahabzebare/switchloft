@@ -2,7 +2,8 @@
 //!
 //! Each line is `METHOD /path?query -> STATUS`. Headers are never logged.
 //! An `x-api-key` query param (any case) is replaced by `***`, and so is every
-//! copy of the key in the path, in query names and in query values. Control
+//! copy of the key in query names and values. A path segment holding the key,
+//! even percent-encoded, becomes `***` as a whole. Control
 //! characters are escaped, so one request is always one line. A very short key
 //! also masks matching text that isn't the key; that only affects how the
 //! mock's logs read.
@@ -35,18 +36,46 @@ pub(crate) async fn requests(
     response
 }
 
+/// Replaces every copy of `api_key` in `text` with `***`.
+pub(crate) fn mask_key(text: &str, api_key: &str) -> String {
+    if api_key.is_empty() {
+        text.to_owned()
+    } else {
+        text.replace(api_key, "***")
+    }
+}
+
+/// The raw path with the key masked. A segment that holds the key, even
+/// percent-encoded (`dev%2Dkey`), becomes `***` as a whole.
+pub(crate) fn mask_path(path: &str, api_key: &str) -> String {
+    if api_key.is_empty() {
+        return path.to_owned();
+    }
+    let masked = path
+        .split('/')
+        .map(|segment| {
+            if segment.contains(api_key) || crate::percent::decode(segment).contains(api_key) {
+                "***"
+            } else {
+                segment
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    // A key with a `/` in it can span segments: mask the whole path then.
+    if crate::percent::decode(&masked).contains(api_key) {
+        "/***".to_owned()
+    } else {
+        masked
+    }
+}
+
 /// The path and query, with the key masked. A query that can't be parsed is
 /// left out entirely rather than risk printing a key.
 pub(crate) fn redacted_target(uri: &Uri, api_key: &str) -> String {
     // A key can hide anywhere, even in the path: mask every copy of it.
-    let mask = |text: &str| {
-        if api_key.is_empty() {
-            text.to_owned()
-        } else {
-            text.replace(api_key, "***")
-        }
-    };
-    let path = mask(uri.path());
+    let mask = |text: &str| mask_key(text, api_key);
+    let path = mask_path(uri.path(), api_key);
     if uri.query().is_none_or(str::is_empty) {
         return path;
     }
@@ -98,6 +127,27 @@ mod tests {
             "/a?next=/ws?x-api-key=***"
         );
         assert_eq!(target("/api/the-key/chats"), "/api/***/chats");
+    }
+
+    #[test]
+    fn a_percent_encoded_key_in_the_path_is_masked() {
+        assert_eq!(target("/api/the%2Dkey/chats"), "/api/***/chats");
+        assert_eq!(target("/api/%74%68%65-key/chats"), "/api/***/chats");
+        assert_eq!(target("/api/xthe%2dkeyx/chats"), "/api/***/chats");
+    }
+
+    #[test]
+    fn mask_path_keeps_other_segments_raw() {
+        assert_eq!(
+            mask_path("/api/default/chats/1%40c.us/messages", "k3y"),
+            "/api/default/chats/1%40c.us/messages"
+        );
+        assert_eq!(mask_path("/a/k3y", ""), "/a/k3y", "no key, nothing to mask");
+    }
+
+    #[test]
+    fn a_key_split_by_an_encoded_slash_is_masked() {
+        assert_eq!(mask_path("/x/a%2Fb/y", "a/b"), "/x/***/y");
     }
 
     #[test]

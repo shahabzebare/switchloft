@@ -1,10 +1,20 @@
-//! Chats overview and message history: shape, paging, filters and media (R2, R7, R8, AC1, AC3).
+//! Chats overview and message history: shape, paging, filters and media
+//! (P0-07: R2, R7, R8, AC1, AC3), plus the M3 read path: `ids`, `merge`,
+//! `chats/all`, single messages, `messages/read` and `sendSeen` (M3-02: R1, AC1).
 
-use serde_json::Value;
-use waha_mock::CLOCK_START_MS;
-use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, GROUP_CHAT, SESSION};
+use std::time::Duration;
 
-use crate::common::{get, incoming_text, keys, start, timestamps};
+use serde_json::{Value, json};
+use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, GROUP_CHAT, LID_CHAT, SESSION};
+use waha_mock::{CLOCK_START_MS, Engine, MockConfig, MockHandle};
+
+use crate::common::{
+    ENGINES, KEY, encoded, get, incoming_text, keys, post_json, post_raw, start, start_engine,
+    start_with, timestamps,
+};
+
+/// AC1 runs every chats endpoint in both of these modes.
+const GOWS_AND_WEBJS: [Engine; 2] = [Engine::Gows, Engine::Webjs];
 
 fn messages_path(chat: &str, query: &str) -> String {
     format!(
@@ -237,7 +247,16 @@ async fn media_urls_point_at_the_mock_by_default() {
     let mock = start().await;
     let media = media_messages(&mock, "limit=100").await;
     assert!(!media.is_empty(), "the seed has media messages");
-    for message in &media {
+    // A failed download has no URL (M3-02, R2); every other one is on the mock.
+    let downloadable: Vec<&Value> = media
+        .iter()
+        .filter(|message| message["media"]["error"].is_null())
+        .collect();
+    assert!(
+        downloadable.len() < media.len(),
+        "the seed has a failed download"
+    );
+    for message in downloadable {
         let url = message["media"]["url"].as_str().expect("a media url");
         assert!(url.starts_with(mock.base_url()), "{url}");
         assert!(message["media"]["mimetype"].is_string());
@@ -261,4 +280,508 @@ async fn an_unknown_chat_has_no_messages() {
     let (status, page) = get(&mock, &messages_path("99999999999@c.us", "")).await;
     assert_eq!(status, 200);
     assert_eq!(page, Value::Array(Vec::new()));
+}
+
+// ---- M3-02, R1: the inbox read path ----------------------------------------
+
+fn overview_path(query: &str) -> String {
+    format!("/api/{SESSION}/chats/overview?{query}")
+}
+
+fn rows(chats: &Value) -> &Vec<Value> {
+    chats.as_array().expect("a list")
+}
+
+fn row<'a>(chats: &'a Value, id: &str) -> &'a Value {
+    rows(chats)
+        .iter()
+        .find(|chat| chat["id"] == id)
+        .unwrap_or_else(|| panic!("{id} is in {chats}"))
+}
+
+fn sorted_ids(chats: &Value) -> Vec<&str> {
+    let mut found = ids(chats);
+    found.sort_unstable();
+    found
+}
+
+#[tokio::test]
+async fn overview_ids_filter_returns_only_the_named_chats() {
+    for engine in GOWS_AND_WEBJS {
+        let mock = start_engine(engine).await;
+        let query = format!("ids={}&ids={}", encoded(ARABIC_CHAT), encoded(GROUP_CHAT));
+        let (status, chats) = get(&mock, &overview_path(&query)).await;
+        assert_eq!(status, 200, "{engine}");
+        assert_eq!(sorted_ids(&chats), [GROUP_CHAT, ARABIC_CHAT], "{engine}");
+
+        let (_, none) = get(&mock, &overview_path("ids=99999999999%40c.us")).await;
+        assert_eq!(none, json!([]), "{engine}: an unknown id matches nothing");
+    }
+}
+
+#[tokio::test]
+async fn overview_ids_accepts_bare_phone_numbers() {
+    for engine in GOWS_AND_WEBJS {
+        let mock = start_engine(engine).await;
+        let query = format!("ids=33333333333&ids={}", encoded(GROUP_CHAT));
+        let (status, chats) = get(&mock, &overview_path(&query)).await;
+        assert_eq!(status, 200, "{engine}");
+        assert_eq!(sorted_ids(&chats), [GROUP_CHAT, ARABIC_CHAT], "{engine}");
+    }
+}
+
+#[tokio::test]
+async fn overview_merges_the_lid_and_cus_pair_into_one_row() {
+    for engine in GOWS_AND_WEBJS {
+        let mock = start_engine(engine).await;
+        let (status, merged) = get(&mock, &overview_path("merge=true")).await;
+        assert_eq!(status, 200, "{engine}");
+        let merged_ids = ids(&merged);
+        assert!(
+            merged_ids.contains(&ENGLISH_CHAT),
+            "{engine}: {merged_ids:?}"
+        );
+        assert!(!merged_ids.contains(&LID_CHAT), "{engine}: {merged_ids:?}");
+        assert_eq!(merged_ids.len(), 3, "{engine}");
+
+        let (_, default) = get(&mock, &overview_path("")).await;
+        assert_eq!(
+            ids(&default),
+            merged_ids,
+            "{engine}: merge defaults to true"
+        );
+
+        let (_, split) = get(&mock, &overview_path("merge=false")).await;
+        let split_ids = sorted_ids(&split);
+        assert_eq!(
+            split_ids,
+            [LID_CHAT, GROUP_CHAT, ENGLISH_CHAT, ARABIC_CHAT],
+            "{engine}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn overview_does_not_merge_below_2026_3_1() {
+    for version in ["2026.2.1", "not-a-version"] {
+        let mock = start_with(MockConfig {
+            version: version.to_owned(),
+            ..MockConfig::default()
+        })
+        .await;
+        for query in ["", "merge=true"] {
+            let (_, chats) = get(&mock, &overview_path(query)).await;
+            let found = ids(&chats);
+            assert!(
+                found.contains(&LID_CHAT) && found.contains(&ENGLISH_CHAT),
+                "{version} {query:?}: {found:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn merged_row_carries_the_newest_last_message_of_the_pair() {
+    for engine in GOWS_AND_WEBJS {
+        let mock = start_engine(engine).await;
+        let (_, split) = get(&mock, &overview_path("merge=false")).await;
+        let cus_last = row(&split, ENGLISH_CHAT)["lastMessage"].clone();
+        let lid_last = row(&split, LID_CHAT)["lastMessage"].clone();
+        assert!(
+            lid_last["timestamp"].as_i64() > cus_last["timestamp"].as_i64(),
+            "the seed's @lid chat has the newer message"
+        );
+        assert_eq!(row(&split, LID_CHAT)["name"], Value::Null);
+
+        let (_, merged) = get(&mock, &overview_path("")).await;
+        let pair = row(&merged, ENGLISH_CHAT);
+        assert_eq!(pair["name"], "Alex Rivera", "{engine}: the @c.us name");
+        assert_eq!(
+            pair["lastMessage"], lid_last,
+            "{engine}: the newest message"
+        );
+        assert_eq!(
+            keys(pair),
+            ["_chat", "id", "lastMessage", "name", "picture"],
+            "{engine}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn overview_ids_matches_either_id_of_a_merged_pair() {
+    for engine in GOWS_AND_WEBJS {
+        let mock = start_engine(engine).await;
+        for wanted in [
+            encoded(LID_CHAT),
+            encoded(ENGLISH_CHAT),
+            "22222222222".to_owned(),
+        ] {
+            let (_, chats) = get(&mock, &overview_path(&format!("ids={wanted}"))).await;
+            assert_eq!(ids(&chats), [ENGLISH_CHAT], "{engine}: ids={wanted}");
+        }
+        let query = format!("ids={}&merge=false", encoded(LID_CHAT));
+        let (_, chats) = get(&mock, &overview_path(&query)).await;
+        assert_eq!(ids(&chats), [LID_CHAT], "{engine}");
+    }
+}
+
+fn message_ids(messages: &Value) -> Vec<&str> {
+    rows(messages)
+        .iter()
+        .map(|message| message["id"].as_str().expect("an id"))
+        .collect()
+}
+
+#[tokio::test]
+async fn messages_merge_includes_both_ids_of_the_pair() {
+    for engine in GOWS_AND_WEBJS {
+        let mock = start_engine(engine).await;
+        let (_, cus_only) = get(&mock, &messages_path(ENGLISH_CHAT, "limit=100&merge=false")).await;
+        let (_, lid_only) = get(&mock, &messages_path(LID_CHAT, "limit=100&merge=false")).await;
+        assert_eq!(rows(&lid_only).len(), 2, "{engine}");
+        assert!(
+            message_ids(&cus_only)
+                .iter()
+                .all(|id| id.contains(ENGLISH_CHAT)),
+            "{engine}"
+        );
+
+        let (status, merged) = get(&mock, &messages_path(ENGLISH_CHAT, "limit=100")).await;
+        assert_eq!(status, 200, "{engine}");
+        assert_eq!(
+            rows(&merged).len(),
+            rows(&cus_only).len() + rows(&lid_only).len(),
+            "{engine}"
+        );
+        let mut newest_first = timestamps(&merged);
+        newest_first.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(timestamps(&merged), newest_first, "{engine}");
+        assert_eq!(
+            message_ids(&merged)
+                .iter()
+                .filter(|id| id.contains(LID_CHAT))
+                .count(),
+            2,
+            "{engine}"
+        );
+
+        let (_, from_lid) = get(&mock, &messages_path(LID_CHAT, "limit=100")).await;
+        assert_eq!(
+            from_lid, merged,
+            "{engine}: either id gives the same thread"
+        );
+    }
+}
+
+#[tokio::test]
+async fn chats_all_messages_takes_the_per_chat_filters_on_gows_and_noweb() {
+    for engine in [Engine::Gows, Engine::Noweb] {
+        let mock = start_engine(engine).await;
+        let all = |query: &str| format!("/api/{SESSION}/chats/all/messages?{query}");
+        let (status, every) = get(&mock, &all("limit=100&sortOrder=asc")).await;
+        assert_eq!(status, 200, "{engine}");
+        let every_ts = timestamps(&every);
+        assert_eq!(every_ts.len(), 33, "{engine}: every seed message");
+        let mut sorted = every_ts.clone();
+        sorted.sort_unstable();
+        assert_eq!(every_ts, sorted, "{engine}");
+        for chat in [ENGLISH_CHAT, LID_CHAT, ARABIC_CHAT, GROUP_CHAT] {
+            assert!(
+                message_ids(&every).iter().any(|id| id.contains(chat)),
+                "{engine}: {chat}"
+            );
+        }
+
+        let (_, newest) = get(&mock, &all("")).await;
+        assert_eq!(timestamps(&newest).len(), 10, "{engine}: 10 by default");
+        assert_eq!(
+            timestamps(&newest)[0],
+            every_ts[32],
+            "{engine}: newest first"
+        );
+
+        let (low, high) = (every_ts[5], every_ts[12]);
+        let query = format!(
+            "sortOrder=asc&limit=3&offset=1&filter.timestamp.gte={low}&filter.timestamp.lte={high}"
+        );
+        let (_, page) = get(&mock, &all(&query)).await;
+        assert_eq!(timestamps(&page), every_ts[6..9], "{engine}");
+
+        let (_, no_media) = get(&mock, &all("limit=100&downloadMedia=false")).await;
+        for message in rows(&no_media).iter().filter(|m| m["hasMedia"] == true) {
+            assert_eq!(message["media"]["url"], Value::Null, "{engine}");
+        }
+        let (_, with_media) = get(&mock, &all("limit=100")).await;
+        assert!(
+            rows(&with_media)
+                .iter()
+                .any(|m| m["media"]["url"].is_string()),
+            "{engine}: downloadMedia defaults to true"
+        );
+    }
+}
+
+#[tokio::test]
+async fn chats_all_messages_is_404_on_webjs_and_wpp() {
+    for engine in [Engine::Webjs, Engine::Wpp] {
+        let mock = start_engine(engine).await;
+        let (status, body) = get(&mock, &format!("/api/{SESSION}/chats/all/messages")).await;
+        assert_eq!(status, 404, "{engine}");
+        assert_eq!(body["statusCode"], 404, "{engine}: WAHA's error body");
+    }
+}
+
+/// The newest message of `chat` (without merging), and one from a group member.
+async fn sample_ids(mock: &MockHandle) -> (String, String) {
+    let (_, english) = get(mock, &messages_path(ENGLISH_CHAT, "limit=1&merge=false")).await;
+    let (_, group) = get(mock, &messages_path(GROUP_CHAT, "limit=100")).await;
+    let member = rows(&group)
+        .iter()
+        .find(|m| m["participant"].is_string())
+        .expect("a member's message");
+    (
+        english[0]["id"].as_str().expect("an id").to_owned(),
+        member["id"].as_str().expect("an id").to_owned(),
+    )
+}
+
+fn single_path(chat: &str, id: &str) -> String {
+    format!(
+        "/api/{SESSION}/chats/{}/messages/{}",
+        encoded(chat),
+        encoded(id)
+    )
+}
+
+fn bare(id: &str) -> &str {
+    id.split('_').nth(2).expect("a serialized id")
+}
+
+#[tokio::test]
+async fn a_message_by_full_id_is_found_on_every_engine() {
+    for engine in ENGINES {
+        let mock = start_engine(engine).await;
+        let (direct, member) = sample_ids(&mock).await;
+        for (chat, id) in [(ENGLISH_CHAT, &direct), (GROUP_CHAT, &member)] {
+            let (status, message) = get(&mock, &single_path(chat, id)).await;
+            assert_eq!(status, 200, "{engine}: {id}");
+            assert_eq!(message["id"], id.as_str(), "{engine}");
+            assert!(message["timestamp"].is_i64(), "{engine}");
+        }
+        // With merge, the @lid half of the thread is found under the @c.us id.
+        let (_, lid) = get(&mock, &messages_path(LID_CHAT, "limit=1&merge=false")).await;
+        let lid_id = lid[0]["id"].as_str().expect("an id");
+        let (status, _) = get(&mock, &single_path(ENGLISH_CHAT, lid_id)).await;
+        assert_eq!(status, 200, "{engine}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_by_plain_id_is_found_on_gows_and_noweb_only() {
+    for engine in ENGINES {
+        let mock = start_engine(engine).await;
+        let (direct, _) = sample_ids(&mock).await;
+        let (status, message) = get(&mock, &single_path(ENGLISH_CHAT, bare(&direct))).await;
+        if matches!(engine, Engine::Gows | Engine::Noweb) {
+            assert_eq!(status, 200, "{engine}");
+            assert_eq!(
+                message["id"],
+                direct.as_str(),
+                "{engine}: the full id comes back"
+            );
+        } else {
+            assert_eq!(status, 404, "{engine}");
+            assert_eq!(message["statusCode"], 404, "{engine}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn chats_all_messages_by_plain_id_works_on_gows_and_noweb_only() {
+    for engine in ENGINES {
+        let mock = start_engine(engine).await;
+        let (_, member) = sample_ids(&mock).await;
+        let path = format!("/api/{SESSION}/chats/all/messages/{}", bare(&member));
+        let (status, message) = get(&mock, &path).await;
+        if matches!(engine, Engine::Gows | Engine::Noweb) {
+            assert_eq!(status, 200, "{engine}");
+            assert_eq!(message["id"], member.as_str(), "{engine}");
+        } else {
+            assert_eq!(status, 404, "{engine}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_single_message_downloads_media_by_default() {
+    for engine in GOWS_AND_WEBJS {
+        let mock = start_engine(engine).await;
+        let (_, english) = get(&mock, &messages_path(ENGLISH_CHAT, "limit=100")).await;
+        let image = rows(&english)
+            .iter()
+            .find(|m| m["hasMedia"] == true)
+            .expect("the seed image");
+        let id = image["id"].as_str().expect("an id");
+        let (_, shown) = get(&mock, &single_path(ENGLISH_CHAT, id)).await;
+        assert!(shown["media"]["url"].is_string(), "{engine}");
+        let (_, hidden) = get(
+            &mock,
+            &format!("{}?downloadMedia=false", single_path(ENGLISH_CHAT, id)),
+        )
+        .await;
+        assert_eq!(hidden["media"]["url"], Value::Null, "{engine}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_message_id_is_404() {
+    for engine in GOWS_AND_WEBJS {
+        let mock = start_engine(engine).await;
+        let (_, member) = sample_ids(&mock).await;
+        for path in [
+            single_path(ENGLISH_CHAT, "false_22222222222@c.us_3EB0FFFFFFFFFFFFFFFF"),
+            single_path(ENGLISH_CHAT, "3EB0FFFFFFFFFFFFFFFF"),
+            // A real message, but in another chat.
+            single_path(ARABIC_CHAT, &member),
+        ] {
+            let (status, body) = get(&mock, &path).await;
+            assert_eq!(status, 404, "{engine}: {path}");
+            assert_eq!(body["statusCode"], 404, "{engine}");
+        }
+        let path = format!(
+            "/api/nobody/chats/{}/messages/{}",
+            encoded(ENGLISH_CHAT),
+            encoded(&member)
+        );
+        assert_eq!(get(&mock, &path).await.0, 404, "{engine}: unknown session");
+    }
+}
+
+fn read_path(chat: &str, query: &str) -> String {
+    format!(
+        "/api/{SESSION}/chats/{}/messages/read?{query}",
+        encoded(chat)
+    )
+}
+
+/// The ids of incoming messages among the newest `count` of `chat`, newest first.
+async fn incoming_among_newest(mock: &MockHandle, chat: &str, count: usize) -> Vec<String> {
+    let (_, page) = get(mock, &messages_path(chat, "limit=1000&merge=false")).await;
+    rows(&page)
+        .iter()
+        .take(count)
+        .filter(|message| message["fromMe"] == false)
+        .map(|message| message["id"].as_str().expect("an id").to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn read_messages_answers_201_with_the_marked_ids() {
+    for engine in GOWS_AND_WEBJS {
+        let mock = start_engine(engine).await;
+        let (status, body) = post_raw(&mock, &read_path(ENGLISH_CHAT, ""), None, "").await;
+        assert_eq!(status, 201, "{engine}");
+        assert_eq!(keys(&body), ["ids"], "{engine}");
+        let expected = incoming_among_newest(&mock, ENGLISH_CHAT, 30).await;
+        assert!(!expected.is_empty());
+        assert_eq!(body["ids"], json!(expected), "{engine}");
+
+        // `messages` as a query param, then as a JSON body (the docs disagree).
+        let newest_two = incoming_among_newest(&mock, ENGLISH_CHAT, 2).await;
+        let (status, body) =
+            post_raw(&mock, &read_path(ENGLISH_CHAT, "messages=2"), None, "").await;
+        assert_eq!(
+            (status.as_u16(), &body["ids"]),
+            (201, &json!(newest_two)),
+            "{engine}"
+        );
+        let (status, body) = post_json(
+            &mock,
+            &read_path(ENGLISH_CHAT, ""),
+            Some(KEY),
+            &json!({ "messages": 2, "days": 7 }),
+        )
+        .await;
+        assert_eq!(
+            (status.as_u16(), &body["ids"]),
+            (201, &json!(newest_two)),
+            "{engine}"
+        );
+
+        // Older than `days` (7 by default): nothing to mark.
+        mock.advance_clock(Duration::from_secs(8 * 24 * 3600));
+        let (status, body) = post_raw(&mock, &read_path(ENGLISH_CHAT, ""), None, "").await;
+        assert_eq!(
+            (status.as_u16(), &body),
+            (201, &json!({ "ids": [] })),
+            "{engine}"
+        );
+        let (_, body) = post_raw(&mock, &read_path(ENGLISH_CHAT, "days=9"), None, "").await;
+        assert_eq!(body["ids"], json!(expected), "{engine}: a wider window");
+
+        let (status, _) = post_raw(
+            &mock,
+            &format!("/api/nobody/chats/{}/messages/read", encoded(ENGLISH_CHAT)),
+            None,
+            "",
+        )
+        .await;
+        assert_eq!(status, 404, "{engine}: unknown session");
+    }
+}
+
+#[tokio::test]
+async fn read_messages_defaults_to_30_direct_and_100_in_groups() {
+    let mock = start().await;
+    let start_s = CLOCK_START_MS / 1000;
+    let direct = "55555555555@c.us";
+    let group = "120363000000000055@g.us";
+    for n in 0..120_i64 {
+        let wa_id = format!("READ{n:04}");
+        mock.emit(
+            SESSION,
+            "message.any",
+            incoming_text(direct, &wa_id, start_s - n, "hi"),
+        )
+        .expect("emit");
+        let mut in_group = incoming_text(group, &format!("G{wa_id}"), start_s - n, "hi");
+        in_group["participant"] = json!("100000000000099@lid");
+        mock.emit(SESSION, "message.any", in_group).expect("emit");
+    }
+    let (_, body) = post_raw(&mock, &read_path(direct, ""), None, "").await;
+    assert_eq!(body["ids"].as_array().map(Vec::len), Some(30));
+    let (_, body) = post_raw(&mock, &read_path(group, ""), None, "").await;
+    assert_eq!(body["ids"].as_array().map(Vec::len), Some(100));
+}
+
+#[tokio::test]
+async fn send_seen_answers_201() {
+    for engine in GOWS_AND_WEBJS {
+        let mock = start_engine(engine).await;
+        let (direct, _) = sample_ids(&mock).await;
+        let body = json!({ "session": SESSION, "chatId": ENGLISH_CHAT, "messageIds": [direct] });
+        let (status, answer) = post_json(&mock, "/api/sendSeen", Some(KEY), &body).await;
+        assert_eq!(status, 201, "{engine}");
+        assert!(answer.is_object(), "{engine}: {answer}");
+
+        let minimal = json!({ "session": SESSION, "chatId": GROUP_CHAT, "participant": null });
+        let (status, _) = post_json(&mock, "/api/sendSeen", Some(KEY), &minimal).await;
+        assert_eq!(status, 201, "{engine}: messageIds is optional");
+
+        for bad in [
+            json!({ "session": SESSION }),
+            json!({ "chatId": ENGLISH_CHAT }),
+            json!({ "session": SESSION, "chatId": 5 }),
+        ] {
+            let (status, answer) = post_json(&mock, "/api/sendSeen", Some(KEY), &bad).await;
+            assert_eq!(status, 400, "{engine}: {bad}");
+            assert_eq!(answer["statusCode"], 400, "{engine}");
+        }
+        let (status, _) = post_raw(&mock, "/api/sendSeen", Some("application/json"), "{").await;
+        assert_eq!(status, 400, "{engine}: broken JSON");
+        let unknown = json!({ "session": "nobody", "chatId": ENGLISH_CHAT });
+        let (status, _) = post_json(&mock, "/api/sendSeen", Some(KEY), &unknown).await;
+        assert_eq!(status, 404, "{engine}");
+    }
 }

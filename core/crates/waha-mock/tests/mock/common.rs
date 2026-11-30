@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use reqwest::StatusCode;
+use reqwest::redirect::Policy;
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-use waha_mock::{MockConfig, MockHandle, MockServer};
+use waha_mock::{Engine, MockConfig, MockHandle, MockServer};
 
 /// The repository root: `core/crates/waha-mock` is three levels down.
 /// `ancestors` is lexical, so it also works for Windows `\\?\` paths.
@@ -38,14 +39,101 @@ pub async fn start_with(config: MockConfig) -> MockHandle {
     MockServer::start(config).await.expect("the mock starts")
 }
 
+/// A mock pretending to run `engine`.
+pub async fn start_engine(engine: Engine) -> MockHandle {
+    start_with(MockConfig {
+        engine,
+        ..MockConfig::default()
+    })
+    .await
+}
+
+/// Every engine, in the order the research tables use.
+pub const ENGINES: [Engine; 4] = [Engine::Webjs, Engine::Wpp, Engine::Noweb, Engine::Gows];
+
 /// An HTTP client that gives up after [`WAIT`] and never uses a proxy, so a
 /// stuck handler fails the test and a proxy in the environment can't interfere.
+/// It follows redirects like reqwest's default.
 pub fn client() -> reqwest::Client {
+    client_with(Policy::default())
+}
+
+/// Like [`client`], but it never follows a redirect.
+pub fn no_redirect_client() -> reqwest::Client {
+    client_with(Policy::none())
+}
+
+fn client_with(redirects: Policy) -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(WAIT)
         .no_proxy()
+        .redirect(redirects)
         .build()
         .expect("the client builds")
+}
+
+/// Waits until `check` holds, giving the mock's tasks a turn between checks,
+/// for at most [`WAIT`]. For what the mock does after a client has gone away,
+/// which no answer can signal. It never sleeps.
+pub async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let waited = tokio::time::timeout(WAIT, async {
+        while !check() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "timed out waiting until {what}");
+}
+
+/// An id with `@` encoded, for a path segment.
+pub fn encoded(id: &str) -> String {
+    id.replace('@', "%40")
+}
+
+/// A response's status, `Content-Type` and raw body.
+#[derive(Debug)]
+pub struct Fetched {
+    pub status: StatusCode,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// `GET` an absolute URL, with `key` in the `X-Api-Key` header if given.
+pub async fn get_bytes(url: &str, key: Option<&str>) -> Fetched {
+    let mut request = client().get(url);
+    if let Some(key) = key {
+        request = request.header("X-Api-Key", key);
+    }
+    let response = request.send().await.expect("the request completes");
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = response.bytes().await.expect("the body arrives").to_vec();
+    Fetched {
+        status,
+        content_type,
+        body,
+    }
+}
+
+/// `POST` a raw body (no `Content-Type` unless given) with the default key.
+pub async fn post_raw(
+    mock: &MockHandle,
+    path: &str,
+    content_type: Option<&str>,
+    body: &str,
+) -> (StatusCode, Value) {
+    let mut request = client()
+        .post(format!("{}{path}", mock.base_url()))
+        .header("X-Api-Key", KEY)
+        .body(body.to_owned());
+    if let Some(content_type) = content_type {
+        request = request.header(reqwest::header::CONTENT_TYPE, content_type);
+    }
+    into_json(request.send().await.expect("the request completes")).await
 }
 
 /// `GET` with the default key in the `X-Api-Key` header.
