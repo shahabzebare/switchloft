@@ -67,3 +67,28 @@ impl StoreError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use super::*;
+
+    /// A wrapped error is either the message or the source, never both:
+    /// reporters that walk the source chain would print it twice.
+    #[test]
+    fn error_messages_do_not_repeat_their_source() {
+        let errors = [
+            StoreError::from(std::io::Error::other("disk on fire")),
+            StoreError::from(rusqlite_migration::Error::MigrationDefinition(
+                rusqlite_migration::MigrationDefinitionError::DatabaseTooFarAhead,
+            )),
+            StoreError::CommitFailed(Arc::new(rusqlite::Error::InvalidQuery)),
+        ];
+        for error in errors {
+            let source = error.source().expect("keeps its source").to_string();
+            let message = error.to_string();
+            assert!(!message.contains(&source), "{message:?} repeats {source:?}");
+        }
+    }
+}
