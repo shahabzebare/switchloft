@@ -113,8 +113,48 @@ jobs:
       - name: Test
         # Golden tests render pixels and only run on Linux (spec P0-06, R4).
         run: just test-app ${{ runner.os != 'Linux' && '--exclude-tags golden' || '' }}
+      # Cargokit builds the bridge with its own --target-dir inside the Flutter
+      # build tree, which rust-cache doesn't see (spec P0-06c). Cargo's
+      # build.build-dir moves everything but the final libraries to a fixed
+      # folder, and only that folder is cached. The Flutter build output isn't.
+      - name: Prepare the cargokit cache key
+        id: cargokit-key
+        env:
+          TOOLCHAIN_HASH: ${{ hashFiles('rust-toolchain.toml') }}
+        # rust-toolchain.toml only says "stable", so the rustc release is in
+        # the key too: a new stable Rust on the runner starts a new entry.
+        run: |
+          release=$(rustc -vV | tr -d '\r' | sed -n 's/^release: //p')
+          if [ -z "$release" ]; then
+            echo "::error::Could not read the rustc release for the cargokit cache key."
+            exit 1
+          fi
+          echo "prefix=cargokit-$RUNNER_OS-$RUNNER_ARCH-flutter$FLUTTER_VERSION-rustc$release-$TOOLCHAIN_HASH-" >> "$GITHUB_OUTPUT"
+      - name: Cache the cargokit build folder
+        id: cargokit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cargokit-build
+          key: ${{ steps.cargokit-key.outputs.prefix }}${{ hashFiles('core/Cargo.lock') }}
+          # Without the lock hash: a Cargo.lock change reuses the newest entry
+          # and rebuilds only the crates that changed.
+          restore-keys: ${{ steps.cargokit-key.outputs.prefix }}
+      - name: Make the workspace sources newer than the cache
+        # Cargo judges workspace crates by file times. An entry saved by a run
+        # that compiled after this checkout would look newer than these sources
+        # and hide their changes, so every workspace crate recompiles and only
+        # third-party crates come from the cache. The marker lets the report
+        # step tell this run's units from restored ones.
+        run: |
+          find core/crates -type f -exec touch {} +
+          touch "$RUNNER_TEMP/cargokit-build-start"
       - name: Debug desktop build (also compiles the Rust core through cargokit)
         working-directory: app
+        env:
+          CARGO_BUILD_BUILD_DIR: ${{ runner.temp }}/cargokit-build
+          # rust-cache sets this for the job already. Repeated here because
+          # incremental data would only make the cache entry bigger.
+          CARGO_INCREMENTAL: 0
         # RUNNER_OS is Linux, macOS or Windows; flutter build takes it in lower case.
         run: flutter build "$(printf '%s' "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')" --debug
       - name: Report what cargo rebuilt for the bridge
@@ -125,6 +165,7 @@ jobs:
         # cache off (spec P0-06c).
         env:
           BRIDGE_CARGO_BUILD_DIR: ${{ runner.temp }}/cargokit-build
+          EXACT_HIT: ${{ steps.cargokit-cache.outputs.cache-hit == 'true' }}
         run: |
           dir=$BRIDGE_CARGO_BUILD_DIR
           marker=$RUNNER_TEMP/cargokit-build-start
@@ -143,7 +184,7 @@ jobs:
           total=$(printf '%s' "$units" | grep -c . || true)
           count=$(printf '%s' "$rebuilt" | grep -c . || true)
           size=$(du -sm . | cut -f1)
-          echo "::notice title=cargokit cache::Cargo reused $((total - count)) and rebuilt $count of $total units for the bridge (folder $size MB)."
+          echo "::notice title=cargokit cache::Cargo reused $((total - count)) and rebuilt $count of $total units for the bridge (exact cache hit: $EXACT_HIT; folder $size MB)."
           echo "Rebuilt units:"
           printf '%s\n' "$rebuilt"
 
