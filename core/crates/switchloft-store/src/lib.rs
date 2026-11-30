@@ -202,7 +202,8 @@ impl Store {
     /// # Errors
     ///
     /// The operation's own error; [`StoreError::ReadPanicked`] when it
-    /// panicked.
+    /// panicked; [`StoreError::TaskFailed`] when its blocking task was
+    /// cancelled (the runtime is shutting down) or the pool was closed.
     pub async fn read<T, F>(&self, op: F) -> Result<T, StoreError>
     where
         T: Send + 'static,

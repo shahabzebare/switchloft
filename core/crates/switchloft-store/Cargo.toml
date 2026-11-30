@@ -23,4 +23,3 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 [dev-dependencies]
 insta.workspace = true
 proptest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
