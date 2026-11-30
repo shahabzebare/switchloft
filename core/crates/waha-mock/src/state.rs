@@ -621,6 +621,50 @@ mod tests {
     }
 
     #[test]
+    fn interleave_of_one_chat_is_its_timestamp_order() {
+        let arrivals = [("e", 50), ("a", 10), ("c", 30), ("b", 30), ("d", 20)];
+        let chat = chat_with("1@c.us", &arrivals);
+        // By timestamp, then arrival order for ties: what the sort path gives.
+        let mut expected: Vec<(i64, usize, &str)> = arrivals
+            .iter()
+            .enumerate()
+            .map(|(arrival, (id, at))| (*at, arrival, *id))
+            .collect();
+        expected.sort_unstable();
+        let expected: Vec<&str> = expected.into_iter().map(|(.., id)| id).collect();
+        let ids: Vec<&str> = interleave(&[&chat])
+            .iter()
+            .map(|m| m["id"].as_str().expect("id"))
+            .collect();
+        assert_eq!(ids, expected, "the fast path matches the sorted order");
+        assert_eq!(ids, ["a", "d", "c", "b", "e"]);
+    }
+
+    /// The single-chat fast path relies on `Chat::messages` being oldest
+    /// first, so a chat filled any other way must not page silently out of
+    /// order.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "oldest first")]
+    fn interleave_refuses_a_chat_that_is_not_oldest_first() {
+        let mut chat = Chat::new("1@c.us", None);
+        chat.messages.push(message("late", 20));
+        chat.messages.push(message("early", 10));
+        let _ = interleave(&[&chat]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "oldest first")]
+    fn the_tenk_chat_must_come_oldest_first() {
+        let mut sessions = crate::seed::sessions(&mut Clock::new(0));
+        add_tenk_chat(
+            &mut sessions,
+            vec![message("late", 20), message("early", 10)],
+        );
+    }
+
+    #[test]
     fn a_thread_covers_both_halves_of_a_pair_only_with_merge() {
         let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned(), None);
         let sessions = state.read_sessions();
