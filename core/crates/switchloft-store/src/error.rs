@@ -6,6 +6,8 @@ use std::sync::Arc;
 ///
 /// No message repeats a row value: rows hold phone numbers and message text.
 /// SQLite's own messages name tables, columns and constraints, never values.
+/// A wrapped error is reached through [`source`](std::error::Error::source):
+/// the message never repeats it.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum StoreError {
@@ -14,10 +16,10 @@ pub enum StoreError {
     Sqlite(#[from] rusqlite::Error),
     /// A schema migration failed, or the file has a newer schema than this
     /// build knows.
-    #[error("schema migration failed: {0}")]
+    #[error("schema migration failed")]
     Migration(#[from] rusqlite_migration::Error),
     /// Creating the data folder or starting the writer thread failed.
-    #[error("store I/O failed: {0}")]
+    #[error("store I/O failed")]
     Io(#[from] std::io::Error),
     /// SQLite refused to switch the file to WAL mode.
     #[error("the database did not switch to WAL mode")]
@@ -39,7 +41,7 @@ pub enum StoreError {
     WriterGone,
     /// The batch's `COMMIT` failed, so this operation's writes were rolled
     /// back with the rest of its batch.
-    #[error("the batch commit failed: {0}")]
+    #[error("the batch commit failed")]
     CommitFailed(#[source] Arc<rusqlite::Error>),
     /// The batch's transaction ended before it could commit (SQLite rolled it
     /// back), so this operation's writes were lost with the rest of its batch.
