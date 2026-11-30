@@ -89,4 +89,15 @@ unit .fingerprint/switchloft-bridge-3333/lib-switchloft_bridge.json built
 run_report
 expect passes_with_the_older_fingerprint_layout 0 "Cargo reused 1 and rebuilt 1 of 2 units"
 
+# rustc fails, so there is no host triple: the report must say that, not
+# blame the build folder. A fake rustc comes first on PATH.
+new_case fails_clearly_when_rustc_gives_no_host_triple
+fake_bin="$tmp/fake-bin"
+mkdir -p "$fake_bin"
+printf '#!/bin/sh\necho "error: no default toolchain" >&2\nexit 1\n' > "$fake_bin/rustc"
+chmod +x "$fake_bin/rustc"
+out=$(PATH="$fake_bin:$PATH" sh "$report" "$case_dir/build" "$case_dir/marker" true 2>&1)
+code=$?
+expect fails_clearly_when_rustc_gives_no_host_triple nonzero "::error title=cargokit cache::Could not read the host triple from rustc -vV"
+
 exit $failed
