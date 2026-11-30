@@ -5,7 +5,11 @@
 # Cargokit hides cargo's output, so this lists the units cargo compiled in
 # this run: their fingerprints are newer than the marker, which the job makes
 # just before the build. It fails if cargo didn't build in the cached folder,
-# so a change in Flutter, cargokit or Cargo can't quietly turn the cache off.
+# so a change in Flutter, cargokit or Cargo can't quietly turn the cache off:
+# - cold run: the folder doesn't exist;
+# - warm run: the restored folder exists, but switchloft-bridge wasn't rebuilt
+#   in it. The job touches every workspace source before the build, so a
+#   build that used the folder always writes a new bridge fingerprint.
 # POSIX sh; needs rustc, find and du.
 set -u
 dir=$1
@@ -29,3 +33,7 @@ size=$(du -sm . | cut -f1)
 echo "::notice title=cargokit cache::Cargo reused $((total - count)) and rebuilt $count of $total units for the bridge (exact cache hit: $exact_hit; folder $size MB)."
 echo "Rebuilt units:"
 printf '%s\n' "$rebuilt"
+if ! printf '%s\n' "$rebuilt" | grep -q '/lib-switchloft_bridge\.json$'; then
+  echo "::error title=cargokit cache::Cargo didn't rebuild switchloft-bridge in $dir in this run, so it built somewhere else and the restored cache did nothing. Check that CARGO_BUILD_BUILD_DIR reaches cargokit's cargo."
+  exit 1
+fi
