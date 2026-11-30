@@ -59,7 +59,8 @@ impl Fault {
     /// Hold each of the next `calls` calls until all of them have arrived,
     /// then let them through together. A test can prove that a client sends
     /// requests in parallel: a client that waits for one answer before the
-    /// next request never gets one.
+    /// next request never gets one. A call whose client gives up while held
+    /// still counts as arrived.
     pub fn barrier(calls: usize) -> Self {
         Self {
             kind: FaultKind::Barrier(calls),
