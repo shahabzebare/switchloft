@@ -1,10 +1,12 @@
-//! The request log (spec M3-02, R7): one record per finished request, with
-//! the key masked everywhere and real-clock times for concurrency checks.
+//! The request log (spec M3-02, R7): one record per request, with the key
+//! masked everywhere and real-clock times for concurrency checks.
 //!
 //! The layer sits outside every other layer except the stderr logger, so a
 //! held or faulted call is logged with its real duration, and a 401 is logged
-//! too. Requests to `/_mock/emit`, `/_mock/fault` and `/_mock/requests` are
-//! the test talking to the mock and aren't logged.
+//! too. A call whose client goes away before the answer (say, a timeout
+//! while a fault holds it) is logged without a status when the mock notices.
+//! Requests to `/_mock/emit`, `/_mock/fault` and `/_mock/requests` are the
+//! test talking to the mock and aren't logged.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -40,17 +42,21 @@ pub struct RequestRecord {
     /// Whether the request carried an `X-Api-Key` header or an `x-api-key`
     /// query param (any case), whatever its value.
     pub key_present: bool,
-    /// The HTTP status of the answer.
-    pub status: u16,
+    /// The HTTP status of the answer, or `None` if the client went away
+    /// before the mock answered (for example a client timeout while a fault
+    /// held the call).
+    pub status: Option<u16>,
     /// When the mock received the request, since the mock started (real clock).
     pub started: Duration,
-    /// When the answer was ready, since the mock started (real clock).
+    /// When the answer was ready, or when the mock noticed the client was
+    /// gone, since the mock started (real clock).
     pub ended: Duration,
 }
 
 impl RequestRecord {
     /// The record as `/_mock/requests` shows it: camelCase fields, the query
-    /// as `[name, value]` pairs and times in microseconds.
+    /// as `[name, value]` pairs, a null status for an abandoned call, and
+    /// times in microseconds.
     pub(crate) fn to_json(&self) -> Value {
         let micros = |at: Duration| u64::try_from(at.as_micros()).unwrap_or(u64::MAX);
         json!({
@@ -120,7 +126,7 @@ impl RequestLog {
     }
 }
 
-/// Records each request once it has an answer.
+/// Records each request once it has an answer, or once its client has gone.
 pub(crate) async fn record(
     Shared(state): Shared<Arc<State>>,
     request: Request,
@@ -130,23 +136,51 @@ pub(crate) async fn record(
         return next.run(request).await;
     }
     let started = state.requests.since_origin();
-    let method = request.method().to_string();
     let (path, query) = masked_target(request.uri(), &state.api_key);
     let key_present = request.headers().contains_key(KEY_PARAM)
         || query_names(request.uri())
             .iter()
             .any(|name| name.eq_ignore_ascii_case(KEY_PARAM));
+    let mut pending = Pending {
+        state: Arc::clone(&state),
+        record: Some(RequestRecord {
+            method: request.method().to_string(),
+            path,
+            query,
+            key_present,
+            status: None,
+            started,
+            ended: started,
+        }),
+    };
+    // When the client goes away, hyper drops this future here, and
+    // `pending` logs the call without a status.
     let response = next.run(request).await;
-    state.requests.push(RequestRecord {
-        method,
-        path,
-        query,
-        key_present,
-        status: response.status().as_u16(),
-        started,
-        ended: state.requests.since_origin(),
-    });
+    pending.finish(Some(response.status().as_u16()));
     response
+}
+
+/// A call not yet logged. Dropping it unfinished logs it without a status.
+struct Pending {
+    state: Arc<State>,
+    record: Option<RequestRecord>,
+}
+
+impl Pending {
+    /// Logs the call once, ending now.
+    fn finish(&mut self, status: Option<u16>) {
+        if let Some(mut record) = self.record.take() {
+            record.status = status;
+            record.ended = self.state.requests.since_origin();
+            self.state.requests.push(record);
+        }
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.finish(None);
+    }
 }
 
 fn decoded_query(uri: &Uri) -> Vec<(String, String)> {
@@ -213,7 +247,7 @@ mod tests {
             path: "/api/sessions".to_owned(),
             query: Vec::new(),
             key_present: true,
-            status: 200,
+            status: Some(200),
             started: Duration::from_millis(started_ms),
             ended: Duration::from_millis(ended_ms),
         }

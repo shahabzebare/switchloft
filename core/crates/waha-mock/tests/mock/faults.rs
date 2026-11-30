@@ -33,8 +33,8 @@ async fn an_injected_501_hits_exactly_the_next_call() {
         json!({ "message": "Not Implemented", "statusCode": 501 })
     );
     assert_eq!(statuses(&mock, &overview(), 2).await, [200, 200]);
-    let logged: Vec<u16> = mock.requests().iter().map(|r| r.status).collect();
-    assert_eq!(logged, [501, 200, 200]);
+    let logged: Vec<Option<u16>> = mock.requests().iter().map(|r| r.status).collect();
+    assert_eq!(logged, [Some(501), Some(200), Some(200)]);
 }
 
 #[tokio::test]

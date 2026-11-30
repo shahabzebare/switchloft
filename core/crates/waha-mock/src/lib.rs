@@ -183,9 +183,10 @@ impl MockHandle {
         self.state.foreign().await
     }
 
-    /// Every finished request so far, oldest first (R7). Requests to
-    /// `/_mock/emit`, `/_mock/fault` and `/_mock/requests` aren't recorded.
-    /// The log keeps the latest 10,000.
+    /// Every request so far, oldest first (R7). A request is recorded once
+    /// it has an answer, or with no status once the mock notices that its
+    /// client went away. Requests to `/_mock/emit`, `/_mock/fault` and
+    /// `/_mock/requests` aren't recorded. The log keeps the latest 10,000.
     pub fn requests(&self) -> Vec<RequestRecord> {
         self.state.requests.records()
     }

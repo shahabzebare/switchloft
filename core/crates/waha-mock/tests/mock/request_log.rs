@@ -9,8 +9,7 @@ use waha_mock::seed::SESSION;
 use waha_mock::{Fault, MockConfig};
 
 use crate::common::{
-    KEY, client, eventually, get, get_with_key, keys, post_json, start, start_with, ws,
-    ws_connect,
+    KEY, client, eventually, get, get_with_key, keys, post_json, start, start_with, ws, ws_connect,
 };
 
 fn pairs(query: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -42,12 +41,12 @@ async fn the_request_log_records_method_path_query_key_status_and_times() {
     assert_eq!(first.path, path, "the raw path, %40 and all");
     assert_eq!(first.query, pairs(&[("limit", "5"), ("sortOrder", "asc")]));
     assert!(first.key_present);
-    assert_eq!(first.status, 200);
+    assert_eq!(first.status, Some(200));
     assert!(first.started <= first.ended);
     let second = &records[1];
-    assert_eq!((second.status, second.key_present), (401, false));
+    assert_eq!((second.status, second.key_present), (Some(401), false));
     let third = &records[2];
-    assert_eq!((third.method.as_str(), third.status), ("POST", 201));
+    assert_eq!((third.method.as_str(), third.status), ("POST", Some(201)));
     assert!(records.windows(2).all(|w| w[0].started <= w[1].started));
 
     // The HTTP view shows the same records.
@@ -131,6 +130,10 @@ async fn a_call_the_client_gives_up_on_is_still_logged() {
     assert_eq!(get(&mock, "/api/sessions").await.0, 200);
 
     eventually("both calls are logged", || mock.requests().len() == 2).await;
+    let records = mock.requests();
+    let statuses: Vec<Option<u16>> = records.iter().map(|record| record.status).collect();
+    assert_eq!(statuses, [None, Some(200)], "{records:#?}");
+    assert!(records[0].started <= records[0].ended);
     let (_, listed) = get(&mock, "/_mock/requests").await;
     assert_eq!(listed[0]["path"], "/api/sessions", "{listed}");
     assert_eq!(listed[0]["status"], Value::Null, "no answer was sent");
