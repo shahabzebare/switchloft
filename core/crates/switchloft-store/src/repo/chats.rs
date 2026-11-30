@@ -399,6 +399,55 @@ mod tests {
         assert_eq!(rows, 1);
     }
 
+    /// Ingest and sync deliver the same chat again and again with WAHA's
+    /// data only. That must never wipe what the app owns: unread counts,
+    /// archive, pin, mute and the draft.
+    #[test]
+    fn chat_upsert_keeps_the_app_owned_columns() {
+        let dir = TempDir::new("chat-app-owned");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let id = support::chat_id("15550001111");
+        let local = Chat {
+            unread: 7,
+            unread_mentions: 2,
+            archived: true,
+            pinned: true,
+            muted_until: Some(1_800_000_000),
+            draft: Some("half a thought".to_owned()),
+            ..support::chat(&key, &id, 10)
+        };
+        let pk = upsert(&WriteConn::new(&conn), &local).expect("inserts");
+
+        let from_waha = Chat {
+            name: Some("Renamed".to_owned()),
+            avatar_media: Some("hash-2".to_owned()),
+            last_msg_pk: Some(MessagePk::new(9)),
+            raw_json: Some(r#"{"engine":"y"}"#.to_owned()),
+            ..support::chat(&key, &id, 20)
+        };
+        assert_eq!(
+            upsert(&WriteConn::new(&conn), &from_waha).expect("updates"),
+            pk
+        );
+        let expected = Chat {
+            unread: local.unread,
+            unread_mentions: local.unread_mentions,
+            archived: local.archived,
+            pinned: local.pinned,
+            muted_until: local.muted_until,
+            draft: local.draft.clone(),
+            ..from_waha
+        };
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key, &id).expect("reads"),
+            Some(StoredChat {
+                pk,
+                chat: expected
+            })
+        );
+    }
+
     #[test]
     fn chat_get_round_trips_every_column() {
         let dir = TempDir::new("chat-round-trip");

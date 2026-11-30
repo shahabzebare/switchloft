@@ -575,6 +575,44 @@ mod tests {
         assert_eq!(rows, 1);
     }
 
+    /// WAHA re-delivers messages (`message.any`, gap-fill, inclusive history
+    /// pages) without the app's own columns. A re-delivery must never unlink
+    /// the optimistic send (`temp_id`) or the downloaded file (`media_hash`).
+    #[test]
+    fn message_upsert_keeps_temp_id_and_media_hash() {
+        let dir = TempDir::new("message-app-owned");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let message = full_message(&key);
+        let pk = upsert(&WriteConn::new(&conn), &message).expect("inserts");
+
+        for (temp_id, media_hash) in [(None, None), (Some("tmp-2"), Some("hash-2"))] {
+            let redelivered = Message {
+                temp_id: temp_id.map(str::to_owned),
+                media_hash: media_hash.map(str::to_owned),
+                body: Some("edited".to_owned()),
+                ..message.clone()
+            };
+            assert_eq!(
+                upsert(&WriteConn::new(&conn), &redelivered).expect("updates"),
+                pk
+            );
+            let expected = Message {
+                temp_id: message.temp_id.clone(),
+                media_hash: message.media_hash.clone(),
+                ..redelivered
+            };
+            assert_eq!(
+                get(&ReadConn::new(&conn), &key, &message.id).expect("reads"),
+                Some(StoredMessage {
+                    pk,
+                    message: expected
+                }),
+                "re-delivered with {temp_id:?}, {media_hash:?}"
+            );
+        }
+    }
+
     /// R8: the stored ack is `stored.merge(new)` for all 36 pairs, and a
     /// missing ack on either side keeps the other.
     #[test]

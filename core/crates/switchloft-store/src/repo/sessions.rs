@@ -324,6 +324,36 @@ mod tests {
         );
     }
 
+    /// A resync upserts WAHA's view of the session, which has no color. The
+    /// color the app assigned when the session was new (M1-15 R11) stays.
+    #[test]
+    fn session_upsert_keeps_its_color() {
+        let dir = TempDir::new("session-color");
+        let conn = support::migrated_conn(&dir);
+        let server = support::server(1);
+        servers::insert(&WriteConn::new(&conn), &server).expect("inserts");
+        let key = support::session_key(server.id, "default");
+        let first = full_session(key.clone());
+        upsert(&WriteConn::new(&conn), &first).expect("inserts");
+
+        for color in [None, Some(1)] {
+            let resynced = Session {
+                status: SessionStatus::Stopped,
+                color,
+                ..first.clone()
+            };
+            upsert(&WriteConn::new(&conn), &resynced).expect("updates");
+            assert_eq!(
+                get(&ReadConn::new(&conn), &key).expect("reads"),
+                Some(Session {
+                    color: first.color,
+                    ..resynced
+                }),
+                "resynced with color {color:?}"
+            );
+        }
+    }
+
     /// `Debug` never prints the JSON columns: the config can hold a proxy
     /// password and webhook HMAC keys (research engines-config-infra.md,
     /// gotcha 14), and status data can hold a passkey challenge.
