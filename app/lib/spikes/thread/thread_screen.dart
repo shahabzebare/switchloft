@@ -8,6 +8,7 @@ import '../../src/rust/api/spike.dart';
 import 'bubbles.dart';
 import 'frame_report.dart';
 import 'jump_scroll_controller.dart';
+import 'selection/thread_selection.dart';
 import 'thread_controller.dart';
 import 'thread_source.dart';
 
@@ -48,6 +49,7 @@ class ThreadSpikeScreen extends StatefulWidget {
     this.pickDate,
     this.pageSize = 50,
     this.radius = 50,
+    this.selectionMode = SelectionMode.perBubble,
   });
 
   final ThreadSource source;
@@ -64,6 +66,12 @@ class ThreadSpikeScreen extends StatefulWidget {
 
   /// Messages loaded on each side of a jump target (P0-11 R1).
   final int radius;
+
+  /// How text is selected when the screen opens (P0-12 R1). The toolbar
+  /// toggles it. Per bubble by default: selection across bubbles drops
+  /// text from mixed Arabic and English messages (P0-12 R5, see
+  /// docs/spikes/P0-12-selection.md).
+  final SelectionMode selectionMode;
 
   @override
   State<ThreadSpikeScreen> createState() => ThreadSpikeScreenState();
@@ -104,6 +112,10 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen>
   );
 
   late final math.Random _random = widget.random ?? math.Random();
+  late SelectionMode _selectionMode = widget.selectionMode;
+
+  /// How text is selected now (P0-12 R1).
+  SelectionMode get selectionMode => _selectionMode;
   int _generation = 0;
   bool _atBottom = true;
   int _added = 0;
@@ -143,18 +155,37 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen>
   /// thread is laid out afresh (P0-11 R2).
   void _startLayout() {
     _generation = controller.generation;
-    final old = _scroll..removeListener(_onScroll);
     final jumped = controller.target != null;
-    _scroll = JumpScrollController(
-      startAt: jumped ? (height) => -(1 - jumpAnchor) * height : null,
-    )..addListener(_onScroll);
-    // The old view lets go of it when the new one replaces it.
-    SchedulerBinding.instance.addPostFrameCallback((_) => old.dispose());
+    _replaceScroll(jumped ? (height) => -(1 - jumpAnchor) * height : null);
     if (jumped) {
       unawaited(_highlight.reverse(from: 1));
     } else {
       _highlight.value = 0;
     }
+  }
+
+  /// Gives the next thread view a new scroll controller that starts at
+  /// [startAt] of the viewport height, or at the bottom.
+  void _replaceScroll(double Function(double)? startAt) {
+    final old = _scroll..removeListener(_onScroll);
+    _scroll = JumpScrollController(startAt: startAt)..addListener(_onScroll);
+    // The old view lets go of it when the new one replaces it.
+    SchedulerBinding.instance.addPostFrameCallback((_) => old.dispose());
+  }
+
+  /// P0-12 R1: switches between selection across bubbles and selection per
+  /// bubble. The thread is built afresh, at the same scroll offset: moving
+  /// the lazy list out from under a `SelectionArea` (with a `GlobalKey`)
+  /// crashes in Flutter's `_SelectionKeepAliveState.remove`.
+  void _toggleSelectionMode() {
+    final offset = _scroll.hasClients ? _scroll.position.pixels : null;
+    setState(() {
+      _selectionMode = switch (_selectionMode) {
+        SelectionMode.area => SelectionMode.perBubble,
+        SelectionMode.perBubble => SelectionMode.area,
+      };
+      _replaceScroll(offset == null ? null : (_) => offset);
+    });
   }
 
   void _onScroll() {
@@ -408,6 +439,18 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen>
             onPressed: controller.canAddMessage ? _addMessage : null,
           ),
           IconButton(
+            key: const ValueKey('selection-mode'),
+            tooltip: switch (_selectionMode) {
+              SelectionMode.area => 'Switch to selection per bubble',
+              SelectionMode.perBubble => 'Switch to selection across bubbles',
+            },
+            icon: Icon(switch (_selectionMode) {
+              SelectionMode.area => Icons.select_all,
+              SelectionMode.perBubble => Icons.crop_square,
+            }),
+            onPressed: _toggleSelectionMode,
+          ),
+          IconButton(
             key: const ValueKey('auto-scroll'),
             tooltip: 'Scroll to the oldest and back, and measure frames',
             icon: const Icon(Icons.speed),
@@ -441,7 +484,12 @@ class ThreadSpikeScreenState extends State<ThreadSpikeScreen>
             Expanded(
               child: Stack(
                 children: [
-                  Positioned.fill(child: _thread()),
+                  Positioned.fill(
+                    child: ThreadSelection(
+                      mode: _selectionMode,
+                      child: _thread(),
+                    ),
+                  ),
                   // In the body rather than the Scaffold's FAB slot, so it
                   // comes and goes without an animation.
                   if (showLatest)

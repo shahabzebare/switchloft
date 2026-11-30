@@ -12,6 +12,7 @@ import '../../core/text/format_spans.dart';
 import '../../core/text/text_direction.dart';
 import '../../core/text/whatsapp_format.dart';
 import '../../src/rust/api/spike.dart';
+import 'selection/thread_selection.dart';
 
 // Spike code (P0-10, #11): message bubbles for the thread spike. #73 turns
 // them into production widgets with theme tokens and localized strings.
@@ -98,28 +99,35 @@ class MessageBubble extends StatelessWidget {
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
+      // Only the message text can be selected: the sender, quote, media and
+      // time are left out (P0-12 R2).
       children: [
-        if (!m.fromMe) _SenderLabel(sender: m.sender),
+        if (!m.fromMe)
+          SelectionContainer.disabled(child: _SenderLabel(sender: m.sender)),
         if (m.reply case final reply?)
-          if ((reply.pk, onQuoteTap) case (final int pk, final onTap?))
-            MouseRegion(
-              key: ValueKey('quote-${m.pk}'),
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                onTap: () => onTap(pk),
-                child: Semantics(
-                  button: true,
-                  child: ReplyPreview(reply: reply),
+          SelectionContainer.disabled(
+            child: switch ((reply.pk, onQuoteTap)) {
+              (final int pk, final onTap?) => MouseRegion(
+                key: ValueKey('quote-${m.pk}'),
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => onTap(pk),
+                  child: Semantics(
+                    button: true,
+                    child: ReplyPreview(reply: reply),
+                  ),
                 ),
               ),
-            )
-          else
-            ReplyPreview(reply: reply),
-        switch (m.kind) {
-          SpikeMessageKind.image => ImageBody(message: m, maxWidth: maxWidth),
-          SpikeMessageKind.voice => VoiceBody(message: m, maxWidth: maxWidth),
-          SpikeMessageKind.text => const SizedBox.shrink(),
-        },
+              _ => ReplyPreview(reply: reply),
+            },
+          ),
+        SelectionContainer.disabled(
+          child: switch (m.kind) {
+            SpikeMessageKind.image => ImageBody(message: m, maxWidth: maxWidth),
+            SpikeMessageKind.voice => VoiceBody(message: m, maxWidth: maxWidth),
+            SpikeMessageKind.text => const SizedBox.shrink(),
+          },
+        ),
         if (m.body.isNotEmpty)
           TextBody(
             key: ValueKey('body-${m.pk}'),
@@ -138,11 +146,16 @@ class MessageBubble extends StatelessWidget {
             .withValues(alpha: 0.3 * strength.clamp(0, 1)),
         child: child,
       ),
-      child: _row(m, brightness, content),
+      child: _row(context, m, brightness, content),
     );
   }
 
-  Widget _row(SpikeMessageDto m, Brightness brightness, Widget content) {
+  Widget _row(
+    BuildContext context,
+    SpikeMessageDto m,
+    Brightness brightness,
+    Widget content,
+  ) {
     return Padding(
       padding: const EdgeInsetsDirectional.symmetric(
         horizontal: 12,
@@ -157,29 +170,36 @@ class MessageBubble extends StatelessWidget {
             minWidth: 64,
             maxWidth: maxWidth + 2 * _padding,
           ),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: m.fromMe
-                  ? SpikeColors.sent(brightness)
-                  : SpikeColors.received(brightness),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(_padding, 6, _padding, 4),
-              // The time sits in its own row at the bottom end. A Stack keeps
-              // the bubble as wide as its content, without intrinsic layout.
-              child: Stack(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: _timeHeight),
-                    child: content,
-                  ),
-                  PositionedDirectional(
-                    end: 0,
-                    bottom: 0,
-                    child: _TimeLabel(ts: m.ts),
-                  ),
-                ],
+          child: ThreadSelection.bubble(
+            context,
+            body: m.body,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: m.fromMe
+                    ? SpikeColors.sent(brightness)
+                    : SpikeColors.received(brightness),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(_padding, 6, _padding, 4),
+                // The time sits in its own row at the bottom end. A Stack
+                // keeps the bubble as wide as its content, without intrinsic
+                // layout.
+                child: Stack(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: _timeHeight),
+                      child: content,
+                    ),
+                    PositionedDirectional(
+                      end: 0,
+                      bottom: 0,
+                      child: SelectionContainer.disabled(
+                        child: _TimeLabel(ts: m.ts),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
