@@ -43,7 +43,7 @@ Desktop build tools for your OS:
 | Job | What it runs | Reproduce locally |
 |---|---|---|
 | `rust` (one per OS) | `cargo fmt --check`, clippy with warnings as errors, `cargo test`, the crate dependency check, the secrets-in-the-bridge check. On Linux also: the Secret Service fallback test | `just lint-rust && just test-rust && just check-deps && just check-secrets`. Linux only: `cd core && cargo test -p switchloft-sys --lib -- --ignored --exact secrets::tests::linux_without_secret_service_opens_locked_file_store` (needs a machine without a Secret Service) |
-| `app` (one per OS) | `just setup`, `dart format` check, `flutter analyze`, `flutter test` (golden tests on Linux only), and a debug desktop build that also compiles the Rust core | `just setup && just lint-app && just test-app`, then `flutter build <os> --debug` in `app/` |
+| `app` (one per OS) | `just setup`, `dart format` check, `flutter analyze`, `flutter test` (golden tests on Linux only), and a debug desktop build that also compiles the Rust core (its Cargo build folder is cached, see **Caches** below) | `just setup && just lint-app && just test-app`, then `flutter build <os> --debug` in `app/` |
 | `codegen drift` (Linux) | Regenerates the flutter_rust_bridge code and fails if it differs from what's committed | `just codegen && git status --porcelain` (must print nothing) |
 | `ci-ok` | Passes only if every job above passed | |
 
@@ -60,6 +60,21 @@ for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
   cargo clippy -p switchloft-sys --target "$target" --no-default-features --all-targets -- -D warnings
 done
 ```
+
+**Caches:** `Swatinem/rust-cache` keeps `~/.cargo` and `core/target` for each job and OS, and `subosito/flutter-action` keeps the Flutter SDK and the pub cache. The `app` job also keeps the bridge's Cargo build folder (spec P0-06c):
+- Cargokit gives cargo its own `--target-dir` inside the Flutter build tree, which rust-cache doesn't see. So the debug build sets Cargo's `build.build-dir` (`CARGO_BUILD_BUILD_DIR`) to `$RUNNER_TEMP/cargokit-build`. Cargo keeps everything but the final libraries there, and only that folder is cached: never cargokit's Dart tool, Xcode's files or the Flutter build output.
+- The key is `cargokit-<OS>-<CPU>-flutter<version>-rustc<release>-<hash of rust-toolchain.toml>-<hash of core/Cargo.lock>`. The rustc release is there because `rust-toolchain.toml` only says `stable`. When only `Cargo.lock` changed, the job starts from the newest entry with the same prefix and rebuilds what changed.
+- A cache never hides a change under `core/`. The job touches every file in `core/crates` before the build, so the workspace crates always recompile, and only third-party crates come from the cache.
+- The step "Report what cargo rebuilt for the bridge" prints how many units cargo reused and rebuilt, and lists the rebuilt ones. It fails the job if cargo didn't build in the cached folder, for example after a Flutter or cargokit upgrade.
+- To start cold, delete the `cargokit-` entries under *Actions → Caches*.
+
+| OS | `cargokit-` entry (compressed) | Folder on disk |
+|---|---|---|
+| Linux | pending: first CI run | pending |
+| Windows | pending: first CI run | pending |
+| macOS | about 140 MB (local build, gzip estimate) | 505 MB (local build) |
+
+GitHub keeps at most 10 GB of caches per repo, evicts the least recently used entries above that, and drops entries unused for 7 days. The Flutter SDK entries are the largest, at 1.7–2.1 GB per OS. A pull request saves its own `cargokit-` entry only when no entry matches its key exactly, for example after a `Cargo.lock` change or a new stable Rust; otherwise it restores the one from `main`. `main` can't read pull request caches, so its first push after a new Flutter or Rust version builds the bridge cold.
 
 **Spike builds:** for downloadable Windows and Linux builds of a branch, open *Actions → Spike builds → Run workflow* and enter the branch, tag or commit. Each build is uploaded as `switchloft-spike-<os>-<commit>` and kept for 14 days. Spike tasks add their files to its "Spike data" step.
 
