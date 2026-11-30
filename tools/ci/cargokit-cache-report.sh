@@ -20,6 +20,10 @@ if command -v cygpath >/dev/null 2>&1; then
   marker=$(cygpath -u "$marker")
 fi
 triple=$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')
+if [ -z "$triple" ]; then
+  echo "::error title=cargokit cache::Could not read the host triple from rustc -vV."
+  exit 1
+fi
 if [ ! -d "$dir/$triple/debug" ]; then
   echo "::error title=cargokit cache::Cargo did not build the bridge in $dir, so the cargokit cache can't work. Check that CARGO_BUILD_BUILD_DIR reaches cargokit's cargo."
   exit 1
