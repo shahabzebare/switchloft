@@ -271,6 +271,46 @@ mod tests {
         );
     }
 
+    /// `Debug` never prints the JSON columns: the config can hold a proxy
+    /// password and webhook HMAC keys (research engines-config-infra.md,
+    /// gotcha 14), and status data can hold a passkey challenge.
+    #[test]
+    fn session_debug_hides_config_metadata_and_status_data() {
+        let key = support::session_key(support::server_id(1), "default");
+        let session = Session {
+            status_data_json: Some(r#"{"challenge":"PASSKEY-SECRET"}"#.to_owned()),
+            metadata_json: Some(r#"{"crm":"META-SECRET"}"#.to_owned()),
+            config_json: Some(
+                r#"{"proxy":{"server":"proxy:3128","password":"PROXY-SECRET"},"webhooks":[{"hmac":{"key":"HMAC-SECRET"},"customHeaders":[{"name":"x","value":"HEADER-SECRET"}]}]}"#
+                    .to_owned(),
+            ),
+            ..full_session(key)
+        };
+        for debug in [format!("{session:?}"), format!("{session:#?}")] {
+            for secret in [
+                "PASSKEY-SECRET",
+                "META-SECRET",
+                "PROXY-SECRET",
+                "HMAC-SECRET",
+                "HEADER-SECRET",
+            ] {
+                assert!(!debug.contains(secret), "{secret} in {debug}");
+            }
+        }
+        let debug = format!("{session:?}");
+        let config_len = session.config_json.as_ref().map_or(0, String::len);
+        assert!(
+            debug.contains(&format!("config_json: Some(<{config_len} bytes>)")),
+            "{debug}"
+        );
+        assert!(debug.contains("config_hash: Some(\"abc123\")"), "{debug}");
+        let empty = Session {
+            config_json: None,
+            ..session
+        };
+        assert!(format!("{empty:?}").contains("config_json: None"));
+    }
+
     #[test]
     fn session_get_unknown_is_none() {
         let dir = TempDir::new("session-unknown");
