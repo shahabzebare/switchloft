@@ -59,7 +59,7 @@ brand/                logo, icons, brand rules
 just setup       # check tools and versions (installs nothing)
 just fmt         # format Rust and Dart
 just lint        # cargo fmt --check, clippy -D warnings, dart format check, flutter analyze
-just test        # cargo test + flutter test
+just test        # cargo test + flutter test + the CI script tests (just test-ci)
 just check-deps  # crate dependency direction
 just codegen     # regenerate flutter_rust_bridge bindings after changing the bridge API
 just dev-mock    # mock WAHA server for UI work (`just dev-mock --seed tenk` adds the 10k chat)

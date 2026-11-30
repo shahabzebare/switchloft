@@ -8,8 +8,10 @@
 # Only Cargo's build-dir layout is pruned: target units in
 # <triple>/debug/build/<package>/, host units (build scripts, proc-macros) in
 # debug/build/<package>/. Workspace packages are named switchloft-* or waha-*.
-# If nothing matches (Cargo's older .fingerprint/ layout, or a renamed
-# crate), it warns, because the entry then keeps the workspace crates.
+# If nothing matches at all (for example Cargo's older .fingerprint/ layout),
+# it warns, because the entry then keeps the workspace crates. A new or renamed
+# workspace crate without one of those prefixes is not noticed: it is saved
+# into the entry like a third-party crate, so add its prefix here.
 # POSIX sh; needs du.
 set -u
 dir=$1
