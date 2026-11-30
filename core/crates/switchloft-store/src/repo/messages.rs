@@ -101,8 +101,9 @@ macro_rules! message_columns {
     };
 }
 
-/// On a conflict, only WAHA's columns change: the app-owned ones (`temp_id`,
-/// `media_hash`) keep their stored values.
+/// On a conflict, WAHA's columns are replaced. The app-owned ones
+/// (`temp_id`, `media_hash`) take a new value but are never cleared: a NULL
+/// keeps the stored one.
 const UPSERT: &str = "INSERT INTO messages (server_id, session, chat_id, msg_id, short_id, \
      temp_id, from_me, sender_id, ts, kind, body, has_media, media_hash, quoted_msg_id, \
      quoted_body, ack, edited_at, revoked, source, extra_json, raw_json) \
@@ -110,8 +111,10 @@ const UPSERT: &str = "INSERT INTO messages (server_id, session, chat_id, msg_id,
      ?19, ?20, ?21) \
      ON CONFLICT (server_id, session, msg_id) DO UPDATE SET \
      chat_id = excluded.chat_id, short_id = excluded.short_id, \
+     temp_id = COALESCE(excluded.temp_id, messages.temp_id), \
      from_me = excluded.from_me, sender_id = excluded.sender_id, ts = excluded.ts, \
      kind = excluded.kind, body = excluded.body, has_media = excluded.has_media, \
+     media_hash = COALESCE(excluded.media_hash, messages.media_hash), \
      quoted_msg_id = excluded.quoted_msg_id, \
      quoted_body = excluded.quoted_body, ack = excluded.ack, edited_at = excluded.edited_at, \
      revoked = excluded.revoked, source = excluded.source, extra_json = excluded.extra_json, \
@@ -172,10 +175,11 @@ pub(crate) const PAGE_NEWER_AFTER: &str = concat!(
 /// [`Ack::merge`]d with the new one, and a missing new ack keeps the stored
 /// one. Returns the row id.
 ///
-/// The app-owned columns (`temp_id`, `media_hash`) are written only when
-/// the message is new: a re-delivered message never unlinks its optimistic
-/// send or its downloaded file. Change them with [`set_temp_id`] and
-/// [`set_media_hash`].
+/// The app-owned columns (`temp_id`, `media_hash`) are written when the
+/// message carries them, and kept when it doesn't: a re-delivery from WAHA
+/// never unlinks the optimistic send or the downloaded file, and a send's
+/// response still links a message whose `message.any` came first. Clear
+/// them with [`set_temp_id`] and [`set_media_hash`].
 ///
 /// # Errors
 ///
