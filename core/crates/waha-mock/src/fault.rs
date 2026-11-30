@@ -60,7 +60,8 @@ impl Fault {
     /// then let them through together. A test can prove that a client sends
     /// requests in parallel: a client that waits for one answer before the
     /// next request never gets one. A call whose client gives up while held
-    /// still counts as arrived.
+    /// still counts as arrived. With [`Fault::times`], the count must be a
+    /// multiple of `calls`, so every group fills.
     pub fn barrier(calls: usize) -> Self {
         Self {
             kind: FaultKind::Barrier(calls),
@@ -68,7 +69,8 @@ impl Fault {
         }
     }
 
-    /// Applies to the next `n` calls instead (at least 1).
+    /// Applies to the next `n` calls instead (at least 1; for a barrier, a
+    /// multiple of its size).
     #[must_use]
     pub fn times(mut self, n: u32) -> Self {
         self.times = n;
@@ -85,6 +87,15 @@ impl Fault {
                 Err(format!("status {code} is not between 400 and 599"))
             }
             FaultKind::Barrier(0) => Err("a barrier needs at least 1 call".to_owned()),
+            // A group that can't fill would hold its calls until they time out.
+            FaultKind::Barrier(calls)
+                if usize::try_from(self.times).is_ok_and(|times| times % calls != 0) =>
+            {
+                Err(format!(
+                    "{} calls don't fill barriers of {calls}: give a multiple of {calls}",
+                    self.times
+                ))
+            }
             _ => Ok(()),
         }
     }
@@ -106,11 +117,18 @@ enum Segment {
 
 impl RoutePattern {
     /// Parses a pattern such as `/api/{session}/chats/{chat_id}/messages`.
-    /// Literal segments may be percent-encoded or not.
+    /// Literal segments may be percent-encoded or not. A pattern holding `?`
+    /// or `#` is rejected: it is matched against the path alone, so it could
+    /// never fire.
     pub(crate) fn parse(pattern: &str) -> Result<Self, String> {
         let Some(rest) = pattern.strip_prefix('/') else {
             return Err(format!("route {pattern:?} must start with /"));
         };
+        if rest.contains(['?', '#']) {
+            return Err(format!(
+                "route {pattern:?} must be a path alone, without ? or #"
+            ));
+        }
         let raw: Vec<&str> = rest.split('/').collect();
         let mut segments = Vec::with_capacity(raw.len());
         for (index, segment) in raw.iter().enumerate() {
@@ -353,6 +371,8 @@ mod tests {
             "/api/{}",
             "/api/{*}",
             "/api/a{b}c",
+            "/api/sessions?all=true",
+            "/api/sessions#top",
         ] {
             assert!(RoutePattern::parse(bad).is_err(), "{bad:?}");
         }
@@ -400,5 +420,14 @@ mod tests {
         assert_eq!(Fault::status(501).times, 1);
         assert_eq!(Fault::status(410).times(3).times, 3);
         assert_eq!(Fault::barrier(10).times, 10);
+    }
+
+    #[test]
+    fn a_barrier_count_must_be_whole_groups() {
+        assert!(Fault::barrier(10).validate().is_ok());
+        assert!(Fault::barrier(2).times(4).validate().is_ok());
+        assert!(Fault::barrier(10).times(5).validate().is_err());
+        assert!(Fault::barrier(3).times(4).validate().is_err());
+        assert!(Fault::barrier(0).validate().is_err());
     }
 }

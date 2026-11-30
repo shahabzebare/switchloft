@@ -47,9 +47,10 @@ fn unprocessable(message: &str) -> Response {
     super::error(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
-/// `{route, status | delayMs | barrier, times?}`.
+/// `{route, status | delayMs | barrier, times?}`. Unknown fields are
+/// rejected, so a typo can't quietly inject a different fault.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FaultRequest {
     route: String,
     status: Option<u16>,

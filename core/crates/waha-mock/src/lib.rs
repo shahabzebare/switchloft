@@ -53,8 +53,9 @@ pub enum MockError {
     /// (`id`, `timestamp`, `fromMe`, and `from` or `to`).
     #[error("message payload is missing {0}")]
     InvalidMessage(&'static str),
-    /// A fault that can't be applied: a bad route pattern, a status outside
-    /// 400 to 599, or a count of 0.
+    /// A fault that can't be applied: a bad route pattern (or one with `?`
+    /// or `#`), a status outside 400 to 599, a count of 0, or a barrier
+    /// count that isn't a multiple of its size.
     #[error("invalid fault: {0}")]
     InvalidFault(String),
 }
@@ -207,8 +208,9 @@ impl MockHandle {
     ///
     /// # Errors
     ///
-    /// [`MockError::InvalidFault`] for a bad pattern, a status outside 400 to
-    /// 599, or a count of 0.
+    /// [`MockError::InvalidFault`] for a bad pattern (or one with `?` or
+    /// `#`), a status outside 400 to 599, a count of 0, or a barrier count
+    /// that isn't a multiple of its size.
     pub fn fault(&self, route_pattern: &str, fault: Fault) -> Result<(), MockError> {
         self.state.faults.add(route_pattern, &fault)
     }
