@@ -29,8 +29,8 @@ CREATE TABLE chats (
     avatar_media    TEXT,                        -- media.hash; no FK (media is shared and evicted)
     last_msg_pk     INTEGER,                     -- messages.pk; no FK
     last_ts         INTEGER NOT NULL DEFAULT 0,  -- Unix seconds; 0 until the chat has a message
-    unread          INTEGER NOT NULL DEFAULT 0,
-    unread_mentions INTEGER NOT NULL DEFAULT 0,
+    unread          INTEGER NOT NULL DEFAULT 0 CHECK (unread BETWEEN 0 AND 4294967295),
+    unread_mentions INTEGER NOT NULL DEFAULT 0 CHECK (unread_mentions BETWEEN 0 AND 4294967295),
     archived        INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
     pinned          INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
     muted_until     INTEGER,                     -- Unix seconds; NULL when not muted
@@ -194,7 +194,7 @@ CREATE TABLE sessions (
     metadata_json    TEXT,                       -- free-form user data: never log it
     config_json      TEXT,                       -- can hold a proxy password and webhook HMAC keys: never log it
     config_hash      TEXT,
-    color            INTEGER,                    -- session color: palette index (M1-15 R11)
+    color            INTEGER CHECK (color BETWEEN 0 AND 255), -- session color: palette index (M1-15 R11)
     last_activity_at INTEGER,                    -- Unix seconds
     PRIMARY KEY (server_id, name)
 ) STRICT;

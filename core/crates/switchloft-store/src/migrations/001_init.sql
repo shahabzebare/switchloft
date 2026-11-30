@@ -2,7 +2,8 @@
 --
 -- Every table is STRICT. Time columns hold INTEGER Unix seconds unless their
 -- comment says otherwise; each one names its unit. Flag columns CHECK for 0
--- or 1, and ack columns for the Ack codes, -1 to 4.
+-- or 1, ack columns for the Ack codes, -1 to 4, and the columns read into a
+-- narrower Rust type for that type's range (u32 unread counts, u8 color).
 --
 -- Deleting a server removes its cached data: every table with a server_id
 -- references servers(id) ON DELETE CASCADE, and the rest cascade from those.
@@ -38,7 +39,7 @@ CREATE TABLE sessions (
     metadata_json    TEXT,                       -- free-form user data: never log it
     config_json      TEXT,                       -- can hold a proxy password and webhook HMAC keys: never log it
     config_hash      TEXT,
-    color            INTEGER,                    -- session color: palette index (M1-15 R11)
+    color            INTEGER CHECK (color BETWEEN 0 AND 255), -- session color: palette index (M1-15 R11)
     last_activity_at INTEGER,                    -- Unix seconds
     PRIMARY KEY (server_id, name)
 ) STRICT;
@@ -53,8 +54,8 @@ CREATE TABLE chats (
     avatar_media    TEXT,                        -- media.hash; no FK (media is shared and evicted)
     last_msg_pk     INTEGER,                     -- messages.pk; no FK
     last_ts         INTEGER NOT NULL DEFAULT 0,  -- Unix seconds; 0 until the chat has a message
-    unread          INTEGER NOT NULL DEFAULT 0,
-    unread_mentions INTEGER NOT NULL DEFAULT 0,
+    unread          INTEGER NOT NULL DEFAULT 0 CHECK (unread BETWEEN 0 AND 4294967295),
+    unread_mentions INTEGER NOT NULL DEFAULT 0 CHECK (unread_mentions BETWEEN 0 AND 4294967295),
     archived        INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
     pinned          INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
     muted_until     INTEGER,                     -- Unix seconds; NULL when not muted
