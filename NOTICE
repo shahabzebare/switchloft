@@ -49,7 +49,6 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | chacha20poly1305 (Rust crate; switchloft-sys secrets file) | 0.11.0 | Apache-2.0 OR MIT | linked (switchloft-sys, Linux only) | https://github.com/RustCrypto/AEADs |
 | getrandom (Rust crate; switchloft-sys secrets file) | 0.4.3 | MIT OR Apache-2.0 | linked (switchloft-sys, Linux only) | https://github.com/rust-random/getrandom |
 | zeroize (Rust crate; switchloft-sys secrets) | 1.9.2 | Apache-2.0 OR MIT | linked (switchloft-sys) | https://github.com/RustCrypto/utils |
-| tracing (Rust crate) | 0.1.44 | MIT | linked (switchloft-sys) | https://github.com/tokio-rs/tracing |
 
 Indirect Rust crates (for example those flutter_rust_bridge pulls in) are not
 listed one by one yet. A generated third-party license list is decided with the
