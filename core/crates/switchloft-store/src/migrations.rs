@@ -427,6 +427,66 @@ mod tests {
         );
     }
 
+    /// The columns the repositories read into a narrower Rust type reject
+    /// values that type can't hold: the unread counts are `u32` and the
+    /// session color is `u8`. Without the checks, one bad write fails every
+    /// later read of the row as corrupt.
+    #[test]
+    fn count_and_color_columns_reject_values_their_types_cannot_hold() {
+        const U32_MAX: i64 = 4_294_967_295;
+        let dir = TempDir::new("range-checks");
+        let conn = migrated(&dir, 1);
+        let server = support::server_id(1);
+        conn.execute(
+            "INSERT INTO servers (id, name, base_url, engine, tier) \
+             VALUES (?1, 'S', 'http://localhost:3000', 'UNKNOWN', 'UNKNOWN')",
+            [server.to_string()],
+        )
+        .expect("inserts the server");
+        support::fill_every_child_table(&conn, server);
+
+        let set = |table: &str, column: &str, value: Option<i64>| {
+            conn.execute(&format!("UPDATE {table} SET {column} = ?1"), [value])
+        };
+        let checks: &[(&str, &str, &[Option<i64>], &[Option<i64>])] = &[
+            (
+                "chats",
+                "unread",
+                &[Some(0), Some(U32_MAX)],
+                &[Some(-1), Some(U32_MAX + 1)],
+            ),
+            (
+                "chats",
+                "unread_mentions",
+                &[Some(0), Some(U32_MAX)],
+                &[Some(-1), Some(U32_MAX + 1)],
+            ),
+            (
+                "sessions",
+                "color",
+                &[Some(0), Some(255), None],
+                &[Some(-1), Some(256)],
+            ),
+        ];
+        for (table, column, valid, invalid) in checks {
+            for value in *valid {
+                assert_eq!(
+                    set(table, column, *value).expect("in range"),
+                    1,
+                    "{table}.{column} = {value:?}"
+                );
+            }
+            for value in *invalid {
+                let error = set(table, column, *value).expect_err("out of range");
+                assert_eq!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::ConstraintViolation),
+                    "{table}.{column} = {value:?}: {error}"
+                );
+            }
+        }
+    }
+
     /// One table's keys: primary key columns, UNIQUE constraints and named
     /// indexes, as SQLite reports them.
     #[derive(Debug, PartialEq, Eq)]
