@@ -180,11 +180,7 @@ jobs:
         # They recompile on every run (see the touch step), so saving them,
         # the bridge's own libraries among them, would only make the entry bigger.
         if: github.event_name != 'pull_request' && steps.cargokit-cache.outputs.cache-hit != 'true'
-        run: |
-          dir=$CARGOKIT_BUILD_DIR
-          if command -v cygpath >/dev/null 2>&1; then dir=$(cygpath -u "$dir"); fi
-          rm -rf "$dir"/*/debug/build/switchloft-* "$dir"/*/debug/build/waha-*
-          echo "Saving $(du -sm "$dir" | cut -f1) MB on disk."
+        run: sh tools/ci/cargokit-cache-prune.sh "$CARGOKIT_BUILD_DIR"
       - name: Save the cargokit build folder
         if: github.event_name != 'pull_request' && steps.cargokit-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
