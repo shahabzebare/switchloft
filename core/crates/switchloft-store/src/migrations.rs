@@ -448,7 +448,9 @@ mod tests {
         let set = |table: &str, column: &str, value: Option<i64>| {
             conn.execute(&format!("UPDATE {table} SET {column} = ?1"), [value])
         };
-        let checks: &[(&str, &str, &[Option<i64>], &[Option<i64>])] = &[
+        /// Values to write into one column.
+        type Values = &'static [Option<i64>];
+        let checks: &[(&str, &str, Values, Values)] = &[
             (
                 "chats",
                 "unread",
