@@ -223,3 +223,34 @@ async fn an_emitted_media_message_creates_its_file() {
         assert_eq!(fetched.content_type.as_deref(), Some(mimetype));
     }
 }
+
+#[tokio::test]
+async fn a_file_name_a_client_must_encode_is_served() {
+    let mock = start().await;
+    let at = waha_mock::CLOCK_START_MS / 1000;
+    // (wa id, the name in media.url, the name as a client sends it, mimetype)
+    for (wa_id, stored, sent, mimetype) in [
+        ("SPACE1", "voice note.ogg", "voice%20note.ogg", "audio/ogg"),
+        (
+            "ARABIC1",
+            "صورة.jpg",
+            "%D8%B5%D9%88%D8%B1%D8%A9.jpg",
+            "image/jpeg",
+        ),
+        ("ENCODED1", "a%20b.pdf", "a%20b.pdf", "application/pdf"),
+    ] {
+        let mut message = crate::common::incoming_text(ENGLISH_CHAT, wa_id, at, "");
+        message["hasMedia"] = json!(true);
+        message["media"] = json!({
+            "url": format!("/api/files/{SESSION}/{stored}"),
+            "mimetype": mimetype,
+            "filename": null,
+            "error": null,
+        });
+        mock.emit(SESSION, "message.any", message).expect("emit");
+        let file = format!("{}/api/files/{SESSION}/{sent}", mock.base_url());
+        let fetched = get_bytes(&file, Some(KEY)).await;
+        assert_eq!(fetched.status, 200, "{stored:?} sent as {sent:?}");
+        assert_eq!(fetched.content_type.as_deref(), Some(mimetype));
+    }
+}
