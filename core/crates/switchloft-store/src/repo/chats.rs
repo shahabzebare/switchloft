@@ -93,9 +93,10 @@ macro_rules! chat_columns {
     };
 }
 
-/// On a conflict, only WAHA's columns change: the app-owned ones (`unread`,
-/// `unread_mentions`, `archived`, `pinned`, `muted_until`, `draft`) keep
-/// their stored values.
+/// On a conflict, the synced columns (`kind`, `name`, `avatar_media`,
+/// `last_msg_pk`, `last_ts`, `raw_json`) are replaced as given. The
+/// app-owned ones (`unread`, `unread_mentions`, `archived`, `pinned`,
+/// `muted_until`, `draft`) keep their stored values.
 const UPSERT: &str = "INSERT INTO chats (server_id, session, chat_id, kind, name, avatar_media, \
      last_msg_pk, last_ts, unread, unread_mentions, archived, pinned, muted_until, draft, raw_json) \
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
@@ -167,8 +168,13 @@ pub(crate) fn kind(chat_id: &ChatId) -> &'static str {
     }
 }
 
-/// Inserts the chat, or updates WAHA's columns of the stored one, which
+/// Inserts the chat, or replaces the synced columns of the stored one
+/// (`name`, `avatar_media`, `last_msg_pk`, `last_ts`, `raw_json`), which
 /// keeps its row id. Returns the row id.
+///
+/// `last_msg_pk` and `last_ts` are written as given, even when they are
+/// older than the stored ones or `None`: the store doesn't order them, so
+/// the caller must not pass a stale last message.
 ///
 /// The app-owned columns (`unread`, `unread_mentions`, `archived`, `pinned`,
 /// `muted_until`, `draft`) are written only when the chat is new: a
@@ -559,6 +565,29 @@ mod tests {
         assert_eq!(
             get(&ReadConn::new(&conn), &key, &id).expect("reads"),
             Some(StoredChat { pk, chat: expected })
+        );
+    }
+
+    /// The store doesn't order the last message: an upsert writes
+    /// `last_ts` and `last_msg_pk` as given, older or `None` included.
+    /// Ordering them is the caller's job until the owner decides otherwise
+    /// (#30, #67).
+    #[test]
+    fn chat_upsert_writes_the_last_message_as_given() {
+        let dir = TempDir::new("chat-last-message");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let id = support::chat_id("15550001111");
+        let newer = Chat {
+            last_msg_pk: Some(MessagePk::new(9)),
+            ..support::chat(&key, &id, 20)
+        };
+        let pk = upsert(&WriteConn::new(&conn), &newer).expect("inserts");
+        let older = support::chat(&key, &id, 10);
+        assert_eq!(upsert(&WriteConn::new(&conn), &older).expect("updates"), pk);
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key, &id).expect("reads"),
+            Some(StoredChat { pk, chat: older })
         );
     }
 
