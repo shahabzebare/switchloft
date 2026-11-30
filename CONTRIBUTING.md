@@ -62,19 +62,24 @@ done
 ```
 
 **Caches:** `Swatinem/rust-cache` keeps `~/.cargo` and `core/target` for each job and OS, and `subosito/flutter-action` keeps the Flutter SDK and the pub cache. The `app` job also keeps the bridge's Cargo build folder (spec P0-06c):
-- Cargokit gives cargo its own `--target-dir` inside the Flutter build tree, which rust-cache doesn't see. So the debug build sets Cargo's `build.build-dir` (`CARGO_BUILD_BUILD_DIR`) to `$RUNNER_TEMP/cargokit-build`. Cargo keeps everything but the final libraries there, and only that folder is cached: never cargokit's Dart tool, Xcode's files or the Flutter build output.
-- The key is `cargokit-<OS>-<CPU>-flutter<version>-rustc<release>-<hash of rust-toolchain.toml>-<hash of core/Cargo.lock>`. The rustc release is there because `rust-toolchain.toml` only says `stable`. When only `Cargo.lock` changed, the job starts from the newest entry with the same prefix and rebuilds what changed.
-- A cache never hides a change under `core/`. The job touches every file in `core/crates` before the build, so the workspace crates always recompile, and only third-party crates come from the cache.
-- The step "Report what cargo rebuilt for the bridge" prints how many units cargo reused and rebuilt, and lists the rebuilt ones. It fails the job if cargo didn't build in the cached folder, for example after a Flutter or cargokit upgrade.
+- Cargokit gives cargo its own `--target-dir` inside the Flutter build tree, which rust-cache doesn't see. So the debug build sets Cargo's `build.build-dir` (`CARGO_BUILD_BUILD_DIR`) to `$RUNNER_TEMP/cargokit-build`. Cargo builds everything there and copies only the final libraries into cargokit's folder. The job caches that folder, minus the workspace crates: never cargokit's Dart tool, Xcode's files or the Flutter build output.
+- The key is `cargokit-<OS>-<CPU>-flutter<version>-rustc<release>-<hash of rust-toolchain.toml>-<hash of core/Cargo.lock>`. The rustc release is there because `rust-toolchain.toml` only says `stable`. When only `Cargo.lock` changed, the job starts from the newest entry with the same prefix and rebuilds what changed. The old crate versions stay in the folder next to the new ones, so an entry grows a little with each dependency change until a new stable Rust or Flutter version starts a fresh one.
+- A cache never hides a change under `core/`. The job touches every file in `core/crates` before the build, so the workspace crates always recompile, and only third-party crates come from the cache. That is also why the workspace crates, the bridge's own libraries among them, are left out of the saved entry.
+- Only pushes to `main` and manual runs save an entry, and only when no entry matches the key exactly. Pull requests restore `main`'s entry and never save their own, because only later runs of the same pull request could read it. So after a new Flutter or Rust version, pull requests build the bridge cold until `main` has an entry for it.
+- The step "Report what cargo rebuilt for the bridge" ([`tools/ci/cargokit-cache-report.sh`](tools/ci/cargokit-cache-report.sh)) prints how many units cargo reused and rebuilt, and lists the rebuilt ones. It fails the job if cargo didn't build in the cached folder, for example after a Flutter or cargokit upgrade: on a cold run the folder is missing, and on a warm run `switchloft-bridge` wasn't rebuilt in it. `just test-ci` tests it against fake build folders.
+- The CI build sets `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, so it differs from a local `flutter build` in that one setting. It is a compile check and never runs, and full debug info would make the entry about a quarter bigger.
 - To start cold, delete the `cargokit-` entries under *Actions → Caches*.
 
 | OS | `cargokit-` entry (compressed) | Folder on disk |
 |---|---|---|
-| Linux | pending: first CI run | pending |
-| Windows | pending: first CI run | pending |
-| macOS | about 140 MB (local build, gzip estimate) | 505 MB (local build) |
+| Linux | pending: first run on `main` or a manual run | pending |
+| Windows | pending: first run on `main` or a manual run | pending |
+| macOS | about 86 MB (local build, gzip estimate) | 315 MB saved, 399 MB after a build (local build) |
 
-GitHub keeps at most 10 GB of caches per repo, evicts the least recently used entries above that, and drops entries unused for 7 days. The Flutter SDK entries are the largest, at 1.7–2.1 GB per OS. A pull request saves its own `cargokit-` entry only when no entry matches its key exactly, for example after a `Cargo.lock` change or a new stable Rust; otherwise it restores the one from `main`. `main` can't read pull request caches, so its first push after a new Flutter or Rust version builds the bridge cold.
+GitHub keeps at most 10 GB of caches per repo, evicts the least recently used entries above that, and drops entries unused for 7 days. On 2026-11-30, before the `cargokit-` cache, the repo already held 10.73 GB in 48 entries (Actions caches API), so eviction was already happening:
+- `main` held 7.4 GB. The Flutter SDK entries are the largest: Linux 1.67 GB, Windows 1.87 GB and macOS 2.12 GB.
+- Each open pull request held 0.7–1.1 GB, mostly rust-cache entries for Linux and Windows.
+- The `cargokit-` cache adds one entry per OS on `main` and none for pull requests. If Linux and Windows are near the macOS estimate, that is about 0.3 GB more, so the repo asks for about 11 GB, and eviction removes the least recently used entries to stay at 10 GB.
 
 **Spike builds:** for downloadable Windows and Linux builds of a branch, open *Actions → Spike builds → Run workflow* and enter the branch, tag or commit. Each build is uploaded as `switchloft-spike-<os>-<commit>` and kept for 14 days. Spike tasks add their files to its "Spike data" step.
 
