@@ -850,6 +850,51 @@ mod tests {
         assert_eq!(servers_present(&manual.store, &[1, 2]).await, [false, true]);
     }
 
+    /// If a failed `ROLLBACK` ever leaves the write connection inside a
+    /// transaction, the next batch undoes it instead of failing at `BEGIN`,
+    /// so the writer doesn't stay broken for good.
+    #[tokio::test]
+    async fn a_leftover_transaction_does_not_break_later_batches() {
+        let dir = TempDir::new("leftover-transaction");
+        let conn = support::migrated_conn(&dir);
+        conn.execute_batch(
+            "BEGIN; INSERT INTO settings (key, value_json) VALUES ('stale', 'true');",
+        )
+        .expect("leaves a transaction open");
+        let config = WriterConfig {
+            window: BatchWindow::Timer(Duration::ZERO),
+            ..WriterConfig::default()
+        };
+        let writer = spawn(conn, config).expect("starts the writer");
+        for n in 1..=2_u8 {
+            let (reply, result) = oneshot::channel();
+            let op = WriteOp::new(
+                Instant::now(),
+                move |conn: &WriteConn<'_>| servers::insert(conn, &support::server(n)),
+                reply,
+            );
+            within(writer.send(op))
+                .await
+                .unwrap_or_else(|_| panic!("the writer takes op {n}"));
+            within(result)
+                .await
+                .expect("the writer answers")
+                .unwrap_or_else(|error| panic!("op {n} commits: {error:?}"));
+        }
+        drop(writer);
+
+        let check = rusqlite::Connection::open(dir.path().join(crate::STORE_FILE_NAME))
+            .expect("opens a second connection");
+        let count =
+            |sql: &str| -> i64 { check.query_row(sql, [], |row| row.get(0)).expect("counts") };
+        assert_eq!(count("SELECT count(*) FROM servers"), 2);
+        assert_eq!(
+            count("SELECT count(*) FROM settings WHERE key = 'stale'"),
+            0,
+            "the leftover transaction was rolled back, not committed"
+        );
+    }
+
     /// Dropping every `Store` closes the queue: the writer commits the open
     /// batch, answers its callers, then stops.
     #[tokio::test]
