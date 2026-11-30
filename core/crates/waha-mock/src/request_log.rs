@@ -262,6 +262,14 @@ mod tests {
         assert_eq!(max_overlap([].iter()), 0);
     }
 
+    #[test]
+    fn a_zero_length_record_counts_once_and_skews_nothing() {
+        let before = [record(5, 5), record(10, 20), record(15, 25)];
+        assert_eq!(max_overlap(before.iter()), 2);
+        let inside = [record(0, 10), record(5, 5)];
+        assert_eq!(max_overlap(inside.iter()), 2, "an instant inside a call");
+    }
+
     fn uri(text: &str) -> Uri {
         text.parse().expect("a URI")
     }
