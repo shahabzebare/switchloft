@@ -53,7 +53,7 @@ expect() {
 new_case fails_when_cargo_did_not_build_in_the_folder
 rm -rf "$case_dir/build"
 run_report
-expect fails_when_cargo_did_not_build_in_the_folder nonzero "::error title=cargokit cache::"
+expect fails_when_cargo_did_not_build_in_the_folder nonzero "::error title=cargokit cache::Cargo did not build the bridge in"
 
 # Warm run in which cargo built somewhere else: the restored folder is there,
 # but nothing in it is newer than the marker, not even switchloft-bridge,
@@ -63,7 +63,7 @@ unit build/tokio/1111/fingerprint/lib-tokio.json restored
 unit build/switchloft-core/2222/fingerprint/lib-switchloft_core.json restored
 unit build/switchloft-bridge/3333/fingerprint/lib-switchloft_bridge.json restored
 run_report
-expect fails_when_a_restored_folder_got_no_new_bridge_unit nonzero "::error title=cargokit cache::"
+expect fails_when_a_restored_folder_got_no_new_bridge_unit nonzero "::error title=cargokit cache::Cargo didn't rebuild switchloft-bridge"
 
 # Warm run that used the folder: third-party units restored, workspace
 # crates rebuilt.
