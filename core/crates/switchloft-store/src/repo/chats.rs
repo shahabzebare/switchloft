@@ -169,7 +169,7 @@ pub(crate) fn kind(chat_id: &ChatId) -> &'static str {
 }
 
 /// Inserts the chat, or replaces the synced columns of the stored one
-/// (`name`, `avatar_media`, `last_msg_pk`, `last_ts`, `raw_json`), which
+/// (`kind`, `name`, `avatar_media`, `last_msg_pk`, `last_ts`, `raw_json`), which
 /// keeps its row id. Returns the row id.
 ///
 /// `last_msg_pk` and `last_ts` are written as given, even when they are
