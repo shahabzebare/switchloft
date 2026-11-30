@@ -4,9 +4,12 @@
 //! A full message id is unique per session, not globally: two of the user's
 //! sessions in the same group see the same id.
 
+use rusqlite::{OptionalExtension, Row};
 use waha_types::{Ack, ChatId, MessageId, SessionKey};
 
-use crate::repo::{Direction, Page};
+use crate::repo::{
+    Direction, Page, ack_from_column, corrupt, fetch_limit, into_page, merge_ack, page_limit,
+};
 use crate::{ReadConn, StoreError, WriteConn};
 
 /// A message's row id. It stays the same across upserts.
@@ -88,7 +91,8 @@ pub struct MessageCursor {
     pub pk: MessagePk,
 }
 
-/// The columns every message query reads, in [`decode`]'s order.
+/// The columns every message query reads, in [`RawMessage::from_row`]'s
+/// order.
 macro_rules! message_columns {
     () => {
         "pk, server_id, session, chat_id, msg_id, temp_id, sender_id, ts, kind, body, \
@@ -166,8 +170,47 @@ pub(crate) const PAGE_NEWER_AFTER: &str = concat!(
 /// [`StoreError::Corrupt`] when the stored ack doesn't decode, or any SQLite
 /// error.
 pub fn upsert(conn: &WriteConn<'_>, message: &Message) -> Result<MessagePk, StoreError> {
-    let _ = (conn, message);
-    todo!("M1-10: messages::upsert")
+    let server = message.session.server.to_string();
+    let msg_id = message.id.canonical_string();
+    // One writer, inside one operation: nothing changes the row between
+    // this read and the write below.
+    let stored: Option<Option<i64>> = conn
+        .inner
+        .prepare_cached(STORED_ACK)?
+        .query_row(
+            rusqlite::params![server, message.session.name, msg_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let stored = ack_from_column(stored.flatten(), "messages")?;
+    let ack = merge_ack(stored, message.ack);
+    let pk = conn.inner.prepare_cached(UPSERT)?.query_row(
+        rusqlite::params![
+            server,
+            message.session.name,
+            message.chat_id.to_string(),
+            msg_id,
+            message.id.bare(),
+            message.temp_id,
+            message.id.from_me(),
+            message.sender_id.as_ref().map(ToString::to_string),
+            message.ts,
+            message.kind,
+            message.body,
+            message.has_media,
+            message.media_hash,
+            message.quoted_msg_id,
+            message.quoted_body,
+            ack.map(Ack::code),
+            message.edited_at,
+            message.revoked,
+            message.source,
+            message.extra_json,
+            message.raw_json,
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(MessagePk(pk))
 }
 
 /// The message with this full id in the session, if any.
@@ -181,8 +224,19 @@ pub fn get(
     session: &SessionKey,
     id: &MessageId,
 ) -> Result<Option<StoredMessage>, StoreError> {
-    let _ = (conn, session, id);
-    todo!("M1-10: messages::get")
+    conn.inner
+        .prepare_cached(GET)?
+        .query_row(
+            rusqlite::params![
+                session.server.to_string(),
+                session.name,
+                id.canonical_string()
+            ],
+            RawMessage::from_row,
+        )
+        .optional()?
+        .map(RawMessage::decode)
+        .transpose()
 }
 
 /// Every message in the session with this bare id, oldest row first. Bare
@@ -198,8 +252,11 @@ pub fn find_by_short_id(
     session: &SessionKey,
     short_id: &str,
 ) -> Result<Vec<StoredMessage>, StoreError> {
-    let _ = (conn, session, short_id);
-    todo!("M1-10: messages::find_by_short_id")
+    query(
+        conn,
+        BY_SHORT_ID,
+        rusqlite::params![session.server.to_string(), session.name, short_id],
+    )
 }
 
 /// One page of a chat's messages from a `(ts, pk)` cursor. [`Direction::Older`]
@@ -220,8 +277,157 @@ pub fn page(
     direction: Direction,
     limit: usize,
 ) -> Result<Page<StoredMessage, MessageCursor>, StoreError> {
-    let _ = (conn, session, chat_id, cursor, direction, limit);
-    todo!("M1-10: messages::page")
+    let limit = page_limit(limit);
+    if limit == 0 {
+        return Ok(Page {
+            items: Vec::new(),
+            next: None,
+        });
+    }
+    let fetch = fetch_limit(limit);
+    let server = session.server.to_string();
+    let chat = chat_id.to_string();
+    let rows = match (direction, cursor) {
+        (Direction::Older, None) => query(
+            conn,
+            PAGE_OLDER_FIRST,
+            rusqlite::params![server, session.name, chat, fetch],
+        )?,
+        (Direction::Older, Some(cursor)) => query(
+            conn,
+            PAGE_OLDER_AFTER,
+            rusqlite::params![
+                server,
+                session.name,
+                chat,
+                cursor.ts,
+                cursor.pk.get(),
+                fetch
+            ],
+        )?,
+        (Direction::Newer, None) => query(
+            conn,
+            PAGE_NEWER_FIRST,
+            rusqlite::params![server, session.name, chat, fetch],
+        )?,
+        (Direction::Newer, Some(cursor)) => query(
+            conn,
+            PAGE_NEWER_AFTER,
+            rusqlite::params![
+                server,
+                session.name,
+                chat,
+                cursor.ts,
+                cursor.pk.get(),
+                fetch
+            ],
+        )?,
+    };
+    Ok(into_page(rows, limit, |message| MessageCursor {
+        ts: message.message.ts,
+        pk: message.pk,
+    }))
+}
+
+/// Runs a message query and decodes its rows.
+fn query(
+    conn: &ReadConn<'_>,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<StoredMessage>, StoreError> {
+    let raw = conn
+        .inner
+        .prepare_cached(sql)?
+        .query_map(params, RawMessage::from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    raw.into_iter().map(RawMessage::decode).collect()
+}
+
+/// A message row as SQLite returns it, before decoding.
+struct RawMessage {
+    pk: i64,
+    server_id: String,
+    session: String,
+    chat_id: String,
+    msg_id: String,
+    temp_id: Option<String>,
+    sender_id: Option<String>,
+    ts: i64,
+    kind: String,
+    body: Option<String>,
+    has_media: bool,
+    media_hash: Option<String>,
+    quoted_msg_id: Option<String>,
+    quoted_body: Option<String>,
+    ack: Option<i64>,
+    edited_at: Option<i64>,
+    revoked: bool,
+    source: Option<String>,
+    extra_json: Option<String>,
+    raw_json: Option<String>,
+}
+
+impl RawMessage {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            pk: row.get(0)?,
+            server_id: row.get(1)?,
+            session: row.get(2)?,
+            chat_id: row.get(3)?,
+            msg_id: row.get(4)?,
+            temp_id: row.get(5)?,
+            sender_id: row.get(6)?,
+            ts: row.get(7)?,
+            kind: row.get(8)?,
+            body: row.get(9)?,
+            has_media: row.get(10)?,
+            media_hash: row.get(11)?,
+            quoted_msg_id: row.get(12)?,
+            quoted_body: row.get(13)?,
+            ack: row.get(14)?,
+            edited_at: row.get(15)?,
+            revoked: row.get(16)?,
+            source: row.get(17)?,
+            extra_json: row.get(18)?,
+            raw_json: row.get(19)?,
+        })
+    }
+
+    fn decode(self) -> Result<StoredMessage, StoreError> {
+        Ok(StoredMessage {
+            pk: MessagePk(self.pk),
+            message: Message {
+                session: SessionKey {
+                    server: self
+                        .server_id
+                        .parse()
+                        .map_err(|_| corrupt("messages", "server_id"))?,
+                    name: self.session,
+                },
+                chat_id: ChatId::parse(&self.chat_id)
+                    .map_err(|_| corrupt("messages", "chat_id"))?,
+                id: MessageId::parse(&self.msg_id).map_err(|_| corrupt("messages", "msg_id"))?,
+                temp_id: self.temp_id,
+                sender_id: self
+                    .sender_id
+                    .map(|id| ChatId::parse(&id).map_err(|_| corrupt("messages", "sender_id")))
+                    .transpose()?,
+                ts: self.ts,
+                kind: self.kind,
+                body: self.body,
+                has_media: self.has_media,
+                media_hash: self.media_hash,
+                quoted_msg_id: self.quoted_msg_id,
+                quoted_body: self.quoted_body,
+                ack: ack_from_column(self.ack, "messages")?,
+                edited_at: self.edited_at,
+                revoked: self.revoked,
+                source: self.source,
+                extra_json: self.extra_json,
+                raw_json: self.raw_json,
+            },
+        })
+    }
 }
 
 #[cfg(test)]

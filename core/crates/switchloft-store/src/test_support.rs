@@ -200,8 +200,11 @@ pub(crate) fn query_plan(conn: &Connection, sql: &str) -> String {
     let mut stmt = conn
         .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
         .expect("prepares");
+    let nulls = vec![rusqlite::types::Null; stmt.parameter_count()];
     let steps: Vec<String> = stmt
-        .query_map([], |row| row.get::<_, String>(3))
+        .query_map(rusqlite::params_from_iter(nulls), |row| {
+            row.get::<_, String>(3)
+        })
         .expect("queries")
         .collect::<Result<_, _>>()
         .expect("reads");

@@ -1,10 +1,11 @@
 //! The `chats` table: one row per chat per session, keyed by
 //! `(server_id, session, chat_id)`.
 
+use rusqlite::{OptionalExtension, Row};
 use waha_types::{ChatId, SessionKey};
 
-use crate::repo::Page;
 use crate::repo::messages::MessagePk;
+use crate::repo::{Page, corrupt, fetch_limit, into_page, page_limit};
 use crate::{ReadConn, StoreError, WriteConn};
 
 /// A chat's row id. It stays the same across upserts.
@@ -84,7 +85,7 @@ pub enum ChatFilter {
     Session(SessionKey),
 }
 
-/// The columns every chat query reads, in [`decode`]'s order.
+/// The columns every chat query reads, in [`RawChat::from_row`]'s order.
 macro_rules! chat_columns {
     () => {
         "pk, server_id, session, chat_id, name, avatar_media, last_msg_pk, last_ts, \
@@ -137,8 +138,16 @@ pub(crate) const PAGE_SESSION_AFTER: &str = concat!(
 
 /// The stored `kind` for a chat id.
 pub(crate) fn kind(chat_id: &ChatId) -> &'static str {
-    let _ = chat_id;
-    todo!("M1-10: chat kind")
+    match chat_id {
+        ChatId::Contact(_) => "contact",
+        ChatId::Lid(_) => "lid",
+        ChatId::Group(_) => "group",
+        ChatId::Newsletter(_) => "newsletter",
+        ChatId::Status => "status",
+        // A hand-built `Broadcast("status")` is `status@broadcast` too.
+        ChatId::Broadcast(user) if user.as_str() == "status" => "status",
+        ChatId::Broadcast(_) => "broadcast",
+    }
 }
 
 /// Inserts the chat, or replaces every column of the stored one, which keeps
@@ -149,8 +158,27 @@ pub(crate) fn kind(chat_id: &ChatId) -> &'static str {
 /// A foreign key violation when the server doesn't exist, or any SQLite
 /// error.
 pub fn upsert(conn: &WriteConn<'_>, chat: &Chat) -> Result<ChatPk, StoreError> {
-    let _ = (conn, chat);
-    todo!("M1-10: chats::upsert")
+    let pk = conn.inner.prepare_cached(UPSERT)?.query_row(
+        rusqlite::params![
+            chat.session.server.to_string(),
+            chat.session.name,
+            chat.chat_id.to_string(),
+            kind(&chat.chat_id),
+            chat.name,
+            chat.avatar_media,
+            chat.last_msg_pk.map(MessagePk::get),
+            chat.last_ts,
+            chat.unread,
+            chat.unread_mentions,
+            chat.archived,
+            chat.pinned,
+            chat.muted_until,
+            chat.draft,
+            chat.raw_json,
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(ChatPk(pk))
 }
 
 /// The chat, if any.
@@ -164,8 +192,19 @@ pub fn get(
     session: &SessionKey,
     chat_id: &ChatId,
 ) -> Result<Option<StoredChat>, StoreError> {
-    let _ = (conn, session, chat_id);
-    todo!("M1-10: chats::get")
+    conn.inner
+        .prepare_cached(GET)?
+        .query_row(
+            rusqlite::params![
+                session.server.to_string(),
+                session.name,
+                chat_id.to_string()
+            ],
+            RawChat::from_row,
+        )
+        .optional()?
+        .map(RawChat::decode)
+        .transpose()
 }
 
 /// One page of chats, newest `last_ts` first, ties broken by the higher row
@@ -183,8 +222,125 @@ pub fn page(
     after: Option<ChatCursor>,
     limit: usize,
 ) -> Result<Page<StoredChat, ChatCursor>, StoreError> {
-    let _ = (conn, filter, after, limit);
-    todo!("M1-10: chats::page")
+    let limit = page_limit(limit);
+    if limit == 0 {
+        return Ok(Page {
+            items: Vec::new(),
+            next: None,
+        });
+    }
+    let fetch = fetch_limit(limit);
+    let rows = match (filter, after) {
+        (ChatFilter::All, None) => query(conn, PAGE_ALL_FIRST, rusqlite::params![fetch])?,
+        (ChatFilter::All, Some(after)) => query(
+            conn,
+            PAGE_ALL_AFTER,
+            rusqlite::params![after.last_ts, after.pk.get(), fetch],
+        )?,
+        (ChatFilter::Session(key), None) => query(
+            conn,
+            PAGE_SESSION_FIRST,
+            rusqlite::params![key.server.to_string(), key.name, fetch],
+        )?,
+        (ChatFilter::Session(key), Some(after)) => query(
+            conn,
+            PAGE_SESSION_AFTER,
+            rusqlite::params![
+                key.server.to_string(),
+                key.name,
+                after.last_ts,
+                after.pk.get(),
+                fetch
+            ],
+        )?,
+    };
+    Ok(into_page(rows, limit, |chat| ChatCursor {
+        last_ts: chat.chat.last_ts,
+        pk: chat.pk,
+    }))
+}
+
+/// Runs a chat query and decodes its rows.
+fn query(
+    conn: &ReadConn<'_>,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<StoredChat>, StoreError> {
+    let raw = conn
+        .inner
+        .prepare_cached(sql)?
+        .query_map(params, RawChat::from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    raw.into_iter().map(RawChat::decode).collect()
+}
+
+/// A chat row as SQLite returns it, before decoding.
+struct RawChat {
+    pk: i64,
+    server_id: String,
+    session: String,
+    chat_id: String,
+    name: Option<String>,
+    avatar_media: Option<String>,
+    last_msg_pk: Option<i64>,
+    last_ts: i64,
+    unread: i64,
+    unread_mentions: i64,
+    archived: bool,
+    pinned: bool,
+    muted_until: Option<i64>,
+    draft: Option<String>,
+    raw_json: Option<String>,
+}
+
+impl RawChat {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            pk: row.get(0)?,
+            server_id: row.get(1)?,
+            session: row.get(2)?,
+            chat_id: row.get(3)?,
+            name: row.get(4)?,
+            avatar_media: row.get(5)?,
+            last_msg_pk: row.get(6)?,
+            last_ts: row.get(7)?,
+            unread: row.get(8)?,
+            unread_mentions: row.get(9)?,
+            archived: row.get(10)?,
+            pinned: row.get(11)?,
+            muted_until: row.get(12)?,
+            draft: row.get(13)?,
+            raw_json: row.get(14)?,
+        })
+    }
+
+    fn decode(self) -> Result<StoredChat, StoreError> {
+        let count = |n: i64, column| u32::try_from(n).map_err(|_| corrupt("chats", column));
+        Ok(StoredChat {
+            pk: ChatPk(self.pk),
+            chat: Chat {
+                session: SessionKey {
+                    server: self
+                        .server_id
+                        .parse()
+                        .map_err(|_| corrupt("chats", "server_id"))?,
+                    name: self.session,
+                },
+                chat_id: ChatId::parse(&self.chat_id).map_err(|_| corrupt("chats", "chat_id"))?,
+                name: self.name,
+                avatar_media: self.avatar_media,
+                last_msg_pk: self.last_msg_pk.map(MessagePk::new),
+                last_ts: self.last_ts,
+                unread: count(self.unread, "unread")?,
+                unread_mentions: count(self.unread_mentions, "unread_mentions")?,
+                archived: self.archived,
+                pinned: self.pinned,
+                muted_until: self.muted_until,
+                draft: self.draft,
+                raw_json: self.raw_json,
+            },
+        })
+    }
 }
 
 #[cfg(test)]

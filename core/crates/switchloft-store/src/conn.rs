@@ -28,22 +28,44 @@ pub(crate) enum Role {
 
 /// Opens (or creates) the writer's connection and applies the pragmas.
 pub(crate) fn open_writer(path: &Path) -> Result<Connection, StoreError> {
-    let _ = path;
-    todo!("M1-10: open the writer connection")
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    apply_pragmas(&conn, Role::Writer)?;
+    Ok(conn)
 }
 
 /// Opens a read-only connection and applies the pragmas. The writer must have
 /// opened the file first: only it can switch the file to WAL.
 pub(crate) fn open_reader(path: &Path) -> Result<Connection, StoreError> {
-    let _ = path;
-    todo!("M1-10: open a reader connection")
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    apply_pragmas(&conn, Role::Reader)?;
+    Ok(conn)
 }
 
 /// Sets WAL, foreign keys, mmap and the busy timeout on `conn`, plus
 /// `synchronous=NORMAL` on the writer.
+///
+/// A read-only connection can't switch a file to WAL, but `journal_mode=WAL`
+/// on it reports `wal` once the writer has, so both roles run the same
+/// check. Foreign keys are switched on explicitly, although the bundled
+/// SQLite already defaults them on.
 pub(crate) fn apply_pragmas(conn: &Connection, role: Role) -> Result<(), StoreError> {
-    let _ = (conn, role);
-    todo!("M1-10: apply the pragmas")
+    let mode: String =
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(StoreError::NotWal);
+    }
+    if role == Role::Writer {
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+    }
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    let _: i64 = conn.pragma_update_and_check(None, "mmap_size", MMAP_SIZE, |row| row.get(0))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
+    Ok(())
 }
 
 /// A connection that can only read: what [`Store::read`](crate::Store::read)

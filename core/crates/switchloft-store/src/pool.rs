@@ -1,7 +1,7 @@
 //! The read pool (spec R7): 2 to 4 read-only connections. Each read takes a
 //! semaphore permit, then runs on `spawn_blocking`, off the async threads.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::Connection;
 use tokio::sync::Semaphore;
@@ -36,8 +36,60 @@ impl ReadPool {
         T: Send + 'static,
         F: FnOnce(&ReadConn<'_>) -> Result<T, StoreError> + Send + 'static,
     {
-        let _ = (&self.conns, &self.permits, op);
-        todo!("M1-10: ReadPool::read")
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| StoreError::TaskFailed)?;
+        let pool = Arc::clone(self);
+        let task = tokio::task::spawn_blocking(move || {
+            // Dropped last: the connection goes back before the permit does.
+            let _permit = permit;
+            let pooled = pool.checkout()?;
+            let Some(conn) = pooled.conn.as_ref() else {
+                return Err(StoreError::TaskFailed);
+            };
+            op(&ReadConn::new(conn))
+        });
+        match task.await {
+            Ok(result) => result,
+            Err(error) if error.is_panic() => Err(StoreError::ReadPanicked),
+            Err(_) => Err(StoreError::TaskFailed),
+        }
+    }
+
+    /// Takes a free connection. Holding a permit guarantees there is one.
+    fn checkout(&self) -> Result<PooledConn<'_>, StoreError> {
+        let conn = self.lock().pop().ok_or(StoreError::TaskFailed)?;
+        Ok(PooledConn {
+            pool: self,
+            conn: Some(conn),
+        })
+    }
+
+    /// The free connections. A panic while the lock was held can't leave the
+    /// list half-changed (push and pop are the only edits), so a poisoned
+    /// lock is used as is.
+    fn lock(&self) -> MutexGuard<'_, Vec<Connection>> {
+        self.conns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A connection taken from the pool. It goes back on drop, also when the
+/// read panics, with any transaction the read left open rolled back, so no
+/// reader keeps an old snapshot.
+struct PooledConn<'p> {
+    pool: &'p ReadPool,
+    conn: Option<Connection>,
+}
+
+impl Drop for PooledConn<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            if !conn.is_autocommit() {
+                let _ = conn.execute_batch("ROLLBACK");
+            }
+            self.pool.lock().push(conn);
+        }
     }
 }
 

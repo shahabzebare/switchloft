@@ -3,9 +3,35 @@
 //! Deleting a server cascades to everything cached for it (spec R4), except
 //! `media`, which is shared and evicted by the media cache.
 
+use rusqlite::{OptionalExtension, Row};
 use waha_types::{Engine, ServerId, Tier, WahaVersion};
 
+use crate::repo::{corrupt, engine_from_text, engine_text, tier_from_text, tier_text};
 use crate::{ReadConn, StoreError, WriteConn};
+
+/// The columns every server query reads, in [`RawServer::from_row`]'s order.
+macro_rules! server_columns {
+    () => {
+        "id, name, base_url, engine, version, tier, worker_id, key_ref, key_scope, tls_mode, \
+         ssh_profile_id, last_seen_at"
+    };
+}
+
+const INSERT: &str = concat!(
+    "INSERT INTO servers (",
+    server_columns!(),
+    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+);
+
+const UPDATE: &str = "UPDATE servers SET name = ?2, base_url = ?3, engine = ?4, version = ?5, \
+     tier = ?6, worker_id = ?7, key_ref = ?8, key_scope = ?9, tls_mode = ?10, \
+     ssh_profile_id = ?11, last_seen_at = ?12 WHERE id = ?1";
+
+const DELETE: &str = "DELETE FROM servers WHERE id = ?1";
+
+const GET: &str = concat!("SELECT ", server_columns!(), " FROM servers WHERE id = ?1");
+
+const LIST: &str = concat!("SELECT ", server_columns!(), " FROM servers ORDER BY id");
 
 /// A server row. It never holds the API key: `key_ref` names its keychain
 /// entry.
@@ -43,8 +69,8 @@ pub struct Server {
 ///
 /// A constraint violation when the id exists, or any SQLite error.
 pub fn insert(conn: &WriteConn<'_>, server: &Server) -> Result<(), StoreError> {
-    let _ = (conn, server);
-    todo!("M1-10: servers::insert")
+    write(conn, INSERT, server)?;
+    Ok(())
 }
 
 /// Replaces every column of an existing server.
@@ -53,8 +79,10 @@ pub fn insert(conn: &WriteConn<'_>, server: &Server) -> Result<(), StoreError> {
 ///
 /// [`StoreError::NotFound`] when no server has the id.
 pub fn update(conn: &WriteConn<'_>, server: &Server) -> Result<(), StoreError> {
-    let _ = (conn, server);
-    todo!("M1-10: servers::update")
+    match write(conn, UPDATE, server)? {
+        0 => Err(StoreError::NotFound),
+        _ => Ok(()),
+    }
 }
 
 /// Deletes a server and, through the cascade, everything cached for it.
@@ -64,8 +92,11 @@ pub fn update(conn: &WriteConn<'_>, server: &Server) -> Result<(), StoreError> {
 ///
 /// Any SQLite error.
 pub fn delete(conn: &WriteConn<'_>, id: ServerId) -> Result<bool, StoreError> {
-    let _ = (conn, id);
-    todo!("M1-10: servers::delete")
+    let deleted = conn
+        .inner
+        .prepare_cached(DELETE)?
+        .execute([id.to_string()])?;
+    Ok(deleted > 0)
 }
 
 /// The server with the id, if any.
@@ -75,8 +106,12 @@ pub fn delete(conn: &WriteConn<'_>, id: ServerId) -> Result<bool, StoreError> {
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn get(conn: &ReadConn<'_>, id: ServerId) -> Result<Option<Server>, StoreError> {
-    let _ = (conn, id);
-    todo!("M1-10: servers::get")
+    conn.inner
+        .prepare_cached(GET)?
+        .query_row([id.to_string()], RawServer::from_row)
+        .optional()?
+        .map(RawServer::decode)
+        .transpose()
 }
 
 /// Every server, oldest first (ULID order).
@@ -86,8 +121,87 @@ pub fn get(conn: &ReadConn<'_>, id: ServerId) -> Result<Option<Server>, StoreErr
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn list(conn: &ReadConn<'_>) -> Result<Vec<Server>, StoreError> {
-    let _ = conn;
-    todo!("M1-10: servers::list")
+    let raw = conn
+        .inner
+        .prepare_cached(LIST)?
+        .query_map([], RawServer::from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    raw.into_iter().map(RawServer::decode).collect()
+}
+
+/// Runs `sql` with the server's columns as `?1` to `?12`. Returns the rows
+/// changed.
+fn write(conn: &WriteConn<'_>, sql: &str, server: &Server) -> Result<usize, StoreError> {
+    let changed = conn.inner.prepare_cached(sql)?.execute(rusqlite::params![
+        server.id.to_string(),
+        server.name,
+        server.base_url,
+        engine_text(server.engine),
+        server.version.as_ref().map(WahaVersion::as_str),
+        tier_text(server.tier),
+        server.worker_id,
+        server.key_ref,
+        server.key_scope,
+        server.tls_mode,
+        server.ssh_profile_id,
+        server.last_seen_at,
+    ])?;
+    Ok(changed)
+}
+
+/// A server row as SQLite returns it, before decoding.
+struct RawServer {
+    id: String,
+    name: String,
+    base_url: String,
+    engine: String,
+    version: Option<String>,
+    tier: String,
+    worker_id: Option<String>,
+    key_ref: Option<String>,
+    key_scope: Option<String>,
+    tls_mode: Option<String>,
+    ssh_profile_id: Option<String>,
+    last_seen_at: Option<i64>,
+}
+
+impl RawServer {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            base_url: row.get(2)?,
+            engine: row.get(3)?,
+            version: row.get(4)?,
+            tier: row.get(5)?,
+            worker_id: row.get(6)?,
+            key_ref: row.get(7)?,
+            key_scope: row.get(8)?,
+            tls_mode: row.get(9)?,
+            ssh_profile_id: row.get(10)?,
+            last_seen_at: row.get(11)?,
+        })
+    }
+
+    fn decode(self) -> Result<Server, StoreError> {
+        Ok(Server {
+            id: self.id.parse().map_err(|_| corrupt("servers", "id"))?,
+            name: self.name,
+            base_url: self.base_url,
+            engine: engine_from_text(&self.engine),
+            version: self
+                .version
+                .map(|v| WahaVersion::parse(&v).map_err(|_| corrupt("servers", "version")))
+                .transpose()?,
+            tier: tier_from_text(&self.tier),
+            worker_id: self.worker_id,
+            key_ref: self.key_ref,
+            key_scope: self.key_scope,
+            tls_mode: self.tls_mode,
+            ssh_profile_id: self.ssh_profile_id,
+            last_seen_at: self.last_seen_at,
+        })
+    }
 }
 
 #[cfg(test)]

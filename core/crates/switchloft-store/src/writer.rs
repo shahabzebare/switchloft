@@ -13,6 +13,9 @@
 //! only its own writes are rolled back and the rest of the batch commits
 //! (R6). Callers get their result only after the batch commits.
 
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,6 +31,8 @@ pub(crate) const BATCH_MAX_ROWS: usize = 500;
 pub(crate) const BATCH_WINDOW: Duration = Duration::from_millis(16);
 /// How many operations can wait in the queue before `Store::write` waits.
 pub(crate) const QUEUE_CAPACITY: usize = 1024;
+/// The writer thread's name, as debuggers and profilers show it.
+const WRITER_THREAD_NAME: &str = "switchloft-store-writer";
 
 /// What closes a batch's window.
 pub(crate) enum BatchWindow {
@@ -72,8 +77,9 @@ impl Default for WriterConfig {
 /// When a batch whose first operation was queued at `first_queued_at`
 /// commits.
 pub(crate) fn batch_deadline(first_queued_at: Instant, window: Duration) -> Instant {
-    let _ = (first_queued_at, window);
-    todo!("M1-10: batch deadline")
+    first_queued_at
+        .checked_add(window)
+        .unwrap_or(first_queued_at)
 }
 
 /// A queued operation, with its reply channel.
@@ -133,13 +139,30 @@ where
     F: FnOnce(&WriteConn<'_>) -> Result<T, StoreError> + Send + 'static,
 {
     fn run(&mut self, conn: &WriteConn<'_>) -> bool {
-        let _ = (&mut self.op, &mut self.result, conn);
-        todo!("M1-10: run a job")
+        let Some(op) = self.op.take() else {
+            return false;
+        };
+        // The savepoint undoes a panicking operation's writes, so the
+        // connection is left consistent and the batch can go on.
+        let result =
+            catch_unwind(AssertUnwindSafe(|| op(conn))).unwrap_or(Err(StoreError::OpPanicked));
+        let ok = result.is_ok();
+        self.result = Some(result);
+        ok
     }
 
     fn finish(self: Box<Self>, outcome: &BatchOutcome) {
-        let _ = (&self.reply, outcome);
-        todo!("M1-10: finish a job")
+        let TypedJob { result, reply, .. } = *self;
+        let result = match (result, outcome) {
+            (Some(Err(error)), _) => Err(error),
+            (Some(Ok(value)), BatchOutcome::Committed) => Ok(value),
+            (Some(Ok(_)), BatchOutcome::CommitFailed(error)) => {
+                Err(StoreError::CommitFailed(Arc::clone(error)))
+            }
+            (Some(Ok(_)), BatchOutcome::Aborted) | (None, _) => Err(StoreError::BatchAborted),
+        };
+        // The caller may have stopped waiting; nothing to do then.
+        let _ = reply.send(result);
     }
 
     fn fail(self: Box<Self>, error: StoreError) {
@@ -152,8 +175,155 @@ pub(crate) fn spawn(
     conn: Connection,
     config: WriterConfig,
 ) -> Result<mpsc::Sender<WriteOp>, StoreError> {
-    let _ = (conn, config);
-    todo!("M1-10: spawn the writer")
+    // Built here so a failure surfaces from `Store::open`. The thread's own
+    // runtime only drives the batch timer: SQLite work stays on this thread.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    let (sender, queue) = mpsc::channel(config.queue_capacity.max(1));
+    std::thread::Builder::new()
+        .name(WRITER_THREAD_NAME.to_owned())
+        .spawn(move || {
+            let mut writer = Writer { conn, config };
+            runtime.block_on(writer.serve(queue));
+        })?;
+    Ok(sender)
+}
+
+/// The writer thread's state.
+struct Writer {
+    conn: Connection,
+    config: WriterConfig,
+}
+
+impl Writer {
+    /// Runs batches until every sender is gone and the queue is empty.
+    async fn serve(&mut self, mut queue: mpsc::Receiver<WriteOp>) {
+        while let Some(first) = queue.recv().await {
+            self.batch(first, &mut queue).await;
+        }
+    }
+
+    /// One batch: `BEGIN IMMEDIATE`, operations until the row limit or the
+    /// window, then `COMMIT` and the replies.
+    async fn batch(&mut self, first: WriteOp, queue: &mut mpsc::Receiver<WriteOp>) {
+        if let Err(error) = self.conn.execute_batch("BEGIN IMMEDIATE") {
+            // Nothing ran: this operation fails alone, the next one retries.
+            first.job.fail(StoreError::Sqlite(error));
+            return;
+        }
+        let mut window = self.window(first.queued_at);
+        let mut window_closed = false;
+        let mut done: Vec<Box<dyn Job>> = Vec::new();
+        let mut op = first;
+        let in_transaction = loop {
+            if !self.run(op, &mut done) {
+                break false;
+            }
+            if done.len() >= self.config.max_rows {
+                break true;
+            }
+            let next = if window_closed {
+                queue.try_recv().ok()
+            } else {
+                tokio::select! {
+                    biased;
+                    () = &mut window => {
+                        // Past the window, only take what is already queued.
+                        window_closed = true;
+                        queue.try_recv().ok()
+                    }
+                    next = queue.recv() => next,
+                }
+            };
+            match next {
+                Some(next) => op = next,
+                None => break true,
+            }
+        };
+        self.finish(done, in_transaction);
+    }
+
+    /// The future that resolves when the batch's window closes.
+    fn window(&self, first_queued_at: Instant) -> Pin<Box<dyn Future<Output = ()>>> {
+        match &self.config.window {
+            BatchWindow::Timer(window) => {
+                let deadline = batch_deadline(first_queued_at, *window);
+                Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(
+                    deadline,
+                )))
+            }
+            #[cfg(test)]
+            BatchWindow::Manual(notify) => {
+                let notify = Arc::clone(notify);
+                Box::pin(async move { notify.notified().await })
+            }
+        }
+    }
+
+    /// Runs one operation inside its own savepoint (R6) and adds it to
+    /// `done`. Returns false when the batch's transaction is gone, so the
+    /// batch must not commit.
+    fn run(&mut self, op: WriteOp, done: &mut Vec<Box<dyn Job>>) -> bool {
+        let mut job = op.job;
+        if let Err(error) = self.conn.execute_batch("SAVEPOINT op") {
+            job.fail(StoreError::Sqlite(error));
+            return !self.conn.is_autocommit();
+        }
+        let ok = job.run(&WriteConn::new(&self.conn));
+        let settled = if ok {
+            self.conn.execute_batch("RELEASE op")
+        } else {
+            self.conn.execute_batch("ROLLBACK TO op; RELEASE op")
+        };
+        #[cfg(test)]
+        self.emit(WriterEvent::Ran { ok });
+        done.push(job);
+        if settled.is_ok() && !self.conn.is_autocommit() {
+            return true;
+        }
+        // The savepoint couldn't be settled, or SQLite (or the operation)
+        // ended the transaction: nothing in this batch may report success.
+        if !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        false
+    }
+
+    /// Commits the batch (unless its transaction is gone) and replies to
+    /// every caller.
+    fn finish(&mut self, done: Vec<Box<dyn Job>>, in_transaction: bool) {
+        let outcome = if !in_transaction {
+            BatchOutcome::Aborted
+        } else {
+            match self.conn.execute_batch("COMMIT") {
+                Ok(()) => BatchOutcome::Committed,
+                Err(error) => {
+                    // A failed COMMIT (a deferred foreign key, SQLITE_BUSY)
+                    // leaves the transaction open.
+                    if !self.conn.is_autocommit() {
+                        let _ = self.conn.execute_batch("ROLLBACK");
+                    }
+                    BatchOutcome::CommitFailed(Arc::new(error))
+                }
+            }
+        };
+        #[cfg(test)]
+        self.emit(WriterEvent::Committed {
+            ops: done.len(),
+            ok: matches!(outcome, BatchOutcome::Committed),
+        });
+        for job in done {
+            job.finish(&outcome);
+        }
+    }
+
+    #[cfg(test)]
+    fn emit(&self, event: WriterEvent) {
+        if let Some(probe) = &self.config.probe {
+            let _ = probe.send(event);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -274,10 +444,7 @@ mod tests {
     async fn queued_upserts_commit_in_batches_of_at_most_500() {
         let dir = TempDir::new("batches-manual");
         let mut manual = Manual::open(&dir);
-        let key = manual
-            .alone(|conn| support::seed_session_in(conn))
-            .await
-            .expect("seeds");
+        let key = manual.alone(support::seed_session_in).await.expect("seeds");
         let chat = support::chat_id("15550001111");
         let mut writes = JoinSet::new();
         for n in 0..1200_i64 {
@@ -335,7 +502,7 @@ mod tests {
     async fn queued_upserts_with_the_16ms_window_never_exceed_500_rows() {
         let dir = TempDir::new("batches-timer");
         let (store, mut probe) = probed(&dir, BatchWindow::Timer(BATCH_WINDOW), QUEUE_CAPACITY);
-        let key = within(store.write(|conn| support::seed_session_in(conn)))
+        let key = within(store.write(support::seed_session_in))
             .await
             .expect("seeds");
         assert_eq!(event(&mut probe).await, WriterEvent::Ran { ok: true });

@@ -1,9 +1,46 @@
 //! The `sessions` table: each server's WAHA sessions, keyed by
 //! `(server_id, name)`.
 
+use rusqlite::{OptionalExtension, Row};
 use waha_types::{ChatId, ServerId, SessionKey, SessionStatus};
 
+use crate::repo::corrupt;
 use crate::{ReadConn, StoreError, WriteConn};
+
+/// The columns every session query reads, in [`RawSession::from_row`]'s
+/// order.
+macro_rules! session_columns {
+    () => {
+        "server_id, name, status, status_data_json, me_id, me_lid, me_pushname, metadata_json, \
+         config_json, config_hash, color, last_activity_at"
+    };
+}
+
+const UPSERT: &str = concat!(
+    "INSERT INTO sessions (",
+    session_columns!(),
+    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+     ON CONFLICT (server_id, name) DO UPDATE SET \
+     status = excluded.status, status_data_json = excluded.status_data_json, \
+     me_id = excluded.me_id, me_lid = excluded.me_lid, me_pushname = excluded.me_pushname, \
+     metadata_json = excluded.metadata_json, config_json = excluded.config_json, \
+     config_hash = excluded.config_hash, color = excluded.color, \
+     last_activity_at = excluded.last_activity_at"
+);
+
+const DELETE: &str = "DELETE FROM sessions WHERE server_id = ?1 AND name = ?2";
+
+const GET: &str = concat!(
+    "SELECT ",
+    session_columns!(),
+    " FROM sessions WHERE server_id = ?1 AND name = ?2"
+);
+
+const LIST_BY_SERVER: &str = concat!(
+    "SELECT ",
+    session_columns!(),
+    " FROM sessions WHERE server_id = ?1 ORDER BY name"
+);
 
 /// A session row.
 ///
@@ -43,8 +80,23 @@ pub struct Session {
 /// A foreign key violation when the server doesn't exist, or any SQLite
 /// error.
 pub fn upsert(conn: &WriteConn<'_>, session: &Session) -> Result<(), StoreError> {
-    let _ = (conn, session);
-    todo!("M1-10: sessions::upsert")
+    conn.inner
+        .prepare_cached(UPSERT)?
+        .execute(rusqlite::params![
+            session.key.server.to_string(),
+            session.key.name,
+            session.status.as_str(),
+            session.status_data_json,
+            session.me_id.as_ref().map(ToString::to_string),
+            session.me_lid.as_ref().map(ToString::to_string),
+            session.me_pushname,
+            session.metadata_json,
+            session.config_json,
+            session.config_hash,
+            session.color,
+            session.last_activity_at,
+        ])?;
+    Ok(())
 }
 
 /// Deletes the session row. Returns whether one was deleted.
@@ -56,8 +108,11 @@ pub fn upsert(conn: &WriteConn<'_>, session: &Session) -> Result<(), StoreError>
 ///
 /// Any SQLite error.
 pub fn delete(conn: &WriteConn<'_>, key: &SessionKey) -> Result<bool, StoreError> {
-    let _ = (conn, key);
-    todo!("M1-10: sessions::delete")
+    let deleted = conn
+        .inner
+        .prepare_cached(DELETE)?
+        .execute(rusqlite::params![key.server.to_string(), key.name])?;
+    Ok(deleted > 0)
 }
 
 /// The session, if any.
@@ -67,8 +122,15 @@ pub fn delete(conn: &WriteConn<'_>, key: &SessionKey) -> Result<bool, StoreError
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn get(conn: &ReadConn<'_>, key: &SessionKey) -> Result<Option<Session>, StoreError> {
-    let _ = (conn, key);
-    todo!("M1-10: sessions::get")
+    conn.inner
+        .prepare_cached(GET)?
+        .query_row(
+            rusqlite::params![key.server.to_string(), key.name],
+            RawSession::from_row,
+        )
+        .optional()?
+        .map(RawSession::decode)
+        .transpose()
 }
 
 /// The server's sessions, by name.
@@ -78,8 +140,76 @@ pub fn get(conn: &ReadConn<'_>, key: &SessionKey) -> Result<Option<Session>, Sto
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn list_by_server(conn: &ReadConn<'_>, server: ServerId) -> Result<Vec<Session>, StoreError> {
-    let _ = (conn, server);
-    todo!("M1-10: sessions::list_by_server")
+    let raw = conn
+        .inner
+        .prepare_cached(LIST_BY_SERVER)?
+        .query_map([server.to_string()], RawSession::from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    raw.into_iter().map(RawSession::decode).collect()
+}
+
+/// A session row as SQLite returns it, before decoding.
+struct RawSession {
+    server_id: String,
+    name: String,
+    status: String,
+    status_data_json: Option<String>,
+    me_id: Option<String>,
+    me_lid: Option<String>,
+    me_pushname: Option<String>,
+    metadata_json: Option<String>,
+    config_json: Option<String>,
+    config_hash: Option<String>,
+    color: Option<i64>,
+    last_activity_at: Option<i64>,
+}
+
+impl RawSession {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            server_id: row.get(0)?,
+            name: row.get(1)?,
+            status: row.get(2)?,
+            status_data_json: row.get(3)?,
+            me_id: row.get(4)?,
+            me_lid: row.get(5)?,
+            me_pushname: row.get(6)?,
+            metadata_json: row.get(7)?,
+            config_json: row.get(8)?,
+            config_hash: row.get(9)?,
+            color: row.get(10)?,
+            last_activity_at: row.get(11)?,
+        })
+    }
+
+    fn decode(self) -> Result<Session, StoreError> {
+        let chat = |id: Option<String>, column| {
+            id.map(|id| ChatId::parse(&id).map_err(|_| corrupt("sessions", column)))
+                .transpose()
+        };
+        Ok(Session {
+            key: SessionKey {
+                server: self
+                    .server_id
+                    .parse()
+                    .map_err(|_| corrupt("sessions", "server_id"))?,
+                name: self.name,
+            },
+            status: SessionStatus::from_wire(&self.status),
+            status_data_json: self.status_data_json,
+            me_id: chat(self.me_id, "me_id")?,
+            me_lid: chat(self.me_lid, "me_lid")?,
+            me_pushname: self.me_pushname,
+            metadata_json: self.metadata_json,
+            config_json: self.config_json,
+            config_hash: self.config_hash,
+            color: self
+                .color
+                .map(|c| u8::try_from(c).map_err(|_| corrupt("sessions", "color")))
+                .transpose()?,
+            last_activity_at: self.last_activity_at,
+        })
+    }
 }
 
 #[cfg(test)]

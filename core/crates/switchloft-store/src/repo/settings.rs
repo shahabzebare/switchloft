@@ -1,8 +1,15 @@
 //! The `settings` table: app-wide settings, a JSON value per key.
 
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 
+use crate::repo::corrupt;
 use crate::{ReadConn, StoreError, WriteConn};
+
+const GET: &str = "SELECT value_json FROM settings WHERE key = ?1";
+
+const SET: &str = "INSERT INTO settings (key, value_json) VALUES (?1, ?2) \
+     ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json";
 
 /// The value stored under `key`, if any.
 ///
@@ -11,8 +18,13 @@ use crate::{ReadConn, StoreError, WriteConn};
 /// [`StoreError::Corrupt`] when the stored text isn't JSON, or any SQLite
 /// error.
 pub fn get(conn: &ReadConn<'_>, key: &str) -> Result<Option<Value>, StoreError> {
-    let _ = (conn, key);
-    todo!("M1-10: settings::get")
+    let text: Option<String> = conn
+        .inner
+        .prepare_cached(GET)?
+        .query_row([key], |row| row.get(0))
+        .optional()?;
+    text.map(|text| serde_json::from_str(&text).map_err(|_| corrupt("settings", "value_json")))
+        .transpose()
 }
 
 /// Stores `value` under `key`, replacing any earlier value.
@@ -21,8 +33,10 @@ pub fn get(conn: &ReadConn<'_>, key: &str) -> Result<Option<Value>, StoreError> 
 ///
 /// Any SQLite error.
 pub fn set(conn: &WriteConn<'_>, key: &str, value: &Value) -> Result<(), StoreError> {
-    let _ = (conn, key, value);
-    todo!("M1-10: settings::set")
+    conn.inner
+        .prepare_cached(SET)?
+        .execute(rusqlite::params![key, value.to_string()])?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -27,8 +27,9 @@ use std::fmt;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 pub use conn::{ReadConn, WriteConn};
 pub use error::StoreError;
@@ -125,8 +126,12 @@ impl Store {
         data_dir: impl AsRef<Path>,
         options: StoreOptions,
     ) -> Result<Store, StoreError> {
-        let _ = (data_dir.as_ref(), options);
-        todo!("M1-10: Store::open_with")
+        let data_dir = data_dir.as_ref().to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            Self::open_blocking(&data_dir, options, WriterConfig::default())
+        })
+        .await
+        .map_err(|_| StoreError::TaskFailed)?
     }
 
     /// The blocking part of opening, with the writer's config.
@@ -135,8 +140,20 @@ impl Store {
         options: StoreOptions,
         config: WriterConfig,
     ) -> Result<Store, StoreError> {
-        let _ = (data_dir, options, config);
-        todo!("M1-10: Store::open_blocking")
+        std::fs::create_dir_all(data_dir)?;
+        let path = data_dir.join(STORE_FILE_NAME);
+        let mut writer = conn::open_writer(&path)?;
+        migrations::MIGRATIONS.to_latest(&mut writer)?;
+        let readers = (0..options.readers.get())
+            .map(|_| conn::open_reader(&path))
+            .collect::<Result<Vec<_>, _>>()?;
+        let writer = writer::spawn(writer, config)?;
+        Ok(Store {
+            inner: Arc::new(Inner {
+                writer,
+                readers: Arc::new(ReadPool::new(readers)),
+            }),
+        })
     }
 
     /// Queues `op` for the writer and resolves once its batch has committed
@@ -165,8 +182,15 @@ impl Store {
     {
         let writer = self.inner.writer.clone();
         async move {
-            let _ = (writer, op);
-            todo!("M1-10: Store::write")
+            let (reply, result) = oneshot::channel();
+            let slot = writer.reserve().await.map_err(|_| StoreError::WriterGone)?;
+            // Stamped once the operation has a place in the queue: the batch
+            // window counts from here.
+            slot.send(WriteOp::new(Instant::now(), op, reply));
+            // Holding a sender while waiting would keep the queue open after
+            // every Store is dropped.
+            drop(writer);
+            result.await.map_err(|_| StoreError::WriterGone)?
         }
     }
 
