@@ -128,6 +128,10 @@ impl Session {
 /// The messages of `chats`, oldest first. Equal timestamps keep the order of
 /// `chats`, then arrival order, so merged threads are deterministic.
 pub(crate) fn interleave<'a>(chats: &[&'a Chat]) -> Vec<&'a Value> {
+    // One chat is already in this order, so paging the 10k chat sorts nothing.
+    if let [chat] = chats {
+        return chat.messages.iter().collect();
+    }
     let mut all: Vec<(i64, usize, usize, &Value)> = chats
         .iter()
         .enumerate()

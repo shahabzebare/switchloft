@@ -124,19 +124,14 @@ pub(crate) async fn contacts(
         Some(_) => return Err(bad_request("sortOrder must be asc or desc")),
     };
     let mut contacts = with_session(&state, session, |found| found.contacts.clone())?;
-    let text = |contact: &Value, field: &str| {
-        contact
-            .get(field)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    };
-    contacts.sort_by_key(|contact| text(contact, "id"));
+    // `sort_by` compares borrowed text, so sorting allocates nothing.
+    contacts.sort_by(|a, b| text(a, "id").cmp(&text(b, "id")));
     if by_name {
         let (mut named, unnamed): (Vec<Value>, Vec<Value>) = contacts
             .into_iter()
             .partition(|contact| text(contact, "name").is_some());
         // Stable: equal names stay in id order.
-        named.sort_by_key(|contact| text(contact, "name"));
+        named.sort_by(|a, b| text(a, "name").cmp(&text(b, "name")));
         if descending {
             named.reverse();
         }
@@ -151,6 +146,11 @@ pub(crate) async fn contacts(
         .take(limit.unwrap_or(usize::MAX))
         .collect();
     Ok(Json(Value::Array(page)).into_response())
+}
+
+/// A contact's string field, if it has one.
+fn text<'a>(contact: &'a Value, field: &str) -> Option<&'a str> {
+    contact.get(field).and_then(Value::as_str)
 }
 
 fn pair(lid: Option<&str>, pn: Option<&str>) -> Value {
