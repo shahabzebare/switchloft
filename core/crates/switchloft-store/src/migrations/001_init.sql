@@ -30,12 +30,12 @@ CREATE TABLE sessions (
     server_id        TEXT    NOT NULL REFERENCES servers (id) ON DELETE CASCADE,
     name             TEXT    NOT NULL,
     status           TEXT    NOT NULL,           -- SessionStatus wire string
-    status_data_json TEXT,                       -- status.data; can hold passkey challenge data
+    status_data_json TEXT,                       -- status.data; can hold passkey challenge data: never log it
     me_id            TEXT,                       -- the account's @c.us id
     me_lid           TEXT,                       -- the account's @lid id
     me_pushname      TEXT,
-    metadata_json    TEXT,
-    config_json      TEXT,
+    metadata_json    TEXT,                       -- free-form user data: never log it
+    config_json      TEXT,                       -- can hold a proxy password and webhook HMAC keys: never log it
     config_hash      TEXT,
     color            INTEGER,                    -- session color: palette index (M1-15 R11)
     last_activity_at INTEGER,                    -- Unix seconds

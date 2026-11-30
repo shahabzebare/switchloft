@@ -1,6 +1,8 @@
 //! The `sessions` table: each server's WAHA sessions, keyed by
 //! `(server_id, name)`.
 
+use std::fmt;
+
 use rusqlite::{OptionalExtension, Row};
 use waha_types::{ChatId, ServerId, SessionKey, SessionStatus};
 
@@ -44,16 +46,19 @@ const LIST_BY_SERVER: &str = concat!(
 
 /// A session row.
 ///
-/// **Privacy:** `me_id`, `me_lid` and `me_pushname` identify the account,
-/// and `status_data_json` can hold passkey challenge data. Never log this
-/// type's `Debug` output at `info` or above.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// **Privacy:** `me_id`, `me_lid` and `me_pushname` identify the account:
+/// never log this type's `Debug` output at `info` or above. `Debug` prints
+/// the JSON columns (`status_data_json`, `metadata_json`, `config_json`)
+/// only as their length, because they can hold secrets; never log those
+/// fields themselves at any level.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Session {
     /// The server and session name.
     pub key: SessionKey,
     /// The last status WAHA reported.
     pub status: SessionStatus,
-    /// `status.data`, as JSON text.
+    /// `status.data`, as JSON text. It can hold passkey challenge data:
+    /// never log it.
     pub status_data_json: Option<String>,
     /// The account's `@c.us` id.
     pub me_id: Option<ChatId>,
@@ -61,9 +66,11 @@ pub struct Session {
     pub me_lid: Option<ChatId>,
     /// The account's display name.
     pub me_pushname: Option<String>,
-    /// The session's metadata, as JSON text.
+    /// The session's metadata, as JSON text. It is free-form user data:
+    /// never log it.
     pub metadata_json: Option<String>,
-    /// The session's config, as JSON text.
+    /// The session's config, as JSON text. It can hold a proxy password,
+    /// webhook HMAC keys and custom headers in clear text: never log it.
     pub config_json: Option<String>,
     /// A hash of `config_json`, for read-merge-write checks.
     pub config_hash: Option<String>,
@@ -71,6 +78,52 @@ pub struct Session {
     pub color: Option<u8>,
     /// The last activity, in Unix seconds.
     pub last_activity_at: Option<i64>,
+}
+
+impl fmt::Debug for Session {
+    /// Like a derived `Debug`, but the JSON columns print only their length.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured, so a new field can't be left out by accident.
+        let Self {
+            key,
+            status,
+            status_data_json,
+            me_id,
+            me_lid,
+            me_pushname,
+            metadata_json,
+            config_json,
+            config_hash,
+            color,
+            last_activity_at,
+        } = self;
+        f.debug_struct("Session")
+            .field("key", key)
+            .field("status", status)
+            .field("status_data_json", &JsonLength(status_data_json))
+            .field("me_id", me_id)
+            .field("me_lid", me_lid)
+            .field("me_pushname", me_pushname)
+            .field("metadata_json", &JsonLength(metadata_json))
+            .field("config_json", &JsonLength(config_json))
+            .field("config_hash", config_hash)
+            .field("color", color)
+            .field("last_activity_at", last_activity_at)
+            .finish()
+    }
+}
+
+/// Stands in for a JSON column in `Debug` output: `None`, or
+/// `Some(<n bytes>)`.
+struct JsonLength<'a>(&'a Option<String>);
+
+impl fmt::Debug for JsonLength<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            None => f.write_str("None"),
+            Some(json) => write!(f, "Some(<{} bytes>)", json.len()),
+        }
+    }
 }
 
 /// Inserts the session, or replaces every column of the stored one,
