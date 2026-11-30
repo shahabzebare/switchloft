@@ -29,12 +29,16 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | Cargokit (build glue in app/rust_builder/cargokit, with a local patch) | as shipped by flutter_rust_bridge 2.13.0 | MIT | build tool, not shipped | https://github.com/irondash/cargokit |
 | tokio (Rust crate) | 1.54.1 | MIT | linked | https://github.com/tokio-rs/tokio |
 | serde (Rust crate) | 1.0.229 | MIT OR Apache-2.0 | linked (waha-types, switchloft-bridge, thread spike code; also waha-mock) | https://github.com/serde-rs/serde |
-| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (waha-types, switchloft-bridge, thread spike code; switchloft-sys secrets file, Linux only; also waha-mock) | https://github.com/serde-rs/json |
-| thiserror (Rust crate) | 2.0.21 | MIT OR Apache-2.0 | linked (waha-types, switchloft-sys logging and secrets errors; also waha-mock) | https://github.com/dtolnay/thiserror |
+| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (waha-types, switchloft-store, switchloft-bridge, thread spike code; switchloft-sys secrets file, Linux only; also waha-mock) | https://github.com/serde-rs/json |
+| thiserror (Rust crate) | 2.0.21 | MIT OR Apache-2.0 | linked (waha-types, switchloft-store, switchloft-sys logging and secrets errors; also waha-mock) | https://github.com/dtolnay/thiserror |
 | ulid (Rust crate) | 3.0.0 | MIT | linked (waha-types; also waha-mock) | https://github.com/dylanhart/ulid-rs |
 | tracing (Rust crate) | 0.1.44 | MIT | linked (switchloft-sys logging and secrets) | https://github.com/tokio-rs/tracing |
 | tracing-subscriber (Rust crate) | 0.3.23 | MIT | linked (switchloft-sys logging) | https://github.com/tokio-rs/tracing |
 | tracing-appender (Rust crate) | 0.2.5 | MIT | linked (switchloft-sys logging) | https://github.com/tokio-rs/tracing |
+| rusqlite (Rust crate, `bundled` and `cache` features; switchloft-store) | 0.43.0 | MIT | linked | https://github.com/rusqlite/rusqlite |
+| libsqlite3-sys (Rust crate, via rusqlite; compiles the bundled SQLite) | 0.40.0 | MIT | linked | https://github.com/rusqlite/rusqlite/tree/master/libsqlite3-sys |
+| SQLite (C library, bundled by libsqlite3-sys) | 3.54.1 | Public domain | linked (compiled in) | https://sqlite.org/copyright.html |
+| rusqlite_migration (Rust crate; switchloft-store) | 2.9.0 | Apache-2.0 | linked | https://github.com/cljoly/rusqlite_migration |
 | axum (Rust crate, waha-mock only) | 0.8.9 | MIT | dev tool (waha-mock), not shipped | https://github.com/tokio-rs/axum |
 | insta (Rust crate, tests only) | 1.49.0 | Apache-2.0 | tests only, not shipped | https://github.com/mitsuhiko/insta |
 | proptest (Rust crate, tests only) | 1.12.0 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/proptest-rs/proptest |

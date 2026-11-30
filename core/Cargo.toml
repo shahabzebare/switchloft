@@ -37,6 +37,13 @@ serde = { version = "=1.0.229", default-features = false, features = ["std", "de
 serde_json = { version = "=1.0.154", default-features = false, features = ["std", "float_roundtrip"] }
 thiserror = { version = "=2.0.21", default-features = false, features = ["std"] }
 ulid = { version = "=3.0.0", default-features = false }
+# switchloft-store (Plan §4.1, spec M1-10): SQLite compiled in (`bundled`,
+# with FTS5 for M1-11) and `cache` for prepared-statement caching. The
+# defaults are dropped; they only add the wasm FFI.
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "cache"] }
+# Schema migrations (Plan §4.1, spec M1-10). No `from-directory`: migrations
+# are embedded with include_str!.
+rusqlite_migration = { version = "=2.9.0", default-features = false }
 # waha-mock only (Plan §4.11): HTTP + WebSocket server.
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 # waha-mock fixtures (spec P0-08): JPEG generation and sha256 of generated files.

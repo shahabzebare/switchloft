@@ -1,0 +1,633 @@
+//! The `messages` table: one row per message per session, keyed by
+//! `(server_id, session, msg_id)`.
+//!
+//! A full message id is unique per session, not globally: two of the user's
+//! sessions in the same group see the same id.
+
+use waha_types::{Ack, ChatId, MessageId, SessionKey};
+
+use crate::repo::{Direction, Page};
+use crate::{ReadConn, StoreError, WriteConn};
+
+/// A message's row id. It stays the same across upserts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MessagePk(i64);
+
+impl MessagePk {
+    /// Wraps a row id.
+    pub const fn new(pk: i64) -> Self {
+        Self(pk)
+    }
+
+    /// The row id.
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+/// A message row. `short_id` and `from_me` are stored from `id`.
+///
+/// **Privacy:** the body, ids and quoted text are personal data. Never log
+/// this type's `Debug` output at `info` or above.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    /// The session the message belongs to.
+    pub session: SessionKey,
+    /// The canonical chat it is filed under. Usually `id.chat()`; alias
+    /// merging (M3-03) can file it under the other id of the same person.
+    pub chat_id: ChatId,
+    /// The full message id, stored as [`MessageId::canonical_string`].
+    pub id: MessageId,
+    /// The outbox id of an optimistic send.
+    pub temp_id: Option<String>,
+    /// Who sent it: the participant in a group, else the chat.
+    pub sender_id: Option<ChatId>,
+    /// When it was sent, in Unix seconds.
+    pub ts: i64,
+    /// The message kind, set by ingest (M3-04).
+    pub kind: String,
+    /// The text, or a media caption.
+    pub body: Option<String>,
+    /// Whether the message has media.
+    pub has_media: bool,
+    /// The media's `media.hash`, once downloaded.
+    pub media_hash: Option<String>,
+    /// The quoted message's bare id.
+    pub quoted_msg_id: Option<String>,
+    /// The quoted message's text.
+    pub quoted_body: Option<String>,
+    /// The ack. An upsert keeps the higher one ([`Ack::merge`]).
+    pub ack: Option<Ack>,
+    /// When it was last edited, in Unix seconds.
+    pub edited_at: Option<i64>,
+    /// Whether it was revoked.
+    pub revoked: bool,
+    /// `app` or `api`, for this account's own messages.
+    pub source: Option<String>,
+    /// Poll, location or vCard data, as JSON text.
+    pub extra_json: Option<String>,
+    /// The WAHA payload, as JSON text.
+    pub raw_json: Option<String>,
+}
+
+/// A message and its row id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredMessage {
+    /// The row id.
+    pub pk: MessagePk,
+    /// The message.
+    pub message: Message,
+}
+
+/// Where a message page continues: just past this `(ts, pk)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MessageCursor {
+    /// The last message's `ts`.
+    pub ts: i64,
+    /// The last message's row id.
+    pub pk: MessagePk,
+}
+
+/// The columns every message query reads, in [`decode`]'s order.
+macro_rules! message_columns {
+    () => {
+        "pk, server_id, session, chat_id, msg_id, temp_id, sender_id, ts, kind, body, \
+         has_media, media_hash, quoted_msg_id, quoted_body, ack, edited_at, revoked, source, \
+         extra_json, raw_json"
+    };
+}
+
+const UPSERT: &str = "INSERT INTO messages (server_id, session, chat_id, msg_id, short_id, \
+     temp_id, from_me, sender_id, ts, kind, body, has_media, media_hash, quoted_msg_id, \
+     quoted_body, ack, edited_at, revoked, source, extra_json, raw_json) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, \
+     ?19, ?20, ?21) \
+     ON CONFLICT (server_id, session, msg_id) DO UPDATE SET \
+     chat_id = excluded.chat_id, short_id = excluded.short_id, temp_id = excluded.temp_id, \
+     from_me = excluded.from_me, sender_id = excluded.sender_id, ts = excluded.ts, \
+     kind = excluded.kind, body = excluded.body, has_media = excluded.has_media, \
+     media_hash = excluded.media_hash, quoted_msg_id = excluded.quoted_msg_id, \
+     quoted_body = excluded.quoted_body, ack = excluded.ack, edited_at = excluded.edited_at, \
+     revoked = excluded.revoked, source = excluded.source, extra_json = excluded.extra_json, \
+     raw_json = excluded.raw_json \
+     RETURNING pk";
+
+const STORED_ACK: &str =
+    "SELECT ack FROM messages WHERE server_id = ?1 AND session = ?2 AND msg_id = ?3";
+
+const GET: &str = concat!(
+    "SELECT ",
+    message_columns!(),
+    " FROM messages WHERE server_id = ?1 AND session = ?2 AND msg_id = ?3"
+);
+
+pub(crate) const BY_SHORT_ID: &str = concat!(
+    "SELECT ",
+    message_columns!(),
+    " FROM messages WHERE server_id = ?1 AND session = ?2 AND short_id = ?3 ORDER BY pk"
+);
+
+pub(crate) const PAGE_OLDER_FIRST: &str = concat!(
+    "SELECT ",
+    message_columns!(),
+    " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
+     ORDER BY ts DESC, pk DESC LIMIT ?4"
+);
+
+pub(crate) const PAGE_OLDER_AFTER: &str = concat!(
+    "SELECT ",
+    message_columns!(),
+    " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
+     AND (ts, pk) < (?4, ?5) ORDER BY ts DESC, pk DESC LIMIT ?6"
+);
+
+pub(crate) const PAGE_NEWER_FIRST: &str = concat!(
+    "SELECT ",
+    message_columns!(),
+    " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
+     ORDER BY ts ASC, pk ASC LIMIT ?4"
+);
+
+pub(crate) const PAGE_NEWER_AFTER: &str = concat!(
+    "SELECT ",
+    message_columns!(),
+    " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
+     AND (ts, pk) > (?4, ?5) ORDER BY ts ASC, pk ASC LIMIT ?6"
+);
+
+/// Inserts the message, or replaces every column of the stored one, which
+/// keeps its row id. The ack never moves backwards: the stored ack is
+/// [`Ack::merge`]d with the new one, and a missing new ack keeps the stored
+/// one. Returns the row id.
+///
+/// # Errors
+///
+/// A foreign key violation when the server doesn't exist,
+/// [`StoreError::Corrupt`] when the stored ack doesn't decode, or any SQLite
+/// error.
+pub fn upsert(conn: &WriteConn<'_>, message: &Message) -> Result<MessagePk, StoreError> {
+    let _ = (conn, message);
+    todo!("M1-10: messages::upsert")
+}
+
+/// The message with this full id in the session, if any.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn get(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    id: &MessageId,
+) -> Result<Option<StoredMessage>, StoreError> {
+    let _ = (conn, session, id);
+    todo!("M1-10: messages::get")
+}
+
+/// Every message in the session with this bare id, oldest row first. Bare
+/// ids aren't proven unique within a session (research receiving §4.5), so
+/// the caller picks by chat.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn find_by_short_id(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    short_id: &str,
+) -> Result<Vec<StoredMessage>, StoreError> {
+    let _ = (conn, session, short_id);
+    todo!("M1-10: messages::find_by_short_id")
+}
+
+/// One page of a chat's messages from a `(ts, pk)` cursor. [`Direction::Older`]
+/// pages newest first, [`Direction::Newer`] oldest first; the cursor row
+/// itself is never included. Pass the previous page's `next` to continue.
+/// `limit` is capped at [`MAX_PAGE_LIMIT`](crate::repo::MAX_PAGE_LIMIT); 0
+/// gives an empty page.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn page(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    cursor: Option<MessageCursor>,
+    direction: Direction,
+    limit: usize,
+) -> Result<Page<StoredMessage, MessageCursor>, StoreError> {
+    let _ = (conn, session, chat_id, cursor, direction, limit);
+    todo!("M1-10: messages::page")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use proptest::prelude::*;
+    use rusqlite::Connection;
+
+    use super::*;
+    use crate::test_support::{self as support, TempDir};
+
+    const ACKS: [Ack; 6] = [
+        Ack::Error,
+        Ack::Pending,
+        Ack::Server,
+        Ack::Device,
+        Ack::Read,
+        Ack::Played,
+    ];
+
+    /// Every page from no cursor to the end, in page order.
+    fn walk(
+        conn: &Connection,
+        key: &SessionKey,
+        chat: &ChatId,
+        direction: Direction,
+        limit: usize,
+    ) -> Vec<StoredMessage> {
+        let mut out = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page =
+                page(&ReadConn::new(conn), key, chat, cursor, direction, limit).expect("pages");
+            assert!(page.items.len() <= limit);
+            out.extend(page.items);
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => return out,
+            }
+        }
+    }
+
+    fn cursor_of(message: &StoredMessage) -> MessageCursor {
+        MessageCursor {
+            ts: message.message.ts,
+            pk: message.pk,
+        }
+    }
+
+    /// Checks a walk covers `total` messages once each, strictly in its
+    /// direction's order.
+    fn assert_walk(walked: &[StoredMessage], total: usize, direction: Direction) {
+        assert_eq!(walked.len(), total, "{direction:?}: no gaps");
+        let pks: HashSet<MessagePk> = walked.iter().map(|m| m.pk).collect();
+        assert_eq!(pks.len(), total, "{direction:?}: no duplicates");
+        let ordered = walked.windows(2).all(|w| match direction {
+            Direction::Older => cursor_of(&w[0]) > cursor_of(&w[1]),
+            Direction::Newer => cursor_of(&w[0]) < cursor_of(&w[1]),
+        });
+        assert!(ordered, "{direction:?}: strict (ts, pk) order");
+    }
+
+    /// Inserts one message per timestamp, in the order given, in one
+    /// transaction.
+    fn insert_all(conn: &Connection, key: &SessionKey, chat: &ChatId, times: &[i64]) {
+        conn.execute_batch("BEGIN").expect("begins");
+        for (n, ts) in times.iter().enumerate() {
+            let message = support::message(key, chat, &format!("M{n:05}"), *ts);
+            upsert(&WriteConn::new(conn), &message).expect("inserts");
+        }
+        conn.execute_batch("COMMIT").expect("commits");
+    }
+
+    fn full_message(key: &SessionKey) -> Message {
+        let group = ChatId::parse("120363000000000002@g.us").expect("valid");
+        Message {
+            session: key.clone(),
+            chat_id: group,
+            id: MessageId::parse("false_120363000000000002@g.us_3EB0C767D26A1D0B_15550001111@c.us")
+                .expect("valid"),
+            temp_id: Some("tmp-1".to_owned()),
+            sender_id: Some(support::chat_id("15550001111")),
+            ts: 1_767_139_200,
+            kind: "image".to_owned(),
+            body: Some("caption".to_owned()),
+            has_media: true,
+            media_hash: Some("hash-1".to_owned()),
+            quoted_msg_id: Some("ABCDEF".to_owned()),
+            quoted_body: Some("quoted".to_owned()),
+            ack: Some(Ack::Device),
+            edited_at: Some(1_767_139_300),
+            revoked: true,
+            source: Some("app".to_owned()),
+            extra_json: Some(r#"{"poll":null}"#.to_owned()),
+            raw_json: Some(r#"{"id":"x"}"#.to_owned()),
+        }
+    }
+
+    #[test]
+    fn message_upsert_inserts_then_updates_by_msg_id() {
+        let dir = TempDir::new("message-upsert");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let message = full_message(&key);
+        let pk = upsert(&WriteConn::new(&conn), &message).expect("inserts");
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key, &message.id).expect("reads"),
+            Some(StoredMessage {
+                pk,
+                message: message.clone()
+            })
+        );
+        let (short_id, from_me): (String, bool) = conn
+            .query_row(
+                "SELECT short_id, from_me FROM messages WHERE pk = ?1",
+                [pk.get()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("reads derived columns");
+        assert_eq!((short_id.as_str(), from_me), ("3EB0C767D26A1D0B", false));
+
+        let edited = Message {
+            body: Some("edited".to_owned()),
+            edited_at: Some(1_767_139_400),
+            has_media: false,
+            media_hash: None,
+            ..message.clone()
+        };
+        let again = upsert(&WriteConn::new(&conn), &edited).expect("updates");
+        assert_eq!(again, pk, "the row id stays");
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key, &message.id).expect("reads"),
+            Some(StoredMessage {
+                pk,
+                message: edited
+            })
+        );
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM messages", [], |row| row.get(0))
+            .expect("counts");
+        assert_eq!(rows, 1);
+    }
+
+    /// R8: the stored ack is `stored.merge(new)` for all 36 pairs, and a
+    /// missing ack on either side keeps the other.
+    #[test]
+    fn message_upsert_merges_ack_like_ack_merge() {
+        let dir = TempDir::new("message-ack");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("15550001111");
+        let mut pairs: Vec<(Option<Ack>, Option<Ack>)> = Vec::new();
+        for stored in ACKS {
+            for new in ACKS {
+                pairs.push((Some(stored), Some(new)));
+            }
+            pairs.push((Some(stored), None));
+            pairs.push((None, Some(stored)));
+        }
+        pairs.push((None, None));
+        assert_eq!(pairs.len(), 36 + 12 + 1);
+
+        for (n, (stored, new)) in pairs.into_iter().enumerate() {
+            let first = Message {
+                ack: stored,
+                ..support::message(&key, &chat, &format!("ACK{n:03}"), 1)
+            };
+            upsert(&WriteConn::new(&conn), &first).expect("inserts");
+            let second = Message {
+                ack: new,
+                ..first.clone()
+            };
+            upsert(&WriteConn::new(&conn), &second).expect("updates");
+            let expected = match (stored, new) {
+                (Some(stored), Some(new)) => Some(stored.merge(new)),
+                (stored, None) => stored,
+                (None, new) => new,
+            };
+            let got = get(&ReadConn::new(&conn), &key, &first.id)
+                .expect("reads")
+                .and_then(|m| m.message.ack);
+            assert_eq!(got, expected, "{stored:?} then {new:?}");
+        }
+    }
+
+    #[test]
+    fn same_msg_id_in_two_sessions_is_two_rows() {
+        let dir = TempDir::new("message-sessions");
+        let conn = support::migrated_conn(&dir);
+        let one = support::seed_session(&conn);
+        let two = support::session_key(one.server, "work");
+        crate::repo::sessions::upsert(&WriteConn::new(&conn), &support::session(two.clone()))
+            .expect("inserts");
+        let chat = ChatId::parse("120363000000000002@g.us").expect("valid");
+        let in_one = support::message(&one, &chat, "SHARED", 5);
+        let in_two = Message {
+            session: two.clone(),
+            ..in_one.clone()
+        };
+        let pk_one = upsert(&WriteConn::new(&conn), &in_one).expect("inserts");
+        let pk_two = upsert(&WriteConn::new(&conn), &in_two).expect("inserts");
+        assert_ne!(pk_one, pk_two);
+        assert_eq!(
+            get(&ReadConn::new(&conn), &two, &in_one.id)
+                .expect("reads")
+                .map(|m| m.pk),
+            Some(pk_two)
+        );
+    }
+
+    #[test]
+    fn message_get_by_full_id_and_short_id() {
+        let dir = TempDir::new("message-ids");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let a = support::chat_id("15550001111");
+        let b = support::chat_id("15550002222");
+        let in_a = support::message(&key, &a, "SAMEBARE", 1);
+        let in_b = support::message(&key, &b, "SAMEBARE", 2);
+        let other = support::message(&key, &a, "OTHER", 3);
+        let pk_a = upsert(&WriteConn::new(&conn), &in_a).expect("inserts");
+        let pk_b = upsert(&WriteConn::new(&conn), &in_b).expect("inserts");
+        upsert(&WriteConn::new(&conn), &other).expect("inserts");
+
+        // The `@s.whatsapp.net` form of an id finds the same row.
+        let alias = MessageId::parse("false_15550001111@s.whatsapp.net_SAMEBARE").expect("valid");
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key, &alias)
+                .expect("reads")
+                .map(|m| m.pk),
+            Some(pk_a)
+        );
+        let missing = MessageId::parse("false_15550001111@c.us_NOPE").expect("valid");
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key, &missing).expect("reads"),
+            None
+        );
+
+        let found: Vec<MessagePk> = find_by_short_id(&ReadConn::new(&conn), &key, "SAMEBARE")
+            .expect("finds")
+            .into_iter()
+            .map(|m| m.pk)
+            .collect();
+        assert_eq!(found, [pk_a, pk_b]);
+        assert_eq!(
+            find_by_short_id(&ReadConn::new(&conn), &key, "NOPE").expect("finds"),
+            []
+        );
+        let elsewhere = support::session_key(key.server, "other");
+        assert_eq!(
+            find_by_short_id(&ReadConn::new(&conn), &elsewhere, "SAMEBARE").expect("finds"),
+            []
+        );
+    }
+
+    /// AC6: 1 000 messages, about 7 per timestamp, inserted out of order.
+    /// Paging both ways visits each once, in strict `(ts, pk)` order.
+    #[test]
+    fn messages_page_over_1000_shared_timestamps_has_no_gaps_or_duplicates() {
+        let dir = TempDir::new("message-1000");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("15550001111");
+        // 7919 is prime to 1 000, so this visits every n once, shuffled.
+        let times: Vec<i64> = (0..1000_i64).map(|n| (n * 7919) % 1000 / 7).collect();
+        insert_all(&conn, &key, &chat, &times);
+
+        let older = walk(&conn, &key, &chat, Direction::Older, 37);
+        assert_walk(&older, 1000, Direction::Older);
+        let newer = walk(&conn, &key, &chat, Direction::Newer, 37);
+        assert_walk(&newer, 1000, Direction::Newer);
+        let reversed: Vec<MessagePk> = older.iter().rev().map(|m| m.pk).collect();
+        let forward: Vec<MessagePk> = newer.iter().map(|m| m.pk).collect();
+        assert_eq!(reversed, forward);
+    }
+
+    #[test]
+    fn messages_page_from_a_middle_cursor_splits_the_chat() {
+        let dir = TempDir::new("message-middle");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("15550001111");
+        let times: Vec<i64> = (0..120_i64).map(|n| (n * 47) % 120 / 5).collect();
+        insert_all(&conn, &key, &chat, &times);
+        let all = walk(&conn, &key, &chat, Direction::Newer, 500);
+        let middle = cursor_of(&all[60]);
+
+        let older = page(
+            &ReadConn::new(&conn),
+            &key,
+            &chat,
+            Some(middle),
+            Direction::Older,
+            500,
+        )
+        .expect("pages");
+        let newer = page(
+            &ReadConn::new(&conn),
+            &key,
+            &chat,
+            Some(middle),
+            Direction::Newer,
+            500,
+        )
+        .expect("pages");
+        let older: Vec<MessagePk> = older.items.iter().rev().map(|m| m.pk).collect();
+        let newer: Vec<MessagePk> = newer.items.iter().map(|m| m.pk).collect();
+        let expected_older: Vec<MessagePk> = all[..60].iter().map(|m| m.pk).collect();
+        let expected_newer: Vec<MessagePk> = all[61..].iter().map(|m| m.pk).collect();
+        assert_eq!(older, expected_older);
+        assert_eq!(newer, expected_newer);
+    }
+
+    #[test]
+    fn messages_page_stays_in_one_chat() {
+        let dir = TempDir::new("message-one-chat");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let a = support::chat_id("15550001111");
+        let b = support::chat_id("15550002222");
+        insert_all(&conn, &key, &a, &[1, 2, 3]);
+        let in_b = support::message(&key, &b, "INB", 2);
+        upsert(&WriteConn::new(&conn), &in_b).expect("inserts");
+        let other = support::session_key(key.server, "work");
+        crate::repo::sessions::upsert(&WriteConn::new(&conn), &support::session(other.clone()))
+            .expect("inserts");
+        upsert(
+            &WriteConn::new(&conn),
+            &Message {
+                session: other,
+                ..support::message(&key, &a, "ELSEWHERE", 2)
+            },
+        )
+        .expect("inserts");
+
+        for direction in [Direction::Older, Direction::Newer] {
+            let walked = walk(&conn, &key, &a, direction, 2);
+            assert_eq!(walked.len(), 3, "{direction:?}");
+            assert!(
+                walked
+                    .iter()
+                    .all(|m| m.message.chat_id == a && m.message.session == key)
+            );
+        }
+        assert_eq!(walk(&conn, &key, &b, Direction::Older, 5).len(), 1);
+    }
+
+    #[test]
+    fn messages_page_limit_zero_is_empty_and_large_limits_are_capped() {
+        let dir = TempDir::new("message-limits");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("15550001111");
+        let times: Vec<i64> = (0..503).collect();
+        insert_all(&conn, &key, &chat, &times);
+        for direction in [Direction::Older, Direction::Newer] {
+            let empty =
+                page(&ReadConn::new(&conn), &key, &chat, None, direction, 0).expect("pages");
+            assert_eq!(
+                empty,
+                Page {
+                    items: vec![],
+                    next: None
+                }
+            );
+            let capped =
+                page(&ReadConn::new(&conn), &key, &chat, None, direction, 9_999).expect("pages");
+            assert_eq!(capped.items.len(), crate::repo::MAX_PAGE_LIMIT);
+            assert!(capped.next.is_some());
+        }
+    }
+
+    #[test]
+    fn message_queries_use_their_indexes() {
+        let dir = TempDir::new("message-plans");
+        let conn = support::migrated_conn(&dir);
+        for (sql, index) in [
+            (BY_SHORT_ID, "messages_by_short_id"),
+            (PAGE_OLDER_FIRST, "messages_by_chat_ts"),
+            (PAGE_OLDER_AFTER, "messages_by_chat_ts"),
+            (PAGE_NEWER_FIRST, "messages_by_chat_ts"),
+            (PAGE_NEWER_AFTER, "messages_by_chat_ts"),
+        ] {
+            let plan = support::query_plan(&conn, sql);
+            assert!(plan.contains(index), "{plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        /// AC6: any multiset of timestamps, any page size, both directions.
+        #[test]
+        fn prop_messages_paging_visits_every_message_once(
+            times in proptest::collection::vec(0_i64..20, 0..120),
+            limit in 1_usize..15,
+        ) {
+            let dir = TempDir::new("message-prop");
+            let conn = support::migrated_conn(&dir);
+            let key = support::seed_session(&conn);
+            let chat = support::chat_id("15550001111");
+            insert_all(&conn, &key, &chat, &times);
+            assert_walk(&walk(&conn, &key, &chat, Direction::Older, limit), times.len(), Direction::Older);
+            assert_walk(&walk(&conn, &key, &chat, Direction::Newer, limit), times.len(), Direction::Newer);
+        }
+    }
+}

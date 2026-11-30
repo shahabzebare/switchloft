@@ -1,0 +1,400 @@
+//! The `chats` table: one row per chat per session, keyed by
+//! `(server_id, session, chat_id)`.
+
+use waha_types::{ChatId, SessionKey};
+
+use crate::repo::Page;
+use crate::repo::messages::MessagePk;
+use crate::{ReadConn, StoreError, WriteConn};
+
+/// A chat's row id. It stays the same across upserts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ChatPk(i64);
+
+impl ChatPk {
+    /// Wraps a row id.
+    pub const fn new(pk: i64) -> Self {
+        Self(pk)
+    }
+
+    /// The row id.
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+/// A chat row. `kind` is stored from the id's variant.
+///
+/// **Privacy:** ids, names and drafts are personal data. Never log this
+/// type's `Debug` output at `info` or above.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chat {
+    /// The session the chat belongs to.
+    pub session: SessionKey,
+    /// The canonical chat id.
+    pub chat_id: ChatId,
+    /// The chat's name.
+    pub name: Option<String>,
+    /// The avatar's `media.hash`.
+    pub avatar_media: Option<String>,
+    /// The last message's row id.
+    pub last_msg_pk: Option<MessagePk>,
+    /// The last message's time, in Unix seconds; 0 when there is none.
+    pub last_ts: i64,
+    /// Unread messages, counted locally.
+    pub unread: u32,
+    /// Unread mentions, counted locally.
+    pub unread_mentions: u32,
+    /// Archived in the app.
+    pub archived: bool,
+    /// Pinned in the app.
+    pub pinned: bool,
+    /// Muted until this time, in Unix seconds.
+    pub muted_until: Option<i64>,
+    /// The unsent draft.
+    pub draft: Option<String>,
+    /// The engine's chat data, as JSON text.
+    pub raw_json: Option<String>,
+}
+
+/// A chat and its row id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredChat {
+    /// The row id.
+    pub pk: ChatPk,
+    /// The chat.
+    pub chat: Chat,
+}
+
+/// Where a chat page continues: after this `(last_ts, pk)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatCursor {
+    /// The last chat's `last_ts`.
+    pub last_ts: i64,
+    /// The last chat's row id.
+    pub pk: ChatPk,
+}
+
+/// Which chats a page lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatFilter {
+    /// Every session's chats: the unified inbox (Plan §5.3).
+    All,
+    /// One session's chats.
+    Session(SessionKey),
+}
+
+/// The columns every chat query reads, in [`decode`]'s order.
+macro_rules! chat_columns {
+    () => {
+        "pk, server_id, session, chat_id, name, avatar_media, last_msg_pk, last_ts, \
+         unread, unread_mentions, archived, pinned, muted_until, draft, raw_json"
+    };
+}
+
+const UPSERT: &str = "INSERT INTO chats (server_id, session, chat_id, kind, name, avatar_media, \
+     last_msg_pk, last_ts, unread, unread_mentions, archived, pinned, muted_until, draft, raw_json) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+     ON CONFLICT (server_id, session, chat_id) DO UPDATE SET \
+     kind = excluded.kind, name = excluded.name, avatar_media = excluded.avatar_media, \
+     last_msg_pk = excluded.last_msg_pk, last_ts = excluded.last_ts, unread = excluded.unread, \
+     unread_mentions = excluded.unread_mentions, archived = excluded.archived, \
+     pinned = excluded.pinned, muted_until = excluded.muted_until, draft = excluded.draft, \
+     raw_json = excluded.raw_json \
+     RETURNING pk";
+
+const GET: &str = concat!(
+    "SELECT ",
+    chat_columns!(),
+    " FROM chats WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3"
+);
+
+pub(crate) const PAGE_ALL_FIRST: &str = concat!(
+    "SELECT ",
+    chat_columns!(),
+    " FROM chats ORDER BY last_ts DESC, pk DESC LIMIT ?1"
+);
+
+pub(crate) const PAGE_ALL_AFTER: &str = concat!(
+    "SELECT ",
+    chat_columns!(),
+    " FROM chats WHERE (last_ts, pk) < (?1, ?2) ORDER BY last_ts DESC, pk DESC LIMIT ?3"
+);
+
+pub(crate) const PAGE_SESSION_FIRST: &str = concat!(
+    "SELECT ",
+    chat_columns!(),
+    " FROM chats WHERE server_id = ?1 AND session = ?2 \
+     ORDER BY last_ts DESC, pk DESC LIMIT ?3"
+);
+
+pub(crate) const PAGE_SESSION_AFTER: &str = concat!(
+    "SELECT ",
+    chat_columns!(),
+    " FROM chats WHERE server_id = ?1 AND session = ?2 AND (last_ts, pk) < (?3, ?4) \
+     ORDER BY last_ts DESC, pk DESC LIMIT ?5"
+);
+
+/// The stored `kind` for a chat id.
+pub(crate) fn kind(chat_id: &ChatId) -> &'static str {
+    let _ = chat_id;
+    todo!("M1-10: chat kind")
+}
+
+/// Inserts the chat, or replaces every column of the stored one, which keeps
+/// its row id. Returns the row id.
+///
+/// # Errors
+///
+/// A foreign key violation when the server doesn't exist, or any SQLite
+/// error.
+pub fn upsert(conn: &WriteConn<'_>, chat: &Chat) -> Result<ChatPk, StoreError> {
+    let _ = (conn, chat);
+    todo!("M1-10: chats::upsert")
+}
+
+/// The chat, if any.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn get(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+) -> Result<Option<StoredChat>, StoreError> {
+    let _ = (conn, session, chat_id);
+    todo!("M1-10: chats::get")
+}
+
+/// One page of chats, newest `last_ts` first, ties broken by the higher row
+/// id. Pass the previous page's `next` as `after` to continue. `limit` is
+/// capped at [`MAX_PAGE_LIMIT`](crate::repo::MAX_PAGE_LIMIT); 0 gives an
+/// empty page.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn page(
+    conn: &ReadConn<'_>,
+    filter: &ChatFilter,
+    after: Option<ChatCursor>,
+    limit: usize,
+) -> Result<Page<StoredChat, ChatCursor>, StoreError> {
+    let _ = (conn, filter, after, limit);
+    todo!("M1-10: chats::page")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use rusqlite::Connection;
+
+    use super::*;
+    use crate::test_support::{self as support, TempDir};
+
+    fn all_pages(conn: &Connection, filter: &ChatFilter, limit: usize) -> Vec<StoredChat> {
+        let mut out = Vec::new();
+        let mut after = None;
+        loop {
+            let page = page(&ReadConn::new(conn), filter, after, limit).expect("pages");
+            assert!(page.items.len() <= limit);
+            out.extend(page.items);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return out,
+            }
+        }
+    }
+
+    #[test]
+    fn chat_upsert_by_key_keeps_its_pk() {
+        let dir = TempDir::new("chat-upsert");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let id = support::chat_id("15550001111");
+        let first = upsert(&WriteConn::new(&conn), &support::chat(&key, &id, 10)).expect("inserts");
+        let changed = Chat {
+            name: Some("Renamed".to_owned()),
+            last_ts: 20,
+            unread: 3,
+            ..support::chat(&key, &id, 10)
+        };
+        let second = upsert(&WriteConn::new(&conn), &changed).expect("replaces");
+        assert_eq!(first, second);
+        let stored = get(&ReadConn::new(&conn), &key, &id).expect("reads");
+        assert_eq!(
+            stored,
+            Some(StoredChat {
+                pk: first,
+                chat: changed
+            })
+        );
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM chats", [], |row| row.get(0))
+            .expect("counts");
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn chat_get_round_trips_every_column() {
+        let dir = TempDir::new("chat-round-trip");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let cases = [
+            ("15550001111@c.us", "contact"),
+            ("100000000000001@lid", "lid"),
+            ("120363000000000002@g.us", "group"),
+            ("120363000000000003@newsletter", "newsletter"),
+            ("status@broadcast", "status"),
+            ("1234567890@broadcast", "broadcast"),
+        ];
+        for (n, (raw, expected_kind)) in cases.into_iter().enumerate() {
+            let id = ChatId::parse(raw).expect("valid");
+            let n = i64::try_from(n).expect("small");
+            let chat = Chat {
+                session: key.clone(),
+                chat_id: id.clone(),
+                name: Some(format!("Chat {n}")),
+                avatar_media: Some(format!("hash-{n}")),
+                last_msg_pk: Some(MessagePk::new(40 + n)),
+                last_ts: 1_767_139_200 + n,
+                unread: 7,
+                unread_mentions: 2,
+                archived: true,
+                pinned: true,
+                muted_until: Some(1_800_000_000),
+                draft: Some("half a thought".to_owned()),
+                raw_json: Some(r#"{"engine":"x"}"#.to_owned()),
+            };
+            let pk = upsert(&WriteConn::new(&conn), &chat).expect("inserts");
+            assert_eq!(
+                get(&ReadConn::new(&conn), &key, &id).expect("reads"),
+                Some(StoredChat { pk, chat })
+            );
+            let stored_kind: String = conn
+                .query_row("SELECT kind FROM chats WHERE pk = ?1", [pk.get()], |row| {
+                    row.get(0)
+                })
+                .expect("reads kind");
+            assert_eq!(stored_kind, expected_kind, "{raw}");
+            assert_eq!(kind(&id), expected_kind);
+        }
+        let other = support::session_key(key.server, "other");
+        let id = ChatId::parse(cases[0].0).expect("valid");
+        assert_eq!(
+            get(&ReadConn::new(&conn), &other, &id).expect("reads"),
+            None
+        );
+    }
+
+    #[test]
+    fn chats_page_orders_by_last_ts_desc_then_pk() {
+        let dir = TempDir::new("chat-order");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        // Shared last_ts values: the higher pk comes first among equals.
+        let times = [5, 9, 5, 0, 9, 7, 5];
+        let mut expected = Vec::new();
+        for (n, ts) in times.into_iter().enumerate() {
+            let id = support::chat_id(&format!("1555000{n:04}"));
+            let pk =
+                upsert(&WriteConn::new(&conn), &support::chat(&key, &id, ts)).expect("inserts");
+            expected.push((ts, pk));
+        }
+        expected.sort_by(|a, b| b.cmp(a));
+        let page =
+            page(&ReadConn::new(&conn), &ChatFilter::Session(key), None, 100).expect("pages");
+        let got: Vec<(i64, ChatPk)> = page.items.iter().map(|c| (c.chat.last_ts, c.pk)).collect();
+        assert_eq!(got, expected);
+        assert_eq!(page.next, None);
+    }
+
+    #[test]
+    fn chats_page_cursor_visits_every_chat_once() {
+        let dir = TempDir::new("chat-cursor");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        for n in 0..53_i64 {
+            let id = support::chat_id(&format!("1555000{n:04}"));
+            upsert(&WriteConn::new(&conn), &support::chat(&key, &id, n % 6)).expect("inserts");
+        }
+        for limit in [1, 4, 10, 53, 100] {
+            let all = all_pages(&conn, &ChatFilter::Session(key.clone()), limit);
+            assert_eq!(all.len(), 53, "limit {limit}");
+            let unique: HashSet<ChatPk> = all.iter().map(|c| c.pk).collect();
+            assert_eq!(unique.len(), 53, "no duplicates at limit {limit}");
+            assert!(
+                all.windows(2)
+                    .all(|w| (w[0].chat.last_ts, w[0].pk) > (w[1].chat.last_ts, w[1].pk)),
+                "strict order at limit {limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn chats_page_can_filter_by_session() {
+        let dir = TempDir::new("chat-filter");
+        let conn = support::migrated_conn(&dir);
+        let one = support::seed_session(&conn);
+        let two = support::session_key(one.server, "work");
+        crate::repo::sessions::upsert(&WriteConn::new(&conn), &support::session(two.clone()))
+            .expect("inserts");
+        let id = support::chat_id("15550001111");
+        let in_one = upsert(&WriteConn::new(&conn), &support::chat(&one, &id, 1)).expect("inserts");
+        let in_two = upsert(&WriteConn::new(&conn), &support::chat(&two, &id, 2)).expect("inserts");
+
+        let pks = |filter: ChatFilter| -> Vec<ChatPk> {
+            all_pages(&conn, &filter, 10)
+                .into_iter()
+                .map(|c| c.pk)
+                .collect()
+        };
+        assert_eq!(pks(ChatFilter::Session(one.clone())), [in_one]);
+        assert_eq!(pks(ChatFilter::Session(two)), [in_two]);
+        assert_eq!(pks(ChatFilter::All), [in_two, in_one]);
+        let elsewhere = support::session_key(support::server_id(9), "default");
+        assert_eq!(pks(ChatFilter::Session(elsewhere)), []);
+    }
+
+    #[test]
+    fn chats_page_limit_zero_is_empty_and_large_limits_are_capped() {
+        let dir = TempDir::new("chat-limits");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        for n in 0..502_i64 {
+            let id = support::chat_id(&format!("1555000{n:04}"));
+            upsert(&WriteConn::new(&conn), &support::chat(&key, &id, n)).expect("inserts");
+        }
+        let empty = page(&ReadConn::new(&conn), &ChatFilter::All, None, 0).expect("pages");
+        assert_eq!(
+            empty,
+            Page {
+                items: vec![],
+                next: None
+            }
+        );
+        let capped = page(&ReadConn::new(&conn), &ChatFilter::All, None, 10_000).expect("pages");
+        assert_eq!(capped.items.len(), crate::repo::MAX_PAGE_LIMIT);
+        assert!(capped.next.is_some());
+    }
+
+    #[test]
+    fn chat_queries_use_their_indexes() {
+        let dir = TempDir::new("chat-plans");
+        let conn = support::migrated_conn(&dir);
+        for (sql, index) in [
+            (PAGE_ALL_FIRST, "chats_by_last_ts"),
+            (PAGE_ALL_AFTER, "chats_by_last_ts"),
+            (PAGE_SESSION_FIRST, "chats_by_session_last_ts"),
+            (PAGE_SESSION_AFTER, "chats_by_session_last_ts"),
+        ] {
+            let plan = support::query_plan(&conn, sql);
+            assert!(plan.contains(index), "{plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        }
+    }
+}
