@@ -16,13 +16,20 @@ run time and reused on later runs.
 To serve the chat from the mock: `just dev-mock --seed tenk`. It's chat
 `120363000000000002@g.us` in session `default`.
 
-Media URLs in the chat are paths on the mock, mapped to files like this:
+Media URLs in the chat are paths on the mock. They name these files:
 
 | URL | File |
 |---|---|
 | `/api/files/default/tenk/<name>.jpg` | `generated/tenk/media/<name>.jpg` |
 | `/api/files/default/tenk/voice/tone-<n>s.ogg` | `voice/tone-<n>s.ogg` |
 
-The mock doesn't serve `/api/files` yet; that arrives with media serving (#75).
+The mock serves `/api/files/…` like WAHA (spec M3-02, #65): a listing or
+message fetch with `downloadMedia=true` (the default) creates the file, and it
+returns 404 once `--files-lifetime` (180 s by default, `0` = never) has passed
+on the mock clock. It needs the API key, in the `X-Api-Key` header or the
+`x-api-key` query param. The bytes are stand-ins, not the files above: a small
+rendered JPEG for `image/jpeg`, and a short text for every other type, so
+voice notes fetched from the mock don't decode. The generated files are not
+served from disk.
 
 Everything committed under `tools/fixtures/` stays under 1 MB.

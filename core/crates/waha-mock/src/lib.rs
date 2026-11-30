@@ -1,7 +1,11 @@
 //! `waha-mock`: a mock WAHA server (axum) for tests and UI development.
 //!
 //! It serves the minimum WAHA REST API and the `/ws` event feed (spec P0-07,
-//! Plan §4.11), with a deterministic clock and a small built-in seed.
+//! Plan §4.11), with a deterministic clock and a small built-in seed. For the
+//! M3 read path (spec M3-02) it adds the chats, media, people and presence
+//! endpoints, expiring `/api/files`, a foreign origin for S3-like and CDN
+//! URLs, fault injection ([`MockHandle::fault`]), a request log
+//! ([`MockHandle::requests`]) and event payload [`builders`].
 //!
 //! ```no_run
 //! # async fn demo() -> std::io::Result<()> {
@@ -176,22 +180,21 @@ impl MockHandle {
     ///
     /// Fails if no port can be bound, or if the mock is shutting down.
     pub async fn start_foreign_origin(&self) -> std::io::Result<ForeignOrigin> {
-        Err(std::io::Error::other("not built yet"))
+        self.state.foreign().await
     }
 
     /// Every finished request so far, oldest first (R7). Requests to
     /// `/_mock/emit`, `/_mock/fault` and `/_mock/requests` aren't recorded.
     /// The log keeps the latest 10,000.
     pub fn requests(&self) -> Vec<RequestRecord> {
-        Vec::new()
+        self.state.requests.records()
     }
 
     /// The most requests whose path starts with `path_prefix` that were in
     /// flight at the same moment (R7). The prefix is compared with the raw
     /// path and with its percent-decoded form.
     pub fn max_in_flight(&self, path_prefix: &str) -> usize {
-        let _ = path_prefix;
-        0
+        self.state.requests.max_in_flight(path_prefix)
     }
 
     /// Injects `fault` into the next calls whose path matches
@@ -206,8 +209,7 @@ impl MockHandle {
     /// [`MockError::InvalidFault`] for a bad pattern, a status outside 400 to
     /// 599, or a count of 0.
     pub fn fault(&self, route_pattern: &str, fault: Fault) -> Result<(), MockError> {
-        let _ = (route_pattern, fault);
-        Ok(())
+        self.state.faults.add(route_pattern, &fault)
     }
 
     /// Adds `GET /api/contacts/all` entries to a session, for tests that need
@@ -217,8 +219,7 @@ impl MockHandle {
     ///
     /// [`MockError::UnknownSession`] if no session has this name.
     pub fn add_contacts(&self, session: &str, contacts: Vec<Value>) -> Result<(), MockError> {
-        let _ = (session, contacts);
-        Ok(())
+        self.state.add_contacts(session, contacts)
     }
 
     /// Adds `(lid, pn)` pairs to a session, for tests that page `/lids`.
@@ -231,8 +232,7 @@ impl MockHandle {
         session: &str,
         pairs: Vec<(String, String)>,
     ) -> Result<(), MockError> {
-        let _ = (session, pairs);
-        Ok(())
+        self.state.add_lid_pairs(session, pairs)
     }
 
     /// Stops the server: open sockets get a "going away" close frame, new

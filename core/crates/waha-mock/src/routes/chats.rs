@@ -1,170 +1,325 @@
-//! Chats overview and message history (research chats §5.1, R2, R8).
+//! Chats overview, message history, single messages and read receipts
+//! (research chats §5.1, §5.2; P0-07: R2, R8; M3-02: R1).
 //!
-//! `merge` is accepted and ignored: the seed has no `@lid` chats to merge.
+//! `merge` (default true) folds a known `@lid`/`@c.us` pair into one thread
+//! on servers from 2026.3.1: one overview row with the `@c.us` id and name
+//! and the newer last message, and both chats' messages under either id.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State as Shared};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::state::{Chat, State, message_timestamp};
+use super::media::present;
+use super::{Failure, Params, bad_request, chat_id, json_object, with_session};
+use crate::state::{Chat, Session, State, bare_id, interleave, message_timestamp};
 
 const OVERVIEW_LIMIT: usize = 20;
 const MESSAGES_LIMIT: usize = 10;
+/// `chatId=all`: every chat of the session (NOWEB and GOWS only).
+const ALL_CHATS: &str = "all";
 
-#[derive(Deserialize)]
-pub(crate) struct OverviewQuery {
-    limit: Option<usize>,
-    offset: Option<usize>,
+/// One overview row: a chat, or a merged pair.
+struct Row<'a> {
+    id: &'a str,
+    name: Option<&'a str>,
+    last: Option<&'a Value>,
+    /// The chat ids the row stands for, for the `ids` filter.
+    ids: Vec<&'a str>,
+}
+
+impl Row<'_> {
+    fn last_timestamp(&self) -> Option<i64> {
+        self.last.map(message_timestamp)
+    }
+
+    fn summary(&self) -> Value {
+        let last_message = self.last.map(|message| {
+            let mut message = message.clone();
+            // `ChatSummary.lastMessage` never has media (research chats §9, item 7).
+            message["media"] = Value::Null;
+            message
+        });
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "picture": null,
+            "lastMessage": last_message,
+            "_chat": {},
+        })
+    }
+}
+
+/// The session's overview rows, merging pairs when `merge` is on.
+fn rows(session: &Session, merge: bool) -> Vec<Row<'_>> {
+    let mut rows = Vec::with_capacity(session.chats.len());
+    let mut done: HashSet<&str> = HashSet::new();
+    for chat in &session.chats {
+        if done.contains(chat.id.as_str()) {
+            continue;
+        }
+        let pair = session.pair_of(&chat.id).filter(|_| merge);
+        let both = pair.and_then(|(lid, pn)| Some((session.chat(pn)?, session.chat(lid)?)));
+        let row = match both {
+            Some((pn, lid)) => {
+                done.insert(pn.id.as_str());
+                done.insert(lid.id.as_str());
+                // The newer last message; on a tie the @c.us one.
+                let last = if lid.last_timestamp() > pn.last_timestamp() {
+                    lid.messages.last()
+                } else {
+                    pn.messages.last()
+                };
+                Row {
+                    id: &pn.id,
+                    name: pn.name.as_deref().or(lid.name.as_deref()),
+                    last,
+                    ids: vec![&pn.id, &lid.id],
+                }
+            }
+            None => Row {
+                id: &chat.id,
+                name: chat.name.as_deref(),
+                last: chat.messages.last(),
+                ids: vec![&chat.id],
+            },
+        };
+        rows.push(row);
+    }
+    rows
 }
 
 /// `ChatSummary[]`, newest last message first.
 pub(crate) async fn overview(
     Shared(state): Shared<Arc<State>>,
     Path(session): Path<String>,
-    Query(query): Query<OverviewQuery>,
-) -> Response {
-    let sessions = state.read_sessions();
-    let Some(found) = sessions.iter().find(|candidate| candidate.name == session) else {
-        return super::unknown_session(&session);
-    };
-    let mut chats: Vec<&Chat> = found.chats.iter().collect();
-    // Newest first; chats without messages go last. The sort is stable, so
-    // ties keep seed order and the output is deterministic.
-    chats.sort_by_key(|chat| std::cmp::Reverse(chat.last_timestamp()));
-    let page: Vec<Value> = chats
-        .into_iter()
-        .skip(query.offset.unwrap_or(0))
-        .take(query.limit.unwrap_or(OVERVIEW_LIMIT))
-        .map(summary)
-        .collect();
-    Json(Value::Array(page)).into_response()
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Result<Response, Failure> {
+    let params = Params(pairs);
+    let limit = params.parse("limit")?.unwrap_or(OVERVIEW_LIMIT);
+    let offset = params.parse("offset")?.unwrap_or(0);
+    let merge = state.merge(params.flag("merge")?);
+    let wanted: HashSet<String> = params.all("ids").map(chat_id).collect();
+    let page = with_session(&state, &session, |found| {
+        let mut rows: Vec<Row<'_>> = rows(found, merge)
+            .into_iter()
+            .filter(|row| wanted.is_empty() || row.ids.iter().any(|id| wanted.contains(*id)))
+            .collect();
+        // Newest first; chats without messages go last. The sort is stable,
+        // so ties keep seed order and the output is deterministic.
+        rows.sort_by_key(|row| std::cmp::Reverse(row.last_timestamp()));
+        rows.iter()
+            .skip(offset)
+            .take(limit)
+            .map(Row::summary)
+            .collect::<Vec<Value>>()
+    })?;
+    Ok(Json(Value::Array(page)).into_response())
 }
 
-fn summary(chat: &Chat) -> Value {
-    let last_message = chat.messages.last().map(|message| {
-        let mut message = message.clone();
-        // `ChatSummary.lastMessage` never has media (research chats §9, item 7).
-        message["media"] = Value::Null;
-        message
-    });
-    json!({
-        "id": chat.id,
-        "name": chat.name,
-        "picture": null,
-        "lastMessage": last_message,
-        "_chat": {},
-    })
-}
-
-#[derive(Deserialize, Clone, Copy, Default, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum SortOrder {
-    #[default]
-    Desc,
-    Asc,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct MessagesQuery {
-    limit: Option<usize>,
-    offset: Option<usize>,
+/// The filters `chats/{chat}/messages` and `chats/all/messages` share.
+struct MessageFilters {
+    limit: usize,
+    offset: usize,
     /// `desc` when omitted. The research doesn't document the default; to be
     /// confirmed on a real server (#42).
-    #[serde(rename = "sortOrder")]
-    sort_order: Option<SortOrder>,
+    ascending: bool,
     /// Inclusive, in seconds.
-    #[serde(rename = "filter.timestamp.lte")]
-    lte: Option<i64>,
-    /// Inclusive, in seconds.
-    #[serde(rename = "filter.timestamp.gte")]
     gte: Option<i64>,
+    /// Inclusive, in seconds.
+    lte: Option<i64>,
     /// `true` when omitted, like WAHA's `WAHA_API_DOWNLOAD_MEDIA` default.
-    #[serde(rename = "downloadMedia")]
-    download_media: Option<bool>,
+    download: bool,
+    merge: Option<bool>,
 }
 
-/// `WAMessage[]` for one chat: filtered, sorted, then paged.
+impl MessageFilters {
+    fn parse(params: &Params) -> Result<Self, Failure> {
+        let ascending = match params.get("sortOrder") {
+            None | Some("desc") => false,
+            Some("asc") => true,
+            Some(_) => return Err(bad_request("sortOrder must be asc or desc")),
+        };
+        Ok(Self {
+            limit: params.parse("limit")?.unwrap_or(MESSAGES_LIMIT),
+            offset: params.parse("offset")?.unwrap_or(0),
+            ascending,
+            gte: params.parse("filter.timestamp.gte")?,
+            lte: params.parse("filter.timestamp.lte")?,
+            download: params.flag("downloadMedia")?.unwrap_or(true),
+            merge: params.flag("merge")?,
+        })
+    }
+}
+
+fn unsupported() -> Failure {
+    Failure::new(StatusCode::NOT_FOUND, "Not Found")
+}
+
+/// The chats a request for `chat_id` reads: every chat for `all`, else the
+/// chat (and, with merge, its pair).
+fn chats_for<'a>(session: &'a Session, chat_id: &str, merge: bool) -> Vec<&'a Chat> {
+    if chat_id == ALL_CHATS {
+        session.chats.iter().collect()
+    } else {
+        session.thread(chat_id, merge)
+    }
+}
+
+/// `WAMessage[]` for one chat, or for every chat with `chatId=all` (NOWEB
+/// and GOWS only): filtered, sorted, then paged.
 pub(crate) async fn messages(
     Shared(state): Shared<Arc<State>>,
     Path((session, chat_id)): Path<(String, String)>,
-    Query(query): Query<MessagesQuery>,
-) -> Response {
-    let sessions = state.read_sessions();
-    let Some(found) = sessions.iter().find(|candidate| candidate.name == session) else {
-        return super::unknown_session(&session);
-    };
-    let Some(chat) = found.chats.iter().find(|chat| chat.id == chat_id) else {
-        return Json(Value::Array(Vec::new())).into_response();
-    };
-    let in_range = |message: &&Value| {
-        let at = message_timestamp(message);
-        query.gte.is_none_or(|gte| at >= gte) && query.lte.is_none_or(|lte| at <= lte)
-    };
-    let mut selected: Vec<&Value> = chat.messages.iter().filter(in_range).collect();
-    if query.sort_order.unwrap_or_default() == SortOrder::Desc {
-        selected.reverse();
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Result<Response, Failure> {
+    if chat_id == ALL_CHATS && !state.plain_ids() {
+        return Err(unsupported());
     }
-    let download = query.download_media.unwrap_or(true);
-    let page: Vec<Value> = selected
-        .into_iter()
-        .skip(query.offset.unwrap_or(0))
-        .take(query.limit.unwrap_or(MESSAGES_LIMIT))
-        .map(|message| with_media_url(message, download, &state.base_url))
-        .collect();
-    Json(Value::Array(page)).into_response()
-}
-
-/// Applies `downloadMedia` (R8): without it, `media.url` is null. With it, a
-/// stored path gets the mock's base URL; a full URL is left as it is.
-fn with_media_url(message: &Value, download: bool, base_url: &str) -> Value {
-    let mut message = message.clone();
-    if let Some(media) = message.get_mut("media").filter(|media| media.is_object()) {
-        let url = media.get("url").and_then(Value::as_str).map(str::to_owned);
-        media["url"] = match url {
-            Some(path) if download && path.starts_with('/') => json!(format!("{base_url}{path}")),
-            Some(full) if download => json!(full),
-            _ => Value::Null,
+    let filters = MessageFilters::parse(&Params(pairs))?;
+    let merge = state.merge(filters.merge);
+    let now_ms = state.now_ms();
+    let page = with_session(&state, &session, |found| {
+        let chats = chats_for(found, &chat_id, merge);
+        let in_range = |message: &&Value| {
+            let at = message_timestamp(message);
+            filters.gte.is_none_or(|gte| at >= gte) && filters.lte.is_none_or(|lte| at <= lte)
         };
-    }
-    message
+        let mut selected: Vec<&Value> = interleave(&chats).into_iter().filter(in_range).collect();
+        if !filters.ascending {
+            selected.reverse();
+        }
+        selected
+            .into_iter()
+            .skip(filters.offset)
+            .take(filters.limit)
+            .cloned()
+            .collect::<Vec<Value>>()
+    })?;
+    // The sessions lock is released: creating files takes only the files lock.
+    let page = page
+        .iter()
+        .map(|message| present(message, filters.download, &state, now_ms))
+        .collect();
+    Ok(Json(Value::Array(page)).into_response())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn media_paths_get_the_base_url_and_full_urls_stay() {
-        let stored = json!({ "media": { "url": "/api/files/default/A.jpg" } });
-        let shown = with_media_url(&stored, true, "http://127.0.0.1:9");
-        assert_eq!(
-            shown["media"]["url"],
-            "http://127.0.0.1:9/api/files/default/A.jpg"
-        );
-        let full = json!({ "media": { "url": "https://cdn.example/a.jpg" } });
-        assert_eq!(
-            with_media_url(&full, true, "http://x")["media"]["url"],
-            "https://cdn.example/a.jpg"
-        );
+/// One `WAMessage` by its full id (every engine) or plain id (NOWEB and
+/// GOWS), in a chat or in `all` (NOWEB and GOWS). `downloadMedia` defaults
+/// to true, so this is also how a client re-creates an expired file.
+pub(crate) async fn message(
+    Shared(state): Shared<Arc<State>>,
+    Path((session, chat_id, message_id)): Path<(String, String, String)>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Result<Response, Failure> {
+    let full = bare_id(&message_id).is_some();
+    if (chat_id == ALL_CHATS || !full) && !state.plain_ids() {
+        return Err(unsupported());
     }
-
-    #[test]
-    fn without_download_media_the_url_is_null() {
-        let stored =
-            json!({ "hasMedia": true, "media": { "url": "/a.jpg", "mimetype": "image/jpeg" } });
-        let shown = with_media_url(&stored, false, "http://x");
-        assert_eq!(shown["media"]["url"], Value::Null);
-        assert_eq!(shown["media"]["mimetype"], "image/jpeg");
-        assert_eq!(shown["hasMedia"], true);
+    let params = Params(pairs);
+    let download = params.flag("downloadMedia")?.unwrap_or(true);
+    let merge = state.merge(params.flag("merge")?);
+    let now_ms = state.now_ms();
+    let found = with_session(&state, &session, |found| {
+        let chats = chats_for(found, &chat_id, merge);
+        chats
+            .iter()
+            .flat_map(|chat| &chat.messages)
+            .find(|message| {
+                let id = message
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if full {
+                    id == message_id
+                } else {
+                    bare_id(id) == Some(message_id.as_str())
+                }
+            })
+            .cloned()
+    })?;
+    match found {
+        Some(message) => Ok(Json(present(&message, download, &state, now_ms)).into_response()),
+        None => Err(Failure::new(StatusCode::NOT_FOUND, "Message not found")),
     }
+}
 
-    #[test]
-    fn messages_without_media_are_unchanged() {
-        let stored = json!({ "hasMedia": false, "media": null });
-        assert_eq!(with_media_url(&stored, true, "http://x"), stored);
+/// A count from the JSON body, if present (null counts as absent).
+fn body_count(body: &serde_json::Map<String, Value>, name: &str) -> Result<Option<u64>, Failure> {
+    match body.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| bad_request(&format!("{name} must be a whole number"))),
     }
+}
+
+/// `POST …/messages/read`: marks incoming messages read and answers `201
+/// {ids}`, newest first. It looks at the newest `messages` messages (30 in a
+/// direct chat, 100 in a group) from the last `days` days (7). Both may come
+/// as query params or in a JSON body (the spec and the docs disagree). The
+/// mock keeps no unread state, so the same call always gives the same ids.
+pub(crate) async fn read(
+    Shared(state): Shared<Arc<State>>,
+    Path((session, chat_id)): Path<(String, String)>,
+    Query(pairs): Query<Vec<(String, String)>>,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    let params = Params(pairs);
+    let body = json_object(&body)?;
+    let count = match body_count(&body, "messages")? {
+        Some(count) => Some(count),
+        None => params.parse::<u64>("messages")?,
+    };
+    let days = match body_count(&body, "days")? {
+        Some(days) => Some(days),
+        None => params.parse::<u64>("days")?,
+    };
+    let count = count.unwrap_or(if chat_id.ends_with("@g.us") { 100 } else { 30 });
+    let days = i64::try_from(days.unwrap_or(7)).unwrap_or(i64::MAX);
+    let since_s = (state.now_ms() / 1000).saturating_sub(days.saturating_mul(86_400));
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    let ids = with_session(&state, &session, |found| {
+        found
+            .chat(&chat_id)
+            .map(|chat| {
+                chat.messages
+                    .iter()
+                    .rev()
+                    .take(count)
+                    .filter(|message| {
+                        message.get("fromMe") == Some(&Value::Bool(false))
+                            && message_timestamp(message) >= since_s
+                    })
+                    .filter_map(|message| message.get("id").cloned())
+                    .collect::<Vec<Value>>()
+            })
+            .unwrap_or_default()
+    })?;
+    Ok((StatusCode::CREATED, Json(json!({ "ids": ids }))).into_response())
+}
+
+/// `POST /api/sendSeen`: `{session, chatId, messageIds?, messageId?,
+/// participant?}` → `201 {}`.
+pub(crate) async fn send_seen(
+    Shared(state): Shared<Arc<State>>,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    let body = json_object(&body)?;
+    let text = |name: &str| body.get(name).and_then(Value::as_str);
+    let session = text("session").ok_or_else(|| bad_request("session is required"))?;
+    text("chatId").ok_or_else(|| bad_request("chatId is required"))?;
+    match body.get("messageIds") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(ids)) if ids.iter().all(Value::is_string) => {}
+        Some(_) => return Err(bad_request("messageIds must be a list of ids")),
+    }
+    with_session(&state, session, |_| ())?;
+    Ok((StatusCode::CREATED, Json(json!({}))).into_response())
 }

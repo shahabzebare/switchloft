@@ -1,0 +1,54 @@
+---
+source: crates/waha-mock/tests/mock/builders.rs
+expression: "per_engine(|engine|\nmessage_reaction(engine, &reaction(1_767_225_600.5, \"👍\")))"
+---
+{
+  "GOWS": {
+    "from": "22222222222@c.us",
+    "fromMe": false,
+    "id": "false_22222222222@c.us_AAAAAAAAAAAAAAAAAA20",
+    "participant": "22222222222@c.us",
+    "reaction": {
+      "messageId": "true_22222222222@c.us_AAAAAAAAAAAAAAAAAA10",
+      "text": "👍"
+    },
+    "timestamp": 1767225600.5,
+    "to": "11111111111@c.us"
+  },
+  "NOWEB": {
+    "from": "22222222222@c.us",
+    "fromMe": false,
+    "id": "false_22222222222@c.us_AAAAAAAAAAAAAAAAAA20",
+    "participant": "22222222222@c.us",
+    "reaction": {
+      "messageId": "true_22222222222@c.us_AAAAAAAAAAAAAAAAAA10",
+      "text": "👍"
+    },
+    "timestamp": 1767225600.5,
+    "to": "11111111111@c.us"
+  },
+  "WEBJS": {
+    "from": "22222222222@c.us",
+    "fromMe": false,
+    "id": "false_22222222222@c.us_AAAAAAAAAAAAAAAAAA20",
+    "participant": "22222222222@c.us",
+    "reaction": {
+      "messageId": "true_22222222222@c.us_AAAAAAAAAAAAAAAAAA10",
+      "text": "👍"
+    },
+    "timestamp": 1767225600.5,
+    "to": "11111111111@c.us"
+  },
+  "WPP": {
+    "from": "22222222222@c.us",
+    "fromMe": false,
+    "id": "false_22222222222@c.us_AAAAAAAAAAAAAAAAAA20",
+    "participant": "22222222222@c.us",
+    "reaction": {
+      "messageId": "true_22222222222@c.us_AAAAAAAAAAAAAAAAAA10",
+      "text": "👍"
+    },
+    "timestamp": 1767225600.5,
+    "to": "11111111111@c.us"
+  }
+}

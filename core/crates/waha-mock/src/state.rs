@@ -3,17 +3,29 @@
 //! Data is stored as `serde_json::Value` shaped like WAHA's output; typed
 //! models arrive with `waha-types` (#21). Locks are `std` locks and are never
 //! held across an `.await`.
+//!
+//! Lock order, when more than one is needed: sessions, then the clock, then
+//! the files registry. In practice handlers read the clock first and let it
+//! go, collect what they need under the sessions lock, release it, and only
+//! then create files.
 
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use axum::extract::ws::Utf8Bytes;
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{OnceCell, broadcast, mpsc, watch};
 
 use crate::MockError;
 use crate::clock::Clock;
 use crate::config::{Engine, LogSink, MockConfig};
+use crate::fault::FaultTable;
+use crate::foreign::ForeignOrigin;
+use crate::request_log::RequestLog;
+use crate::routes::media::{FileRegistry, Placeholder};
+
+/// The first WAHA version that merges `@lid` and `@c.us` chats (Plan §7).
+const MERGE_SINCE: (u32, u32, u32) = (2026, 3, 1);
 
 /// Events kept for slow sockets before they start missing some.
 const EVENT_BUFFER: usize = 1024;
@@ -30,7 +42,8 @@ pub(crate) struct Frame {
     pub(crate) json: Utf8Bytes,
 }
 
-/// Held by each open socket task. Shutdown waits until every guard is gone.
+/// Held by each open socket task, and by the foreign origin's server task.
+/// Shutdown waits until every guard is gone.
 pub(crate) type SocketGuard = mpsc::Sender<()>;
 
 pub(crate) struct Session {
@@ -87,6 +100,48 @@ impl Chat {
     }
 }
 
+impl Session {
+    pub(crate) fn chat(&self, id: &str) -> Option<&Chat> {
+        self.chats.iter().find(|chat| chat.id == id)
+    }
+
+    /// The known `(lid, pn)` pair that `id` is one half of.
+    pub(crate) fn pair_of(&self, id: &str) -> Option<&(String, String)> {
+        self.lid_pairs
+            .iter()
+            .find(|(lid, pn)| lid == id || pn == id)
+    }
+
+    /// The chats a request for `chat_id` covers: with `merge`, both chats of
+    /// a known pair, `@c.us` first; otherwise just that chat.
+    pub(crate) fn thread(&self, chat_id: &str, merge: bool) -> Vec<&Chat> {
+        match self.pair_of(chat_id) {
+            Some((lid, pn)) if merge => [pn, lid]
+                .into_iter()
+                .filter_map(|id| self.chat(id))
+                .collect(),
+            _ => self.chat(chat_id).into_iter().collect(),
+        }
+    }
+}
+
+/// The messages of `chats`, oldest first. Equal timestamps keep the order of
+/// `chats`, then arrival order, so merged threads are deterministic.
+pub(crate) fn interleave<'a>(chats: &[&'a Chat]) -> Vec<&'a Value> {
+    let mut all: Vec<(i64, usize, usize, &Value)> = chats
+        .iter()
+        .enumerate()
+        .flat_map(|(rank, chat)| {
+            chat.messages
+                .iter()
+                .enumerate()
+                .map(move |(arrival, message)| (message_timestamp(message), rank, arrival, message))
+        })
+        .collect();
+    all.sort_by_key(|(at, rank, arrival, _)| (*at, *rank, *arrival));
+    all.into_iter().map(|(.., message)| message).collect()
+}
+
 /// Adds the 10,000-message group chat (P0-08, R10) to the WORKING seed session.
 fn add_tenk_chat(sessions: &mut [Session], messages: Vec<Value>) {
     use crate::fixtures::tenk;
@@ -106,15 +161,31 @@ fn add_tenk_chat(sessions: &mut [Session], messages: Vec<Value>) {
 /// The bare `waId` of a serialized message id
 /// (`{fromMe}_{chatId}_{waId}[_{participant}]`), or `None` if `id` isn't one.
 pub(crate) fn bare_id(id: &str) -> Option<&str> {
-    let _ = id;
-    None
+    let mut parts = id.splitn(4, '_');
+    let from_me = parts.next()?;
+    let chat = parts.next()?;
+    let wa_id = parts.next()?;
+    (matches!(from_me, "true" | "false") && !chat.is_empty() && !wa_id.is_empty()).then_some(wa_id)
 }
 
 /// Whether a WAHA CalVer version (`2026.10.1`) is at least `min`. A version
 /// that doesn't parse counts as old.
 pub(crate) fn version_at_least(version: &str, min: (u32, u32, u32)) -> bool {
-    let _ = (version, min);
-    false
+    let mut parts = version.splitn(3, '.');
+    let mut number = |digits_only: bool| -> Option<u32> {
+        let part = parts.next()?;
+        // The patch may carry a suffix (`1-plus`); the others are digits only.
+        let digits: String = if digits_only {
+            part.to_owned()
+        } else {
+            part.chars().take_while(char::is_ascii_digit).collect()
+        };
+        digits.parse().ok()
+    };
+    match (number(true), number(true), number(false)) {
+        (Some(year), Some(month), Some(patch)) => (year, month, patch) >= min,
+        _ => false,
+    }
 }
 
 /// A message's `timestamp` in seconds; 0 if missing.
@@ -134,6 +205,20 @@ pub(crate) struct State {
     pub(crate) clock: Mutex<Clock>,
     pub(crate) sessions: RwLock<Vec<Session>>,
     pub(crate) events: broadcast::Sender<Arc<Frame>>,
+    /// Files under `/api/files/`, created by `downloadMedia=true` (R2).
+    pub(crate) files: FileRegistry,
+    /// The bytes those files and the foreign origin serve.
+    pub(crate) placeholder: Arc<Placeholder>,
+    /// Where `media.url` points: `http://{media_url_host}`, or `base_url`.
+    pub(crate) media_origin: String,
+    /// Whether this version merges `@lid` and `@c.us` chats at all.
+    merge_supported: bool,
+    /// Finished requests (R7).
+    pub(crate) requests: RequestLog,
+    /// Injected faults (R8).
+    pub(crate) faults: FaultTable,
+    /// The foreign origin, started on first use (R3).
+    foreign: OnceCell<ForeignOrigin>,
     /// Becomes `true` when the server stops; open sockets then close.
     stopping: watch::Sender<bool>,
     /// Cloned into each socket task. Dropped at shutdown, so the receiver
@@ -162,6 +247,11 @@ impl State {
         }
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (sockets, sockets_done) = mpsc::channel(1);
+        let media_origin = match &config.media_url_host {
+            Some(host) => format!("http://{host}"),
+            None => base_url.clone(),
+        };
+        let lifetime_ms = i64::try_from(config.files_lifetime.as_millis()).unwrap_or(i64::MAX);
         let state = Self {
             api_key: config.api_key.clone(),
             engine: config.engine,
@@ -171,18 +261,92 @@ impl State {
             clock: Mutex::new(clock),
             sessions: RwLock::new(sessions),
             events,
+            files: FileRegistry::new(lifetime_ms),
+            placeholder: Arc::new(Placeholder::new()),
+            media_origin,
+            merge_supported: version_at_least(&config.version, MERGE_SINCE),
+            requests: RequestLog::new(),
+            faults: FaultTable::new(),
+            foreign: OnceCell::new(),
             stopping: watch::Sender::new(false),
             sockets: Mutex::new(Some(sockets)),
         };
         (state, sockets_done)
     }
 
-    /// What a new socket task needs: a guard that shutdown waits for, and the
-    /// stop signal. `None` once the server is stopping.
+    /// What a new socket task (or the foreign origin) needs: a guard that
+    /// shutdown waits for, and the stop signal. `None` once the server is
+    /// stopping.
     pub(crate) fn open_socket(&self) -> Option<(SocketGuard, watch::Receiver<bool>)> {
         let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
         let guard = sockets.as_ref()?.clone();
         Some((guard, self.stopping.subscribe()))
+    }
+
+    /// A receiver that turns `true` when the mock stops.
+    pub(crate) fn stop_signal(&self) -> watch::Receiver<bool> {
+        self.stopping.subscribe()
+    }
+
+    /// Whether to merge `@lid` and `@c.us` chats: `merge` defaults to true,
+    /// and versions before 2026.3.1 never merge.
+    pub(crate) fn merge(&self, requested: Option<bool>) -> bool {
+        requested.unwrap_or(true) && self.merge_supported
+    }
+
+    /// Whether the engine takes `chats/all` and plain message ids (NOWEB and
+    /// GOWS; research chats §8).
+    pub(crate) fn plain_ids(&self) -> bool {
+        matches!(self.engine, Engine::Noweb | Engine::Gows)
+    }
+
+    /// The foreign origin, started on first use.
+    pub(crate) async fn foreign(&self) -> std::io::Result<ForeignOrigin> {
+        self.foreign
+            .get_or_try_init(|| crate::foreign::start(self))
+            .await
+            .cloned()
+    }
+
+    /// The `/api/files/` name that `url` points at: a path, or a full URL on
+    /// this mock or on the media host.
+    pub(crate) fn file_name(&self, url: &str) -> Option<String> {
+        const FILES: &str = "/api/files/";
+        let path = [self.base_url.as_str(), self.media_origin.as_str(), ""]
+            .into_iter()
+            .find_map(|origin| url.strip_prefix(origin)?.strip_prefix(FILES))?;
+        let name = path.split(['?', '#']).next().unwrap_or_default();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    /// Adds contacts to a session (a test hook).
+    pub(crate) fn add_contacts(
+        &self,
+        session: &str,
+        contacts: Vec<Value>,
+    ) -> Result<(), MockError> {
+        let mut sessions = self.write_sessions();
+        let found = sessions
+            .iter_mut()
+            .find(|candidate| candidate.name == session)
+            .ok_or_else(|| MockError::UnknownSession(session.to_owned()))?;
+        found.contacts.extend(contacts);
+        Ok(())
+    }
+
+    /// Adds `(lid, pn)` pairs to a session (a test hook).
+    pub(crate) fn add_lid_pairs(
+        &self,
+        session: &str,
+        pairs: Vec<(String, String)>,
+    ) -> Result<(), MockError> {
+        let mut sessions = self.write_sessions();
+        let found = sessions
+            .iter_mut()
+            .find(|candidate| candidate.name == session)
+            .ok_or_else(|| MockError::UnknownSession(session.to_owned()))?;
+        found.lid_pairs.extend(pairs);
+        Ok(())
     }
 
     /// Tells open sockets to close and refuses new ones. Safe to call twice.
@@ -255,6 +419,9 @@ impl State {
         };
         if event == "message.any" {
             self.store_message(session, payload.clone())?;
+            // Like WAHA_EVENTS_DOWNLOAD_MEDIA=true: the event's file exists
+            // now. No other lock is held here.
+            self.create_event_file(&payload);
         }
         // Hold the clock until the frame is sent, so concurrent emits reach
         // sockets in id order.
@@ -280,6 +447,28 @@ impl State {
         let _ = self.events.send(Arc::new(frame));
         drop(clock);
         Ok(id)
+    }
+
+    /// Creates the `/api/files/` file an event's `media.url` points at.
+    fn create_event_file(&self, message: &Value) {
+        let Some(media) = message.get("media").filter(|media| media.is_object()) else {
+            return;
+        };
+        if !media.get("error").is_none_or(Value::is_null) {
+            return;
+        }
+        let Some(name) = media
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(|url| self.file_name(url))
+        else {
+            return;
+        };
+        let mimetype = media
+            .get("mimetype")
+            .and_then(Value::as_str)
+            .unwrap_or(crate::routes::media::OCTET_STREAM);
+        self.files.create(&name, mimetype, self.now_ms());
     }
 
     /// Files a `WAMessage` under its chat: `to` for own messages, `from` otherwise.
@@ -402,6 +591,92 @@ mod tests {
             done.try_recv(),
             Err(mpsc::error::TryRecvError::Disconnected),
             "the last socket is gone"
+        );
+    }
+
+    fn chat_with(id: &str, messages: &[(&str, i64)]) -> Chat {
+        let mut chat = Chat::new(id, None);
+        for (message_id, at) in messages {
+            chat.insert(message(message_id, *at));
+        }
+        chat
+    }
+
+    #[test]
+    fn interleave_orders_by_time_then_chat_then_arrival() {
+        let pn = chat_with("1@c.us", &[("p1", 10), ("p2", 30)]);
+        let lid = chat_with("1@lid", &[("l1", 10), ("l2", 20)]);
+        let merged = interleave(&[&pn, &lid]);
+        let ids: Vec<&str> = merged
+            .iter()
+            .map(|m| m["id"].as_str().expect("id"))
+            .collect();
+        assert_eq!(ids, ["p1", "l1", "l2", "p2"], "ties: the @c.us chat first");
+    }
+
+    #[test]
+    fn a_thread_covers_both_halves_of_a_pair_only_with_merge() {
+        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned(), None);
+        let sessions = state.read_sessions();
+        let default = &sessions[0];
+        let ids = |chats: Vec<&Chat>| chats.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        let both = [crate::seed::ENGLISH_CHAT, crate::seed::LID_CHAT].map(str::to_owned);
+        assert_eq!(ids(default.thread(crate::seed::LID_CHAT, true)), both);
+        assert_eq!(ids(default.thread(crate::seed::ENGLISH_CHAT, true)), both);
+        assert_eq!(
+            ids(default.thread(crate::seed::LID_CHAT, false)),
+            [crate::seed::LID_CHAT]
+        );
+    }
+
+    #[test]
+    fn file_names_come_from_paths_and_urls_on_this_mock_only() {
+        let config = MockConfig {
+            media_url_host: Some("localhost:3000".to_owned()),
+            ..MockConfig::default()
+        };
+        let (state, _) = State::new(&config, "http://127.0.0.1:9".to_owned(), None);
+        for url in [
+            "/api/files/default/A.jpg",
+            "http://127.0.0.1:9/api/files/default/A.jpg",
+            "http://localhost:3000/api/files/default/A.jpg?x=1",
+        ] {
+            assert_eq!(
+                state.file_name(url).as_deref(),
+                Some("default/A.jpg"),
+                "{url}"
+            );
+        }
+        assert_eq!(state.file_name("https://cdn.example/api/files/A.jpg"), None);
+        assert_eq!(state.file_name("/api/files/"), None);
+        assert_eq!(state.file_name("/elsewhere/A.jpg"), None);
+    }
+
+    #[test]
+    fn an_emitted_media_message_creates_its_file_after_storing_it() {
+        let (state, _) = State::new(&MockConfig::default(), "http://mock".to_owned(), None);
+        // A reader holds the sessions lock, as a list request would. The emit
+        // runs on another thread and only needs the write lock briefly.
+        let reader = state.read_sessions();
+        let emitted = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                let mut payload = message("false_2@c.us_EV1", 1);
+                payload["fromMe"] = json!(false);
+                payload["from"] = json!("2@c.us");
+                payload["media"] =
+                    json!({ "url": "/api/files/default/EV1.jpg", "mimetype": "image/jpeg", "error": null });
+                state.emit(crate::seed::SESSION, "message.any", payload)
+            });
+            drop(reader);
+            handle.join().expect("the emit thread")
+        });
+        assert!(emitted.is_ok());
+        assert_eq!(
+            state
+                .files
+                .get("default/EV1.jpg", state.now_ms())
+                .as_deref(),
+            Some("image/jpeg")
         );
     }
 

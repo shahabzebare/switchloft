@@ -2,7 +2,8 @@
 //!
 //! Each line is `METHOD /path?query -> STATUS`. Headers are never logged.
 //! An `x-api-key` query param (any case) is replaced by `***`, and so is every
-//! copy of the key in the path, in query names and in query values. Control
+//! copy of the key in query names and values. A path segment holding the key,
+//! even percent-encoded, becomes `***` as a whole. Control
 //! characters are escaped, so one request is always one line. A very short key
 //! also masks matching text that isn't the key; that only affects how the
 //! mock's logs read.
@@ -47,7 +48,26 @@ pub(crate) fn mask_key(text: &str, api_key: &str) -> String {
 /// The raw path with the key masked. A segment that holds the key, even
 /// percent-encoded (`dev%2Dkey`), becomes `***` as a whole.
 pub(crate) fn mask_path(path: &str, api_key: &str) -> String {
-    mask_key(path, api_key)
+    if api_key.is_empty() {
+        return path.to_owned();
+    }
+    let masked = path
+        .split('/')
+        .map(|segment| {
+            if segment.contains(api_key) || crate::percent::decode(segment).contains(api_key) {
+                "***"
+            } else {
+                segment
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    // A key with a `/` in it can span segments: mask the whole path then.
+    if crate::percent::decode(&masked).contains(api_key) {
+        "/***".to_owned()
+    } else {
+        masked
+    }
 }
 
 /// The path and query, with the key masked. A query that can't be parsed is

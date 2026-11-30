@@ -1,7 +1,25 @@
 //! Fault injection (spec M3-02, R8): answer the next N calls on a route with a
 //! status, hold them for a while, or hold them until several have arrived.
+//!
+//! The layer sits at the top of the router, inside the request log, so it
+//! also covers routes the mock doesn't implement (a 501 there tells a client
+//! the action is unsupported, as #33 learns at run time). It never touches
+//! `/_mock/*`, and on `/api/*` it acts only on calls with the right key, so a
+//! 401 never uses a fault up. Held calls give up with a 503 when the mock
+//! stops, so shutdown never waits for them.
 
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+
+use axum::extract::{Request, State as Shared};
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::Response;
+use tokio::sync::{Barrier, watch};
+
+use crate::MockError;
+use crate::state::State;
 
 /// What to do to the next calls on a route. Build one with
 /// [`Fault::status`], [`Fault::delay`] or [`Fault::barrier`], then pass it
@@ -55,6 +73,20 @@ impl Fault {
         self.times = n;
         self
     }
+
+    /// Checks the fault's own values; the route is checked separately.
+    fn validate(&self) -> Result<(), String> {
+        if self.times == 0 {
+            return Err("a fault must apply to at least 1 call".to_owned());
+        }
+        match self.kind {
+            FaultKind::Status(code) if !(400..=599).contains(&code) => {
+                Err(format!("status {code} is not between 400 and 599"))
+            }
+            FaultKind::Barrier(0) => Err("a barrier needs at least 1 call".to_owned()),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// A route pattern in axum's syntax: literal segments, `{name}` for one
@@ -73,18 +105,194 @@ enum Segment {
 
 impl RoutePattern {
     /// Parses a pattern such as `/api/{session}/chats/{chat_id}/messages`.
+    /// Literal segments may be percent-encoded or not.
     pub(crate) fn parse(pattern: &str) -> Result<Self, String> {
-        let _ = pattern;
-        Ok(Self {
-            segments: vec![Segment::Literal(String::new())],
-        })
+        let Some(rest) = pattern.strip_prefix('/') else {
+            return Err(format!("route {pattern:?} must start with /"));
+        };
+        let raw: Vec<&str> = rest.split('/').collect();
+        let mut segments = Vec::with_capacity(raw.len());
+        for (index, segment) in raw.iter().enumerate() {
+            let parsed = if let Some(inner) = segment
+                .strip_prefix('{')
+                .and_then(|inner| inner.strip_suffix('}'))
+            {
+                if let Some(name) = inner.strip_prefix('*') {
+                    if index + 1 != raw.len() {
+                        return Err(format!("{segment} must be the last segment"));
+                    }
+                    check_name(name)?;
+                    Segment::CatchAll
+                } else {
+                    check_name(inner)?;
+                    Segment::Param
+                }
+            } else if segment.contains(['{', '}']) {
+                return Err(format!("{segment:?}: a parameter must be a whole segment"));
+            } else {
+                Segment::Literal(crate::percent::decode(segment))
+            };
+            segments.push(parsed);
+        }
+        Ok(Self { segments })
     }
 
     /// Whether a raw request path matches. Segments are compared after
     /// percent-decoding, so `%40` matches `@`.
     pub(crate) fn matches(&self, path: &str) -> bool {
-        let _ = (path, &self.segments, Segment::Param, Segment::CatchAll);
-        false
+        let Some(rest) = path.strip_prefix('/') else {
+            return false;
+        };
+        let parts: Vec<&str> = rest.split('/').collect();
+        for (index, segment) in self.segments.iter().enumerate() {
+            match segment {
+                // The rest of the path, which must not be empty.
+                Segment::CatchAll => {
+                    return parts
+                        .get(index..)
+                        .is_some_and(|rest| !rest.join("/").is_empty());
+                }
+                Segment::Param => {
+                    if parts.get(index).is_none_or(|part| part.is_empty()) {
+                        return false;
+                    }
+                }
+                Segment::Literal(literal) => {
+                    if parts
+                        .get(index)
+                        .is_none_or(|part| crate::percent::decode(part) != *literal)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        parts.len() == self.segments.len()
+    }
+}
+
+fn check_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.contains(['{', '}', '*', '/']) {
+        Err(format!("{name:?} is not a parameter name"))
+    } else {
+        Ok(())
+    }
+}
+
+/// What a matching call gets.
+#[derive(Clone)]
+pub(crate) enum Action {
+    Status(StatusCode),
+    Delay(Duration),
+    Barrier(Arc<Barrier>),
+}
+
+struct Active {
+    pattern: RoutePattern,
+    action: Action,
+    remaining: u32,
+}
+
+/// The faults waiting for calls, oldest first.
+pub(crate) struct FaultTable {
+    active: Mutex<Vec<Active>>,
+}
+
+impl FaultTable {
+    pub(crate) fn new() -> Self {
+        Self {
+            active: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Adds a fault after checking it.
+    pub(crate) fn add(&self, route_pattern: &str, fault: &Fault) -> Result<(), MockError> {
+        let pattern = RoutePattern::parse(route_pattern).map_err(MockError::InvalidFault)?;
+        fault.validate().map_err(MockError::InvalidFault)?;
+        let action = match fault.kind {
+            FaultKind::Status(code) => Action::Status(
+                StatusCode::from_u16(code)
+                    .map_err(|_| MockError::InvalidFault(format!("status {code}")))?,
+            ),
+            FaultKind::Delay(by) => Action::Delay(by),
+            FaultKind::Barrier(calls) => Action::Barrier(Arc::new(Barrier::new(calls))),
+        };
+        self.active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Active {
+                pattern,
+                action,
+                remaining: fault.times,
+            });
+        Ok(())
+    }
+
+    /// Uses up one call of the oldest fault matching `path`.
+    pub(crate) fn take(&self, path: &str) -> Option<Action> {
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = active
+            .iter()
+            .position(|fault| fault.pattern.matches(path))?;
+        let fault = &mut active[index];
+        let action = fault.action.clone();
+        fault.remaining = fault.remaining.saturating_sub(1);
+        if fault.remaining == 0 {
+            active.remove(index);
+        }
+        Some(action)
+    }
+}
+
+/// The fault layer; see the module docs.
+pub(crate) async fn inject(
+    Shared(state): Shared<Arc<State>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path();
+    let control = path == "/_mock" || path.starts_with("/_mock/");
+    let api = path == "/api" || path.starts_with("/api/");
+    if control || (api && !crate::routes::has_valid_key(&request, &state.api_key)) {
+        return next.run(request).await;
+    }
+    let Some(action) = state.faults.take(path) else {
+        return next.run(request).await;
+    };
+    let held = match action {
+        Action::Status(status) => {
+            let reason = status.canonical_reason().unwrap_or("Injected fault");
+            return crate::routes::error(status, reason);
+        }
+        Action::Delay(by) => hold(tokio::time::sleep(by), state.stop_signal()).await,
+        Action::Barrier(barrier) => {
+            let wait = async move {
+                barrier.wait().await;
+            };
+            hold(wait, state.stop_signal()).await
+        }
+    };
+    match held {
+        Ok(()) => next.run(request).await,
+        Err(Stopped) => {
+            crate::routes::error(StatusCode::SERVICE_UNAVAILABLE, "Server is shutting down")
+        }
+    }
+}
+
+/// A held call was let go because the mock is stopping.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Stopped;
+
+/// Waits for `until`, unless the mock stops first.
+pub(crate) async fn hold(
+    until: impl Future<Output = ()>,
+    mut stop: watch::Receiver<bool>,
+) -> Result<(), Stopped> {
+    tokio::select! {
+        () = until => Ok(()),
+        // The async block drops the watch `Ref` (not `Send`) right away.
+        () = async { let _ = stop.wait_for(|stopping| *stopping).await; } => Err(Stopped),
     }
 }
 
@@ -147,6 +355,43 @@ mod tests {
         ] {
             assert!(RoutePattern::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_held_call_is_let_go_when_the_mock_stops() {
+        let (stop, stopping) = watch::channel(false);
+        let barrier = Arc::new(Barrier::new(2));
+        let held = tokio::spawn(hold(
+            async move {
+                barrier.wait().await;
+            },
+            stopping,
+        ));
+        stop.send_replace(true);
+        assert_eq!(held.await.expect("the task ran"), Err(Stopped));
+    }
+
+    #[tokio::test]
+    async fn a_released_call_goes_on() {
+        let (_stop, stopping) = watch::channel(false);
+        assert_eq!(hold(async {}, stopping).await, Ok(()));
+    }
+
+    #[test]
+    fn faults_are_used_up_oldest_first() {
+        let table = FaultTable::new();
+        table
+            .add("/a", &Fault::status(500).times(2))
+            .expect("valid");
+        table.add("/{x}", &Fault::status(404)).expect("valid");
+        let status = |action: Option<Action>| match action {
+            Some(Action::Status(status)) => Some(status.as_u16()),
+            _ => None,
+        };
+        assert_eq!(status(table.take("/a")), Some(500));
+        assert_eq!(status(table.take("/a")), Some(500));
+        assert_eq!(status(table.take("/a")), Some(404));
+        assert_eq!(status(table.take("/a")), None);
     }
 
     #[test]

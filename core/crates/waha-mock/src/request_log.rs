@@ -1,10 +1,30 @@
 //! The request log (spec M3-02, R7): one record per finished request, with
 //! the key masked everywhere and real-clock times for concurrency checks.
+//!
+//! The layer sits outside every other layer except the stderr logger, so a
+//! held or faulted call is logged with its real duration, and a 401 is logged
+//! too. Requests to `/_mock/emit`, `/_mock/fault` and `/_mock/requests` are
+//! the test talking to the mock and aren't logged.
 
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
+use axum::extract::{Query, Request, State as Shared};
 use axum::http::Uri;
+use axum::middleware::Next;
+use axum::response::Response;
 use serde_json::{Value, json};
+
+use crate::log::{mask_key, mask_path};
+use crate::routes::KEY_PARAM;
+use crate::state::State;
+
+/// How many records the log keeps; older ones are dropped first.
+const CAPACITY: usize = 10_000;
+
+/// Control routes that aren't logged.
+const UNLOGGED: [&str; 3] = ["/_mock/emit", "/_mock/fault", "/_mock/requests"];
 
 /// One request the mock answered. Key values are never stored: the
 /// `x-api-key` query value (any case) is `***`, any other copy of the key in
@@ -18,7 +38,7 @@ pub struct RequestRecord {
     /// The decoded query parameters, in order, with the key masked.
     pub query: Vec<(String, String)>,
     /// Whether the request carried an `X-Api-Key` header or an `x-api-key`
-    /// query param, whatever its value.
+    /// query param (any case), whatever its value.
     pub key_present: bool,
     /// The HTTP status of the answer.
     pub status: u16,
@@ -32,21 +52,155 @@ impl RequestRecord {
     /// The record as `/_mock/requests` shows it: camelCase fields, the query
     /// as `[name, value]` pairs and times in microseconds.
     pub(crate) fn to_json(&self) -> Value {
-        json!({})
+        let micros = |at: Duration| u64::try_from(at.as_micros()).unwrap_or(u64::MAX);
+        json!({
+            "method": self.method,
+            "path": self.path,
+            "query": self.query,
+            "keyPresent": self.key_present,
+            "status": self.status,
+            "startedUs": micros(self.started),
+            "endedUs": micros(self.ended),
+        })
+    }
+
+    /// Whether the raw path, or its decoded form, starts with `prefix`.
+    fn path_starts_with(&self, prefix: &str) -> bool {
+        self.path.starts_with(prefix) || crate::percent::decode(&self.path).starts_with(prefix)
     }
 }
 
-/// The path and query of `uri` as the log stores them.
+/// The records, newest last, and the moment times count from.
+pub(crate) struct RequestLog {
+    origin: Instant,
+    records: Mutex<VecDeque<RequestRecord>>,
+}
+
+impl RequestLog {
+    pub(crate) fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+            records: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn since_origin(&self) -> Duration {
+        self.origin.elapsed()
+    }
+
+    fn push(&self, record: RequestRecord) {
+        let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        if records.len() == CAPACITY {
+            records.pop_front();
+        }
+        records.push_back(record);
+    }
+
+    /// Every record, by start time.
+    pub(crate) fn records(&self) -> Vec<RequestRecord> {
+        let mut records: Vec<RequestRecord> = self
+            .records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect();
+        records.sort_by_key(|record| record.started);
+        records
+    }
+
+    /// See [`crate::MockHandle::max_in_flight`].
+    pub(crate) fn max_in_flight(&self, path_prefix: &str) -> usize {
+        let records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        max_overlap(
+            records
+                .iter()
+                .filter(|record| record.path_starts_with(path_prefix)),
+        )
+    }
+}
+
+/// Records each request once it has an answer.
+pub(crate) async fn record(
+    Shared(state): Shared<Arc<State>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if UNLOGGED.contains(&request.uri().path()) {
+        return next.run(request).await;
+    }
+    let started = state.requests.since_origin();
+    let method = request.method().to_string();
+    let (path, query) = masked_target(request.uri(), &state.api_key);
+    let key_present = request.headers().contains_key(KEY_PARAM)
+        || query_names(request.uri())
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(KEY_PARAM));
+    let response = next.run(request).await;
+    state.requests.push(RequestRecord {
+        method,
+        path,
+        query,
+        key_present,
+        status: response.status().as_u16(),
+        started,
+        ended: state.requests.since_origin(),
+    });
+    response
+}
+
+fn decoded_query(uri: &Uri) -> Vec<(String, String)> {
+    if uri.query().is_none_or(str::is_empty) {
+        return Vec::new();
+    }
+    Query::<Vec<(String, String)>>::try_from_uri(uri)
+        .map(|Query(pairs)| pairs)
+        .unwrap_or_default()
+}
+
+fn query_names(uri: &Uri) -> Vec<String> {
+    decoded_query(uri)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// The path and query of `uri` as the log stores them. A query that can't
+/// be parsed is stored as empty rather than risk keeping a key.
 pub(crate) fn masked_target(uri: &Uri, api_key: &str) -> (String, Vec<(String, String)>) {
-    let _ = api_key;
-    (uri.path().to_owned(), Vec::new())
+    let path = mask_path(uri.path(), api_key);
+    let query = decoded_query(uri)
+        .into_iter()
+        .map(|(name, value)| {
+            let value = if name.eq_ignore_ascii_case(KEY_PARAM) {
+                "***".to_owned()
+            } else {
+                mask_key(&value, api_key)
+            };
+            (mask_key(&name, api_key), value)
+        })
+        .collect();
+    (path, query)
 }
 
 /// The largest number of records whose `[started, ended]` intervals overlap
 /// at one moment. Intervals that only touch don't overlap.
 pub(crate) fn max_overlap<'a>(records: impl Iterator<Item = &'a RequestRecord>) -> usize {
-    let _ = records;
-    0
+    // (time, +1 for a start / -1 for an end); at equal times ends go first.
+    let mut edges: Vec<(Duration, i8)> = records
+        .flat_map(|record| [(record.started, 1), (record.ended, -1)])
+        .collect();
+    edges.sort_unstable();
+    let (mut now, mut most) = (0_usize, 0_usize);
+    for (_, edge) in edges {
+        if edge > 0 {
+            now += 1;
+            most = most.max(now);
+        } else {
+            now = now.saturating_sub(1);
+        }
+    }
+    most
 }
 
 #[cfg(test)]

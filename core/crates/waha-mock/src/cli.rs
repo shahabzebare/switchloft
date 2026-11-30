@@ -8,21 +8,35 @@ use waha_mock::{DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine
 pub(crate) const DEFAULT_PORT: u16 = 3000;
 
 pub(crate) const USAGE: &str = r#"Usage: waha-mock [--port N] [--api-key KEY] [--engine ENGINE] [--version V]
+                 [--seed SEED] [--files-lifetime SECONDS] [--media-url-host HOST]
 
 A mock WAHA server with a small built-in seed, for tests and UI work.
 
-  --port N         port on 127.0.0.1 (default 3000; 0 picks a free one)
-  --api-key KEY    the key clients must send (default dev-key)
-  --engine ENGINE  GOWS (default), NOWEB, WEBJS or WPP
-  --version V      the WAHA version to report (default 2026.10.1)
-  --seed SEED      builtin (default): three small chats; tenk: also the
-                   10,000-message Arabic/English group chat
-  -h, --help       show this help
+  --port N                 port on 127.0.0.1 (default 3000; 0 picks a free one)
+  --api-key KEY            the key clients must send (default dev-key)
+  --engine ENGINE          GOWS (default), NOWEB, WEBJS or WPP
+  --version V              the WAHA version to report (default 2026.10.1)
+  --seed SEED              builtin (default): the small seed chats; tenk: also
+                           the 10,000-message Arabic/English group chat
+  --files-lifetime SECONDS how long a downloaded /api/files file lives on the
+                           mock clock (default 180; 0 = forever). The binary's
+                           clock never moves, so files don't expire here.
+  --media-url-host HOST    host[:port] for media.url instead of the mock's own,
+                           such as localhost:3000, to test URL rewriting
+  -h, --help               show this help
 
 Send an event to open /ws sockets (the key is required):
   curl -X POST localhost:3000/_mock/emit -H 'X-Api-Key: dev-key' \
     -H 'Content-Type: application/json' \
     -d '{"session":"default","event":"session.status","payload":{"status":"WORKING"}}'
+
+Fail the next 2 calls to a route (or {"route":…,"delayMs":500} to slow one):
+  curl -X POST localhost:3000/_mock/fault -H 'X-Api-Key: dev-key' \
+    -H 'Content-Type: application/json' \
+    -d '{"route":"/api/{session}/chats/overview","status":501,"times":2}'
+
+See every request so far (keys masked): GET /_mock/requests
+Redirect to a second, "foreign" origin: GET /_mock/redirect/any/path.jpg
 
 Watch events: websocat 'ws://localhost:3000/ws?x-api-key=dev-key&session=*&events=*'
 
@@ -112,6 +126,23 @@ pub(crate) fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, 
             "--version" => options.version = value()?,
             "--seed" => {
                 options.seed = value()?.parse().map_err(|e| format!("--seed: {e}"))?;
+            }
+            // Neither error repeats the value: it could be a mistyped key.
+            "--files-lifetime" => {
+                let seconds: u64 = value()?
+                    .parse()
+                    .map_err(|_| "--files-lifetime needs a whole number of seconds".to_owned())?;
+                options.files_lifetime = Duration::from_secs(seconds);
+            }
+            "--media-url-host" => {
+                let host = value()?;
+                if host.is_empty() || host.contains('/') {
+                    return Err(
+                        "--media-url-host needs host or host:port, without a scheme or path"
+                            .to_owned(),
+                    );
+                }
+                options.media_url_host = Some(host);
             }
             // Echo only flag-like tokens: a bare word could be a mistyped key.
             unknown if unknown.starts_with('-') => {

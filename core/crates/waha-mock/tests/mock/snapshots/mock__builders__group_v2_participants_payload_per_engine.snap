@@ -1,0 +1,82 @@
+---
+source: crates/waha-mock/tests/mock/builders.rs
+expression: "per_engine(|engine|\ngroup_v2_participants(engine, GROUP_CHAT, ParticipantsChange::Promote,\n&participants(), AT))"
+---
+{
+  "GOWS": {
+    "_data": {},
+    "group": {
+      "id": "120363000000000001@g.us"
+    },
+    "participants": [
+      {
+        "id": "100000000000022@lid",
+        "pn": "22222222222@c.us",
+        "role": "admin"
+      },
+      {
+        "id": "100000000000099@lid",
+        "role": "participant"
+      }
+    ],
+    "timestamp": 1767225600,
+    "type": "promote"
+  },
+  "NOWEB": {
+    "_data": {},
+    "group": {
+      "id": "120363000000000001@g.us"
+    },
+    "participants": [
+      {
+        "id": "100000000000022@lid",
+        "pn": "22222222222@c.us",
+        "role": "admin"
+      },
+      {
+        "id": "100000000000099@lid",
+        "role": "participant"
+      }
+    ],
+    "timestamp": 1767225600,
+    "type": "promote"
+  },
+  "WEBJS": {
+    "_data": {},
+    "group": {
+      "id": "120363000000000001@g.us"
+    },
+    "participants": [
+      {
+        "id": "100000000000022@lid",
+        "pn": "22222222222@c.us",
+        "role": "admin"
+      },
+      {
+        "id": "100000000000099@lid",
+        "role": "participant"
+      }
+    ],
+    "timestamp": 1767225600,
+    "type": "promote"
+  },
+  "WPP": {
+    "_data": {},
+    "group": {
+      "id": "120363000000000001@g.us"
+    },
+    "participants": [
+      {
+        "id": "100000000000022@lid",
+        "pn": "22222222222@c.us",
+        "role": "admin"
+      },
+      {
+        "id": "100000000000099@lid",
+        "role": "participant"
+      }
+    ],
+    "timestamp": 1767225600,
+    "type": "promote"
+  }
+}

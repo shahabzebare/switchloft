@@ -1,11 +1,18 @@
-//! The built-in seed (R7): sessions `default` (WORKING) and `sales` (STOPPED),
-//! and three chats in `default`: English, Arabic and a group, 30 messages in all.
+//! The built-in seed (P0-07, R7): sessions `default` (WORKING) and `sales`
+//! (STOPPED), and in `default` an English chat, an Arabic chat and a group.
+//!
+//! For the M3 read path (M3-02, R9) the English chat's contact also has a chat
+//! under their `@lid` (a pair `merge` folds into one row), the group's
+//! participants are `@lid` ids with `pn` where known, and the session has
+//! contacts, LID pairs, pictures and one media download that failed. That is
+//! 33 messages in all.
 //!
 //! Ids follow the docs' style (`11111111111@c.us`), never real-looking numbers.
 //! Message ids come from the seeded counter, so they are the same on every run.
 
 use serde_json::{Value, json};
 
+use crate::builders::{GroupInfo, Participant, Role};
 use crate::clock::{CLOCK_START_MS, Clock};
 use crate::state::{Chat, Session};
 
@@ -48,12 +55,40 @@ enum Sender {
     Member(&'static str),
 }
 
-/// A seed attachment: mimetype, file extension and file name.
-type Media = (&'static str, &'static str, Option<&'static str>);
+/// A seed attachment.
+#[derive(Clone, Copy)]
+struct Media {
+    mimetype: &'static str,
+    extension: &'static str,
+    filename: Option<&'static str>,
+    /// The server couldn't download it: no URL and an `error` (M3-02, R2).
+    failed: bool,
+}
 
-const IMAGE: Media = ("image/jpeg", "jpg", None);
-const VOICE: Media = ("audio/ogg; codecs=opus", "ogg", None);
-const PDF: Media = ("application/pdf", "pdf", Some("agenda.pdf"));
+const IMAGE: Media = Media {
+    mimetype: "image/jpeg",
+    extension: "jpg",
+    filename: None,
+    failed: false,
+};
+const VOICE: Media = Media {
+    mimetype: "audio/ogg; codecs=opus",
+    extension: "ogg",
+    filename: None,
+    failed: false,
+};
+const PDF: Media = Media {
+    mimetype: "application/pdf",
+    extension: "pdf",
+    filename: Some("agenda.pdf"),
+    failed: false,
+};
+const FAILED_VIDEO: Media = Media {
+    mimetype: "video/mp4",
+    extension: "mp4",
+    filename: Some("tour.mp4"),
+    failed: true,
+};
 
 /// The conversation, oldest first: chat, sender, text or caption, attachment.
 const SCRIPT: &[(&str, Sender, &str, Option<Media>)] = &[
@@ -76,6 +111,13 @@ const SCRIPT: &[(&str, Sender, &str, Option<Media>)] = &[
         ENGLISH_CHAT,
         Sender::Them,
         "Do we need to bring anything?",
+        None,
+    ),
+    // The same person under their LID: older than the newest @c.us message.
+    (
+        LID_CHAT,
+        Sender::Them,
+        "Is there parking near the office?",
         None,
     ),
     (ARABIC_CHAT, Sender::Them, "السلام عليكم", None),
@@ -110,6 +152,12 @@ const SCRIPT: &[(&str, Sender, &str, Option<Media>)] = &[
         None,
     ),
     (GROUP_CHAT, Sender::Me, "I'll book the room.", None),
+    (
+        GROUP_CHAT,
+        Sender::Member(MEMBER),
+        "Tour of the new office",
+        Some(FAILED_VIDEO),
+    ),
     (ARABIC_CHAT, Sender::Them, "سأرسل لك ملاحظاتي اليوم", None),
     (ARABIC_CHAT, Sender::Me, "ممتاز 👍", None),
     (ARABIC_CHAT, Sender::Them, "سأرسل لك رسالة صوتية الآن", None),
@@ -121,6 +169,8 @@ const SCRIPT: &[(&str, Sender, &str, Option<Media>)] = &[
         "Lunch after?",
         None,
     ),
+    // Newer than every @c.us message of this person.
+    (LID_CHAT, Sender::Them, "Running 5 minutes late.", None),
     (ARABIC_CHAT, Sender::Them, "", Some(VOICE)),
 ];
 
@@ -130,6 +180,8 @@ pub(crate) fn sessions(clock: &mut Clock) -> Vec<Session> {
         Chat::new(ENGLISH_CHAT, Some("Alex Rivera")),
         Chat::new(ARABIC_CHAT, Some("ليلى حسن")),
         Chat::new(GROUP_CHAT, Some("Switchloft Team")),
+        // An @lid chat has no address-book name.
+        Chat::new(LID_CHAT, None),
     ];
     let last_s = CLOCK_START_MS / 1000 - GAP_S;
     let count = i64::try_from(SCRIPT.len()).unwrap_or(i64::MAX);
@@ -147,7 +199,7 @@ pub(crate) fn sessions(clock: &mut Clock) -> Vec<Session> {
             status: "WORKING",
             me: Some(json!({
                 "id": ME,
-                "lid": "100000000000001@lid",
+                "lid": ME_LID,
                 "jid": "11111111111:1@s.whatsapp.net",
                 "pushName": "Switchloft Mock",
                 "reachoutTimelock": null,
@@ -156,10 +208,14 @@ pub(crate) fn sessions(clock: &mut Clock) -> Vec<Session> {
             config: json!({ "metadata": { "switchloft.seed": "builtin" }, "debug": false }),
             activity_ms: Some(CLOCK_START_MS),
             chats,
-            contacts: Vec::new(),
-            lid_pairs: Vec::new(),
-            groups: Vec::new(),
-            pictures: Vec::new(),
+            contacts: contacts(),
+            lid_pairs: [(ME_LID, ME), (LID_CHAT, ENGLISH_CHAT), (MEMBER_LID, MEMBER)]
+                .map(|(lid, pn)| (lid.to_owned(), pn.to_owned()))
+                .to_vec(),
+            groups: vec![group().to_json()],
+            pictures: [ENGLISH_CHAT, LID_CHAT, GROUP_CHAT]
+                .map(str::to_owned)
+                .to_vec(),
         },
         Session {
             name: STOPPED_SESSION.to_owned(),
@@ -174,6 +230,84 @@ pub(crate) fn sessions(clock: &mut Clock) -> Vec<Session> {
             pictures: Vec::new(),
         },
     ]
+}
+
+/// A contact in the research's shape (contacts §4.1).
+fn contact(id: &str, name: Option<&str>, pushname: Option<&str>, kind: ContactKind) -> Value {
+    let number = id.strip_suffix("@c.us").map(str::to_owned);
+    json!({
+        "id": id,
+        "number": number,
+        "name": name,
+        "pushname": pushname,
+        "shortName": name.and_then(|name| name.split(' ').next()),
+        "isMe": kind == ContactKind::Me,
+        "isGroup": kind == ContactKind::Group,
+        "isWAContact": kind != ContactKind::Group,
+        "isMyContact": kind == ContactKind::Saved,
+        "isBlocked": false,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContactKind {
+    Me,
+    /// In the phone's address book.
+    Saved,
+    /// On WhatsApp, not in the address book.
+    Unsaved,
+    Group,
+}
+
+/// `GET /api/contacts/all`'s seed: me, the two direct chats' contacts, the
+/// group member (known only by LID) and the group.
+fn contacts() -> Vec<Value> {
+    vec![
+        contact(ME, None, Some("Switchloft Mock"), ContactKind::Me),
+        contact(
+            ENGLISH_CHAT,
+            Some("Alex Rivera"),
+            Some("Alex"),
+            ContactKind::Saved,
+        ),
+        contact(
+            ARABIC_CHAT,
+            Some("ليلى حسن"),
+            Some("ليلى"),
+            ContactKind::Saved,
+        ),
+        contact(MEMBER_LID, None, Some("Sam"), ContactKind::Unsaved),
+        contact(
+            GROUP_CHAT,
+            Some("Switchloft Team"),
+            None,
+            ContactKind::Group,
+        ),
+    ]
+}
+
+/// [`GROUP_CHAT`]'s info: every participant by LID, `pn` where known.
+fn group() -> GroupInfo {
+    let member = |id: &str, pn: Option<&str>, role| Participant {
+        id: id.to_owned(),
+        pn: pn.map(str::to_owned),
+        role,
+    };
+    GroupInfo {
+        id: GROUP_CHAT.to_owned(),
+        subject: "Switchloft Team".to_owned(),
+        description: "Planning and updates for the team.".to_owned(),
+        invite: Some("https://chat.whatsapp.com/MOCKINVITE0001".to_owned()),
+        members_can_add_new_member: false,
+        members_can_send_messages: true,
+        new_members_approval_required: false,
+        participants: vec![
+            member(ME_LID, Some(ME), Role::Superadmin),
+            member(LID_CHAT, Some(ENGLISH_CHAT), Role::Admin),
+            member(MEMBER_LID, Some(MEMBER), Role::Participant),
+            member(UNKNOWN_LID, None, Role::Participant),
+        ],
+    }
 }
 
 /// A `WAMessage` (research §4.2). A media URL is stored as a path; the routes
@@ -198,12 +332,21 @@ fn message(
             false,
         ),
     };
-    let media = media.map(|(mimetype, extension, filename)| {
+    let media = media.map(|media| {
+        let (url, error) = if media.failed {
+            (
+                Value::Null,
+                json!({ "message": "Failed to download media" }),
+            )
+        } else {
+            let path = format!("/api/files/{SESSION}/{wa_id}.{}", media.extension);
+            (json!(path), Value::Null)
+        };
         json!({
-            "url": format!("/api/files/{SESSION}/{wa_id}.{extension}"),
-            "mimetype": mimetype,
-            "filename": filename,
-            "error": null,
+            "url": url,
+            "mimetype": media.mimetype,
+            "filename": media.filename,
+            "error": error,
         })
     });
     let (ack, ack_name) = if from_me { (3, "READ") } else { (2, "DEVICE") };

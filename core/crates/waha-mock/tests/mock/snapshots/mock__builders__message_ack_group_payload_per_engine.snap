@@ -1,0 +1,46 @@
+---
+source: crates/waha-mock/tests/mock/builders.rs
+expression: "per_engine(|engine|\nmessage_ack_group(engine, &format!(\"true_{GROUP_CHAT}_3EB0000000000000ACK1\"),\nGROUP_CHAT, ME, LID_CHAT, Ack::Read))"
+---
+{
+  "GOWS": {
+    "_data": {},
+    "ack": 3,
+    "ackName": "READ",
+    "from": "120363000000000001@g.us",
+    "fromMe": true,
+    "id": "true_120363000000000001@g.us_3EB0000000000000ACK1_100000000000022@lid",
+    "participant": "100000000000022@lid",
+    "to": "11111111111@c.us"
+  },
+  "NOWEB": {
+    "_data": {},
+    "ack": 3,
+    "ackName": "READ",
+    "from": "120363000000000001@g.us",
+    "fromMe": true,
+    "id": "true_120363000000000001@g.us_3EB0000000000000ACK1_100000000000022@lid",
+    "participant": "100000000000022@lid",
+    "to": "11111111111@c.us"
+  },
+  "WEBJS": {
+    "_data": {},
+    "ack": 3,
+    "ackName": "READ",
+    "from": "120363000000000001@g.us",
+    "fromMe": true,
+    "id": "true_120363000000000001@g.us_3EB0000000000000ACK1_100000000000022@lid",
+    "participant": "100000000000022@lid",
+    "to": "11111111111@c.us"
+  },
+  "WPP": {
+    "_data": {},
+    "ack": 3,
+    "ackName": "READ",
+    "from": "120363000000000001@g.us",
+    "fromMe": true,
+    "id": "true_120363000000000001@g.us_3EB0000000000000ACK1_100000000000022@lid",
+    "participant": "100000000000022@lid",
+    "to": "11111111111@c.us"
+  }
+}

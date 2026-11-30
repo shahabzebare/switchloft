@@ -1,6 +1,5 @@
 ---
 source: crates/waha-mock/tests/mock/determinism.rs
-assertion_line: 52
 expression: first
 ---
 [
@@ -74,7 +73,7 @@ expression: first
           "from": "33333333333@c.us",
           "fromMe": false,
           "hasMedia": true,
-          "id": "false_33333333333@c.us_3EB0000000000000001D",
+          "id": "false_33333333333@c.us_3EB00000000000000020",
           "media": null,
           "participant": null,
           "replyTo": null,
@@ -82,6 +81,27 @@ expression: first
           "to": "11111111111@c.us"
         },
         "name": "ليلى حسن",
+        "picture": null
+      },
+      {
+        "_chat": {},
+        "id": "22222222222@c.us",
+        "lastMessage": {
+          "_data": {},
+          "ack": 2,
+          "ackName": "DEVICE",
+          "body": "Running 5 minutes late.",
+          "from": "100000000000022@lid",
+          "fromMe": false,
+          "hasMedia": false,
+          "id": "false_100000000000022@lid_3EB0000000000000001F",
+          "media": null,
+          "participant": null,
+          "replyTo": null,
+          "timestamp": 1767225240,
+          "to": "11111111111@c.us"
+        },
+        "name": "Alex Rivera",
         "picture": null
       },
       {
@@ -95,35 +115,14 @@ expression: first
           "from": "120363000000000001@g.us",
           "fromMe": false,
           "hasMedia": false,
-          "id": "false_120363000000000001@g.us_3EB0000000000000001C_22222222222@c.us",
+          "id": "false_120363000000000001@g.us_3EB0000000000000001E_22222222222@c.us",
           "media": null,
           "participant": "22222222222@c.us",
           "replyTo": null,
-          "timestamp": 1767225240,
+          "timestamp": 1767225060,
           "to": "11111111111@c.us"
         },
         "name": "Switchloft Team",
-        "picture": null
-      },
-      {
-        "_chat": {},
-        "id": "22222222222@c.us",
-        "lastMessage": {
-          "_data": {},
-          "ack": 2,
-          "ackName": "DEVICE",
-          "body": "See you!",
-          "from": "22222222222@c.us",
-          "fromMe": false,
-          "hasMedia": false,
-          "id": "false_22222222222@c.us_3EB00000000000000014",
-          "media": null,
-          "participant": null,
-          "replyTo": null,
-          "timestamp": 1767223800,
-          "to": "11111111111@c.us"
-        },
-        "name": "Alex Rivera",
         "picture": null
       }
     ],
@@ -135,41 +134,26 @@ expression: first
         "_data": {},
         "ack": 2,
         "ackName": "DEVICE",
-        "body": "See you!",
-        "from": "22222222222@c.us",
+        "body": "Running 5 minutes late.",
+        "from": "100000000000022@lid",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_22222222222@c.us_3EB00000000000000014",
+        "id": "false_100000000000022@lid_3EB0000000000000001F",
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767223800,
+        "timestamp": 1767225240,
         "to": "11111111111@c.us"
-      },
-      {
-        "_data": {},
-        "ack": 3,
-        "ackName": "READ",
-        "body": "See you tomorrow.",
-        "from": "11111111111@c.us",
-        "fromMe": true,
-        "hasMedia": false,
-        "id": "true_22222222222@c.us_3EB00000000000000013",
-        "media": null,
-        "participant": null,
-        "replyTo": null,
-        "timestamp": 1767223620,
-        "to": "22222222222@c.us"
       },
       {
         "_data": {},
         "ack": 2,
         "ackName": "DEVICE",
-        "body": "Will do.",
+        "body": "See you!",
         "from": "22222222222@c.us",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_22222222222@c.us_3EB00000000000000012",
+        "id": "false_22222222222@c.us_3EB00000000000000015",
         "media": null,
         "participant": null,
         "replyTo": null,
@@ -180,11 +164,11 @@ expression: first
         "_data": {},
         "ack": 3,
         "ackName": "READ",
-        "body": "Ha, tell her hi back!",
+        "body": "See you tomorrow.",
         "from": "11111111111@c.us",
         "fromMe": true,
         "hasMedia": false,
-        "id": "true_22222222222@c.us_3EB00000000000000011",
+        "id": "true_22222222222@c.us_3EB00000000000000014",
         "media": null,
         "participant": null,
         "replyTo": null,
@@ -195,11 +179,11 @@ expression: first
         "_data": {},
         "ack": 2,
         "ackName": "DEVICE",
-        "body": "Ok. Layla says مرحبا 👋",
+        "body": "Will do.",
         "from": "22222222222@c.us",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_22222222222@c.us_3EB00000000000000010",
+        "id": "false_22222222222@c.us_3EB00000000000000013",
         "media": null,
         "participant": null,
         "replyTo": null,
@@ -210,16 +194,61 @@ expression: first
         "_data": {},
         "ack": 3,
         "ackName": "READ",
-        "body": "Just your laptop.",
+        "body": "Ha, tell her hi back!",
         "from": "11111111111@c.us",
         "fromMe": true,
         "hasMedia": false,
-        "id": "true_22222222222@c.us_3EB0000000000000000F",
+        "id": "true_22222222222@c.us_3EB00000000000000012",
         "media": null,
         "participant": null,
         "replyTo": null,
         "timestamp": 1767222900,
         "to": "22222222222@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Ok. Layla says مرحبا 👋",
+        "from": "22222222222@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_22222222222@c.us_3EB00000000000000011",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767222720,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "Just your laptop.",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_22222222222@c.us_3EB00000000000000010",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767222540,
+        "to": "22222222222@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Is there parking near the office?",
+        "from": "100000000000022@lid",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_100000000000022@lid_3EB00000000000000006",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767220740,
+        "to": "11111111111@c.us"
       },
       {
         "_data": {},
@@ -233,7 +262,7 @@ expression: first
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767221100,
+        "timestamp": 1767220560,
         "to": "11111111111@c.us"
       },
       {
@@ -248,7 +277,7 @@ expression: first
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767220920,
+        "timestamp": 1767220380,
         "to": "11111111111@c.us"
       },
       {
@@ -268,7 +297,7 @@ expression: first
         },
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767220740,
+        "timestamp": 1767220200,
         "to": "22222222222@c.us"
       },
       {
@@ -283,7 +312,7 @@ expression: first
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767220560,
+        "timestamp": 1767220020,
         "to": "11111111111@c.us"
       },
       {
@@ -298,7 +327,7 @@ expression: first
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767220380,
+        "timestamp": 1767219840,
         "to": "22222222222@c.us"
       },
       {
@@ -313,7 +342,7 @@ expression: first
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767220200,
+        "timestamp": 1767219660,
         "to": "11111111111@c.us"
       }
     ],
@@ -329,12 +358,12 @@ expression: first
         "from": "33333333333@c.us",
         "fromMe": false,
         "hasMedia": true,
-        "id": "false_33333333333@c.us_3EB0000000000000001D",
+        "id": "false_33333333333@c.us_3EB00000000000000020",
         "media": {
           "error": null,
           "filename": null,
           "mimetype": "audio/ogg; codecs=opus",
-          "url": "{base}/api/files/default/3EB0000000000000001D.ogg"
+          "url": "{base}/api/files/default/3EB00000000000000020.ogg"
         },
         "participant": null,
         "replyTo": null,
@@ -349,11 +378,11 @@ expression: first
         "from": "11111111111@c.us",
         "fromMe": true,
         "hasMedia": false,
-        "id": "true_33333333333@c.us_3EB0000000000000001A",
+        "id": "true_33333333333@c.us_3EB0000000000000001C",
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767224880,
+        "timestamp": 1767224700,
         "to": "33333333333@c.us"
       },
       {
@@ -364,11 +393,11 @@ expression: first
         "from": "33333333333@c.us",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_33333333333@c.us_3EB00000000000000019",
+        "id": "false_33333333333@c.us_3EB0000000000000001B",
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767224700,
+        "timestamp": 1767224520,
         "to": "11111111111@c.us"
       },
       {
@@ -379,11 +408,11 @@ expression: first
         "from": "11111111111@c.us",
         "fromMe": true,
         "hasMedia": false,
-        "id": "true_33333333333@c.us_3EB00000000000000018",
+        "id": "true_33333333333@c.us_3EB0000000000000001A",
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767224520,
+        "timestamp": 1767224340,
         "to": "33333333333@c.us"
       },
       {
@@ -394,11 +423,11 @@ expression: first
         "from": "33333333333@c.us",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_33333333333@c.us_3EB00000000000000017",
+        "id": "false_33333333333@c.us_3EB00000000000000019",
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767224340,
+        "timestamp": 1767224160,
         "to": "11111111111@c.us"
       },
       {
@@ -409,37 +438,7 @@ expression: first
         "from": "33333333333@c.us",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_33333333333@c.us_3EB0000000000000000A",
-        "media": null,
-        "participant": null,
-        "replyTo": null,
-        "timestamp": 1767222000,
-        "to": "11111111111@c.us"
-      },
-      {
-        "_data": {},
-        "ack": 3,
-        "ackName": "READ",
-        "body": "بخير، شكراً. هل وصلك الملف؟",
-        "from": "11111111111@c.us",
-        "fromMe": true,
-        "hasMedia": false,
-        "id": "true_33333333333@c.us_3EB00000000000000009",
-        "media": null,
-        "participant": null,
-        "replyTo": null,
-        "timestamp": 1767221820,
-        "to": "33333333333@c.us"
-      },
-      {
-        "_data": {},
-        "ack": 2,
-        "ackName": "DEVICE",
-        "body": "الحمد لله بخير، وأنت؟",
-        "from": "33333333333@c.us",
-        "fromMe": false,
-        "hasMedia": false,
-        "id": "false_33333333333@c.us_3EB00000000000000008",
+        "id": "false_33333333333@c.us_3EB0000000000000000B",
         "media": null,
         "participant": null,
         "replyTo": null,
@@ -450,11 +449,11 @@ expression: first
         "_data": {},
         "ack": 3,
         "ackName": "READ",
-        "body": "وعليكم السلام، كيف حالك؟",
+        "body": "بخير، شكراً. هل وصلك الملف؟",
         "from": "11111111111@c.us",
         "fromMe": true,
         "hasMedia": false,
-        "id": "true_33333333333@c.us_3EB00000000000000007",
+        "id": "true_33333333333@c.us_3EB0000000000000000A",
         "media": null,
         "participant": null,
         "replyTo": null,
@@ -465,15 +464,45 @@ expression: first
         "_data": {},
         "ack": 2,
         "ackName": "DEVICE",
-        "body": "السلام عليكم",
+        "body": "الحمد لله بخير، وأنت؟",
         "from": "33333333333@c.us",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_33333333333@c.us_3EB00000000000000006",
+        "id": "false_33333333333@c.us_3EB00000000000000009",
         "media": null,
         "participant": null,
         "replyTo": null,
         "timestamp": 1767221280,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 3,
+        "ackName": "READ",
+        "body": "وعليكم السلام، كيف حالك؟",
+        "from": "11111111111@c.us",
+        "fromMe": true,
+        "hasMedia": false,
+        "id": "true_33333333333@c.us_3EB00000000000000008",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767221100,
+        "to": "33333333333@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "السلام عليكم",
+        "from": "33333333333@c.us",
+        "fromMe": false,
+        "hasMedia": false,
+        "id": "false_33333333333@c.us_3EB00000000000000007",
+        "media": null,
+        "participant": null,
+        "replyTo": null,
+        "timestamp": 1767220920,
         "to": "11111111111@c.us"
       }
     ],
@@ -489,11 +518,11 @@ expression: first
         "from": "120363000000000001@g.us",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_120363000000000001@g.us_3EB0000000000000001C_22222222222@c.us",
+        "id": "false_120363000000000001@g.us_3EB0000000000000001E_22222222222@c.us",
         "media": null,
         "participant": "22222222222@c.us",
         "replyTo": null,
-        "timestamp": 1767225240,
+        "timestamp": 1767225060,
         "to": "11111111111@c.us"
       },
       {
@@ -504,11 +533,33 @@ expression: first
         "from": "120363000000000001@g.us",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_120363000000000001@g.us_3EB0000000000000001B_44444444444@c.us",
+        "id": "false_120363000000000001@g.us_3EB0000000000000001D_44444444444@c.us",
         "media": null,
         "participant": "44444444444@c.us",
         "replyTo": null,
-        "timestamp": 1767225060,
+        "timestamp": 1767224880,
+        "to": "11111111111@c.us"
+      },
+      {
+        "_data": {},
+        "ack": 2,
+        "ackName": "DEVICE",
+        "body": "Tour of the new office",
+        "from": "120363000000000001@g.us",
+        "fromMe": false,
+        "hasMedia": true,
+        "id": "false_120363000000000001@g.us_3EB00000000000000018_44444444444@c.us",
+        "media": {
+          "error": {
+            "message": "Failed to download media"
+          },
+          "filename": "tour.mp4",
+          "mimetype": "video/mp4",
+          "url": null
+        },
+        "participant": "44444444444@c.us",
+        "replyTo": null,
+        "timestamp": 1767223980,
         "to": "11111111111@c.us"
       },
       {
@@ -519,11 +570,11 @@ expression: first
         "from": "11111111111@c.us",
         "fromMe": true,
         "hasMedia": false,
-        "id": "true_120363000000000001@g.us_3EB00000000000000016",
+        "id": "true_120363000000000001@g.us_3EB00000000000000017",
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767224160,
+        "timestamp": 1767223800,
         "to": "120363000000000001@g.us"
       },
       {
@@ -534,11 +585,11 @@ expression: first
         "from": "120363000000000001@g.us",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_120363000000000001@g.us_3EB00000000000000015_22222222222@c.us",
+        "id": "false_120363000000000001@g.us_3EB00000000000000016_22222222222@c.us",
         "media": null,
         "participant": "22222222222@c.us",
         "replyTo": null,
-        "timestamp": 1767223980,
+        "timestamp": 1767223620,
         "to": "11111111111@c.us"
       },
       {
@@ -549,16 +600,16 @@ expression: first
         "from": "120363000000000001@g.us",
         "fromMe": false,
         "hasMedia": true,
-        "id": "false_120363000000000001@g.us_3EB0000000000000000E_44444444444@c.us",
+        "id": "false_120363000000000001@g.us_3EB0000000000000000F_44444444444@c.us",
         "media": {
           "error": null,
           "filename": "agenda.pdf",
           "mimetype": "application/pdf",
-          "url": "{base}/api/files/default/3EB0000000000000000E.pdf"
+          "url": "{base}/api/files/default/3EB0000000000000000F.pdf"
         },
         "participant": "44444444444@c.us",
         "replyTo": null,
-        "timestamp": 1767222720,
+        "timestamp": 1767222360,
         "to": "11111111111@c.us"
       },
       {
@@ -569,11 +620,11 @@ expression: first
         "from": "11111111111@c.us",
         "fromMe": true,
         "hasMedia": false,
-        "id": "true_120363000000000001@g.us_3EB0000000000000000D",
+        "id": "true_120363000000000001@g.us_3EB0000000000000000E",
         "media": null,
         "participant": null,
         "replyTo": null,
-        "timestamp": 1767222540,
+        "timestamp": 1767222180,
         "to": "120363000000000001@g.us"
       },
       {
@@ -584,11 +635,11 @@ expression: first
         "from": "120363000000000001@g.us",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_120363000000000001@g.us_3EB0000000000000000C_44444444444@c.us",
+        "id": "false_120363000000000001@g.us_3EB0000000000000000D_44444444444@c.us",
         "media": null,
         "participant": "44444444444@c.us",
         "replyTo": null,
-        "timestamp": 1767222360,
+        "timestamp": 1767222000,
         "to": "11111111111@c.us"
       },
       {
@@ -599,11 +650,11 @@ expression: first
         "from": "120363000000000001@g.us",
         "fromMe": false,
         "hasMedia": false,
-        "id": "false_120363000000000001@g.us_3EB0000000000000000B_22222222222@c.us",
+        "id": "false_120363000000000001@g.us_3EB0000000000000000C_22222222222@c.us",
         "media": null,
         "participant": "22222222222@c.us",
         "replyTo": null,
-        "timestamp": 1767222180,
+        "timestamp": 1767221820,
         "to": "11111111111@c.us"
       }
     ],
@@ -623,7 +674,7 @@ expression: first
         }
       },
       "event": "message.any",
-      "id": "evt_01kdvdna00000000000000000y",
+      "id": "evt_01kdvdna000000000000000011",
       "me": {
         "id": "11111111111@c.us",
         "jid": "11111111111:1@s.whatsapp.net",
@@ -665,7 +716,7 @@ expression: first
         }
       },
       "event": "session.status",
-      "id": "evt_01kdvdna7t000000000000000z",
+      "id": "evt_01kdvdna7t0000000000000012",
       "me": {
         "id": "11111111111@c.us",
         "jid": "11111111111:1@s.whatsapp.net",

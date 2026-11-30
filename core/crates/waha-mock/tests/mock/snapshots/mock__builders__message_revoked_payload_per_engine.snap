@@ -1,0 +1,86 @@
+---
+source: crates/waha-mock/tests/mock/builders.rs
+expression: "per_engine(|engine| message_revoked(engine, &revoke()))"
+---
+{
+  "GOWS": {
+    "_data": {},
+    "after": {
+      "_data": {},
+      "ack": 2,
+      "ackName": "DEVICE",
+      "body": "",
+      "from": "22222222222@c.us",
+      "fromMe": false,
+      "hasMedia": false,
+      "id": "false_22222222222@c.us_3EB0000000000ACTION2",
+      "media": null,
+      "participant": null,
+      "replyTo": null,
+      "timestamp": 1767225600,
+      "to": "11111111111@c.us"
+    },
+    "before": null,
+    "revokedMessageId": "3EB00000000000REVOKE"
+  },
+  "NOWEB": {
+    "_data": {},
+    "after": {
+      "_data": {},
+      "ack": 2,
+      "ackName": "DEVICE",
+      "body": "",
+      "from": "22222222222@c.us",
+      "fromMe": false,
+      "hasMedia": false,
+      "id": "false_22222222222@c.us_3EB0000000000ACTION2",
+      "media": null,
+      "participant": null,
+      "replyTo": null,
+      "timestamp": 1767225600,
+      "to": "11111111111@c.us"
+    },
+    "before": null,
+    "revokedMessageId": "3EB00000000000REVOKE"
+  },
+  "WEBJS": {
+    "_data": {},
+    "after": {
+      "_data": {},
+      "ack": 2,
+      "ackName": "DEVICE",
+      "body": "",
+      "from": "22222222222@c.us",
+      "fromMe": false,
+      "hasMedia": false,
+      "id": "false_22222222222@c.us_3EB0000000000ACTION2",
+      "media": null,
+      "participant": null,
+      "replyTo": null,
+      "timestamp": 1767225600,
+      "to": "11111111111@c.us"
+    },
+    "before": null,
+    "revokedMessageId": "3EB00000000000REVOKE"
+  },
+  "WPP": {
+    "_data": {},
+    "after": {
+      "_data": {},
+      "ack": 2,
+      "ackName": "DEVICE",
+      "body": "",
+      "from": "22222222222@c.us",
+      "fromMe": false,
+      "hasMedia": false,
+      "id": "false_22222222222@c.us_3EB0000000000ACTION2",
+      "media": null,
+      "participant": null,
+      "replyTo": null,
+      "timestamp": 1767225600,
+      "to": "11111111111@c.us"
+    },
+    "before": null,
+    "revokedMessageId": "3EB00000000000REVOKE"
+  }
+}

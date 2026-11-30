@@ -21,13 +21,17 @@ pub(crate) async fn require_key(
     request: Request,
     next: Next,
 ) -> Response {
-    if header_key(request.headers()) == Some(state.api_key.as_str())
-        || query_key(request.uri()).as_deref() == Some(state.api_key.as_str())
-    {
+    if has_valid_key(&request, &state.api_key) {
         next.run(request).await
     } else {
         unauthorized()
     }
+}
+
+/// Whether the request carries `api_key` in the header or the query param.
+pub(crate) fn has_valid_key(request: &Request, api_key: &str) -> bool {
+    header_key(request.headers()) == Some(api_key)
+        || query_key(request.uri()).as_deref() == Some(api_key)
 }
 
 pub(crate) fn unauthorized() -> Response {
