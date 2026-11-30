@@ -18,7 +18,7 @@ mod tests {
 
     use super::*;
     use crate::conn::open_writer;
-    use crate::test_support::TempDir;
+    use crate::test_support::{self as support, TempDir};
 
     /// The 16 tables of schema v1 (spec R3), with their columns in order:
     /// Plan §4.5's columns plus the keys and links the plan leaves out.
@@ -363,6 +363,68 @@ mod tests {
                 assert!(comment.contains(unit), "{table}.{column}: {line}");
             }
         }
+    }
+
+    /// The 0-or-1 flag columns and the ack columns reject values outside
+    /// their range. Without the checks, a bad write reads back as `true` or
+    /// fails every later read of the row as corrupt.
+    #[test]
+    fn flag_and_ack_columns_reject_out_of_range_values() {
+        const FLAGS: &[(&str, &str)] = &[
+            ("chats", "archived"),
+            ("chats", "pinned"),
+            ("messages", "from_me"),
+            ("messages", "has_media"),
+            ("messages", "revoked"),
+            ("contacts", "is_my_contact"),
+            ("contacts", "is_blocked"),
+        ];
+        const ACKS: &[(&str, &str)] = &[("messages", "ack"), ("receipts", "ack")];
+        let dir = TempDir::new("checks");
+        let conn = migrated(&dir, 1);
+        let server = support::server_id(1);
+        conn.execute(
+            "INSERT INTO servers (id, name, base_url, engine, tier) \
+             VALUES (?1, 'S', 'http://localhost:3000', 'UNKNOWN', 'UNKNOWN')",
+            [server.to_string()],
+        )
+        .expect("inserts the server");
+        support::fill_every_child_table(&conn, server);
+
+        let set = |table: &str, column: &str, value: Option<i64>| {
+            conn.execute(&format!("UPDATE {table} SET {column} = ?1"), [value])
+        };
+        let checks = FLAGS
+            .iter()
+            .map(|column| (column, &[Some(0), Some(1)][..], &[Some(2), Some(-1)][..]))
+            .chain(ACKS.iter().map(|column| {
+                (
+                    column,
+                    &[Some(-1), Some(0), Some(4)][..],
+                    &[Some(-2), Some(5)][..],
+                )
+            }));
+        for ((table, column), valid, invalid) in checks {
+            for value in valid {
+                assert_eq!(
+                    set(table, column, *value).expect("in range"),
+                    1,
+                    "{table}.{column} = {value:?}"
+                );
+            }
+            for value in invalid {
+                let error = set(table, column, *value).expect_err("out of range");
+                assert_eq!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::ConstraintViolation),
+                    "{table}.{column} = {value:?}: {error}"
+                );
+            }
+        }
+        assert_eq!(
+            set("messages", "ack", None).expect("WAHA can send no ack"),
+            1
+        );
     }
 
     /// One table's keys: primary key columns, UNIQUE constraints and named
