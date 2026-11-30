@@ -179,8 +179,14 @@ mod tests {
         messages::upsert(&WriteConn::new(&conn), &message).expect("inserts");
         chats::upsert(&WriteConn::new(&conn), &support::chat(&key, &chat, 100)).expect("inserts");
 
-        conn.execute("UPDATE messages SET ack = 9", [])
-            .expect("corrupts the ack");
+        // The schema refuses ack 9, so plant it the way a damaged file or a
+        // foreign writer could: with the CHECK constraints off.
+        conn.execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             UPDATE messages SET ack = 9;
+             PRAGMA ignore_check_constraints = OFF;",
+        )
+        .expect("corrupts the ack");
         let error = messages::get(&ReadConn::new(&conn), &key, &message.id)
             .expect_err("ack 9 doesn't decode");
         assert!(

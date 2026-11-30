@@ -1,7 +1,8 @@
 -- Schema v1 (spec M1-10, Plan §4.5).
 --
 -- Every table is STRICT. Time columns hold INTEGER Unix seconds unless their
--- comment says otherwise; each one names its unit.
+-- comment says otherwise; each one names its unit. Flag columns CHECK for 0
+-- or 1, and ack columns for the Ack codes, -1 to 4.
 --
 -- Deleting a server removes its cached data: every table with a server_id
 -- references servers(id) ON DELETE CASCADE, and the rest cascade from those.
@@ -54,8 +55,8 @@ CREATE TABLE chats (
     last_ts         INTEGER NOT NULL DEFAULT 0,  -- Unix seconds; 0 until the chat has a message
     unread          INTEGER NOT NULL DEFAULT 0,
     unread_mentions INTEGER NOT NULL DEFAULT 0,
-    archived        INTEGER NOT NULL DEFAULT 0,  -- 0 or 1
-    pinned          INTEGER NOT NULL DEFAULT 0,  -- 0 or 1
+    archived        INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    pinned          INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
     muted_until     INTEGER,                     -- Unix seconds; NULL when not muted
     draft           TEXT,
     raw_json        TEXT,
@@ -84,18 +85,18 @@ CREATE TABLE messages (
     msg_id        TEXT    NOT NULL,              -- full id, MessageId::canonical_string(); unique per session
     short_id      TEXT    NOT NULL,              -- the bare id that edits, revokes and replies use
     temp_id       TEXT,                          -- outbox.temp_id of an optimistic send
-    from_me       INTEGER NOT NULL,              -- 0 or 1
+    from_me       INTEGER NOT NULL CHECK (from_me IN (0, 1)),
     sender_id     TEXT,
     ts            INTEGER NOT NULL,              -- Unix seconds
     kind          TEXT    NOT NULL,              -- set by ingest (M3-04, #67)
     body          TEXT,
-    has_media     INTEGER NOT NULL DEFAULT 0,    -- 0 or 1
+    has_media     INTEGER NOT NULL DEFAULT 0 CHECK (has_media IN (0, 1)),
     media_hash    TEXT,                          -- media.hash; no FK
     quoted_msg_id TEXT,                          -- the quoted message's bare id
     quoted_body   TEXT,
-    ack           INTEGER,                       -- Ack code, -1 to 4; NULL when WAHA sends none
+    ack           INTEGER CHECK (ack BETWEEN -1 AND 4), -- Ack code; NULL when WAHA sends none
     edited_at     INTEGER,                       -- Unix seconds
-    revoked       INTEGER NOT NULL DEFAULT 0,    -- 0 or 1
+    revoked       INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
     source        TEXT,                          -- app or api
     extra_json    TEXT,                          -- poll, location or vCard
     raw_json      TEXT,
@@ -116,7 +117,7 @@ CREATE TABLE reactions (
 CREATE TABLE receipts (
     message_pk  INTEGER NOT NULL REFERENCES messages (pk) ON DELETE CASCADE,
     participant TEXT    NOT NULL,
-    ack         INTEGER NOT NULL,                -- Ack code, -1 to 4
+    ack         INTEGER NOT NULL CHECK (ack BETWEEN -1 AND 4), -- Ack code
     ts          INTEGER,                         -- Unix seconds
     PRIMARY KEY (message_pk, participant)
 ) STRICT;
@@ -129,8 +130,8 @@ CREATE TABLE contacts (
     pn                TEXT,
     name              TEXT,
     pushname          TEXT,
-    is_my_contact     INTEGER NOT NULL DEFAULT 0, -- 0 or 1
-    is_blocked        INTEGER NOT NULL DEFAULT 0, -- 0 or 1
+    is_my_contact     INTEGER NOT NULL DEFAULT 0 CHECK (is_my_contact IN (0, 1)),
+    is_blocked        INTEGER NOT NULL DEFAULT 0 CHECK (is_blocked IN (0, 1)),
     avatar_media      TEXT,                       -- media.hash; no FK
     avatar_fetched_at INTEGER,                    -- Unix seconds
     PRIMARY KEY (server_id, session, id)
