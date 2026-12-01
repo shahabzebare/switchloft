@@ -211,7 +211,7 @@ pub enum CapsError {
 ///     }
 /// }
 /// ```
-pub trait LearnedStore: Send + Sync {
+pub trait LearnedStore: sealed::Sealed + Send + Sync {
     /// The set saved for `server`, if any.
     fn load(
         &self,
@@ -226,6 +226,13 @@ pub trait LearnedStore: Send + Sync {
     ) -> impl Future<Output = Result<(), CapsError>> + Send;
 }
 
+/// Seals [`LearnedStore`]: the trait is public, this module isn't, so only
+/// this crate can implement it.
+pub(crate) mod sealed {
+    /// The supertrait that seals [`LearnedStore`](super::LearnedStore).
+    pub trait Sealed {}
+}
+
 /// Keeps learned answers in memory only. Clones share the same sets.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryLearnedStore {
@@ -238,6 +245,8 @@ impl MemoryLearnedStore {
         Self::default()
     }
 }
+
+impl sealed::Sealed for MemoryLearnedStore {}
 
 impl LearnedStore for MemoryLearnedStore {
     fn load(
@@ -278,6 +287,8 @@ impl SettingsLearnedStore {
         Self { store }
     }
 }
+
+impl sealed::Sealed for SettingsLearnedStore {}
 
 impl LearnedStore for SettingsLearnedStore {
     fn load(

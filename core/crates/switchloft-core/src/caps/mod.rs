@@ -581,6 +581,8 @@ mod tests {
         gate: Mutex<Option<oneshot::Receiver<()>>>,
     }
 
+    impl learn::sealed::Sealed for GatedSaves {}
+
     impl LearnedStore for GatedSaves {
         fn load(
             &self,
@@ -616,6 +618,8 @@ mod tests {
         gate: Mutex<Option<oneshot::Receiver<()>>>,
     }
 
+    impl learn::sealed::Sealed for GatedLoads {}
+
     impl LearnedStore for GatedLoads {
         fn load(
             &self,
@@ -650,6 +654,8 @@ mod tests {
         inner: MemoryLearnedStore,
         failures: AtomicUsize,
     }
+
+    impl learn::sealed::Sealed for FailingSaves {}
 
     impl LearnedStore for FailingSaves {
         fn load(
