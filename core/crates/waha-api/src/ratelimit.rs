@@ -37,18 +37,20 @@ impl Default for RateLimit {
 /// One bucket, as a GCRA (generic cell rate algorithm): it keeps the
 /// "theoretical arrival time" of the next request instead of a token count.
 ///
-/// Each request reserves the next slot and then sleeps until it, so callers
-/// are served in the order they arrive and nobody is turned away. A caller
-/// that is cancelled while it sleeps loses its slot, which only makes later
-/// callers wait a little longer.
+/// Callers queue on a FIFO-fair async lock, so they are served in the order
+/// they arrive and nobody is turned away. The caller at the head of the queue
+/// holds the lock while it sleeps until its slot, and takes the slot only
+/// once the sleep is over. A caller cancelled while it waits (an aborted
+/// task, a `select!` branch, a `timeout`) therefore takes nothing, and the
+/// next caller gets the same slot.
 pub(crate) struct TokenBucket {
     /// Time between requests at the steady rate: 1 s / rate.
     interval: Duration,
     /// How far ahead of the steady rate a burst may run: (burst − 1) × interval.
     tolerance: Duration,
     /// When the next request would go at the steady rate; `None` before the
-    /// first one. Never held across an `.await`.
-    next: Mutex<Option<Instant>>,
+    /// first one. An async lock, held across the wait for the slot.
+    next: tokio::sync::Mutex<Option<Instant>>,
     #[cfg(test)]
     grants: std::sync::atomic::AtomicUsize,
 }
@@ -59,30 +61,30 @@ impl TokenBucket {
         Self {
             interval,
             tolerance: interval.saturating_mul(limit.burst.get() - 1),
-            next: Mutex::new(None),
+            next: tokio::sync::Mutex::new(None),
             #[cfg(test)]
             grants: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
-    /// Waits until this bucket lets one request go.
+    /// Waits until this bucket lets one request go. Cancellation-safe: a
+    /// caller dropped before this returns takes no slot.
     pub(crate) async fn acquire(&self) {
-        let at = self.reserve(Instant::now());
+        let mut next = self.next.lock().await;
+        let now = Instant::now();
+        let due = next.map_or(now, |next| next.max(now));
+        let start = due
+            .checked_sub(self.tolerance)
+            .map_or(now, |start| start.max(now));
+        if start > now {
+            tokio::time::sleep_until(start).await;
+        }
+        // Only now, after the wait: `next` can't have moved meanwhile,
+        // because this caller held the lock.
+        *next = Some(due.checked_add(self.interval).unwrap_or(due));
         #[cfg(test)]
         self.grants
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if at > Instant::now() {
-            tokio::time::sleep_until(at).await;
-        }
-    }
-
-    /// Reserves the next slot and returns when it starts.
-    fn reserve(&self, now: Instant) -> Instant {
-        let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
-        let due = next.map_or(now, |next| next.max(now));
-        *next = Some(due.checked_add(self.interval).unwrap_or(due));
-        due.checked_sub(self.tolerance)
-            .map_or(now, |start| start.max(now))
     }
 
     #[cfg(test)]
