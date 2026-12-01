@@ -107,6 +107,18 @@ impl WahaVersion {
     /// 2026.6.1: WAHA Plus merged into Core, so tier limits no longer apply
     /// (research apps §6.1, channels §1).
     pub const V2026_6_1: WahaVersion = WahaVersion::known(2026, 6, 1, "2026.6.1");
+    /// 2026.7.1: GOWS passkey pairing and `me.reachoutTimelock` (research
+    /// apps §8.3, engines §7).
+    pub const V2026_7_1: WahaVersion = WahaVersion::known(2026, 7, 1, "2026.7.1");
+    /// 2026.8.1: message capping, `GET /api/sessions/{s}/capping` (research
+    /// apps §8.3).
+    pub const V2026_8_1: WahaVersion = WahaVersion::known(2026, 8, 1, "2026.8.1");
+    /// 2026.8.2: `POST /api/sendSticker` and group join requests (research
+    /// apps §8.3, sending §10, contacts §6).
+    pub const V2026_8_2: WahaVersion = WahaVersion::known(2026, 8, 2, "2026.8.2");
+    /// 2026.10.1: group member tags and their event (research apps §8.3,
+    /// contacts §6, "Feature → minimum server version").
+    pub const V2026_10_1: WahaVersion = WahaVersion::known(2026, 10, 1, "2026.10.1");
 
     const fn known(year: u32, month: u32, build: u32, raw: &'static str) -> Self {
         Self {
