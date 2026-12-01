@@ -284,10 +284,11 @@ fn timestamps_use_the_documented_units() {
                 if let Some(expire) = data.pointer("/reason/Expire") {
                     // A duration in nanoseconds (#181): whole seconds, and at
                     // most a year, so a point in time (Unix ns) fails here.
+                    // 0 is allowed: research documents it as "unknown".
                     const YEAR_NS: i64 = 366 * 24 * 60 * 60 * 1_000_000_000;
                     let ns = expire.as_i64().expect("Expire is an integer");
                     assert!(
-                        ns > 0 && ns <= YEAR_NS && ns % 1_000_000_000 == 0,
+                        (0..=YEAR_NS).contains(&ns) && ns % 1_000_000_000 == 0,
                         "{where_}: Expire is a duration in ns, got {ns}"
                     );
                 }

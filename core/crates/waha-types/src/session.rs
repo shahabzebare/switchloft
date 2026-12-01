@@ -396,10 +396,11 @@ pub struct FailedReason {
     pub reason: Option<i64>,
     /// `Code`: the `TemporaryBan` code, for example 101.
     pub code: Option<i64>,
-    /// `Expire`, in **nanoseconds**; 0 means unknown. Research doesn't say
-    /// whether it is a point in time or a duration: its one example,
-    /// `86400000000000`, is 24 hours (engines §2.7). See
-    /// [`FailedReason::expires_at_secs`].
+    /// `Expire`: how long the ban lasts, in **nanoseconds**, as sent; 0 means
+    /// unknown. It is a duration, not a point in time (#181): whatsmeow's
+    /// `TemporaryBan.Expire` is a Go `time.Duration`, which serialises as
+    /// nanoseconds, and research's one example, `86400000000000`, is 24
+    /// hours (engines §2.7). See [`FailedReason::ban_duration`].
     pub expire: Option<i64>,
     /// `Message`: a human-readable message.
     pub message: Option<String>,
@@ -408,29 +409,20 @@ pub struct FailedReason {
 }
 
 impl FailedReason {
-    /// `Expire` converted from nanoseconds to **seconds**, or `None` when it
-    /// is missing or 0 (unknown).
+    /// How long a `TemporaryBan` lasts: `Expire` read as a duration, or `None`
+    /// when it is missing, 0 (unknown) or negative.
     ///
-    /// It only converts the unit. Research says to "wait until Expire"
-    /// (engines §2.7), which reads as a point in time, but its one example,
-    /// `86400000000000`, is 24 hours, which reads as a duration.
-    ///
-    /// **Until that is settled, don't compute a countdown or an end time from
-    /// it.** Read as Unix seconds, a 24-hour duration is a moment in 1970, so
-    /// the ban would look over, and research says a banned account must wait
-    /// and never re-pair (engines §2.7, sessions §4.12).
-    /// How long the ban lasts (stub for the red run of #181).
+    /// It is counted from the event. With the `session.status` envelope, the
+    /// ban ends at the envelope's `timestamp` (milliseconds) plus this
+    /// duration; research doesn't name a start without the envelope. Research
+    /// says to wait until the ban ends and never to re-pair (engines §2.7,
+    /// sessions §4.12).
     #[must_use]
     pub fn ban_duration(&self) -> Option<Duration> {
-        None
-    }
-
-    #[must_use]
-    pub fn expires_at_secs(&self) -> Option<i64> {
-        const NANOS_PER_SEC: i64 = 1_000_000_000;
         self.expire
+            .and_then(|nanos| u64::try_from(nanos).ok())
             .filter(|&nanos| nanos > 0)
-            .map(|nanos| nanos / NANOS_PER_SEC)
+            .map(Duration::from_nanos)
     }
 
     /// Reads the reason object by hand: `event` must be a string; the
@@ -1001,6 +993,11 @@ mod tests {
             failed_reason(json!({ "event": "TemporaryBan", "Code": 101 })).ban_duration(),
             None
         );
+        // The largest Go duration converts without wrapping or panicking.
+        assert_eq!(
+            ban(json!(i64::MAX)).ban_duration(),
+            Some(Duration::from_nanos(i64::MAX.unsigned_abs()))
+        );
     }
 
     #[test]
@@ -1330,7 +1327,7 @@ mod tests {
             } => {
                 assert_eq!(reason.event, FailedEvent::TemporaryBan);
                 assert_eq!(reason.code, Some(101));
-                assert_eq!(reason.expires_at_secs(), Some(86_400));
+                assert_eq!(reason.ban_duration(), Some(Duration::from_secs(86_400)));
             }
             other => panic!("expected a TemporaryBan, got {other:?}"),
         }

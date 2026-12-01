@@ -86,12 +86,12 @@ expression: decoded
                             101,
                         ),
                         expire: Some(
-                            1767312000000000000,
+                            86400000000000,
                         ),
                         message: None,
                         raw: Object {
                             "Code": Number(101),
-                            "Expire": Number(1767312000000000000),
+                            "Expire": Number(86400000000000),
                             "event": String("TemporaryBan"),
                         },
                     },

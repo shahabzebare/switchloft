@@ -28,7 +28,7 @@
       "reason": {
         "event": "TemporaryBan",
         "Code": 101,
-        "Expire": 1767312000000000000
+        "Expire": 86400000000000
       }
     }
   },

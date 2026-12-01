@@ -241,7 +241,7 @@ When WhatsApp rejects the connection permanently, GOWS stops reconnecting and th
 | reason.event | Fields | Meaning | Action to suggest in UI |
 |---|---|---|---|
 | `LoggedOut` | `Reason` | Unpaired: logged out from the phone, account locked, or banned. Session data wiped. | **Logout + Start, re-pair** |
-| `TemporaryBan` | `Code`, `Expire` | Account (not session) temporarily banned | **Wait until Expire, then Restart.** Re-pairing does NOT help. |
+| `TemporaryBan` | `Code`, `Expire` | Account (not session) temporarily banned | **Wait out `Expire` (a duration counted from the event), then Restart.** Re-pairing does NOT help. |
 | `ClientOutdated` | - | 405, client version rejected | **Update WAHA** |
 | `StreamReplaced` | - | Another client uses the same keys (two WAHA instances share a store) | Make sure only one instance runs it, then Restart |
 | `ConnectFailure` | `Reason`, `Message`, `Raw` | Other connect failure | Restart; if it repeats, Logout + Start |
@@ -249,7 +249,7 @@ When WhatsApp rejects the connection permanently, GOWS stops reconnecting and th
 
 `Reason` codes (LoggedOut/ConnectFailure): 400 generic; 401 logged out from another device; **402 temp ban; 403 locked/primary device gone; 406 banned** (WhatsApp treats 402/403/406 all as a ban); 405 client too old; 409 user agent rejected; 413/414 Meta token; 415 not found; 418 client unknown; 500/503 server errors (**auto-reconnect, does not FAIL**); 501 experimental.
 
-TemporaryBan: `Expire` is in **nanoseconds** (divide by 1e9 to get seconds; 0 = unknown). `Code` values: 101 too many msgs to non-contacts; 102 too many blocks; 103 too many groups with non-contacts; 104 same message to too many people; 106 too many broadcast-list msgs; other = possible ToS violation. Repeated temp bans can lead to a permanent ban (406). See also the "Reachout Timelock" soft restriction (`me.reachoutTimelock`, `GET /api/sessions/{s}/timelock`, plus `me.messageCapping`, `GET /api/sessions/{s}/capping`).
+TemporaryBan: `Expire` is **how long the ban lasts**, in **nanoseconds** (divide by 1e9 to get seconds; 0 = unknown). It is a duration, not a point in time: whatsmeow, which GOWS is built on, declares `TemporaryBan.Expire` as a Go `time.Duration` set from the `expire` attribute in seconds (`types/events/events.go` and `connectionevents.go`, checked at whatsmeow commit 3fe87b2), and Go serialises a `time.Duration` as nanoseconds. So the ban ends at the event's `timestamp` plus `Expire` (#181). `Code` values: 101 too many msgs to non-contacts; 102 too many blocks; 103 too many groups with non-contacts; 104 same message to too many people; 106 too many broadcast-list msgs; other = possible ToS violation. Repeated temp bans can lead to a permanent ban (406). See also the "Reachout Timelock" soft restriction (`me.reachoutTimelock`, `GET /api/sessions/{s}/timelock`, plus `me.messageCapping`, `GET /api/sessions/{s}/capping`).
 
 Recoverable drops (503, 500, keepalive timeouts): the status goes `STARTING`, then back to `WORKING`. The UI should **not** alarm on a short STARTING.
 
@@ -448,7 +448,7 @@ Every response carries a `traceparent: 00-{32hex}-{16hex}-01` header. Every log 
 
 ### 8.3 Session status UX (P0)
 - Status chips for all 7 statuses, including PASSKEY_*.
-- On `FAILED` with `data.reason` (GOWS): a human-readable card per section 2.7, with **one-click recommended actions** (Restart / Logout & re-pair / "Update WAHA" link). TemporaryBan shows a **countdown** from `Expire` (ns), and the "re-pair" action is disabled with the explanation "re-pairing does not lift a ban".
+- On `FAILED` with `data.reason` (GOWS): a human-readable card per section 2.7, with **one-click recommended actions** (Restart / Logout & re-pair / "Update WAHA" link). TemporaryBan shows a **countdown** to the event `timestamp` plus `Expire` (a duration in ns), and the "re-pair" action is disabled with the explanation "re-pairing does not lift a ban".
 - Debounce STARTING flaps (show "Reconnecting..." when the previous status was WORKING). Show a "flapping" warning if there are more than N WORKING to STARTING transitions in 10 min, and suggest the GOWS keepalive env or checking the proxy.
 - Capping/timelock badges from `me.messageCapping` / `me.reachoutTimelock` (quota bar `usedQuota/totalQuota`, CAPPED = red).
 - **Screenshot** button (WEBJS/WPP only) in the session detail. Use `Accept: application/json` to get base64 directly, or binary into the image cache. Optional auto-refresh every 5 s while STARTING/SCAN_QR_CODE is "stuck", to debug browser engines.
