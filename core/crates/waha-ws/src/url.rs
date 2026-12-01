@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::Uri;
 use waha_types::redact::scrub;
 
@@ -30,11 +31,29 @@ impl WsUrl {
         scope: &Scope,
         events: &[String],
     ) -> Result<Self, WsError> {
-        let _ = (base_url, key, scope, events, Uri::default());
-        Ok(Self {
-            url: String::new(),
-            tls: false,
-        })
+        let base = parse_base(base_url)?;
+        let mut url =
+            String::with_capacity(base.authority.len() + base.path.len() + 64 + events.len() * 24);
+        url.push_str(if base.tls { "wss://" } else { "ws://" });
+        url.push_str(&base.authority);
+        url.push_str(&base.path);
+        url.push_str("/ws?x-api-key=");
+        encode_into(key.expose(), &mut url);
+        url.push_str("&session=");
+        match scope {
+            Scope::AllSessions => url.push('*'),
+            Scope::Session(name) => encode_into(name, &mut url),
+        }
+        for event in events {
+            url.push_str("&events=");
+            encode_into(event, &mut url);
+        }
+        // The handshake parses the URL again; fail now rather than on every
+        // attempt.
+        if url.as_str().into_client_request().is_err() {
+            return Err(WsError::InvalidBaseUrl("not a valid URL"));
+        }
+        Ok(Self { url, tls: base.tls })
     }
 
     /// The URL with the real key, for the handshake only.
@@ -63,7 +82,66 @@ impl fmt::Debug for WsUrl {
 /// Appends `text` percent-encoded: only RFC 3986 unreserved characters stay
 /// as they are.
 fn encode_into(text: &str, out: &mut String) {
-    let _ = (text, out);
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+}
+
+/// The parts of a checked base URL the socket URL is built from.
+struct Base {
+    tls: bool,
+    /// `host[:port]`, with brackets for IPv6.
+    authority: String,
+    /// The subpath without a trailing `/`; empty for none.
+    path: String,
+}
+
+/// Parses the base URL the user entered. The reasons never echo the URL,
+/// which could hold a password.
+fn parse_base(base_url: &str) -> Result<Base, WsError> {
+    // `Uri` drops a fragment silently, so look for one first.
+    if base_url.contains('#') {
+        return Err(WsError::InvalidBaseUrl("a fragment is not allowed"));
+    }
+    // `Uri` lets raw UTF-8 through in a path, which servers and proxies
+    // read differently; a path must come percent-encoded.
+    if !base_url.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(WsError::InvalidBaseUrl("not a valid URL"));
+    }
+    let uri: Uri = base_url
+        .parse()
+        .map_err(|_| WsError::InvalidBaseUrl("not a valid URL"))?;
+    let tls = match uri.scheme_str() {
+        Some(scheme) if scheme.eq_ignore_ascii_case("http") => false,
+        Some(scheme) if scheme.eq_ignore_ascii_case("https") => true,
+        _ => {
+            return Err(WsError::InvalidBaseUrl("the scheme must be http or https"));
+        }
+    };
+    let Some(authority) = uri.authority() else {
+        return Err(WsError::InvalidBaseUrl("the URL has no host"));
+    };
+    if authority.as_str().contains('@') {
+        return Err(WsError::InvalidBaseUrl("user info is not allowed"));
+    }
+    if authority.host().is_empty() {
+        return Err(WsError::InvalidBaseUrl("the URL has no host"));
+    }
+    if uri.query().is_some() {
+        return Err(WsError::InvalidBaseUrl("a query is not allowed"));
+    }
+    Ok(Base {
+        tls,
+        authority: authority.as_str().to_owned(),
+        path: uri.path().trim_end_matches('/').to_owned(),
+    })
 }
 
 #[cfg(test)]

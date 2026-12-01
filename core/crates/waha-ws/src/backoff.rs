@@ -74,7 +74,11 @@ impl BackoffState {
     /// The open connection ended at `now`. If it stayed open for
     /// `reset_after`, the delay starts over at `initial`.
     pub(crate) fn on_close(&mut self, now: Instant) {
-        let _ = now;
+        if let Some(opened) = self.opened_at.take()
+            && now.saturating_duration_since(opened) >= self.config.reset_after
+        {
+            self.attempt = 0;
+        }
     }
 
     /// Starts over at `initial` (after `reconnect_now`).
@@ -85,15 +89,45 @@ impl BackoffState {
     /// The delay before the next attempt, with `unit_jitter` in `[-1, 1]`
     /// (out-of-range values are clamped, NaN counts as 0). Never panics.
     pub(crate) fn next_delay(&mut self, unit_jitter: f64) -> Duration {
-        let _ = (unit_jitter, self.opened_at, JITTER);
-        Duration::ZERO
+        let base = base_delay(&self.config, self.attempt);
+        self.attempt = self.attempt.saturating_add(1);
+        let unit = if unit_jitter.is_nan() {
+            0.0
+        } else {
+            unit_jitter.clamp(-1.0, 1.0)
+        };
+        // Parts per million of the base delay, in [-200 000, 200 000]: the
+        // cast can't overflow, and integer maths keeps the result exact.
+        let ppm = (unit * JITTER * 1e6).round() as i64;
+        let nanos = base.as_nanos();
+        let shift = nanos * u128::from(ppm.unsigned_abs()) / 1_000_000;
+        let jittered = if ppm >= 0 {
+            nanos + shift
+        } else {
+            nanos - shift
+        };
+        from_nanos(jittered)
+            .max(self.config.initial)
+            .min(self.config.max)
     }
 }
 
 /// `initial × 2^attempt`, saturating at `max`.
 fn base_delay(config: &Backoff, attempt: u32) -> Duration {
-    let _ = (config, attempt);
-    Duration::ZERO
+    1_u32
+        .checked_shl(attempt)
+        .and_then(|factor| config.initial.checked_mul(factor))
+        .map_or(config.max, |delay| delay.min(config.max))
+}
+
+/// A `Duration` of `nanos`, saturating at `Duration::MAX`.
+fn from_nanos(nanos: u128) -> Duration {
+    const NANOS_PER_SEC: u128 = 1_000_000_000;
+    match u64::try_from(nanos / NANOS_PER_SEC) {
+        // The remainder is below a second, so it fits and never carries.
+        Ok(secs) => Duration::new(secs, (nanos % NANOS_PER_SEC) as u32),
+        Err(_) => Duration::MAX,
+    }
 }
 
 #[cfg(test)]

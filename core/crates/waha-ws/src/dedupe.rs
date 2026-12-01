@@ -34,20 +34,42 @@ impl SeenIds {
 
     /// Whether `id` was recorded before. A hit makes it the most recent.
     pub(crate) fn seen(&mut self, id: &str) -> bool {
-        let _ = id;
-        false
+        let Some((key, _)) = self.stamps.get_key_value(id) else {
+            return false;
+        };
+        let key = Arc::clone(key);
+        self.touch(key);
+        true
     }
 
     /// Records a delivered id, evicting the least recently seen one when
     /// full.
     pub(crate) fn record(&mut self, id: &str) {
-        let _ = (
-            id,
-            self.capacity,
-            &self.stamps,
-            &self.order,
-            self.next_stamp,
-        );
+        if self.seen(id) {
+            return;
+        }
+        self.touch(Arc::from(id));
+        while self.stamps.len() > self.capacity {
+            let Some((oldest, stamp)) = self.order.pop_front() else {
+                break;
+            };
+            if self.stamps.get(&oldest) == Some(&stamp) {
+                self.stamps.remove(&oldest);
+            }
+        }
+    }
+
+    /// Makes `id` the most recent, adding it if new.
+    fn touch(&mut self, id: Arc<str>) {
+        let stamp = self.next_stamp;
+        self.next_stamp = self.next_stamp.wrapping_add(1);
+        self.stamps.insert(Arc::clone(&id), stamp);
+        self.order.push_back((id, stamp));
+        if self.order.len() > 2 * self.capacity {
+            let stamps = &self.stamps;
+            self.order
+                .retain(|(id, stamp)| stamps.get(id) == Some(stamp));
+        }
     }
 
     /// How many ids are remembered.

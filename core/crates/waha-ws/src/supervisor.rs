@@ -10,14 +10,20 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, watch};
+use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tracing::Instrument;
 use waha_types::ServerId;
 
-use crate::backoff::Jitter;
+use crate::backoff::{BackoffState, Jitter};
 use crate::client::WsHandle;
 use crate::clock::WallClock;
 use crate::config::{Backoff, Heartbeat};
-use crate::output::{DisconnectReason, WsOutput};
+use crate::connection::{CLOSE_GRACE, ConnEnd, Link, deliver, run_connection, stopped};
+use crate::dedupe::{SEEN_CAPACITY, SeenIds};
+use crate::output::{DisconnectReason, WsOutput, WsSignal};
 
 /// Opens one socket. The real one dials the network; tests hand over one
 /// end of an in-memory pipe.
@@ -59,9 +65,180 @@ where
     let (tx, rx) = mpsc::channel(settings.capacity.max(1));
     let reconnect = Arc::new(Notify::new());
     let (stop_tx, stop_rx) = watch::channel(false);
-    let _ = (dial, clock, jitter, tx, stop_rx);
-    let task = runtime.spawn(async {});
+    let span = tracing::info_span!("waha_ws", server = %settings.server);
+    let task = Task {
+        settings,
+        dial,
+        clock,
+        jitter,
+        tx,
+        reconnect: Arc::clone(&reconnect),
+        stop: stop_rx,
+    };
+    let task = runtime.spawn(task.run().instrument(span));
     (WsHandle::new(reconnect, stop_tx, task), rx)
+}
+
+/// Everything the task owns.
+struct Task<D, C, J> {
+    settings: Settings,
+    dial: D,
+    clock: C,
+    jitter: J,
+    tx: mpsc::Sender<WsOutput>,
+    reconnect: Arc<Notify>,
+    stop: watch::Receiver<bool>,
+}
+
+/// How a dial attempt ended.
+enum Attempt<S> {
+    /// Boxed: the stream is large, and this enum only carries it out.
+    Open(Box<WebSocketStream<S>>),
+    Failed(DisconnectReason),
+    /// The client is stopping.
+    Stopped,
+}
+
+impl<D, C, J> Task<D, C, J>
+where
+    D: Dial,
+    C: WallClock,
+    J: Jitter,
+{
+    async fn run(mut self) {
+        let mut backoff = BackoffState::new(self.settings.backoff);
+        let mut seen = SeenIds::new(SEEN_CAPACITY);
+        // Wall-clock ms of the last delivered event; the first open until
+        // one arrives. `None` until the first open.
+        let mut last_event_ms: Option<i64> = None;
+        loop {
+            let reason = match self.attempt().await {
+                Attempt::Stopped => return,
+                Attempt::Failed(reason) => reason,
+                Attempt::Open(mut ws) => {
+                    backoff.on_open(Instant::now());
+                    let signal = match last_event_ms {
+                        None => {
+                            last_event_ms = Some(self.clock.now_ms());
+                            WsSignal::Connected {
+                                server: self.settings.server,
+                            }
+                        }
+                        Some(gap_since) => WsSignal::Reconnected {
+                            server: self.settings.server,
+                            gap_since,
+                        },
+                    };
+                    tracing::info!("connected");
+                    let end = if self.signal(signal).await {
+                        let mut last = last_event_ms.unwrap_or_default();
+                        let end = run_connection(
+                            &mut ws,
+                            Link {
+                                tx: &self.tx,
+                                seen: &mut seen,
+                                last_event_ms: &mut last,
+                                clock: &self.clock,
+                                heartbeat: self.settings.heartbeat,
+                                reconnect: &self.reconnect,
+                                stop: &mut self.stop,
+                            },
+                        )
+                        .await;
+                        last_event_ms = Some(last);
+                        end
+                    } else {
+                        ConnEnd::Stopped
+                    };
+                    backoff.on_close(Instant::now());
+                    match end {
+                        ConnEnd::Stopped => {
+                            close_normally(&mut ws).await;
+                            tracing::info!("stopped");
+                            return;
+                        }
+                        ConnEnd::Dropped(DisconnectReason::ReconnectRequested) => {
+                            close_normally(&mut ws).await;
+                            drop(ws);
+                            tracing::info!(reason = %DisconnectReason::ReconnectRequested, "disconnected");
+                            if !self
+                                .signal(WsSignal::Disconnected {
+                                    server: self.settings.server,
+                                    reason: DisconnectReason::ReconnectRequested,
+                                })
+                                .await
+                            {
+                                return;
+                            }
+                            // Redial at once, with the delay starting over.
+                            backoff.reset();
+                            continue;
+                        }
+                        ConnEnd::Dropped(reason) => reason,
+                    }
+                }
+            };
+            tracing::info!(%reason, "disconnected");
+            if !self
+                .signal(WsSignal::Disconnected {
+                    server: self.settings.server,
+                    reason,
+                })
+                .await
+            {
+                return;
+            }
+            let delay = backoff.next_delay(self.jitter.unit());
+            tracing::debug!(?delay, "waiting before the next attempt");
+            tokio::select! {
+                biased;
+                () = stopped(&mut self.stop) => return,
+                () = self.tx.closed() => return,
+                () = self.reconnect.notified() => backoff.reset(),
+                () = sleep(delay) => {}
+            }
+        }
+    }
+
+    /// Dials until an attempt opens, fails or times out, or the client
+    /// stops. A reconnect request restarts the attempt.
+    async fn attempt(&mut self) -> Attempt<D::Stream> {
+        loop {
+            let result = tokio::select! {
+                biased;
+                () = stopped(&mut self.stop) => return Attempt::Stopped,
+                () = self.tx.closed() => return Attempt::Stopped,
+                () = self.reconnect.notified() => continue,
+                result = timeout(self.settings.connect_timeout, self.dial.dial()) => result,
+            };
+            return match result {
+                Ok(Ok(ws)) => Attempt::Open(Box::new(ws)),
+                Ok(Err(reason)) => Attempt::Failed(reason),
+                Err(_) => Attempt::Failed(DisconnectReason::Network {
+                    message: format!(
+                        "the handshake timed out after {:?}",
+                        self.settings.connect_timeout
+                    ),
+                }),
+            };
+        }
+    }
+
+    /// Sends a signal, waiting for room. `false` when the client is
+    /// stopping.
+    async fn signal(&mut self, signal: WsSignal) -> bool {
+        deliver(&self.tx, &mut self.stop, WsOutput::Signal(signal)).await
+    }
+}
+
+/// Sends a normal close (1000) and gives up after [`CLOSE_GRACE`]: the
+/// socket is dropped either way.
+async fn close_normally<S: AsyncRead + AsyncWrite + Unpin>(ws: &mut WebSocketStream<S>) {
+    let frame = CloseFrame {
+        code: CloseCode::Normal,
+        reason: Default::default(),
+    };
+    let _ = timeout(CLOSE_GRACE, ws.close(Some(frame))).await;
 }
 
 #[cfg(test)]

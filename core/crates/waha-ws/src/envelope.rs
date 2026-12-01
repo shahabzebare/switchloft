@@ -4,10 +4,11 @@
 //! never loses its envelope.
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use waha_types::{Engine, MeInfo, WahaEnvironment};
 
-use crate::event::Event;
+use crate::event::{Event, PayloadError};
 
 /// One event as WAHA sends it on `/ws` (research receiving §2).
 ///
@@ -93,12 +94,72 @@ fn unix_ms<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::
 /// [`Event::Unknown`] with the payload as sent, and a warning names only the
 /// event and the envelope id (R9).
 pub(crate) fn decode(text: &str) -> Result<Envelope, FrameError> {
-    let _ = (
-        text,
-        std::marker::PhantomData::<RawEnvelope>,
-        unix_ms::<Value>,
-    );
-    Err(FrameError::NotJson)
+    let raw: RawEnvelope = serde_json::from_str(text).map_err(|error| {
+        // The error's text can quote the frame; only its category is used.
+        if error.is_data() {
+            FrameError::NotAnEnvelope
+        } else {
+            FrameError::NotJson
+        }
+    })?;
+    let payload = match Event::from_payload(&raw.event, raw.payload) {
+        Ok(event) => event,
+        Err(PayloadError::UnknownName(payload)) => Event::Unknown {
+            event: raw.event.clone(),
+            payload,
+        },
+        Err(PayloadError::Invalid) => {
+            tracing::warn!(
+                event = %raw.event,
+                id = %raw.id,
+                "the payload doesn't fit its event; kept as Unknown"
+            );
+            Event::Unknown {
+                event: raw.event.clone(),
+                payload: payload_again(text),
+            }
+        }
+    };
+    Ok(Envelope {
+        id: raw.id,
+        timestamp: raw.timestamp,
+        event: raw.event,
+        session: raw.session,
+        metadata: match raw.metadata {
+            Value::Object(map) => Some(map),
+            _ => None,
+        },
+        me: lenient(raw.me),
+        engine: match raw.engine {
+            engine @ Value::String(_) => lenient(engine),
+            _ => None,
+        },
+        environment: match raw.environment {
+            environment @ Value::Object(_) => lenient(environment),
+            _ => None,
+        },
+        payload,
+    })
+}
+
+/// `value` as a `T`, or `None` when it is `null` or doesn't fit.
+fn lenient<T: DeserializeOwned>(value: Value) -> Option<T> {
+    if value.is_null() {
+        return None;
+    }
+    T::deserialize(value).ok()
+}
+
+/// The payload read again from the frame, for a payload whose typed decode
+/// consumed it. Only a payload that doesn't fit takes this path, so the
+/// common case never copies the payload.
+fn payload_again(text: &str) -> Value {
+    #[derive(Deserialize)]
+    struct PayloadOnly {
+        #[serde(default)]
+        payload: Value,
+    }
+    serde_json::from_str::<PayloadOnly>(text).map_or(Value::Null, |only| only.payload)
 }
 
 #[cfg(test)]

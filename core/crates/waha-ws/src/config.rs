@@ -38,6 +38,11 @@ pub const DEFAULT_EVENTS: [&str; 22] = [
     "poll.vote.failed",
 ];
 
+/// Event names the socket never asks for (Plan §4.4): `*` (which also
+/// leaves out `engine.event`), `engine.event` (its own socket, #135) and an
+/// empty name.
+const FORBIDDEN_EVENTS: [&str; 3] = ["*", "engine.event", ""];
+
 /// How long the client waits for the TCP, TLS and WebSocket handshakes of one
 /// attempt by default.
 pub(crate) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -181,7 +186,52 @@ impl WsConfig {
 
     /// Checks everything but the base URL, which [`crate::url`] parses.
     pub(crate) fn validate(&self) -> Result<(), WsError> {
-        let _ = self;
+        if self.events.is_empty() {
+            return Err(WsError::NoEvents);
+        }
+        if let Some(bad) = self
+            .events
+            .iter()
+            .find(|event| FORBIDDEN_EVENTS.contains(&event.as_str()))
+        {
+            return Err(WsError::ForbiddenEvent(bad.clone()));
+        }
+        if let Scope::Session(name) = &self.scope
+            && name.is_empty()
+        {
+            return Err(WsError::EmptySessionName);
+        }
+        let Heartbeat {
+            ping_every,
+            idle_timeout,
+        } = self.heartbeat;
+        if ping_every.is_zero() {
+            return Err(WsError::InvalidHeartbeat("the ping interval is zero"));
+        }
+        if idle_timeout <= ping_every {
+            return Err(WsError::InvalidHeartbeat(
+                "the idle timeout must be longer than the ping interval",
+            ));
+        }
+        let Backoff {
+            initial,
+            max,
+            reset_after,
+        } = self.backoff;
+        if initial.is_zero() {
+            return Err(WsError::InvalidBackoff("the initial delay is zero"));
+        }
+        if initial > max {
+            return Err(WsError::InvalidBackoff(
+                "the initial delay is longer than the maximum",
+            ));
+        }
+        if reset_after.is_zero() {
+            return Err(WsError::InvalidBackoff("reset_after is zero"));
+        }
+        if self.connect_timeout.is_zero() {
+            return Err(WsError::InvalidConnectTimeout);
+        }
         Ok(())
     }
 }

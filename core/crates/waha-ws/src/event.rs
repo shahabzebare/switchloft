@@ -1,6 +1,6 @@
 //! [`Event`]: an envelope's payload, typed by the event's name (spec R8).
 
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use waha_types::{SessionStatusBody, WaMessage};
 
@@ -92,17 +92,67 @@ impl Event {
     /// The event's wire name, for example `message.any`.
     pub fn name(&self) -> &str {
         match self {
+            Event::SessionStatus(_) => "session.status",
+            Event::MessageAny(_) => "message.any",
+            Event::MessageAck(_) => "message.ack",
+            Event::MessageAckGroup(_) => "message.ack.group",
+            Event::MessageReaction(_) => "message.reaction",
+            Event::MessageEdited(_) => "message.edited",
+            Event::MessageRevoked(_) => "message.revoked",
+            Event::PresenceUpdate(_) => "presence.update",
+            Event::GroupJoin(_) => "group.v2.join",
+            Event::GroupLeave(_) => "group.v2.leave",
+            Event::GroupUpdate(_) => "group.v2.update",
+            Event::GroupParticipants(_) => "group.v2.participants",
+            Event::ChatArchive(_) => "chat.archive",
+            Event::LabelUpsert(_) => "label.upsert",
+            Event::LabelDeleted(_) => "label.deleted",
+            Event::LabelChatAdded(_) => "label.chat.added",
+            Event::LabelChatDeleted(_) => "label.chat.deleted",
+            Event::CallReceived(_) => "call.received",
+            Event::CallAccepted(_) => "call.accepted",
+            Event::CallRejected(_) => "call.rejected",
+            Event::PollVote(_) => "poll.vote",
+            Event::PollVoteFailed(_) => "poll.vote.failed",
             Event::Unknown { event, .. } => event,
-            _ => "",
         }
     }
 
     /// Types `payload` by the event's exact wire name. The payload is moved
     /// into the typed value, never cloned.
     pub(crate) fn from_payload(name: &str, payload: Value) -> Result<Event, PayloadError> {
-        let _ = (name, <Value as Deserialize>::deserialize(Value::Null));
-        Err(PayloadError::UnknownName(payload))
+        Ok(match name {
+            "session.status" => Event::SessionStatus(typed(payload)?),
+            "message.any" => Event::MessageAny(typed(payload)?),
+            "message.ack" => Event::MessageAck(typed(payload)?),
+            "message.ack.group" => Event::MessageAckGroup(typed(payload)?),
+            "message.reaction" => Event::MessageReaction(typed(payload)?),
+            "message.edited" => Event::MessageEdited(typed(payload)?),
+            "message.revoked" => Event::MessageRevoked(typed(payload)?),
+            "presence.update" => Event::PresenceUpdate(typed(payload)?),
+            "group.v2.join" => Event::GroupJoin(typed(payload)?),
+            "group.v2.leave" => Event::GroupLeave(typed(payload)?),
+            "group.v2.update" => Event::GroupUpdate(typed(payload)?),
+            "group.v2.participants" => Event::GroupParticipants(typed(payload)?),
+            "chat.archive" => Event::ChatArchive(typed(payload)?),
+            "label.upsert" => Event::LabelUpsert(typed(payload)?),
+            "label.deleted" => Event::LabelDeleted(typed(payload)?),
+            "label.chat.added" => Event::LabelChatAdded(typed(payload)?),
+            "label.chat.deleted" => Event::LabelChatDeleted(typed(payload)?),
+            "call.received" => Event::CallReceived(typed(payload)?),
+            "call.accepted" => Event::CallAccepted(typed(payload)?),
+            "call.rejected" => Event::CallRejected(typed(payload)?),
+            "poll.vote" => Event::PollVote(typed(payload)?),
+            "poll.vote.failed" => Event::PollVoteFailed(typed(payload)?),
+            _ => return Err(PayloadError::UnknownName(payload)),
+        })
     }
+}
+
+/// Moves `payload` into `T`. The serde error is dropped unread: its text
+/// can quote message content.
+fn typed<T: DeserializeOwned>(payload: Value) -> Result<T, PayloadError> {
+    T::deserialize(payload).map_err(|_| PayloadError::Invalid)
 }
 
 #[cfg(test)]
