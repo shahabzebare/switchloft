@@ -30,11 +30,11 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | flutter_rust_bridge (Rust crate and Dart package) | 2.13.0 | MIT | linked | https://github.com/fzyzcjy/flutter_rust_bridge |
 | Cargokit (build glue in app/rust_builder/cargokit, with a local patch) | as shipped by flutter_rust_bridge 2.13.0 | MIT | build tool, not shipped | https://github.com/irondash/cargokit |
 | tokio (Rust crate) | 1.54.1 | MIT | linked | https://github.com/tokio-rs/tokio |
-| serde (Rust crate) | 1.0.229 | MIT OR Apache-2.0 | linked (waha-types, switchloft-bridge, thread spike code; also waha-mock) | https://github.com/serde-rs/serde |
-| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (waha-types, switchloft-store, switchloft-bridge, thread spike code; switchloft-sys secrets file, Linux only; also waha-mock) | https://github.com/serde-rs/json |
-| thiserror (Rust crate) | 2.0.21 | MIT OR Apache-2.0 | linked (waha-types, switchloft-store, switchloft-sys logging and secrets errors; also waha-mock) | https://github.com/dtolnay/thiserror |
+| serde (Rust crate) | 1.0.229 | MIT OR Apache-2.0 | linked (waha-types, waha-ws, switchloft-bridge, thread spike code; also waha-mock) | https://github.com/serde-rs/serde |
+| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (waha-types, waha-ws, switchloft-store, switchloft-bridge, thread spike code; switchloft-sys secrets file, Linux only; also waha-mock) | https://github.com/serde-rs/json |
+| thiserror (Rust crate) | 2.0.21 | MIT OR Apache-2.0 | linked (waha-types, waha-ws, switchloft-store, switchloft-sys logging and secrets errors; also waha-mock) | https://github.com/dtolnay/thiserror |
 | ulid (Rust crate) | 3.0.0 | MIT | linked (waha-types; also waha-mock) | https://github.com/dylanhart/ulid-rs |
-| tracing (Rust crate) | 0.1.44 | MIT | linked (switchloft-sys logging and secrets) | https://github.com/tokio-rs/tracing |
+| tracing (Rust crate) | 0.1.44 | MIT | linked (waha-ws; switchloft-sys logging and secrets) | https://github.com/tokio-rs/tracing |
 | tracing-subscriber (Rust crate) | 0.3.23 | MIT | linked (switchloft-sys logging) | https://github.com/tokio-rs/tracing |
 | tracing-appender (Rust crate) | 0.2.5 | MIT | linked (switchloft-sys logging) | https://github.com/tokio-rs/tracing |
 | rusqlite (Rust crate, `bundled` and `cache` features; switchloft-store) | 0.43.0 | MIT | linked | https://github.com/rusqlite/rusqlite |
@@ -45,8 +45,13 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | insta (Rust crate, tests only) | 1.49.0 | Apache-2.0 | tests only, not shipped | https://github.com/mitsuhiko/insta |
 | proptest (Rust crate, tests only) | 1.12.0 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/proptest-rs/proptest |
 | reqwest (Rust crate, tests only for now) | 0.13.5 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/seanmonstar/reqwest |
-| tokio-tungstenite (Rust crate, tests only for now) | 0.30.0 | MIT | tests only, not shipped | https://github.com/snapview/tokio-tungstenite |
-| futures-util (Rust crate, tests only) | 0.3.34 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/rust-lang/futures-rs |
+| tokio-tungstenite (Rust crate, `connect` and `rustls-tls-native-roots` features; waha-ws), with tungstenite 0.30.0 (MIT OR Apache-2.0) | 0.30.0 | MIT | linked (waha-ws); also waha-mock tests | https://github.com/snapview/tokio-tungstenite |
+| rustls (Rust crate, `std`, `tls12` and `aws_lc_rs` features; waha-ws), with tokio-rustls 0.26.6 (MIT OR Apache-2.0), rustls-webpki 0.103.17 (ISC) and rustls-pki-types 1.16.0 (MIT OR Apache-2.0) | 0.23.46 | Apache-2.0 OR ISC OR MIT | linked (waha-ws) | https://github.com/rustls/rustls |
+| rustls-platform-verifier (Rust crate; waha-ws checks server certificates against the OS trust store), with rustls-native-certs 0.8.5 (loads the roots on Linux; also a dependency of tokio-tungstenite's feature, which waha-ws never lets load them; Apache-2.0 OR ISC OR MIT), openssl-probe 0.2.2 (Linux, finds the certificate files only, no OpenSSL is linked; MIT OR Apache-2.0), security-framework 3.7.0 (macOS; MIT OR Apache-2.0) and schannel 0.1.30 (Windows; MIT) | 0.7.1 | MIT OR Apache-2.0 | linked (waha-ws) | https://github.com/rustls/rustls-platform-verifier |
+| aws-lc-rs (Rust crate; the rustls crypto provider) | 1.19.0 | ISC AND (Apache-2.0 OR ISC) | linked (waha-ws) | https://github.com/aws/aws-lc-rs |
+| AWS-LC (C library, compiled in by aws-lc-sys 0.47.0) | 0.47.0 (aws-lc-sys) | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | linked (compiled in) | https://github.com/aws/aws-lc |
+| log (Rust crate; waha-ws pins it with `max_level_debug` and `release_max_level_debug`, so trace records are compiled out) | 0.4.35 | MIT OR Apache-2.0 | linked (waha-ws; tungstenite and rustls log through it) | https://github.com/rust-lang/log |
+| futures-util (Rust crate, `sink` feature) | 0.3.34 | MIT OR Apache-2.0 | linked (waha-ws); also tests | https://github.com/rust-lang/futures-rs |
 | image (Rust crate, JPEG only; waha-mock fixtures, thread spike image sizes) | 0.25.10 | MIT OR Apache-2.0 | linked (switchloft-bridge, spike code that #73 removes); dev tool in waha-mock | https://github.com/image-rs/image |
 | sha2 (Rust crate; waha-mock fixtures for now) | 0.11.2 | MIT OR Apache-2.0 | dev tool (waha-mock), not shipped yet | https://github.com/RustCrypto/hashes |
 | keyring (Rust crate, feature v1; switchloft-sys secrets) with its platform stores apple-native-keyring-store 1.0.3, windows-native-keyring-store 1.1.0 and zbus-secret-service-keyring-store 1.0.1 (Linux, via secret-service 5.2.0 and zbus 5.19.0, MIT) | 4.2.0 | MIT OR Apache-2.0 | linked (switchloft-sys) | https://github.com/open-source-cooperative/keyring-rs |
