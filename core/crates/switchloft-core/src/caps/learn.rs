@@ -180,6 +180,37 @@ pub enum CapsError {
 ///
 /// The registry calls it only from [`Caps::load`](super::Caps::load) and
 /// [`Caps::learn`](super::Caps::learn), never from `can`.
+///
+/// Sealed: only this crate implements it, because a [`LearnedSet`] can't
+/// be built, read or encoded outside it. Use [`MemoryLearnedStore`] or
+/// [`SettingsLearnedStore`]. An implementation in another crate doesn't
+/// compile:
+///
+/// ```compile_fail,E0277
+/// use std::future::{self, Future};
+///
+/// use switchloft_core::caps::{CapsError, LearnedSet, LearnedStore};
+/// use waha_types::ServerId;
+///
+/// struct Elsewhere;
+///
+/// impl LearnedStore for Elsewhere {
+///     fn load(
+///         &self,
+///         _server: ServerId,
+///     ) -> impl Future<Output = Result<Option<LearnedSet>, CapsError>> + Send {
+///         future::ready(Ok(None))
+///     }
+///
+///     fn save(
+///         &self,
+///         _server: ServerId,
+///         _set: LearnedSet,
+///     ) -> impl Future<Output = Result<(), CapsError>> + Send {
+///         future::ready(Ok(()))
+///     }
+/// }
+/// ```
 pub trait LearnedStore: Send + Sync {
     /// The set saved for `server`, if any.
     fn load(
