@@ -118,12 +118,13 @@ pub(crate) static TABLE: &[Rule] = &[
     // Plan §7 row: "Gap-fill `chats/all/messages` | – | – | ✓ | ✓".
     Rule::new(Action::GapFillAllMessages, [N, N, Y, Y], None, None),
     // Plan §7 row: "Pre-generated message id | ✓ | ✓ | ✓ | ✓ | 2026.4.3;
-    // text/poll/location/vCard/forward only". WEBJS and WPP follow research
-    // instead: sending §4 says "not stated", and apps §8.3 names only
-    // NOWEB and GOWS.
+    // text/poll/location/vCard/forward only". Research disagrees for WEBJS
+    // and WPP (sending §4 "not stated", apps §8.3 NOWEB and GOWS only), but
+    // the spec allows a research override only for delete chat, so this
+    // row follows Plan §7: see the Action docs.
     Rule::new(
         Action::PregeneratedMessageId,
-        [Q, Q, Y, Y],
+        [Y, Y, Y, Y],
         Some(WahaVersion::V2026_4_3),
         None,
     ),

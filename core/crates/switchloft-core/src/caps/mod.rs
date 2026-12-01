@@ -150,11 +150,11 @@ pub enum Action {
     /// Only text, poll, location, vCard and forward sends take the id
     /// (Plan §4.9 `outbox`). Callers enforce that.
     ///
-    /// Unknown on WEBJS and WPP: research sending §4 says "not stated" for
-    /// them, and apps §8.3 names only NOWEB and GOWS. Plan §7 marks every
-    /// engine. An engine may ignore `id` without an error, so record
-    /// `Learned::Supported` only when the returned message id is the one
-    /// that was sent.
+    /// Yes on every engine, as Plan §7 marks it. Research sending §4 says
+    /// "not stated" for WEBJS and WPP, and apps §8.3 names only NOWEB and
+    /// GOWS, so an engine may ignore `id` without an error: callers
+    /// reconcile with the id in the send response, not only the one they
+    /// sent.
     PregeneratedMessageId,
     /// The `message.ack` and `presence.update` events. WEBJS needs
     /// `config.webjs.tagsEventsOn`, which may hurt performance and
