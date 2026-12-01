@@ -286,7 +286,7 @@ async fn typed_events_from_the_mock_builders_arrive_decoded() {
 }
 
 /// AC4: the mock drops the socket; the client reports it, reconnects with
-/// `gap_since` at the last event, and later events arrive.
+/// `gap_since` at the last frame (here the event), and later events arrive.
 #[tokio::test]
 async fn mock_drop_emits_disconnected_then_reconnected_with_gap_since_and_later_events_arrive() {
     let mock = mock().await;

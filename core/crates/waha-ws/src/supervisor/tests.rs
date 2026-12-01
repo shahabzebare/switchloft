@@ -454,10 +454,11 @@ async fn a_slow_consumer_does_not_trip_the_idle_timeout() {
     );
 }
 
-/// R6: `gap_since` is when the last delivered event was received; a pong
-/// after it doesn't move it.
+/// R6: `gap_since` is the time of the last frame before the drop. A pong
+/// is a frame: the event at 5 s is followed by the pong to the client's
+/// ping at 10 s, so the gap starts at 10 s.
 #[tokio::test(start_paused = true)]
-async fn gap_since_is_the_time_of_the_last_event_before_the_drop() {
+async fn gap_since_is_the_time_of_the_last_frame_before_the_drop() {
     let mut h = Harness::new(vec![Script::Accept, Script::Accept]);
     let mut first = h.peer(true).await;
     assert_eq!(h.next_signal().await.1, h.connected());
@@ -474,13 +475,67 @@ async fn gap_since_is_the_time_of_the_last_event_before_the_drop() {
     let _second = h.peer(true).await;
     assert_eq!(
         h.next_signal().await,
-        (secs(16), h.reconnected(BASE_MS + 5_000))
+        (secs(16), h.reconnected(BASE_MS + 10_000))
     );
 }
 
-/// With no event since the first open, `gap_since` is that open.
+/// R6: every frame from the server moves `gap_since`, not only a delivered
+/// event. A server ping, a binary frame, a duplicate and a frame that isn't
+/// an envelope all arrive after the event at 3 s, at 7 s.
 #[tokio::test(start_paused = true)]
-async fn gap_since_without_events_is_the_first_open() {
+async fn gap_since_is_the_time_of_the_last_frame_of_any_kind() {
+    let kinds = [
+        ("a server ping", Message::Ping(Vec::new().into())),
+        ("a binary frame", Message::Binary(b"bytes".to_vec().into())),
+        ("a duplicate", Message::text(event("evt_a"))),
+        ("not an envelope", Message::text("not json")),
+    ];
+    for (kind, frame) in kinds {
+        let mut h = Harness::new(vec![Script::Accept, Script::Accept]);
+        let first = h.peer(true).await;
+        assert_eq!(h.next_signal().await.1, h.connected(), "{kind}");
+        sleep(secs(3)).await;
+        first.send_text(event("evt_a"));
+        assert_eq!(h.next_event_id().await, "evt_a", "{kind}");
+        sleep(secs(4)).await;
+        first.send(frame);
+        // Drop before the client's first ping at 10 s, so no pong follows.
+        sleep(secs(2)).await;
+        drop(first);
+        assert!(is_network(&h.next_signal().await.1), "{kind}");
+        let _second = h.peer(true).await;
+        assert_eq!(
+            h.next_signal().await.1,
+            h.reconnected(BASE_MS + 7_000),
+            "{kind}"
+        );
+    }
+}
+
+/// R6: each open starts the gap over. A connection that got no frame at all
+/// reports its own open, not an older time the previous `Reconnected`
+/// already covered: a quiet server never keeps a stale gap.
+#[tokio::test(start_paused = true)]
+async fn a_quiet_connection_reports_its_own_open_as_gap_since() {
+    let mut h = Harness::new(vec![Script::Accept, Script::Accept, Script::Accept]);
+    let first = h.peer(false).await;
+    assert_eq!(h.next_signal().await, (secs(0), h.connected()));
+    sleep(secs(5)).await;
+    drop(first);
+    assert!(is_network(&h.next_signal().await.1));
+    let second = h.peer(false).await;
+    assert_eq!(h.next_signal().await, (secs(6), h.reconnected(BASE_MS)));
+    // Quiet again, and dropped before the first ping at 16 s.
+    sleep(secs(3)).await;
+    drop(second);
+    assert!(is_network(&h.next_signal().await.1));
+    let _third = h.peer(false).await;
+    assert_eq!(h.next_signal().await.1, h.reconnected(BASE_MS + 6_000));
+}
+
+/// With no frame since the first open, `gap_since` is that open.
+#[tokio::test(start_paused = true)]
+async fn gap_since_with_no_frame_is_the_open() {
     let mut h = Harness::new(vec![
         Script::Fail(network()),
         Script::Accept,
