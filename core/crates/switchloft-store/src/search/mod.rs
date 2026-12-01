@@ -45,7 +45,9 @@ mod corpus_tests;
 pub use index::index_message;
 pub(crate) use index::{IndexMarker, ensure_current};
 pub use normalize::{NORMALIZE_VERSION, NormalizeOptions, normalize_for_search};
-pub use query::{MAX_QUERY_TERMS, SNIPPET_END, SNIPPET_START, SearchHit, SearchQuery, search};
+pub use query::{
+    MAX_QUERY_CHARS, MAX_QUERY_TERMS, SNIPPET_END, SNIPPET_START, SearchHit, SearchQuery, search,
+};
 
 /// The `settings` key that records what the search index was built with.
 pub const NORMALIZE_SETTINGS_KEY: &str = "search.normalize";

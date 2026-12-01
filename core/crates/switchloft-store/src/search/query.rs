@@ -120,12 +120,16 @@ pub(crate) const SEARCH: &str = "WITH page AS MATERIALIZED (\
      WHERE messages_fts MATCH ?1 \
      ORDER BY page.ts DESC, page.pk DESC";
 
-/// The query's words without those that are exactly one of FTS5's
-/// operator words, which are query syntax (AC6). Words are split where
-/// [`match_expression`] splits terms, at whitespace and control
-/// characters.
-fn without_operators(text: &str) -> String {
-    text.split(|c: char| c.is_whitespace() || c.is_control())
+/// The words of the query's first [`MAX_QUERY_CHARS`] characters, without
+/// those that are exactly one of FTS5's operator words, which are query
+/// syntax (AC6). Words are split where [`match_expression`] splits terms,
+/// at whitespace and control characters.
+fn query_words(text: &str) -> String {
+    let head = match text.char_indices().nth(MAX_QUERY_CHARS) {
+        Some((end, _)) => text.get(..end).unwrap_or(text),
+        None => text,
+    };
+    head.split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty() && !FTS5_OPERATORS.contains(word))
         .collect::<Vec<_>>()
         .join(" ")
@@ -166,6 +170,8 @@ pub(crate) fn match_expression(normalized: &str) -> Option<String> {
 /// as indexed text was. Pass the previous page's `next` as the query's
 /// `cursor` to continue; the cursor's message itself is never repeated.
 ///
+/// Only the first [`MAX_QUERY_CHARS`] characters of the text are read.
+///
 /// A query with no letter or digit after normalization (only punctuation,
 /// marks or FTS5 syntax) gives an empty page, never an error (R7). So does
 /// a query of only FTS5's operator words in capitals (`AND`, `OR`, `NOT`,
@@ -179,13 +185,17 @@ pub fn search(
     conn: &ReadConn<'_>,
     query: &SearchQuery,
 ) -> Result<Page<SearchHit, MessageCursor>, StoreError> {
+    let empty = || Page {
+        items: Vec::new(),
+        next: None,
+    };
     let limit = page_limit(query.limit);
-    let normalized = normalize_for_search(&without_operators(&query.text), &conn.search);
-    let Some(expression) = match_expression(&normalized).filter(|_| limit > 0) else {
-        return Ok(Page {
-            items: Vec::new(),
-            next: None,
-        });
+    if limit == 0 {
+        return Ok(empty());
+    }
+    let normalized = normalize_for_search(&query_words(&query.text), &conn.search);
+    let Some(expression) = match_expression(&normalized) else {
+        return Ok(empty());
     };
     let raw = conn
         .inner
@@ -409,7 +419,11 @@ mod tests {
         assert_eq!(fits.chars().count(), MAX_QUERY_CHARS);
         assert_eq!(pks(&conn, &fits), [pk]);
         assert_eq!(pks(&conn, &format!("{fits} missing")), [pk]);
-        assert_eq!(pks(&conn, &format!("{fits}missing")), []);
+        assert_eq!(
+            pks(&conn, &format!("{fits}missing")),
+            [pk],
+            "cut back to \"world\""
+        );
         let cut = format!("{}helloXYZ", " ".repeat(MAX_QUERY_CHARS - 3));
         assert_eq!(pks(&conn, &cut), [pk], "searched as \"hel\"");
         assert_eq!(
