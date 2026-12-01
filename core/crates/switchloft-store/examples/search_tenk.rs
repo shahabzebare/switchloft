@@ -83,11 +83,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../tools/fixtures/generated/tenk/messages.jsonl");
     let mut repeat: usize = 1;
-    let mut args = std::env::args().skip(1);
+    // `args_os`, so a path that isn't valid Unicode is read, not a panic.
+    let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--repeat" {
             repeat = args
                 .next()
+                .and_then(|count| count.into_string().ok())
                 .ok_or("--repeat needs a count")?
                 .parse::<usize>()?
                 .max(1);
