@@ -1,0 +1,710 @@
+//! Schema migrations (spec R1, R3, R4). Each migration is an SQL file under
+//! `migrations/`, embedded with `include_str!`. Never edit a migration that
+//! has shipped: add the next one.
+
+use rusqlite_migration::{M, Migrations};
+
+/// Every migration, in order. The schema version is `PRAGMA user_version`.
+const MIGRATION_LIST: &[M<'static>] = &[M::up(include_str!("migrations/001_init.sql"))];
+
+/// The migration set.
+pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_LIST);
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use rusqlite::Connection;
+
+    use super::*;
+    use crate::conn::open_writer;
+    use crate::test_support::{self as support, TempDir};
+
+    /// The 16 tables of schema v1 (spec R3), with their columns in order:
+    /// Plan §4.5's columns plus the keys and links the plan leaves out.
+    const TABLES: &[(&str, &[&str])] = &[
+        (
+            "servers",
+            &[
+                "id",
+                "name",
+                "base_url",
+                "engine",
+                "version",
+                "tier",
+                "worker_id",
+                "key_ref",
+                "key_scope",
+                "tls_mode",
+                "ssh_profile_id",
+                "last_seen_at",
+            ],
+        ),
+        (
+            "sessions",
+            &[
+                "server_id",
+                "name",
+                "status",
+                "status_data_json",
+                "me_id",
+                "me_lid",
+                "me_pushname",
+                "metadata_json",
+                "config_json",
+                "config_hash",
+                "color",
+                "last_activity_at",
+            ],
+        ),
+        (
+            "chats",
+            &[
+                "pk",
+                "server_id",
+                "session",
+                "chat_id",
+                "kind",
+                "name",
+                "avatar_media",
+                "last_msg_pk",
+                "last_ts",
+                "unread",
+                "unread_mentions",
+                "archived",
+                "pinned",
+                "muted_until",
+                "draft",
+                "raw_json",
+            ],
+        ),
+        (
+            "chat_aliases",
+            &["server_id", "session", "alias_id", "chat_id"],
+        ),
+        (
+            "messages",
+            &[
+                "pk",
+                "server_id",
+                "session",
+                "chat_id",
+                "msg_id",
+                "short_id",
+                "temp_id",
+                "from_me",
+                "sender_id",
+                "ts",
+                "kind",
+                "body",
+                "has_media",
+                "media_hash",
+                "quoted_msg_id",
+                "quoted_body",
+                "ack",
+                "edited_at",
+                "revoked",
+                "source",
+                "extra_json",
+                "raw_json",
+            ],
+        ),
+        ("reactions", &["message_pk", "sender_id", "emoji", "ts"]),
+        ("receipts", &["message_pk", "participant", "ack", "ts"]),
+        (
+            "contacts",
+            &[
+                "server_id",
+                "session",
+                "id",
+                "lid",
+                "pn",
+                "name",
+                "pushname",
+                "is_my_contact",
+                "is_blocked",
+                "avatar_media",
+                "avatar_fetched_at",
+            ],
+        ),
+        (
+            "groups",
+            &[
+                "pk",
+                "server_id",
+                "session",
+                "id",
+                "subject",
+                "description",
+                "owner",
+                "settings_json",
+                "fetched_at",
+            ],
+        ),
+        (
+            "group_participants",
+            &["group_pk", "participant_id", "pn", "role", "tag"],
+        ),
+        (
+            "labels",
+            &["pk", "server_id", "session", "id", "name", "color"],
+        ),
+        ("chat_labels", &["chat_pk", "label_pk"]),
+        (
+            "media",
+            &[
+                "hash",
+                "mime",
+                "bytes",
+                "path",
+                "width",
+                "height",
+                "duration_ms",
+                "waveform",
+                "source_url",
+                "last_access_at",
+            ],
+        ),
+        (
+            "outbox",
+            &[
+                "pk",
+                "temp_id",
+                "server_id",
+                "session",
+                "chat_id",
+                "kind",
+                "payload_json",
+                "file_path",
+                "state",
+                "attempts",
+                "last_error",
+                "server_msg_id",
+                "created_at",
+            ],
+        ),
+        (
+            "sync_state",
+            &[
+                "server_id",
+                "session",
+                "last_event_ts",
+                "last_overview_at",
+                "gap_fill_cursor",
+            ],
+        ),
+        ("settings", &["key", "value_json"]),
+    ];
+
+    /// A fresh file, migrated to `version`.
+    fn migrated(dir: &TempDir, version: usize) -> Connection {
+        let mut conn = open_writer(&dir.path().join("schema.db")).expect("opens");
+        MIGRATIONS.to_version(&mut conn, version).expect("migrates");
+        conn
+    }
+
+    fn strings(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(sql).expect("prepares");
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .expect("queries")
+            .collect::<Result<_, _>>()
+            .expect("reads")
+    }
+
+    fn table_sql(conn: &Connection, table: &str) -> String {
+        conn.query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |row| row.get(0),
+        )
+        .expect("table exists")
+    }
+
+    fn columns(conn: &Connection, table: &str) -> Vec<String> {
+        strings(
+            conn,
+            &format!("SELECT name FROM pragma_table_info('{table}') ORDER BY cid"),
+        )
+    }
+
+    /// AC1, R1: rusqlite_migration accepts the migration set.
+    #[test]
+    fn migrations_validate() {
+        MIGRATIONS.validate().expect("valid migrations");
+    }
+
+    /// AC1, R1, R3: an empty file migrates to v1 and gets every table.
+    #[test]
+    fn empty_file_migrates_to_v1() {
+        let dir = TempDir::new("empty-file");
+        let path = dir.path().join("empty.db");
+        std::fs::File::create(&path).expect("creates an empty file");
+        let mut conn = open_writer(&path).expect("opens");
+        MIGRATIONS.to_latest(&mut conn).expect("migrates");
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("reads user_version");
+        assert_eq!(version, 1);
+        let tables = strings(
+            &conn,
+            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+        );
+        assert_eq!(tables.len(), TABLES.len(), "{tables:?}");
+    }
+
+    /// AC1: the schema SQL is frozen in a snapshot. A change here needs a new
+    /// migration, never an edit to `001_init.sql`.
+    #[test]
+    fn schema_v1_matches_snapshot() {
+        let dir = TempDir::new("snapshot");
+        let conn = migrated(&dir, 1);
+        let mut stmt = conn
+            .prepare(
+                "SELECT type, name, sql FROM sqlite_master \
+                 WHERE sql IS NOT NULL ORDER BY type DESC, name",
+            )
+            .expect("prepares");
+        let schema = stmt
+            .query_map([], |row| {
+                Ok(format!(
+                    "-- {} {}\n{};\n",
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?
+                ))
+            })
+            .expect("queries")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("reads")
+            .join("\n");
+        insta::assert_snapshot!("schema_v1", schema);
+    }
+
+    /// R3: every Plan §4.5 table exists with its listed columns.
+    #[test]
+    fn schema_v1_has_every_plan_table_and_column() {
+        let dir = TempDir::new("columns");
+        let conn = migrated(&dir, 1);
+        let tables: BTreeSet<String> =
+            strings(&conn, "SELECT name FROM sqlite_master WHERE type = 'table'")
+                .into_iter()
+                .collect();
+        let expected: BTreeSet<String> = TABLES.iter().map(|(t, _)| (*t).to_owned()).collect();
+        assert_eq!(tables, expected);
+        for (table, expected) in TABLES {
+            assert_eq!(&columns(&conn, table), expected, "{table}");
+            assert!(
+                table_sql(&conn, table).trim_end().ends_with("STRICT"),
+                "{table} is STRICT"
+            );
+        }
+    }
+
+    /// R3: search (M1-11) and the event log (v1.0) come in later migrations.
+    #[test]
+    fn schema_v1_leaves_out_messages_fts_and_events_log() {
+        let dir = TempDir::new("left-out");
+        let conn = migrated(&dir, 1);
+        let names = strings(&conn, "SELECT name FROM sqlite_master");
+        assert!(!names.iter().any(|n| n.starts_with("messages_fts")));
+        assert!(!names.iter().any(|n| n == "events_log"));
+    }
+
+    /// Design note: every time column names its unit in a comment. A column
+    /// that looks like a time but isn't listed here fails, so new ones get
+    /// checked too.
+    #[test]
+    fn every_time_column_comments_its_unit() {
+        const SECONDS: &str = "Unix seconds";
+        const MILLIS: &str = "milliseconds";
+        const TIME_COLUMNS: &[(&str, &str, &str)] = &[
+            ("servers", "last_seen_at", SECONDS),
+            ("sessions", "last_activity_at", SECONDS),
+            ("chats", "last_ts", SECONDS),
+            ("chats", "muted_until", SECONDS),
+            ("messages", "ts", SECONDS),
+            ("messages", "edited_at", SECONDS),
+            ("reactions", "ts", SECONDS),
+            ("receipts", "ts", SECONDS),
+            ("contacts", "avatar_fetched_at", SECONDS),
+            ("groups", "fetched_at", SECONDS),
+            ("media", "duration_ms", MILLIS),
+            ("media", "last_access_at", SECONDS),
+            ("outbox", "created_at", SECONDS),
+            ("sync_state", "last_event_ts", SECONDS),
+            ("sync_state", "last_overview_at", SECONDS),
+            ("sync_state", "gap_fill_cursor", SECONDS),
+        ];
+        let looks_like_time = |column: &str| {
+            column == "ts"
+                || ["_ts", "_at", "_until", "_ms", "_cursor"]
+                    .iter()
+                    .any(|suffix| column.ends_with(suffix))
+        };
+
+        let dir = TempDir::new("time-units");
+        let conn = migrated(&dir, 1);
+        for (table, _) in TABLES {
+            let sql = table_sql(&conn, table);
+            for column in columns(&conn, table) {
+                let listed = TIME_COLUMNS
+                    .iter()
+                    .find(|(t, c, _)| t == table && *c == column);
+                if looks_like_time(&column) {
+                    assert!(listed.is_some(), "{table}.{column} is not listed");
+                }
+                let Some((_, _, unit)) = listed else { continue };
+                let line = sql
+                    .lines()
+                    .map(str::trim_start)
+                    .find(|line| line.split_whitespace().next() == Some(column.as_str()))
+                    .unwrap_or_else(|| panic!("{table}.{column} has a definition line"));
+                let comment = line.split_once("--").map(|(_, c)| c).unwrap_or_default();
+                assert!(comment.contains(unit), "{table}.{column}: {line}");
+            }
+        }
+    }
+
+    /// The 0-or-1 flag columns and the ack columns reject values outside
+    /// their range. Without the checks, a bad write reads back as `true` or
+    /// fails every later read of the row as corrupt.
+    #[test]
+    fn flag_and_ack_columns_reject_out_of_range_values() {
+        const FLAGS: &[(&str, &str)] = &[
+            ("chats", "archived"),
+            ("chats", "pinned"),
+            ("messages", "from_me"),
+            ("messages", "has_media"),
+            ("messages", "revoked"),
+            ("contacts", "is_my_contact"),
+            ("contacts", "is_blocked"),
+        ];
+        const ACKS: &[(&str, &str)] = &[("messages", "ack"), ("receipts", "ack")];
+        let dir = TempDir::new("checks");
+        let conn = migrated(&dir, 1);
+        let server = support::server_id(1);
+        conn.execute(
+            "INSERT INTO servers (id, name, base_url, engine, tier) \
+             VALUES (?1, 'S', 'http://localhost:3000', 'UNKNOWN', 'UNKNOWN')",
+            [server.to_string()],
+        )
+        .expect("inserts the server");
+        support::fill_every_child_table(&conn, server);
+
+        let set = |table: &str, column: &str, value: Option<i64>| {
+            conn.execute(&format!("UPDATE {table} SET {column} = ?1"), [value])
+        };
+        let checks = FLAGS
+            .iter()
+            .map(|column| (column, &[Some(0), Some(1)][..], &[Some(2), Some(-1)][..]))
+            .chain(ACKS.iter().map(|column| {
+                (
+                    column,
+                    &[Some(-1), Some(0), Some(4)][..],
+                    &[Some(-2), Some(5)][..],
+                )
+            }));
+        for ((table, column), valid, invalid) in checks {
+            for value in valid {
+                assert_eq!(
+                    set(table, column, *value).expect("in range"),
+                    1,
+                    "{table}.{column} = {value:?}"
+                );
+            }
+            for value in invalid {
+                let error = set(table, column, *value).expect_err("out of range");
+                assert_eq!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::ConstraintViolation),
+                    "{table}.{column} = {value:?}: {error}"
+                );
+            }
+        }
+        assert_eq!(
+            set("messages", "ack", None).expect("WAHA can send no ack"),
+            1
+        );
+    }
+
+    /// The columns the repositories read into a narrower Rust type reject
+    /// values that type can't hold: the unread counts are `u32` and the
+    /// session color is `u8`. Without the checks, one bad write fails every
+    /// later read of the row as corrupt.
+    #[test]
+    fn count_and_color_columns_reject_values_their_types_cannot_hold() {
+        const U32_MAX: i64 = 4_294_967_295;
+        let dir = TempDir::new("range-checks");
+        let conn = migrated(&dir, 1);
+        let server = support::server_id(1);
+        conn.execute(
+            "INSERT INTO servers (id, name, base_url, engine, tier) \
+             VALUES (?1, 'S', 'http://localhost:3000', 'UNKNOWN', 'UNKNOWN')",
+            [server.to_string()],
+        )
+        .expect("inserts the server");
+        support::fill_every_child_table(&conn, server);
+
+        let set = |table: &str, column: &str, value: Option<i64>| {
+            conn.execute(&format!("UPDATE {table} SET {column} = ?1"), [value])
+        };
+        /// Values to write into one column.
+        type Values = &'static [Option<i64>];
+        let checks: &[(&str, &str, Values, Values)] = &[
+            (
+                "chats",
+                "unread",
+                &[Some(0), Some(U32_MAX)],
+                &[Some(-1), Some(U32_MAX + 1)],
+            ),
+            (
+                "chats",
+                "unread_mentions",
+                &[Some(0), Some(U32_MAX)],
+                &[Some(-1), Some(U32_MAX + 1)],
+            ),
+            (
+                "sessions",
+                "color",
+                &[Some(0), Some(255), None],
+                &[Some(-1), Some(256)],
+            ),
+        ];
+        for (table, column, valid, invalid) in checks {
+            for value in *valid {
+                assert_eq!(
+                    set(table, column, *value).expect("in range"),
+                    1,
+                    "{table}.{column} = {value:?}"
+                );
+            }
+            for value in *invalid {
+                let error = set(table, column, *value).expect_err("out of range");
+                assert_eq!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::ConstraintViolation),
+                    "{table}.{column} = {value:?}: {error}"
+                );
+            }
+        }
+    }
+
+    /// One table's keys: primary key columns, UNIQUE constraints and named
+    /// indexes, as SQLite reports them.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Keys {
+        primary: Vec<String>,
+        unique: BTreeSet<Vec<String>>,
+        indexes: BTreeSet<(String, Vec<String>)>,
+    }
+
+    fn keys(conn: &Connection, table: &str) -> Keys {
+        let mut primary: Vec<(i64, String)> = {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT pk, name FROM pragma_table_info('{table}') WHERE pk > 0"
+                ))
+                .expect("prepares");
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .expect("queries")
+                .collect::<Result<_, _>>()
+                .expect("reads")
+        };
+        primary.sort();
+        let index_columns = |index: &str| {
+            strings(
+                conn,
+                &format!("SELECT name FROM pragma_index_info('{index}') ORDER BY seqno"),
+            )
+        };
+        let mut unique = BTreeSet::new();
+        let mut indexes = BTreeSet::new();
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT name, origin FROM pragma_index_list('{table}')"
+            ))
+            .expect("prepares");
+        let list: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("queries")
+            .collect::<Result<_, _>>()
+            .expect("reads");
+        for (name, origin) in list {
+            match origin.as_str() {
+                "u" => {
+                    unique.insert(index_columns(&name));
+                }
+                "c" => {
+                    let columns = index_columns(&name);
+                    indexes.insert((name, columns));
+                }
+                _ => {}
+            }
+        }
+        Keys {
+            primary: primary.into_iter().map(|(_, name)| name).collect(),
+            unique,
+            indexes,
+        }
+    }
+
+    fn owned(columns: &[&str]) -> Vec<String> {
+        columns.iter().map(|c| (*c).to_owned()).collect()
+    }
+
+    /// R4: the keys, uniques and indexes of every table.
+    #[test]
+    fn keys_and_uniques_match_the_spec() {
+        type Spec<'a> = (
+            &'a str,
+            &'a [&'a str],
+            &'a [&'a [&'a str]],
+            &'a [(&'a str, &'a [&'a str])],
+        );
+        const SPEC: &[Spec<'static>] = &[
+            ("servers", &["id"], &[], &[]),
+            ("sessions", &["server_id", "name"], &[], &[]),
+            (
+                "chats",
+                &["pk"],
+                &[&["server_id", "session", "chat_id"]],
+                &[
+                    ("chats_by_last_ts", &["last_ts", "pk"]),
+                    (
+                        "chats_by_session_last_ts",
+                        &["server_id", "session", "last_ts", "pk"],
+                    ),
+                ],
+            ),
+            (
+                "chat_aliases",
+                &["server_id", "session", "alias_id"],
+                &[],
+                &[("chat_aliases_by_chat", &["server_id", "session", "chat_id"])],
+            ),
+            (
+                "messages",
+                &["pk"],
+                &[&["server_id", "session", "msg_id"]],
+                &[
+                    (
+                        "messages_by_short_id",
+                        &["server_id", "session", "short_id"],
+                    ),
+                    (
+                        "messages_by_chat_ts",
+                        &["server_id", "session", "chat_id", "ts", "pk"],
+                    ),
+                ],
+            ),
+            ("reactions", &["message_pk", "sender_id"], &[], &[]),
+            ("receipts", &["message_pk", "participant"], &[], &[]),
+            ("contacts", &["server_id", "session", "id"], &[], &[]),
+            ("groups", &["pk"], &[&["server_id", "session", "id"]], &[]),
+            (
+                "group_participants",
+                &["group_pk", "participant_id"],
+                &[],
+                &[],
+            ),
+            ("labels", &["pk"], &[&["server_id", "session", "id"]], &[]),
+            (
+                "chat_labels",
+                &["chat_pk", "label_pk"],
+                &[],
+                &[("chat_labels_by_label", &["label_pk"])],
+            ),
+            ("media", &["hash"], &[], &[]),
+            (
+                "outbox",
+                &["pk"],
+                &[&["temp_id"]],
+                &[("outbox_by_session", &["server_id", "session", "pk"])],
+            ),
+            ("sync_state", &["server_id", "session"], &[], &[]),
+            ("settings", &["key"], &[], &[]),
+        ];
+        assert_eq!(SPEC.len(), TABLES.len(), "every table has a key spec");
+
+        let dir = TempDir::new("keys");
+        let conn = migrated(&dir, 1);
+        for (table, primary, unique, indexes) in SPEC {
+            let expected = Keys {
+                primary: owned(primary),
+                unique: unique.iter().map(|u| owned(u)).collect(),
+                indexes: indexes
+                    .iter()
+                    .map(|(name, columns)| ((*name).to_owned(), owned(columns)))
+                    .collect(),
+            };
+            assert_eq!(keys(&conn, table), expected, "{table}");
+        }
+    }
+
+    /// R4: every foreign key cascades on delete, and every table with a
+    /// `server_id` hangs off `servers`.
+    #[test]
+    fn every_child_table_cascades_from_its_parent() {
+        const LINKS: &[(&str, &str, &str, &str)] = &[
+            ("sessions", "server_id", "servers", "id"),
+            ("chats", "server_id", "servers", "id"),
+            ("chat_aliases", "server_id", "servers", "id"),
+            ("messages", "server_id", "servers", "id"),
+            ("reactions", "message_pk", "messages", "pk"),
+            ("receipts", "message_pk", "messages", "pk"),
+            ("contacts", "server_id", "servers", "id"),
+            ("groups", "server_id", "servers", "id"),
+            ("group_participants", "group_pk", "groups", "pk"),
+            ("labels", "server_id", "servers", "id"),
+            ("chat_labels", "chat_pk", "chats", "pk"),
+            ("chat_labels", "label_pk", "labels", "pk"),
+            ("outbox", "server_id", "servers", "id"),
+            ("sync_state", "server_id", "servers", "id"),
+        ];
+        let dir = TempDir::new("cascades");
+        let conn = migrated(&dir, 1);
+        let mut found = BTreeSet::new();
+        for (table, columns) in TABLES {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT \"from\", \"table\", \"to\", on_delete \
+                     FROM pragma_foreign_key_list('{table}')"
+                ))
+                .expect("prepares");
+            let links: Vec<(String, String, String, String)> = stmt
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .expect("queries")
+                .collect::<Result<_, _>>()
+                .expect("reads");
+            for (from, parent, to, on_delete) in links {
+                assert_eq!(on_delete, "CASCADE", "{table}.{from}");
+                found.insert(((*table).to_owned(), from, parent, to));
+            }
+            if columns.contains(&"server_id") {
+                assert!(
+                    found.contains(&(
+                        (*table).to_owned(),
+                        "server_id".to_owned(),
+                        "servers".to_owned(),
+                        "id".to_owned()
+                    )),
+                    "{table}.server_id references servers"
+                );
+            }
+        }
+        let expected: BTreeSet<_> = LINKS
+            .iter()
+            .map(|(t, f, p, c)| {
+                (
+                    (*t).to_owned(),
+                    (*f).to_owned(),
+                    (*p).to_owned(),
+                    (*c).to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(found, expected);
+    }
+}

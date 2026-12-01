@@ -1,0 +1,561 @@
+//! The `sessions` table: each server's WAHA sessions, keyed by
+//! `(server_id, name)`.
+
+use std::fmt;
+
+use rusqlite::{OptionalExtension, Row};
+use waha_types::{ChatId, ServerId, SessionKey, SessionStatus};
+
+use crate::repo::corrupt;
+use crate::{ReadConn, StoreError, WriteConn};
+
+/// The columns every session query reads, in [`RawSession::from_row`]'s
+/// order.
+macro_rules! session_columns {
+    () => {
+        "server_id, name, status, status_data_json, me_id, me_lid, me_pushname, metadata_json, \
+         config_json, config_hash, color, last_activity_at"
+    };
+}
+
+/// On a conflict, only WAHA's columns change: the app-owned `color` keeps
+/// its stored value.
+const UPSERT: &str = concat!(
+    "INSERT INTO sessions (",
+    session_columns!(),
+    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+     ON CONFLICT (server_id, name) DO UPDATE SET \
+     status = excluded.status, status_data_json = excluded.status_data_json, \
+     me_id = excluded.me_id, me_lid = excluded.me_lid, me_pushname = excluded.me_pushname, \
+     metadata_json = excluded.metadata_json, config_json = excluded.config_json, \
+     config_hash = excluded.config_hash, \
+     last_activity_at = excluded.last_activity_at"
+);
+
+const SET_COLOR: &str = "UPDATE sessions SET color = ?3 WHERE server_id = ?1 AND name = ?2";
+
+const DELETE: &str = "DELETE FROM sessions WHERE server_id = ?1 AND name = ?2";
+
+const GET: &str = concat!(
+    "SELECT ",
+    session_columns!(),
+    " FROM sessions WHERE server_id = ?1 AND name = ?2"
+);
+
+const LIST_BY_SERVER: &str = concat!(
+    "SELECT ",
+    session_columns!(),
+    " FROM sessions WHERE server_id = ?1 ORDER BY name"
+);
+
+/// A session row.
+///
+/// **Privacy:** `me_id`, `me_lid` and `me_pushname` identify the account:
+/// never log this type's `Debug` output at `info` or above. `Debug` prints
+/// the JSON columns (`status_data_json`, `metadata_json`, `config_json`)
+/// only as their length, because they can hold secrets; never log those
+/// fields themselves at any level.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Session {
+    /// The server and session name.
+    pub key: SessionKey,
+    /// The last status WAHA reported.
+    pub status: SessionStatus,
+    /// `status.data`, as JSON text. It can hold passkey challenge data:
+    /// never log it.
+    pub status_data_json: Option<String>,
+    /// The account's `@c.us` id.
+    pub me_id: Option<ChatId>,
+    /// The account's `@lid` id.
+    pub me_lid: Option<ChatId>,
+    /// The account's display name.
+    pub me_pushname: Option<String>,
+    /// The session's metadata, as JSON text. It is free-form user data:
+    /// never log it.
+    pub metadata_json: Option<String>,
+    /// The session's config, as JSON text. It can hold a proxy password,
+    /// webhook HMAC keys and custom headers in clear text: never log it.
+    pub config_json: Option<String>,
+    /// A hash of `config_json`, for read-merge-write checks.
+    pub config_hash: Option<String>,
+    /// The session's color: an index into the session palette.
+    pub color: Option<u8>,
+    /// The last activity, in Unix seconds.
+    pub last_activity_at: Option<i64>,
+}
+
+impl fmt::Debug for Session {
+    /// Like a derived `Debug`, but the JSON columns print only their length.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured, so a new field can't be left out by accident.
+        let Self {
+            key,
+            status,
+            status_data_json,
+            me_id,
+            me_lid,
+            me_pushname,
+            metadata_json,
+            config_json,
+            config_hash,
+            color,
+            last_activity_at,
+        } = self;
+        f.debug_struct("Session")
+            .field("key", key)
+            .field("status", status)
+            .field("status_data_json", &JsonLength(status_data_json))
+            .field("me_id", me_id)
+            .field("me_lid", me_lid)
+            .field("me_pushname", me_pushname)
+            .field("metadata_json", &JsonLength(metadata_json))
+            .field("config_json", &JsonLength(config_json))
+            .field("config_hash", config_hash)
+            .field("color", color)
+            .field("last_activity_at", last_activity_at)
+            .finish()
+    }
+}
+
+/// Stands in for a JSON column in `Debug` output: `None`, or
+/// `Some(<n bytes>)`.
+struct JsonLength<'a>(&'a Option<String>);
+
+impl fmt::Debug for JsonLength<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            None => f.write_str("None"),
+            Some(json) => write!(f, "Some(<{} bytes>)", json.len()),
+        }
+    }
+}
+
+/// Inserts the session, or updates WAHA's columns of the stored one.
+///
+/// The app-owned `color` is written only when the session is new: a resync
+/// never changes it. Change it with [`set_color`].
+///
+/// # Errors
+///
+/// A foreign key violation when the server doesn't exist, or any SQLite
+/// error.
+pub fn upsert(conn: &WriteConn<'_>, session: &Session) -> Result<(), StoreError> {
+    conn.inner
+        .prepare_cached(UPSERT)?
+        .execute(rusqlite::params![
+            session.key.server.to_string(),
+            session.key.name,
+            session.status.as_str(),
+            session.status_data_json,
+            session.me_id.as_ref().map(ToString::to_string),
+            session.me_lid.as_ref().map(ToString::to_string),
+            session.me_pushname,
+            session.metadata_json,
+            session.config_json,
+            session.config_hash,
+            session.color,
+            session.last_activity_at,
+        ])?;
+    Ok(())
+}
+
+/// Sets the session's color, an index into the session palette, or clears
+/// it with `None`.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the session doesn't exist, or any SQLite
+/// error.
+pub fn set_color(
+    conn: &WriteConn<'_>,
+    key: &SessionKey,
+    color: Option<u8>,
+) -> Result<(), StoreError> {
+    let changed = conn
+        .inner
+        .prepare_cached(SET_COLOR)?
+        .execute(rusqlite::params![key.server.to_string(), key.name, color])?;
+    match changed {
+        0 => Err(StoreError::NotFound),
+        _ => Ok(()),
+    }
+}
+
+/// Deletes the session row. Returns whether one was deleted.
+///
+/// Cached chats and messages stay: they hang off the server, not the
+/// session (an open question on #30 and #35).
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn delete(conn: &WriteConn<'_>, key: &SessionKey) -> Result<bool, StoreError> {
+    let deleted = conn
+        .inner
+        .prepare_cached(DELETE)?
+        .execute(rusqlite::params![key.server.to_string(), key.name])?;
+    Ok(deleted > 0)
+}
+
+/// The session, if any.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn get(conn: &ReadConn<'_>, key: &SessionKey) -> Result<Option<Session>, StoreError> {
+    conn.inner
+        .prepare_cached(GET)?
+        .query_row(
+            rusqlite::params![key.server.to_string(), key.name],
+            RawSession::from_row,
+        )
+        .optional()?
+        .map(RawSession::decode)
+        .transpose()
+}
+
+/// The server's sessions, by name.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn list_by_server(conn: &ReadConn<'_>, server: ServerId) -> Result<Vec<Session>, StoreError> {
+    let raw = conn
+        .inner
+        .prepare_cached(LIST_BY_SERVER)?
+        .query_map([server.to_string()], RawSession::from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    raw.into_iter().map(RawSession::decode).collect()
+}
+
+/// A session row as SQLite returns it, before decoding.
+struct RawSession {
+    server_id: String,
+    name: String,
+    status: String,
+    status_data_json: Option<String>,
+    me_id: Option<String>,
+    me_lid: Option<String>,
+    me_pushname: Option<String>,
+    metadata_json: Option<String>,
+    config_json: Option<String>,
+    config_hash: Option<String>,
+    color: Option<i64>,
+    last_activity_at: Option<i64>,
+}
+
+impl RawSession {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            server_id: row.get(0)?,
+            name: row.get(1)?,
+            status: row.get(2)?,
+            status_data_json: row.get(3)?,
+            me_id: row.get(4)?,
+            me_lid: row.get(5)?,
+            me_pushname: row.get(6)?,
+            metadata_json: row.get(7)?,
+            config_json: row.get(8)?,
+            config_hash: row.get(9)?,
+            color: row.get(10)?,
+            last_activity_at: row.get(11)?,
+        })
+    }
+
+    fn decode(self) -> Result<Session, StoreError> {
+        let chat = |id: Option<String>, column| {
+            id.map(|id| ChatId::parse(&id).map_err(|_| corrupt("sessions", column)))
+                .transpose()
+        };
+        Ok(Session {
+            key: SessionKey {
+                server: self
+                    .server_id
+                    .parse()
+                    .map_err(|_| corrupt("sessions", "server_id"))?,
+                name: self.name,
+            },
+            status: SessionStatus::from_wire(&self.status),
+            status_data_json: self.status_data_json,
+            me_id: chat(self.me_id, "me_id")?,
+            me_lid: chat(self.me_lid, "me_lid")?,
+            me_pushname: self.me_pushname,
+            metadata_json: self.metadata_json,
+            config_json: self.config_json,
+            config_hash: self.config_hash,
+            color: self
+                .color
+                .map(|c| u8::try_from(c).map_err(|_| corrupt("sessions", "color")))
+                .transpose()?,
+            last_activity_at: self.last_activity_at,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::ErrorCode;
+
+    use super::*;
+    use crate::repo::{chats, messages, servers};
+    use crate::test_support::{self as support, TempDir};
+
+    fn full_session(key: SessionKey) -> Session {
+        Session {
+            key,
+            status: SessionStatus::Working,
+            status_data_json: Some(r#"{"qr":null}"#.to_owned()),
+            me_id: Some(support::chat_id("15550001111")),
+            me_lid: Some(ChatId::parse("100000000000001@lid").expect("valid")),
+            me_pushname: Some("Me".to_owned()),
+            metadata_json: Some(r#"{"team":"sales"}"#.to_owned()),
+            config_json: Some(r#"{"webhooks":[]}"#.to_owned()),
+            config_hash: Some("abc123".to_owned()),
+            color: Some(4),
+            last_activity_at: Some(1_767_139_200),
+        }
+    }
+
+    #[test]
+    fn session_upsert_inserts_then_replaces() {
+        let dir = TempDir::new("session-upsert");
+        let conn = support::migrated_conn(&dir);
+        let server = support::server(1);
+        servers::insert(&WriteConn::new(&conn), &server).expect("inserts");
+        let key = support::session_key(server.id, "default");
+
+        let first = full_session(key.clone());
+        upsert(&WriteConn::new(&conn), &first).expect("inserts");
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key).expect("reads"),
+            Some(first.clone())
+        );
+
+        // Every WAHA column is replaced; the color stays (it is app-owned).
+        let second = Session {
+            status: SessionStatus::Unknown("NEW_STATUS".to_owned()),
+            color: first.color,
+            ..support::session(key.clone())
+        };
+        upsert(&WriteConn::new(&conn), &second).expect("replaces");
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key).expect("reads"),
+            Some(second)
+        );
+        assert_eq!(
+            list_by_server(&ReadConn::new(&conn), server.id)
+                .expect("lists")
+                .len(),
+            1,
+            "(server_id, name) is the key"
+        );
+    }
+
+    /// A resync upserts WAHA's view of the session, which has no color. The
+    /// color the app assigned when the session was new (M1-15 R11) stays.
+    #[test]
+    fn session_upsert_keeps_its_color() {
+        let dir = TempDir::new("session-color");
+        let conn = support::migrated_conn(&dir);
+        let server = support::server(1);
+        servers::insert(&WriteConn::new(&conn), &server).expect("inserts");
+        let key = support::session_key(server.id, "default");
+        let first = full_session(key.clone());
+        upsert(&WriteConn::new(&conn), &first).expect("inserts");
+
+        for color in [None, Some(1)] {
+            let resynced = Session {
+                status: SessionStatus::Stopped,
+                color,
+                ..first.clone()
+            };
+            upsert(&WriteConn::new(&conn), &resynced).expect("updates");
+            assert_eq!(
+                get(&ReadConn::new(&conn), &key).expect("reads"),
+                Some(Session {
+                    color: first.color,
+                    ..resynced
+                }),
+                "resynced with color {color:?}"
+            );
+        }
+    }
+
+    /// `set_color` changes one session's color, and only that; a session
+    /// that doesn't exist gives `NotFound`.
+    #[test]
+    fn session_set_color_changes_only_the_color() {
+        let dir = TempDir::new("session-set-color");
+        let conn = support::migrated_conn(&dir);
+        let server = support::server(1);
+        servers::insert(&WriteConn::new(&conn), &server).expect("inserts");
+        let key = support::session_key(server.id, "default");
+        let other = support::session_key(server.id, "work");
+        let first = full_session(key.clone());
+        upsert(&WriteConn::new(&conn), &first).expect("inserts");
+        upsert(&WriteConn::new(&conn), &full_session(other.clone())).expect("inserts");
+
+        let w = WriteConn::new(&conn);
+        set_color(&w, &key, Some(2)).expect("sets");
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key).expect("reads"),
+            Some(Session {
+                color: Some(2),
+                ..first.clone()
+            })
+        );
+        set_color(&w, &key, None).expect("clears");
+        assert_eq!(
+            get(&ReadConn::new(&conn), &key).expect("reads"),
+            Some(Session {
+                color: None,
+                ..first
+            })
+        );
+        assert_eq!(
+            get(&ReadConn::new(&conn), &other)
+                .expect("reads")
+                .and_then(|s| s.color),
+            Some(4),
+            "the other session keeps its color"
+        );
+        let missing = support::session_key(server.id, "missing");
+        assert!(matches!(
+            set_color(&w, &missing, Some(1)),
+            Err(StoreError::NotFound)
+        ));
+    }
+
+    /// `Debug` never prints the JSON columns: the config can hold a proxy
+    /// password and webhook HMAC keys (research engines-config-infra.md,
+    /// gotcha 14), and status data can hold a passkey challenge.
+    #[test]
+    fn session_debug_hides_config_metadata_and_status_data() {
+        let key = support::session_key(support::server_id(1), "default");
+        let session = Session {
+            status_data_json: Some(r#"{"challenge":"PASSKEY-SECRET"}"#.to_owned()),
+            metadata_json: Some(r#"{"crm":"META-SECRET"}"#.to_owned()),
+            config_json: Some(
+                r#"{"proxy":{"server":"proxy:3128","password":"PROXY-SECRET"},"webhooks":[{"hmac":{"key":"HMAC-SECRET"},"customHeaders":[{"name":"x","value":"HEADER-SECRET"}]}]}"#
+                    .to_owned(),
+            ),
+            ..full_session(key)
+        };
+        for debug in [format!("{session:?}"), format!("{session:#?}")] {
+            for secret in [
+                "PASSKEY-SECRET",
+                "META-SECRET",
+                "PROXY-SECRET",
+                "HMAC-SECRET",
+                "HEADER-SECRET",
+            ] {
+                assert!(!debug.contains(secret), "{secret} in {debug}");
+            }
+        }
+        let debug = format!("{session:?}");
+        let config_len = session.config_json.as_ref().map_or(0, String::len);
+        assert!(
+            debug.contains(&format!("config_json: Some(<{config_len} bytes>)")),
+            "{debug}"
+        );
+        assert!(debug.contains("config_hash: Some(\"abc123\")"), "{debug}");
+        let empty = Session {
+            config_json: None,
+            ..session
+        };
+        assert!(format!("{empty:?}").contains("config_json: None"));
+    }
+
+    #[test]
+    fn session_get_unknown_is_none() {
+        let dir = TempDir::new("session-unknown");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let other = support::session_key(key.server, "other");
+        assert_eq!(get(&ReadConn::new(&conn), &other).expect("reads"), None);
+    }
+
+    #[test]
+    fn session_delete_removes_only_that_session() {
+        let dir = TempDir::new("session-delete");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let other = support::session_key(key.server, "work");
+        upsert(&WriteConn::new(&conn), &support::session(other.clone())).expect("inserts");
+
+        assert!(delete(&WriteConn::new(&conn), &key).expect("deletes"));
+        assert!(!delete(&WriteConn::new(&conn), &key).expect("deletes nothing"));
+        assert_eq!(get(&ReadConn::new(&conn), &key).expect("reads"), None);
+        assert!(get(&ReadConn::new(&conn), &other).expect("reads").is_some());
+    }
+
+    /// Pins the open question on #30 and #35: deleting a session row keeps
+    /// its cached chats and messages, which hang off the server.
+    #[test]
+    fn session_delete_keeps_its_cached_chats_and_messages() {
+        let dir = TempDir::new("session-delete-cache");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("15550001111");
+        chats::upsert(&WriteConn::new(&conn), &support::chat(&key, &chat, 10)).expect("inserts");
+        let message = support::message(&key, &chat, "AAAA", 10);
+        messages::upsert(&WriteConn::new(&conn), &message).expect("inserts");
+
+        assert!(delete(&WriteConn::new(&conn), &key).expect("deletes"));
+        assert!(
+            chats::get(&ReadConn::new(&conn), &key, &chat)
+                .expect("reads")
+                .is_some()
+        );
+        assert!(
+            messages::get(&ReadConn::new(&conn), &key, &message.id)
+                .expect("reads")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn sessions_list_by_server_is_scoped_and_sorted() {
+        let dir = TempDir::new("session-list");
+        let conn = support::migrated_conn(&dir);
+        let one = support::server(1);
+        let two = support::server(2);
+        for server in [&one, &two] {
+            servers::insert(&WriteConn::new(&conn), server).expect("inserts");
+        }
+        for name in ["work", "default", "zeta"] {
+            upsert(
+                &WriteConn::new(&conn),
+                &support::session(support::session_key(one.id, name)),
+            )
+            .expect("inserts");
+        }
+        upsert(
+            &WriteConn::new(&conn),
+            &support::session(support::session_key(two.id, "alpha")),
+        )
+        .expect("inserts");
+
+        let names: Vec<String> = list_by_server(&ReadConn::new(&conn), one.id)
+            .expect("lists")
+            .into_iter()
+            .map(|s| s.key.name)
+            .collect();
+        assert_eq!(names, ["default", "work", "zeta"]);
+        assert_eq!(
+            list_by_server(&ReadConn::new(&conn), support::server_id(3)).expect("lists"),
+            []
+        );
+    }
+
+    #[test]
+    fn session_for_an_unknown_server_is_rejected() {
+        let dir = TempDir::new("session-fk");
+        let conn = support::migrated_conn(&dir);
+        let key = support::session_key(support::server_id(9), "default");
+        let error = upsert(&WriteConn::new(&conn), &support::session(key)).expect_err("no server");
+        assert_eq!(error.sqlite_code(), Some(ErrorCode::ConstraintViolation));
+    }
+}

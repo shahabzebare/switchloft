@@ -12,3 +12,14 @@ workspace = true
 
 [dependencies]
 waha-types.workspace = true
+rusqlite.workspace = true
+rusqlite_migration.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# The writer thread's own runtime (time driver for the 16 ms window), its
+# channels, the read pool's semaphore and spawn_blocking.
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
