@@ -832,19 +832,34 @@ mod tests {
             .expect("every query runs");
     }
 
-    /// R5: the query starts from the FTS5 index (`M`: a MATCH) and reads
-    /// each matching message by its primary key; it never scans `messages`.
-    /// The matches are then sorted by `(ts, pk)`: the FTS5 rowid is the pk,
-    /// not the time, so no index gives that order. Pinned word for word (the
-    /// SQLite build is bundled, so the text is the same on every OS).
+    /// R5, R6: the query runs in two steps, so the cost of a page doesn't
+    /// grow with the snippets of every match.
+    ///
+    /// 1. `page`: the page's row ids. It starts from the FTS5 index (`M`: a
+    ///    MATCH) and reads each matching message by its primary key; it
+    ///    never scans `messages`. The matches are sorted by `(ts, pk)` (the
+    ///    FTS5 rowid is the pk, not the time, so no index gives that order)
+    ///    and cut to the page. No snippet is computed here: SQLite computes
+    ///    every result column before a row goes into the sorter, and
+    ///    `snippet()` reads and tokenizes the whole message again.
+    /// 2. The same MATCH, joined to `page` through a Bloom filter and an
+    ///    index on its pk, so `snippet()` runs only for the page's rows.
+    ///
+    /// Pinned word for word (the SQLite build is bundled, so the text is the
+    /// same on every OS).
     #[test]
-    fn search_query_uses_the_fts_index_and_the_message_primary_key() {
+    fn search_query_pages_row_ids_first_and_snippets_only_the_page() {
         let dir = TempDir::new("search-plan");
         let conn = support::migrated_conn(&dir);
         assert_eq!(
             support::query_plan(&conn, SEARCH),
-            "SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
+            "MATERIALIZE page\n\
+             SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
              SEARCH m USING INTEGER PRIMARY KEY (rowid=?)\n\
+             USE TEMP B-TREE FOR ORDER BY\n\
+             SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
+             BLOOM FILTER ON page (pk=?)\n\
+             SEARCH page USING AUTOMATIC COVERING INDEX (pk=?)\n\
              USE TEMP B-TREE FOR ORDER BY"
         );
     }
