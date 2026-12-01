@@ -43,10 +43,11 @@ pub enum WsSignal {
     Reconnected {
         /// The server.
         server: ServerId,
-        /// Local Unix milliseconds when the last event before the drop was
-        /// received (the time the first socket opened, if no event came
-        /// since). Pings, pongs and frames that weren't delivered don't
-        /// move it, so it is never later than the gap.
+        /// Local Unix milliseconds when the last frame before the drop was
+        /// read: an event, a pong, a ping, or any other frame (spec R6).
+        /// When the dropped socket got no frame at all, the time it opened.
+        /// The server's frames arrive in order, so everything it sent
+        /// before that time has arrived.
         gap_since: i64,
     },
 }

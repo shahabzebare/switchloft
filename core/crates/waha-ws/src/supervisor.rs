@@ -1,7 +1,7 @@
 //! The task behind one server (spec R5, R6, R10, R11): dial, report the
 //! open, run the connection, report the drop, wait out the backoff, and
 //! again, until the client stops. The dedupe set and the time of the last
-//! event live here, across reconnects.
+//! frame live here, across reconnects.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -108,36 +108,38 @@ where
     async fn run(mut self) {
         let mut backoff = BackoffState::new(self.settings.backoff);
         let mut seen = SeenIds::new(SEEN_CAPACITY);
-        // Wall-clock ms of the last delivered event; the first open until
-        // one arrives. `None` until the first open.
-        let mut last_event_ms: Option<i64> = None;
+        // Wall-clock ms of the last frame read, or of the last open if no
+        // frame came since (spec R6). `None` until the first open.
+        let mut last_frame_ms: Option<i64> = None;
         loop {
             let reason = match self.attempt().await {
                 Attempt::Stopped => return,
                 Attempt::Failed(reason) => reason,
                 Attempt::Open(mut ws) => {
                     backoff.on_open(Instant::now());
-                    let signal = match last_event_ms {
-                        None => {
-                            last_event_ms = Some(self.clock.now_ms());
-                            WsSignal::Connected {
-                                server: self.settings.server,
-                            }
-                        }
+                    let signal = match last_frame_ms {
+                        None => WsSignal::Connected {
+                            server: self.settings.server,
+                        },
                         Some(gap_since) => WsSignal::Reconnected {
                             server: self.settings.server,
                             gap_since,
                         },
                     };
+                    // Each open starts the gap over: anything the server
+                    // sends from now on arrives on this socket. A quiet
+                    // connection then reports its own open, never an older
+                    // time the last `Reconnected` already covered.
+                    let mut last = self.clock.now_ms();
+                    last_frame_ms = Some(last);
                     tracing::info!("connected");
                     let end = if self.signal(signal).await {
-                        let mut last = last_event_ms.unwrap_or_default();
                         let end = run_connection(
                             &mut ws,
                             Link {
                                 tx: &self.tx,
                                 seen: &mut seen,
-                                last_event_ms: &mut last,
+                                last_frame_ms: &mut last,
                                 clock: &self.clock,
                                 heartbeat: self.settings.heartbeat,
                                 reconnect: &self.reconnect,
@@ -145,7 +147,7 @@ where
                             },
                         )
                         .await;
-                        last_event_ms = Some(last);
+                        last_frame_ms = Some(last);
                         end
                     } else {
                         ConnEnd::Stopped

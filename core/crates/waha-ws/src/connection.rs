@@ -24,8 +24,9 @@ use crate::output::{DisconnectReason, WsOutput};
 pub(crate) struct Link<'a, C> {
     pub(crate) tx: &'a mpsc::Sender<WsOutput>,
     pub(crate) seen: &'a mut SeenIds,
-    /// Wall-clock ms when the last delivered event was received.
-    pub(crate) last_event_ms: &'a mut i64,
+    /// Wall-clock ms when the last frame of any kind was read (spec R6).
+    /// The supervisor sets it at the open.
+    pub(crate) last_frame_ms: &'a mut i64,
     pub(crate) clock: &'a C,
     pub(crate) heartbeat: Heartbeat,
     pub(crate) reconnect: &'a Notify,
@@ -55,7 +56,7 @@ where
     let Link {
         tx,
         seen,
-        last_event_ms,
+        last_frame_ms,
         clock,
         heartbeat,
         reconnect,
@@ -95,11 +96,13 @@ where
                 });
             }
         };
-        // Any frame shows the server is there: text, binary, ping or pong.
+        // Any frame shows the server is there: text, binary, ping, pong or
+        // close. TCP keeps order, so everything it sent before this frame
+        // has arrived: the gap starts no earlier than now (spec R6).
+        *last_frame_ms = clock.now_ms();
         idle_deadline = Instant::now() + heartbeat.idle_timeout;
         match message {
             Message::Text(text) => {
-                let received_ms = clock.now_ms();
                 let envelope = match decode(text.as_str()) {
                     Ok(envelope) => envelope,
                     Err(error) => {
@@ -119,9 +122,8 @@ where
                 if !deliver(tx, stop, WsOutput::Event(Box::new(envelope))).await {
                     return ConnEnd::Stopped;
                 }
-                // Only a delivered event counts as seen and moves the gap.
+                // Only a delivered event counts as seen.
                 seen.record(&id);
-                *last_event_ms = received_ms;
                 // Time spent waiting for the consumer is not the server's.
                 idle_deadline = Instant::now() + heartbeat.idle_timeout;
             }
