@@ -418,14 +418,12 @@ mod tests {
         );
     }
 
-    /// Plan §7 row "Pre-generated message id": ✓ ✓ ✓ ✓, 2026.4.3. WEBJS
-    /// and WPP are Unknown, following research sending §4 ("not stated").
+    /// Plan §7 row "Pre-generated message id": ✓ ✓ ✓ ✓, 2026.4.3. The
+    /// spec allows a research override only for delete chat, so WEBJS and
+    /// WPP follow Plan §7 even though research sending §4 says "not stated".
     #[test]
-    fn pregenerated_message_id_row_is_unknown_on_webjs_and_wpp() {
-        assert_eq!(
-            row(Action::PregeneratedMessageId),
-            [UNKNOWN, UNKNOWN, YES, YES]
-        );
+    fn pregenerated_message_id_row_is_yes_on_every_engine() {
+        assert_eq!(row(Action::PregeneratedMessageId), [YES, YES, YES, YES]);
     }
 
     /// Plan §7 row "`message.ack` / `presence.update`": tagsEventsOn ✓ ✓ ✓.
