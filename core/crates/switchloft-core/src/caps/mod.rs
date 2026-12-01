@@ -12,8 +12,8 @@
 //!   enable the action and learn from the first response, so the UI treats
 //!   `Unknown` as enabled.
 //!
-//! Learning: the core calls [`Caps::load`] once it knows a server's engine
-//! and version, and [`Caps::learn`] after a call that answers the
+//! Learning: the core calls [`Caps::load`] each time it learns a server's
+//! engine and version, and [`Caps::learn`] after a call that answers the
 //! question (spec R5). Both take a [`LearnedStore`]:
 //! [`SettingsLearnedStore`] keeps the answers in the store's `settings`
 //! table between runs, and [`MemoryLearnedStore`] keeps them in memory.
@@ -354,13 +354,22 @@ impl Caps {
         action: Action,
     ) -> Capability {
         let learned = self.learned_answer(server, action);
-        table::rule(action).map_or(Capability::Unknown, |rule| {
+        let rule = table::rule(action);
+        debug_assert!(rule.is_some(), "{action:?} has no rule in the table");
+        rule.map_or(Capability::Unknown, |rule| {
             table::evaluate(rule, server, session, learned)
         })
     }
 
     /// Restores the answers saved for `server`, for example after a
-    /// restart. Call it once the server's facts are known.
+    /// restart.
+    ///
+    /// Call it every time the server's facts change, not only once: after
+    /// the first probe, and after each re-probe that finds an engine or
+    /// version. Memory holds one set per server, for the facts last used,
+    /// so a `learn` with partly known facts (a failed re-probe) replaces
+    /// the set in memory; the store keeps the saved one, and this call
+    /// brings it back once the facts are known again.
     ///
     /// Answers saved with another engine or version are dropped: memory
     /// starts empty for the current facts, and the store's set is replaced
@@ -396,9 +405,12 @@ impl Caps {
     /// session without the store: the answer applies to every session on
     /// the server.
     ///
-    /// The answer applies at once. It replaces the server's set when the
-    /// set has another engine or version. It is saved only when the engine
-    /// and version are both known; otherwise it lasts for this run.
+    /// The answer applies once any earlier `load` or `learn` has finished
+    /// saving: one lock, shared by every server, orders them, so a slow
+    /// save delays the next answer until it is done. It replaces the
+    /// server's set in memory when the set has another engine or version.
+    /// It is saved only when the engine and version are both known;
+    /// otherwise it lasts until the facts change or the app quits.
     ///
     /// # Errors
     ///

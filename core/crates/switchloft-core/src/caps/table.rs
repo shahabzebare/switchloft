@@ -1,9 +1,10 @@
 //! The Plan §7 capability matrix as data (spec R2).
 //!
 //! One [`Rule`] per [`Action`], each with a comment quoting its Plan §7
-//! row, so a WAHA change is reviewed in this one file. Where research
-//! disagrees with Plan §7, the rule follows research and its comment says
-//! so.
+//! row, so a WAHA change is reviewed in this one file. The rules follow
+//! Plan §7, except where the spec (#33) lets research override it: delete
+//! chat on NOWEB. Where research disagrees elsewhere, the rule still
+//! follows Plan §7, and its comment and the [`Action`] docs say how.
 
 use waha_types::{Engine, Tier, WahaVersion};
 
@@ -118,10 +119,10 @@ pub(crate) static TABLE: &[Rule] = &[
     // Plan §7 row: "Gap-fill `chats/all/messages` | – | – | ✓ | ✓".
     Rule::new(Action::GapFillAllMessages, [N, N, Y, Y], None, None),
     // Plan §7 row: "Pre-generated message id | ✓ | ✓ | ✓ | ✓ | 2026.4.3;
-    // text/poll/location/vCard/forward only". Research disagrees for WEBJS
-    // and WPP (sending §4 "not stated", apps §8.3 NOWEB and GOWS only), but
-    // the spec allows a research override only for delete chat, so this
-    // row follows Plan §7: see the Action docs.
+    // text/poll/location/vCard/forward only". Research doesn't confirm
+    // WEBJS and WPP (sending §4 "not stated", apps §8.3 NOWEB and GOWS
+    // only), but the spec allows a research override only for delete chat,
+    // so this row follows Plan §7: see the Action docs.
     Rule::new(
         Action::PregeneratedMessageId,
         [Y, Y, Y, Y],
@@ -232,9 +233,14 @@ pub(crate) static TABLE: &[Rule] = &[
     Rule::new(Action::SendMedia, [Y, Y, Y, Y], None, CORE_BEFORE_2026_6_1),
 ];
 
-/// The rule for `action`. A test checks that every action has exactly one.
+/// The rule for `action`. Tests check that every action has exactly one,
+/// and that the table follows [`Action::ALL`], whose order is the
+/// variants' declaration order, so an action's discriminant is its rule's
+/// index. `None` if the table is ever out of order.
 pub(crate) fn rule(action: Action) -> Option<&'static Rule> {
-    TABLE.iter().find(|rule| rule.action == action)
+    TABLE
+        .get(action as usize)
+        .filter(|rule| rule.action == action)
 }
 
 impl SessionFacts {
