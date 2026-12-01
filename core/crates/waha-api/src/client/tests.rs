@@ -275,6 +275,27 @@ async fn dot_segment_path_is_refused_before_sending() {
     assert!(received(&server).await.is_empty(), "nothing was sent");
 }
 
+/// R4: an endpoint that forgets `path::segment` can't send a raw `@`; the
+/// request is refused before anything goes out.
+#[tokio::test]
+async fn unescaped_at_sign_in_path_is_refused_before_sending() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let result: Result<Value, ApiError> = client(&server.uri())
+        .get(session(), "/api/default/chats/123@c.us/messages", &[])
+        .await;
+    let requests = received(&server).await;
+    let sent: Vec<&str> = requests.iter().map(|request| request.url.path()).collect();
+    assert!(sent.is_empty(), "nothing was sent, but got {sent:?}");
+    assert!(
+        matches!(result, Err(ApiError::InvalidRequest { .. })),
+        "{result:?}"
+    );
+}
+
 // ---- R3 (AC2): the API key header -------------------------------------------
 
 #[tokio::test]

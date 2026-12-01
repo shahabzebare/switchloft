@@ -232,6 +232,42 @@ mod tests {
         }
     }
 
+    /// R4 holds even when a caller forgets [`segment`]: a character that
+    /// `segment` would escape, or a broken escape, is refused rather than
+    /// sent as it is. The URL parser alone keeps all of these.
+    #[test]
+    fn join_refuses_a_segment_that_was_not_escaped() {
+        for path in [
+            "/api/default/chats/123@c.us/messages",
+            "/api/a:b",
+            "/api/a+b",
+            "/api/a=b",
+            "/api/a,b",
+            "/api/a;b",
+            "/api/a!b",
+            "/api/a$b",
+            "/api/a&b",
+            "/api/a'b",
+            "/api/a(b)",
+            "/api/a*b",
+            "/api/50%",
+            "/api/a%4",
+            "/api/a%zz",
+        ] {
+            assert!(
+                join(&url("https://h/waha"), path, &[]).is_err(),
+                "{path:?}"
+            );
+        }
+        // What `segment` makes, and the `/` between segments, still join.
+        let path = format!(
+            "/api/{}/chats/{}/messages",
+            segment("my session"),
+            segment("123@c.us")
+        );
+        assert!(join(&url("https://h/waha"), &path, &[]).is_ok());
+    }
+
     #[test]
     fn join_refuses_empty_segments() {
         for path in ["", "/", "/api/sessions/", "/api//sessions", "//api"] {
