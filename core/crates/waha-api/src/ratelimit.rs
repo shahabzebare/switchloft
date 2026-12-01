@@ -205,6 +205,45 @@ mod tests {
         assert_eq!(bucket.grants(), 25);
     }
 
+    /// Callers that are cancelled while they wait (an aborted task, the
+    /// losing branch of a `select!`, a `timeout`) give their slot back: the
+    /// next caller waits for the bucket, not for the slots nobody used.
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_waiters_do_not_delay_later_callers() {
+        let bucket = Arc::new(TokenBucket::new(RateLimit::default()));
+        for _ in 0..10 {
+            bucket.acquire().await;
+        }
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut waiters = JoinSet::new();
+        for _ in 0..50 {
+            let bucket = Arc::clone(&bucket);
+            let started = Arc::clone(&started);
+            waiters.spawn(async move {
+                // No `.await` between the count and the first poll of
+                // `acquire`, so a count of 50 means all 50 are waiting.
+                started.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                bucket.acquire().await;
+            });
+        }
+        while started.load(std::sync::atomic::Ordering::Relaxed) < 50 {
+            tokio::task::yield_now().await;
+        }
+        waiters.abort_all();
+        while let Some(joined) = waiters.join_next().await {
+            assert!(joined.is_err_and(|err| err.is_cancelled()), "aborted");
+        }
+
+        let start = Instant::now();
+        bucket.acquire().await;
+        assert_eq!(
+            millis_since(start),
+            200,
+            "one interval after the burst, as if the 50 had never asked"
+        );
+        assert_eq!(bucket.grants(), 11);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn other_rates_space_requests_by_one_over_the_rate() {
         let bucket = TokenBucket::new(rate(2, 1));
