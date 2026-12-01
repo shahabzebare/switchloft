@@ -7,7 +7,7 @@
 
 use waha_types::{Engine, Tier, WahaVersion};
 
-use super::{Action, Capability, Reason, ServerFacts, SessionFacts};
+use super::{Action, Capability, Learned, Reason, ServerFacts, SessionFacts};
 
 /// One engine's cell in a Plan §7 row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,18 +247,26 @@ impl SessionFacts {
     }
 }
 
-/// The rule's answer for this server and session (spec R3).
+/// The rule's answer for this server and session (spec R3), given the
+/// answer learned on this server's engine and version, if any (spec R5).
 ///
-/// The checks run in R3's order, and any definite `No` wins over
-/// `Unknown`: a `–` cell, then a known version below the minimum, then
-/// the CORE tier limit, then a failed session condition. `Unknown` comes
-/// from a `?` cell, an unknown engine, an unknown version where a minimum
-/// applies, or a session condition without a config.
+/// A learned Unsupported comes first: a 501 or 404 overrides the table
+/// (Plan §7). Then the checks run in R3's order, and any definite `No`
+/// wins over `Unknown`: a `–` cell, then a known version below the
+/// minimum, then the CORE tier limit, then a failed session condition.
+/// `Unknown` comes from a `?` cell, an unknown engine, an unknown version
+/// where a minimum applies, or a session condition without a config. A
+/// learned Supported clears only the first three: the session condition
+/// belongs to each session, not to the server.
 pub(crate) fn evaluate(
     rule: &Rule,
     server: &ServerFacts,
     session: Option<&SessionFacts>,
+    learned: Option<Learned>,
 ) -> Capability {
+    if learned == Some(Learned::Unsupported) {
+        return Capability::No(Reason::LearnedUnsupported);
+    }
     let cell = rule.cells.get(server.engine);
     if cell == Some(Cell::No) {
         return Capability::No(Reason::EngineUnsupported);
@@ -277,8 +285,9 @@ pub(crate) fn evaluate(
     {
         return Capability::No(Reason::TierLimit);
     }
-    let mut unknown = matches!(cell, None | Some(Cell::Unknown))
+    let server_unknown = matches!(cell, None | Some(Cell::Unknown))
         || (rule.min_version.is_some() && server.version.is_none());
+    let mut unknown = server_unknown && learned != Some(Learned::Supported);
     if let Some(Cell::Needs(condition)) = cell {
         match session.and_then(|session| session.meets(condition)) {
             Some(false) => return Capability::No(Reason::SessionConfig),

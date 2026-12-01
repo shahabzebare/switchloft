@@ -1,10 +1,22 @@
 //! Learned capabilities, and where they are kept between runs (spec R5–R7).
+//!
+//! [`SettingsLearnedStore`] keeps one setting per server,
+//! `caps.learned.<server id>`:
+//!
+//! ```json
+//! {"engine": "GOWS", "version": "2026.10.1", "learned": {"forward": "unsupported"}}
+//! ```
+//!
+//! Decoding is lenient: unknown action names and answers are skipped, and
+//! a value of the wrong shape (or text that isn't JSON) counts as no set,
+//! which the next save replaces.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::{self, Future};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
+use switchloft_store::repo::settings;
 use switchloft_store::{Store, StoreError};
 use waha_types::{Engine, ServerId, WahaVersion};
 
@@ -20,9 +32,30 @@ pub enum Learned {
     Unsupported,
 }
 
+impl Learned {
+    /// The stored name.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Learned::Supported => "supported",
+            Learned::Unsupported => "unsupported",
+        }
+    }
+
+    /// The answer with this stored name, if any.
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "supported" => Some(Learned::Supported),
+            "unsupported" => Some(Learned::Unsupported),
+            _ => None,
+        }
+    }
+}
+
 /// The answers learned on one server, tagged with the engine and version
 /// they were learned on (spec R6). A set with another engine or version
 /// than the server's current one is stale.
+///
+/// Opaque: a [`LearnedStore`] only keeps it and hands it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LearnedSet {
     engine: Engine,
@@ -40,20 +73,97 @@ impl LearnedSet {
         }
     }
 
+    /// Whether the set was learned on the server's current engine and
+    /// version.
+    pub(crate) fn is_for(&self, server: &ServerFacts) -> bool {
+        self.engine == server.engine && self.version == server.version
+    }
+
+    /// The answer learned for `action`.
+    pub(crate) fn get(&self, action: Action) -> Option<Learned> {
+        self.answers.get(&action).copied()
+    }
+
+    /// Whether nothing has been learned.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.answers.is_empty()
+    }
+
     /// Records `learned` for `action`, replacing an earlier answer.
     pub(crate) fn insert(&mut self, action: Action, learned: Learned) {
         self.answers.insert(action, learned);
     }
 
+    /// Adds `newer`'s answers, replacing this set's answers for the same
+    /// actions.
+    pub(crate) fn extend_from(&mut self, newer: &LearnedSet) {
+        self.answers.extend(&newer.answers);
+    }
+
     /// The set as stored in `settings`.
     pub(crate) fn to_json(&self) -> Value {
-        Value::Null
+        let learned: Map<String, Value> = self
+            .answers
+            .iter()
+            .map(|(action, learned)| (action.as_str().to_owned(), learned.as_str().into()))
+            .collect();
+        serde_json::json!({
+            "engine": engine_text(self.engine),
+            "version": self.version.as_ref().map(WahaVersion::as_str),
+            "learned": learned,
+        })
     }
 
     /// The set in a stored value. `None` when the value has the wrong
-    /// shape.
-    pub(crate) fn from_json(_value: &Value) -> Option<Self> {
-        None
+    /// shape: not an object, no `engine` text, a `version` that is neither
+    /// `null` nor CalVer text, or no `learned` object. Unknown action
+    /// names and answers are skipped.
+    pub(crate) fn from_json(value: &Value) -> Option<Self> {
+        let engine = engine_from_text(value.get("engine")?.as_str()?);
+        let version = match value.get("version") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(WahaVersion::parse(text).ok()?),
+            Some(_) => return None,
+        };
+        let answers = value
+            .get("learned")?
+            .as_object()?
+            .iter()
+            .filter_map(|(name, learned)| {
+                Some((
+                    Action::from_name(name)?,
+                    Learned::from_name(learned.as_str()?)?,
+                ))
+            })
+            .collect();
+        Some(Self {
+            engine,
+            version,
+            answers,
+        })
+    }
+}
+
+/// The stored text for an engine.
+fn engine_text(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Webjs => "WEBJS",
+        Engine::Wpp => "WPP",
+        Engine::Noweb => "NOWEB",
+        Engine::Gows => "GOWS",
+        Engine::Unknown => "UNKNOWN",
+    }
+}
+
+/// The engine for stored text. Text this build doesn't know gives
+/// `Unknown`, which never matches a server whose engine is known.
+fn engine_from_text(text: &str) -> Engine {
+    match text {
+        "WEBJS" => Engine::Webjs,
+        "WPP" => Engine::Wpp,
+        "NOWEB" => Engine::Noweb,
+        "GOWS" => Engine::Gows,
+        _ => Engine::Unknown,
     }
 }
 
@@ -101,22 +211,31 @@ impl MemoryLearnedStore {
 impl LearnedStore for MemoryLearnedStore {
     fn load(
         &self,
-        _server: ServerId,
+        server: ServerId,
     ) -> impl Future<Output = Result<Option<LearnedSet>, CapsError>> + Send {
-        future::ready(Ok(None))
+        // A poisoned lock is recovered: each change is one map operation.
+        let sets = self.sets.lock().unwrap_or_else(PoisonError::into_inner);
+        future::ready(Ok(sets.get(&server).cloned()))
     }
 
     fn save(
         &self,
-        _server: ServerId,
-        _set: LearnedSet,
+        server: ServerId,
+        set: LearnedSet,
     ) -> impl Future<Output = Result<(), CapsError>> + Send {
+        self.sets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(server, set);
         future::ready(Ok(()))
     }
 }
 
 /// Keeps learned answers in the store's `settings` table, under
 /// `caps.learned.<server id>` (spec R7).
+///
+/// Removing a server leaves its setting behind: the settings table has no
+/// link to servers.
 #[derive(Debug, Clone)]
 pub struct SettingsLearnedStore {
     store: Store,
@@ -132,26 +251,41 @@ impl SettingsLearnedStore {
 impl LearnedStore for SettingsLearnedStore {
     fn load(
         &self,
-        _server: ServerId,
+        server: ServerId,
     ) -> impl Future<Output = Result<Option<LearnedSet>, CapsError>> + Send {
-        let _ = &self.store;
-        future::ready(Ok(None))
+        let key = settings_key(server);
+        async move { decode_stored(self.store.read(move |conn| settings::get(conn, &key)).await) }
     }
 
     fn save(
         &self,
-        _server: ServerId,
-        _set: LearnedSet,
+        server: ServerId,
+        set: LearnedSet,
     ) -> impl Future<Output = Result<(), CapsError>> + Send {
-        future::ready(Ok(()))
+        let key = settings_key(server);
+        let value = set.to_json();
+        let write = self
+            .store
+            .write(move |conn| settings::set(conn, &key, &value));
+        async move { write.await.map_err(CapsError::from) }
     }
 }
 
-/// A stored value's set.
+/// The settings key for a server's learned answers.
+fn settings_key(server: ServerId) -> String {
+    format!("caps.learned.{server}")
+}
+
+/// A stored value's set. Text that isn't JSON counts as no set, like a
+/// value of the wrong shape: the next save replaces it.
 fn decode_stored(
-    _stored: Result<Option<Value>, StoreError>,
+    stored: Result<Option<Value>, StoreError>,
 ) -> Result<Option<LearnedSet>, CapsError> {
-    Ok(None)
+    match stored {
+        Ok(value) => Ok(value.as_ref().and_then(LearnedSet::from_json)),
+        Err(StoreError::Corrupt { .. }) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[cfg(test)]
@@ -160,7 +294,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::json;
-    use switchloft_store::repo::settings;
     use waha_types::Tier;
 
     use super::*;

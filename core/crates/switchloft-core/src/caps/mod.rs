@@ -11,9 +11,18 @@
 //! - [`Capability::Unknown`]: the docs don't settle it. Plan §7 says to
 //!   enable the action and learn from the first response, so the UI treats
 //!   `Unknown` as enabled.
+//!
+//! Learning: the core calls [`Caps::load`] once it knows a server's engine
+//! and version, and [`Caps::learn`] after a call that answers the
+//! question (spec R5). Both take a [`LearnedStore`]:
+//! [`SettingsLearnedStore`] keeps the answers in the store's `settings`
+//! table between runs, and [`MemoryLearnedStore`] keeps them in memory.
 
 mod learn;
 mod table;
+
+use std::collections::HashMap;
+use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 
 use serde_json::Value;
 use waha_types::{Engine, ServerId, Tier, WahaVersion};
@@ -36,6 +45,14 @@ pub struct ServerFacts {
     pub version: Option<WahaVersion>,
     /// Its tier. Only matters before 2026.6.1.
     pub tier: Tier,
+}
+
+impl ServerFacts {
+    /// Whether the engine and version are both known, so learned answers
+    /// can be tagged with them and saved.
+    fn is_fully_known(&self) -> bool {
+        self.engine != Engine::Unknown && self.version.is_some()
+    }
 }
 
 /// What a session's config says, for the rules with a session condition.
@@ -242,22 +259,77 @@ impl Action {
     ];
 
     /// The action's stable name, as stored with learned answers: for
-    /// example `pin_message`.
+    /// example `pin_message`. Never change a name: stored answers use it.
     pub const fn as_str(self) -> &'static str {
-        ""
+        match self {
+            Action::ChatsApi => "chats_api",
+            Action::Merge => "merge",
+            Action::GapFillAllMessages => "gap_fill_all_messages",
+            Action::PregeneratedMessageId => "pregenerated_message_id",
+            Action::AckPresenceEvents => "ack_presence_events",
+            Action::ArchiveChat => "archive_chat",
+            Action::DeleteChat => "delete_chat",
+            Action::ChatArchiveEvent => "chat_archive_event",
+            Action::StarMessage => "star_message",
+            Action::PinMessage => "pin_message",
+            Action::Forward => "forward",
+            Action::ContactAbout => "contact_about",
+            Action::BlockContact => "block_contact",
+            Action::LabelEvents => "label_events",
+            Action::PasskeyPairing => "passkey_pairing",
+            Action::ReachoutTimelock => "reachout_timelock",
+            Action::MessageCapping => "message_capping",
+            Action::GroupJoinRequests => "group_join_requests",
+            Action::SendSticker => "send_sticker",
+            Action::MemberTags => "member_tags",
+            Action::FollowMuteChannel => "follow_mute_channel",
+            Action::CreateChannel => "create_channel",
+            Action::StatusAudience => "status_audience",
+            Action::EventMessages => "event_messages",
+            Action::SessionScreenshot => "session_screenshot",
+            Action::ScopedApiKeys => "scoped_api_keys",
+            Action::MultipleSessions => "multiple_sessions",
+            Action::SendMedia => "send_media",
+        }
     }
 
-    /// The action with this [`Action::as_str`] name.
-    pub fn from_name(_name: &str) -> Option<Self> {
-        None
+    /// The action with this [`Action::as_str`] name, if any.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.as_str() == name)
     }
 }
 
 /// The capability registry.
 ///
-/// It holds no store: [`Caps::can`] reads only memory.
+/// It holds no store. [`Caps::can`] reads only the static table and the
+/// learned answers in memory. [`Caps::load`] and [`Caps::learn`] take the
+/// [`LearnedStore`] as an argument, and they are the only calls that read
+/// or save learned answers.
+///
+/// Learned answers are kept per server, tagged with the engine and version
+/// they were learned on. A set whose tag doesn't match the server's
+/// current facts is ignored, and replaced on the next load or learn
+/// (spec R6).
 #[derive(Debug, Default)]
-pub struct Caps {}
+pub struct Caps {
+    /// The learned answers per server. `can` reads it. `load` and `learn`
+    /// change it only while they hold `persist`, and never hold the guard
+    /// across an `.await`.
+    learned: RwLock<HashMap<ServerId, Slot>>,
+    /// Held by `load` and `learn` from before they change memory until
+    /// their save is done, so memory and the store change in one order.
+    persist: tokio::sync::Mutex<()>,
+}
+
+/// One server's learned answers in memory.
+#[derive(Debug)]
+struct Slot {
+    set: LearnedSet,
+    /// Whether the set already includes what the store held for its tag.
+    /// Until it does, the next `learn` reads the store first, so it never
+    /// overwrites answers saved by an earlier run.
+    synced: bool,
+}
 
 impl Caps {
     /// An empty registry: nothing learned yet.
@@ -268,44 +340,162 @@ impl Caps {
     /// Whether `server`, and `session` when given, support `action`.
     ///
     /// Synchronous and without I/O (spec R8): it reads the static table and
-    /// the answers learned in memory.
+    /// the answers learned in memory. A learned Unsupported overrides the
+    /// table (Plan §7: a 501 or 404 overrides it). A learned Supported
+    /// turns an Unknown that comes from the server's engine, version or
+    /// tier into Yes, but it never lifts a definite No or a session's
+    /// config condition.
     pub fn can(
         &self,
         server: &ServerFacts,
         session: Option<&SessionFacts>,
         action: Action,
     ) -> Capability {
+        let learned = self.learned_answer(server, action);
         table::rule(action).map_or(Capability::Unknown, |rule| {
-            table::evaluate(rule, server, session)
+            table::evaluate(rule, server, session, learned)
         })
     }
 
-    /// Restores the answers saved for `server` (after a restart).
+    /// Restores the answers saved for `server`, for example after a
+    /// restart. Call it once the server's facts are known.
+    ///
+    /// Answers saved with another engine or version are dropped: memory
+    /// starts empty for the current facts, and the store's set is replaced
+    /// by an empty one. When the engine or version isn't known (a failed
+    /// probe, or a version such as `latest`) nothing is read or saved, so
+    /// a failed probe never wipes what was learned.
     ///
     /// # Errors
     ///
-    /// [`CapsError`] when the store fails.
+    /// [`CapsError`] when the store fails. Memory keeps what it had.
     pub async fn load(
         &self,
-        _store: &impl LearnedStore,
-        _server: &ServerFacts,
+        store: &impl LearnedStore,
+        server: &ServerFacts,
     ) -> Result<(), CapsError> {
-        Ok(())
+        let _persist = self.persist.lock().await;
+        if !server.is_fully_known() {
+            return Ok(());
+        }
+        self.sync(store, server).await
     }
 
-    /// Records what a call taught the app about `action` on `server`.
+    /// Records what a call taught the app about `action` on `server` (spec
+    /// R5).
+    ///
+    /// Call it with [`Learned::Unsupported`] after `ApiError::Unsupported`
+    /// (a 501), or after a `NotFound` that the caller knows means a
+    /// missing route. Only the caller knows whether a 404 means "no route"
+    /// or "no such message", so the registry never infers it from an
+    /// error. Call it with [`Learned::Supported`] after a call succeeds
+    /// on an action `can` answered `Unknown` for. Don't learn from a
+    /// failure that the session's own config explains, such as a NOWEB
+    /// session without the store: the answer applies to every session on
+    /// the server.
+    ///
+    /// The answer applies at once. It replaces the server's set when the
+    /// set has another engine or version. It is saved only when the engine
+    /// and version are both known; otherwise it lasts for this run.
     ///
     /// # Errors
     ///
-    /// [`CapsError`] when the store fails.
+    /// [`CapsError`] when the store fails. The answer still applies for
+    /// this run, and the next successful save includes it.
     pub async fn learn(
         &self,
-        _store: &impl LearnedStore,
-        _server: &ServerFacts,
-        _action: Action,
-        _learned: Learned,
+        store: &impl LearnedStore,
+        server: &ServerFacts,
+        action: Action,
+        learned: Learned,
     ) -> Result<(), CapsError> {
+        let _persist = self.persist.lock().await;
+        let snapshot = {
+            let mut slots = self.slots_mut();
+            let slot = slots.entry(server.id).or_insert_with(|| Slot::new(server));
+            if !slot.set.is_for(server) {
+                *slot = Slot::new(server);
+            }
+            slot.set.insert(action, learned);
+            slot.synced.then(|| slot.set.clone())
+        };
+        if !server.is_fully_known() {
+            return Ok(());
+        }
+        match snapshot {
+            Some(set) => store.save(server.id, set).await,
+            None => self.sync(store, server).await,
+        }
+    }
+
+    /// The answer learned for `action` on `server`, if its set's tag
+    /// matches the server's facts.
+    fn learned_answer(&self, server: &ServerFacts, action: Action) -> Option<Learned> {
+        let slots = self.learned.read().unwrap_or_else(PoisonError::into_inner);
+        let slot = slots.get(&server.id)?;
+        if slot.set.is_for(server) {
+            slot.set.get(action)
+        } else {
+            None
+        }
+    }
+
+    /// The learned answers, for writing. A poisoned lock is recovered:
+    /// every change is a single map operation, so the map is never left
+    /// half changed.
+    fn slots_mut(&self) -> RwLockWriteGuard<'_, HashMap<ServerId, Slot>> {
+        self.learned.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Merges the stored set into memory, and saves the result when the
+    /// store held something else. Runs while `persist` is held, for a
+    /// server whose engine and version are known.
+    ///
+    /// Answers in memory win over stored ones: they are newer. A stored
+    /// set with another engine or version is dropped, and an empty set
+    /// tagged with the current facts replaces it in the store.
+    async fn sync(&self, store: &impl LearnedStore, server: &ServerFacts) -> Result<(), CapsError> {
+        let stored = store.load(server.id).await?;
+        let to_save = {
+            let mut slots = self.slots_mut();
+            let mut set = stored
+                .clone()
+                .filter(|stored| stored.is_for(server))
+                .unwrap_or_else(|| LearnedSet::new(server));
+            if let Some(slot) = slots.get(&server.id).filter(|slot| slot.set.is_for(server)) {
+                set.extend_from(&slot.set);
+            }
+            let changed = match &stored {
+                Some(stored) => *stored != set,
+                None => !set.is_empty(),
+            };
+            let to_save = changed.then(|| set.clone());
+            slots.insert(
+                server.id,
+                Slot {
+                    set,
+                    synced: !changed,
+                },
+            );
+            to_save
+        };
+        if let Some(set) = to_save {
+            store.save(server.id, set).await?;
+            if let Some(slot) = self.slots_mut().get_mut(&server.id) {
+                slot.synced = true;
+            }
+        }
         Ok(())
+    }
+}
+
+impl Slot {
+    /// An empty slot for the server's current facts, not yet synced.
+    fn new(server: &ServerFacts) -> Self {
+        Self {
+            set: LearnedSet::new(server),
+            synced: false,
+        }
     }
 }
 
