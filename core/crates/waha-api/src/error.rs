@@ -1,0 +1,543 @@
+//! The one error type for WAHA requests, and how responses map to it (spec
+//! M1-03, R5, R6 and R9).
+
+use std::error::Error as StdError;
+use std::fmt;
+
+/// Why a WAHA request failed.
+///
+/// Response errors carry the server's JSON `message` (or a short excerpt of
+/// a body that isn't JSON) and the `traceparent` trace id, when present.
+/// Both pass through [`waha_types::redact::scrub`] and lose any copy of the
+/// client's API key first.
+///
+/// **Privacy:** the message can hold phone numbers and chat ids (WAHA puts
+/// them in its error text). [`Display`](fmt::Display) and [`Debug`] never
+/// print it; read it with [`ApiError::message`] and don't log it at `info`
+/// or above.
+#[derive(thiserror::Error)]
+pub enum ApiError {
+    /// 401: the API key is missing or wrong.
+    #[error("unauthorized (401): the API key is missing or wrong")]
+    Unauthorized {
+        /// The server's message, scrubbed.
+        message: Option<String>,
+        /// The trace id from the `traceparent` response header.
+        trace_id: Option<String>,
+    },
+    /// 403: the key is valid but its scope doesn't allow this request.
+    #[error("forbidden (403): the API key's scope doesn't allow this")]
+    Forbidden {
+        /// The server's message, scrubbed.
+        message: Option<String>,
+        /// The trace id from the `traceparent` response header.
+        trace_id: Option<String>,
+    },
+    /// 404: no such route, session, chat or message.
+    #[error("not found (404)")]
+    NotFound {
+        /// The server's message, scrubbed.
+        message: Option<String>,
+        /// The trace id from the `traceparent` response header.
+        trace_id: Option<String>,
+    },
+    /// 501: this server or engine doesn't implement the request.
+    #[error("not supported by this server or engine (501)")]
+    Unsupported {
+        /// The server's message, scrubbed. Engines name the missing method
+        /// here (`NotImplementedByEngineError`).
+        message: Option<String>,
+        /// The trace id from the `traceparent` response header.
+        trace_id: Option<String>,
+    },
+    /// WhatsApp's reach-out timelock: messages to new contacts are blocked
+    /// for a while. A restriction, not a failure: never retry it
+    /// automatically, and never suggest restart or logout (Plan §6.5).
+    #[error("reach-out timelock: WhatsApp blocks messages to new contacts for now (status {status})")]
+    ReachoutTimelock {
+        /// The HTTP status: 463, or any status whose body says
+        /// `server returned error 463`.
+        status: u16,
+        /// The server's message, scrubbed.
+        message: Option<String>,
+        /// The trace id from the `traceparent` response header.
+        trace_id: Option<String>,
+    },
+    /// WhatsApp's message capping: the quota for messages to new contacts is
+    /// used up until the cycle ends. A restriction, not a failure: never
+    /// retry it automatically (Plan §6.5).
+    #[error("message capping: the quota for new contacts is used up (status {status})")]
+    MessageCapped {
+        /// The HTTP status: 475, or any status whose body says
+        /// `server returned error 475`.
+        status: u16,
+        /// The server's message, scrubbed.
+        message: Option<String>,
+        /// The trace id from the `traceparent` response header.
+        trace_id: Option<String>,
+    },
+    /// 429: too many requests.
+    #[error("rate limited (429)")]
+    RateLimited {
+        /// The server's message, scrubbed.
+        message: Option<String>,
+        /// The trace id from the `traceparent` response header.
+        trace_id: Option<String>,
+    },
+    /// Any other client error (4xx), and the 1xx and 3xx statuses this client
+    /// doesn't follow.
+    #[error("request rejected ({status})")]
+    Rejected {
+        /// The HTTP status.
+        status: u16,
+        /// The server's message, scrubbed.
+        message: Option<String>,
+        /// The trace id from the `traceparent` response header.
+        trace_id: Option<String>,
+    },
+    /// A server error (5xx other than 501).
+    #[error("server error ({status})")]
+    Server {
+        /// The HTTP status.
+        status: u16,
+        /// The server's message, scrubbed.
+        message: Option<String>,
+        /// The trace id from the `traceparent` response header.
+        trace_id: Option<String>,
+    },
+    /// The request didn't get a response: connect, DNS, TLS or timeout.
+    #[error("network error: {kind}")]
+    Network {
+        /// What failed.
+        kind: NetworkKind,
+    },
+    /// A successful response whose body doesn't fit the expected model.
+    #[error("the response body doesn't fit the model ({status})")]
+    Decode {
+        /// The HTTP status (2xx).
+        status: u16,
+        /// Where decoding failed: the error category, line and column only,
+        /// never the offending value.
+        message: Option<String>,
+        /// The trace id from the `traceparent` response header.
+        trace_id: Option<String>,
+    },
+    /// The request couldn't be built, so nothing was sent: a path segment
+    /// the URL can't carry (`.`, `..`, empty), or a body that doesn't
+    /// serialize to JSON.
+    #[error("invalid request: {reason}")]
+    InvalidRequest {
+        /// Why, without the path or body.
+        reason: &'static str,
+    },
+}
+
+impl ApiError {
+    /// The HTTP status, when the error comes from a response.
+    pub fn status(&self) -> Option<u16> {
+        None
+    }
+
+    /// The server's message (scrubbed), when the response had one.
+    ///
+    /// **Privacy:** it can hold phone numbers; don't log it at `info` or above.
+    pub fn message(&self) -> Option<&str> {
+        None
+    }
+
+    /// The trace id from the response's `traceparent` header, for finding the
+    /// request in the WAHA logs.
+    pub fn trace_id(&self) -> Option<&str> {
+        None
+    }
+
+    /// Whether a `GET` that failed this way may be retried (R7): network
+    /// failures, server errors and rate limiting.
+    pub(crate) fn is_retryable(&self) -> bool {
+        false
+    }
+}
+
+impl fmt::Debug for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApiError")
+    }
+}
+
+/// What part of the network round trip failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NetworkKind {
+    /// The TCP connection failed (refused, unreachable, reset).
+    Connect,
+    /// The host name didn't resolve.
+    Dns,
+    /// The TLS handshake or certificate check failed.
+    Tls,
+    /// The connect or request timeout ran out.
+    Timeout,
+    /// Anything else, such as a connection closed while reading the body.
+    Other,
+}
+
+impl fmt::Display for NetworkKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            NetworkKind::Connect => "could not connect",
+            NetworkKind::Dns => "the host name did not resolve",
+            NetworkKind::Tls => "TLS failed",
+            NetworkKind::Timeout => "timed out",
+            NetworkKind::Other => "the connection failed",
+        })
+    }
+}
+
+/// Why a [`WahaClient`](crate::WahaClient) couldn't be built.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// The base URL can't be used. The URL itself is left out, because it
+    /// could hold credentials.
+    #[error("invalid base URL: {0}")]
+    BaseUrl(&'static str),
+    /// The API key is empty or can't be sent as a header value.
+    #[error("the API key is empty or not a valid header value")]
+    ApiKey,
+    /// The HTTP client couldn't be built (scrubbed text).
+    #[error("the HTTP client could not be built: {0}")]
+    Http(String),
+}
+
+/// Maps a non-2xx response to an [`ApiError`] (R5 and R6).
+pub(crate) fn from_response(
+    status: u16,
+    _body: &[u8],
+    _trace_id: Option<String>,
+    _key: Option<&str>,
+) -> ApiError {
+    ApiError::Server {
+        status,
+        message: None,
+        trace_id: None,
+    }
+}
+
+/// The trace id (32 hex digits) of a W3C `traceparent` header value.
+pub(crate) fn trace_id_from_traceparent(_value: &str) -> Option<String> {
+    None
+}
+
+/// Picks the [`NetworkKind`]: timeout, then DNS, then TLS, then connect.
+pub(crate) fn classify(_timeout: bool, _dns: bool, _tls: bool, _connect: bool) -> NetworkKind {
+    NetworkKind::Other
+}
+
+/// Whether a `rustls::Error` is anywhere in the error chain, including inside
+/// `io::Error`s (whose `source()` skips the error they wrap).
+pub(crate) fn has_rustls_error(_err: &(dyn StdError + 'static)) -> bool {
+    false
+}
+
+/// The [`NetworkKind`] of a failed reqwest request.
+pub(crate) fn network_kind(err: &reqwest::Error) -> NetworkKind {
+    classify(
+        err.is_timeout(),
+        err.is_dns(),
+        has_rustls_error(err),
+        err.is_connect(),
+    )
+}
+
+/// Scrubs `text` ([`waha_types::redact::scrub`]) and masks every literal copy
+/// of the client's key.
+pub(crate) fn redact(text: &str, _key: Option<&str>) -> String {
+    text.to_owned()
+}
+
+/// Where a JSON (de)serialization error happened, without the offending value.
+pub(crate) fn describe_json_error(err: &serde_json::Error) -> String {
+    err.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+    use waha_types::redact::REDACTED;
+
+    const KEY: &str = "test-k3y-s3cr3t";
+    const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+    fn error(status: u16, body: &str) -> ApiError {
+        from_response(status, body.as_bytes(), None, Some(KEY))
+    }
+
+    #[test]
+    fn the_401_body_gives_unauthorized_with_its_message() {
+        let err = error(401, r#"{"message":"Unauthorized","statusCode":401}"#);
+        assert!(matches!(err, ApiError::Unauthorized { .. }), "{err:?}");
+        assert_eq!(err.message(), Some("Unauthorized"));
+        assert_eq!(err.status(), Some(401));
+    }
+
+    #[test]
+    fn message_is_read_from_the_json_message_field() {
+        let err = error(400, r#"{"statusCode":400,"message":"chatId is wrong","error":"Bad Request"}"#);
+        assert_eq!(err.message(), Some("chatId is wrong"));
+    }
+
+    #[test]
+    fn non_json_body_gives_the_first_200_chars_scrubbed() {
+        let body = format!("X-Api-Key: other-secret\n{}", "y".repeat(400));
+        let err = error(502, &body);
+        let message = err.message().expect("an excerpt");
+        assert_eq!(message.chars().count(), 200);
+        assert!(message.starts_with("X-Api-Key: ***\n"), "{message}");
+        assert!(!message.contains("other-secret"));
+        // Characters, not bytes: multi-byte text is cut on a char boundary.
+        let err = error(500, &"é".repeat(300));
+        assert_eq!(err.message().map(|m| m.chars().count()), Some(200));
+        // An empty or blank body has no message.
+        assert_eq!(error(500, "").message(), None);
+        assert_eq!(error(500, " \n").message(), None);
+    }
+
+    #[test]
+    fn json_without_a_string_message_falls_back_to_the_excerpt() {
+        let body = r#"{"statusCode":400,"message":["text must be a string"],"error":"Bad Request"}"#;
+        assert_eq!(error(400, body).message(), Some(body));
+        let body = r#"{"error":"boom"}"#;
+        assert_eq!(error(500, body).message(), Some(body));
+        assert_eq!(error(500, "[1,2]").message(), Some("[1,2]"));
+    }
+
+    /// A key that straddles the 200-character cut must not leave a prefix.
+    #[test]
+    fn excerpt_is_redacted_before_truncation() {
+        let body = format!("{}{KEY}{}", "a".repeat(190), "b".repeat(50));
+        let message = error(500, &body).message().expect("an excerpt").to_owned();
+        assert!(!message.contains("test-"), "{message}");
+        assert!(message.contains(REDACTED), "{message}");
+        let body = format!("{}X-Api-Key: other-secret-value", "a".repeat(185));
+        let message = error(500, &body).message().expect("an excerpt").to_owned();
+        assert!(!message.contains("other"), "{message}");
+    }
+
+    #[test]
+    fn bare_key_echoed_by_the_server_is_masked() {
+        let err = error(400, &format!(r#"{{"message":"key {KEY} is not allowed"}}"#));
+        assert_eq!(err.message(), Some("key *** is not allowed"));
+        let err = error(500, &format!("bad key {KEY}"));
+        assert_eq!(err.message(), Some("bad key ***"));
+    }
+
+    #[test]
+    fn json_message_field_is_scrubbed_and_key_masked() {
+        let err = error(400, r#"{"message":"got X-Api-Key: other-secret"}"#);
+        assert_eq!(err.message(), Some("got X-Api-Key: ***"));
+        let err = error(400, r#"{"message":"url /ws?x-api-key=abc&session=default"}"#);
+        assert_eq!(err.message(), Some("url /ws?x-api-key=***&session=default"));
+    }
+
+    #[test]
+    fn status_table_maps_every_row_and_3xx_to_rejected() {
+        let body = r#"{"message":"m"}"#;
+        let check = |status: u16, expected: &str| {
+            let err = error(status, body);
+            let name = format!("{err:?}");
+            assert!(name.starts_with(expected), "{status}: {name}");
+            assert_eq!(err.status(), Some(status), "{status}");
+            assert_eq!(err.message(), Some("m"), "{status}");
+        };
+        check(401, "Unauthorized");
+        check(403, "Forbidden");
+        check(404, "NotFound");
+        check(501, "Unsupported");
+        check(463, "ReachoutTimelock");
+        check(475, "MessageCapped");
+        check(429, "RateLimited");
+        for status in [400, 405, 409, 413, 422, 499] {
+            check(status, "Rejected");
+        }
+        for status in [500, 502, 503, 504, 599] {
+            check(status, "Server");
+        }
+        // Redirects aren't followed, and informational codes aren't answers.
+        for status in [100, 301, 302, 304, 307, 308] {
+            check(status, "Rejected");
+        }
+    }
+
+    #[test]
+    fn marker_text_overrides_the_status() {
+        let err = error(500, r#"{"message":"Error: server returned error 463"}"#);
+        assert!(matches!(err, ApiError::ReachoutTimelock { status: 500, .. }), "{err:?}");
+        let err = error(400, "failed: Server Returned Error 475 (capped)");
+        assert!(matches!(err, ApiError::MessageCapped { status: 400, .. }), "{err:?}");
+        // Also when the marker is in another field of the JSON body.
+        let err = error(404, r#"{"message":"Send failed","details":"server returned error 463"}"#);
+        assert!(matches!(err, ApiError::ReachoutTimelock { status: 404, .. }), "{err:?}");
+        assert_eq!(err.message(), Some("Send failed"));
+        // Without the marker, the status decides.
+        let err = error(500, r#"{"message":"server returned error 500"}"#);
+        assert!(matches!(err, ApiError::Server { status: 500, .. }), "{err:?}");
+    }
+
+    #[test]
+    fn traceparent_trace_id_is_parsed_and_malformed_gives_none() {
+        assert_eq!(trace_id_from_traceparent(TRACEPARENT).as_deref(), Some(TRACE_ID));
+        assert_eq!(
+            trace_id_from_traceparent(&TRACEPARENT.to_ascii_uppercase()).as_deref(),
+            Some(TRACE_ID)
+        );
+        for bad in [
+            "",
+            "garbage",
+            "00-4bf92f3577b34da6a3ce929d0e0e473-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e47366-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e473g-00f067aa0ba902b7-01",
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+            "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736",
+        ] {
+            assert_eq!(trace_id_from_traceparent(bad), None, "{bad}");
+        }
+        let err = from_response(500, b"", trace_id_from_traceparent(TRACEPARENT), None);
+        assert_eq!(err.trace_id(), Some(TRACE_ID));
+    }
+
+    #[test]
+    fn network_kind_prefers_timeout_then_dns_then_tls_then_connect() {
+        use NetworkKind::*;
+        for timeout in [false, true] {
+            for dns in [false, true] {
+                for tls in [false, true] {
+                    for connect in [false, true] {
+                        let expected = if timeout {
+                            Timeout
+                        } else if dns {
+                            Dns
+                        } else if tls {
+                            Tls
+                        } else if connect {
+                            Connect
+                        } else {
+                            Other
+                        };
+                        assert_eq!(
+                            classify(timeout, dns, tls, connect),
+                            expected,
+                            "{timeout} {dns} {tls} {connect}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A TLS failure arrives as `io(Other, io(InvalidData, rustls::Error))`,
+    /// and `io::Error::source()` skips the error it wraps.
+    #[test]
+    fn rustls_error_is_found_inside_nested_io_errors() {
+        let tls = rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType);
+        let inner = io::Error::new(io::ErrorKind::InvalidData, tls);
+        let outer = io::Error::other(inner);
+        assert!(has_rustls_error(&outer));
+
+        #[derive(Debug)]
+        struct Wrapper(io::Error);
+        impl fmt::Display for Wrapper {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("wrapper")
+            }
+        }
+        impl StdError for Wrapper {
+            fn source(&self) -> Option<&(dyn StdError + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let tls = rustls::Error::General("handshake".to_owned());
+        assert!(has_rustls_error(&Wrapper(io::Error::other(tls))));
+
+        let refused = io::Error::new(io::ErrorKind::ConnectionRefused, "refused");
+        assert!(!has_rustls_error(&Wrapper(refused)));
+        assert!(!has_rustls_error(&io::Error::other("plain")));
+    }
+
+    #[test]
+    fn display_never_includes_the_server_message() {
+        let secret_text = "4915551234567@c.us not found";
+        for status in [400, 401, 403, 404, 429, 463, 475, 500, 501] {
+            let err = error(status, &format!(r#"{{"message":"{secret_text}"}}"#));
+            assert_eq!(err.message(), Some(secret_text), "{status}");
+            let shown = err.to_string();
+            assert!(!shown.contains("4915551234567"), "{status}: {shown}");
+        }
+    }
+
+    #[test]
+    fn debug_never_includes_the_server_message() {
+        let err = from_response(
+            404,
+            br#"{"message":"Cannot GET /api/default/chats/4915551234567%40c.us/messages"}"#,
+            Some(TRACE_ID.to_owned()),
+            None,
+        );
+        let debug = format!("{err:?}");
+        assert!(!debug.contains("4915551234567"), "{debug}");
+        assert!(debug.starts_with("NotFound"), "{debug}");
+        assert!(debug.contains(TRACE_ID), "{debug}");
+        assert!(debug.contains("chars"), "{debug}");
+        let network = ApiError::Network {
+            kind: NetworkKind::Tls,
+        };
+        assert_eq!(format!("{network:?}"), "Network { kind: Tls }");
+    }
+
+    #[test]
+    fn accessors_return_status_message_and_trace_id() {
+        let err = from_response(
+            503,
+            br#"{"message":"busy"}"#,
+            Some(TRACE_ID.to_owned()),
+            None,
+        );
+        assert_eq!(err.status(), Some(503));
+        assert_eq!(err.message(), Some("busy"));
+        assert_eq!(err.trace_id(), Some(TRACE_ID));
+        let network = ApiError::Network {
+            kind: NetworkKind::Timeout,
+        };
+        assert_eq!((network.status(), network.message(), network.trace_id()), (None, None, None));
+        let decode = ApiError::Decode {
+            status: 200,
+            message: Some("data error at line 1, column 2".to_owned()),
+            trace_id: Some(TRACE_ID.to_owned()),
+        };
+        assert_eq!(decode.status(), Some(200));
+        assert_eq!(decode.trace_id(), Some(TRACE_ID));
+    }
+
+    #[test]
+    fn json_error_description_keeps_only_category_and_position() {
+        let err = serde_json::from_str::<u32>(r#""4915551234567""#).expect_err("not a number");
+        let description = describe_json_error(&err);
+        assert!(!description.contains("4915551234567"), "{description}");
+        assert_eq!(description, "data error at line 1, column 15");
+        let err = serde_json::from_str::<u32>("{").expect_err("truncated");
+        assert_eq!(describe_json_error(&err), "unexpected end of input at line 1, column 1");
+    }
+
+    #[test]
+    fn redact_masks_marker_values_and_the_literal_key() {
+        assert_eq!(
+            redact(&format!("X-Api-Key: {KEY}"), Some(KEY)),
+            "X-Api-Key: ***"
+        );
+        assert_eq!(redact(&format!("a {KEY} b {KEY}"), Some(KEY)), "a *** b ***");
+        assert_eq!(redact("x-api-key=abc&b=1", None), "x-api-key=***&b=1");
+        assert_eq!(redact("nothing here", Some(KEY)), "nothing here");
+        // An empty key never matches everything.
+        assert_eq!(redact("text", Some("")), "text");
+    }
+}

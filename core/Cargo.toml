@@ -36,6 +36,13 @@ serde = { version = "=1.0.229", default-features = false, features = ["std", "de
 # to the same values (spec M1-01, AC6). It adds no dependencies.
 serde_json = { version = "=1.0.154", default-features = false, features = ["std", "float_roundtrip"] }
 thiserror = { version = "=2.0.21", default-features = false, features = ["std"] }
+# waha-api GET retries (spec M1-03, R7): exponential backoff with jitter. `std`
+# seeds the jitter's random generator; `tokio-sleep` is the sleeper.
+backon = { version = "=1.6.0", default-features = false, features = ["std", "tokio-sleep"] }
+# waha-api (spec M1-03): only to recognise `rustls::Error` in a request error
+# chain (`NetworkKind::Tls`). The crypto provider and TLS 1.2 come from
+# reqwest's `rustls` feature; this adds no code to the build.
+rustls = { version = "=0.23.46", default-features = false, features = ["std"] }
 ulid = { version = "=3.0.0", default-features = false }
 # switchloft-store (Plan §4.1, spec M1-10): SQLite compiled in (`bundled`,
 # with FTS5 for M1-11) and `cache` for prepared-statement caching. The
@@ -71,8 +78,13 @@ getrandom = { version = "=0.4.3", default-features = false }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 # Tests only.
 insta = { version = "=1.49.0", default-features = false }
+# HTTP mock server for waha-api's tests (spec M1-03). The crate has no features.
+wiremock = { version = "=0.6.5", default-features = false }
 # Property tests (spec M1-01). Only `std`: no fork or timeout runners.
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+# HTTP client. The workspace keeps the features every user needs; waha-api adds
+# `rustls` (rustls with aws-lc-rs and the OS trust store, spec M1-03), so
+# waha-mock's tests alone still build without TLS. Never `native-tls`.
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "query"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }

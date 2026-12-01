@@ -12,3 +12,18 @@ workspace = true
 
 [dependencies]
 waha-types.workspace = true
+backon.workspace = true
+# rustls only (aws-lc-rs provider, OS trust store); never native-tls (spec M1-03, R1).
+reqwest = { workspace = true, features = ["rustls"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
+tracing-subscriber.workspace = true
+wiremock.workspace = true

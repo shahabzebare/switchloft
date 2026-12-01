@@ -1,6 +1,33 @@
 //! `waha-api`: Typed REST client for one WAHA server (reqwest + rustls): endpoints, errors, retries and rate limiting.
 //!
 //! Part of Switchloft, the desktop client for WAHA. See `docs/IMPLEMENTATION_PLAN.md` §3 and §4.
+//!
+//! There is one [`WahaClient`] per server (Plan §4.3). It keeps the base
+//! URL's subpath, sends the API key only in a sensitive `X-Api-Key` header
+//! (never in a URL, and not on `GET /ping`), verifies TLS with rustls against
+//! the OS trust store, retries only `GET`s, and rate-limits requests per
+//! session. Every failure is one [`ApiError`]. API keys print as `***`, and
+//! no error or log line from this crate contains one.
+//!
+//! The endpoint modules (#24, #25, #26) build on `WahaClient::get` and
+//! `WahaClient::send`, and escape every dynamic path segment so that `@`
+//! becomes `%40`.
+
+#![warn(missing_docs)]
+
+// Modules are private: every public item has one path, at the crate root.
+mod client;
+mod error;
+mod path;
+mod ratelimit;
+mod retry;
+
+pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
+pub use error::{ApiError, ConfigError, NetworkKind};
+pub use ratelimit::RateLimit;
+/// The URL type of [`ClientConfig::base_url`], re-exported from reqwest.
+pub use reqwest::Url;
+pub use retry::RetryPolicy;
 
 /// The crate's package name, used by the workspace smoke tests.
 pub fn crate_name() -> &'static str {
