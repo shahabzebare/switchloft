@@ -91,8 +91,16 @@ impl SearchHit {
 /// One search page. `?1` is the FTS5 expression; `?2` to `?5` the filters,
 /// NULL when unset; `?6`, `?7` the cursor; `?8` the fetch limit. Revoked
 /// messages are left out.
-pub(crate) const SEARCH: &str = "SELECT m.pk, m.server_id, m.session, m.chat_id, m.ts, \
-     snippet(messages_fts, -1, char(2), char(3), '…', 12) \
+///
+/// It runs in two steps, so a page costs the same whether 50 messages
+/// match or 50 000. `page` finds the page's rows, with no snippet: SQLite
+/// computes every result column of every match before sorting them, and
+/// `snippet()` reads and tokenizes the message again. Then the same MATCH,
+/// joined to `page` (`CROSS JOIN` keeps the MATCH as the outer loop, so it
+/// runs once), gives the snippets for those rows only. Both steps run in
+/// one statement, so they see the same rows.
+pub(crate) const SEARCH: &str = "WITH page AS MATERIALIZED (\
+     SELECT m.pk, m.server_id, m.session, m.chat_id, m.ts \
      FROM messages_fts JOIN messages AS m ON m.pk = messages_fts.rowid \
      WHERE messages_fts MATCH ?1 \
      AND m.revoked = 0 \
@@ -100,11 +108,17 @@ pub(crate) const SEARCH: &str = "SELECT m.pk, m.server_id, m.session, m.chat_id,
      AND (?3 IS NULL OR (m.server_id = ?3 AND m.session = ?4)) \
      AND (?5 IS NULL OR m.chat_id = ?5) \
      AND (?6 IS NULL OR (m.ts, m.pk) < (?6, ?7)) \
-     ORDER BY m.ts DESC, m.pk DESC LIMIT ?8";
+     ORDER BY m.ts DESC, m.pk DESC LIMIT ?8) \
+     SELECT page.pk, page.server_id, page.session, page.chat_id, page.ts, \
+     snippet(messages_fts, -1, char(2), char(3), '…', 12) \
+     FROM messages_fts CROSS JOIN page ON page.pk = messages_fts.rowid \
+     WHERE messages_fts MATCH ?1 \
+     ORDER BY page.ts DESC, page.pk DESC";
 
 /// The query's words without those that are exactly one of FTS5's
-/// operator words, which are query syntax (AC6). Words are split where [`match_expression`] splits
-/// terms, at whitespace and control characters.
+/// operator words, which are query syntax (AC6). Words are split where
+/// [`match_expression`] splits terms, at whitespace and control
+/// characters.
 fn without_operators(text: &str) -> String {
     text.split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty() && !FTS5_OPERATORS.contains(word))
