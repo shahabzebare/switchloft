@@ -226,7 +226,8 @@ def status_cases(engine):
              {"code": "1234"}, None, f"{SESSIONS} §4.8"),
             ("failed-temporary-ban", "FAILED",
              {"reason": {"event": "TemporaryBan", "Code": 101,
-                         "Expire": 1_767_312_000_000_000_000}},  # nanoseconds
+                         # A duration in ns (24 h), not a point in time (#181).
+                         "Expire": 86_400_000_000_000}},
              None, f"{SESSIONS} §4.12"),
         ]
     return cases

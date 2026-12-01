@@ -362,7 +362,7 @@ Request `{ "phoneNumber": "12132132130" }` → response `{ "code": "ABCD-ABCD" }
 | `reason.event` | Extra fields | Meaning | Recommended action (docs) |
 |---|---|---|---|
 | `LoggedOut` | `Reason` (code) | Device unpaired: logged out from the phone, account locked or banned. Session data wiped. | Logout + Start, re-pair |
-| `TemporaryBan` | `Code`, `Expire` (**nanoseconds**, 0 = unknown) | The **account** is temporarily banned (the phone too) | **Wait** until it expires, then Restart. Re-pairing does not help |
+| `TemporaryBan` | `Code`, `Expire` (how long the ban lasts: a **duration** in nanoseconds, counted from the event; 0 = unknown; see engines §2.7) | The **account** is temporarily banned (the phone too) | **Wait** until it expires, then Restart. Re-pairing does not help |
 | `ClientOutdated` | — | WhatsApp rejects the client version (405) | Update WAHA |
 | `StreamReplaced` | — | Another client is using the same session keys (two WAHA instances sharing a store) | Ensure only one instance runs it, then Restart |
 | `ConnectFailure` | `Reason`, `Message`, `Raw` | Other connect failure | Restart; if it repeats, Logout + Start |
@@ -569,7 +569,7 @@ These are inferred from what the docs **do not** describe and from the docs' own
 | 5–10 spam reports means a ban. Engagement builds a "points" reputation. | Educational tooltip in the session health panel. |
 | **Reachout Timelock** (463): the session stays WORKING. **Do not restart, logout or re-pair.** Lifts at `timeEnforcementEnds`. Existing chats still work. | Amber banner on the session and in the composer of **new** chats: "New-contact messaging is restricted until <local time> (in 3h 12m)." Disable or confirm-gate new-chat sends. **Hide or confirm-gate Restart and Logout with an explanation.** "Re-check" button → `GET …/timelock`. |
 | **Message Capping** (475): `FIRST_WARNING`/`SECOND_WARNING` mean slow down; `CAPPED` means new chats are blocked until `cycleEnd`. Do not restart. | Quota meter `usedQuota / totalQuota` (hidden when `-1`) with colour by status and a cycle-end countdown. Same gating as above. "Re-check" → `GET …/capping`. |
-| GOWS `TemporaryBan` / banned codes | Red panel with the reason text for codes 101–106, an expiry countdown (`Expire` ns → s), and "Don't re-pair, wait" guidance. |
+| GOWS `TemporaryBan` / banned codes | Red panel with the reason text for codes 101–106, an expiry countdown (`Expire` is a duration in ns, counted from the event `timestamp`; see engines §2.7), and "Don't re-pair, wait" guidance. |
 
 ---
 
@@ -584,7 +584,7 @@ These are inferred from what the docs **do not** describe and from the docs' own
 7. **QR expiry:** the first QR lasts 60 s, then each new one 20 s, up to 6 codes. After that the session goes `FAILED` and needs a restart. Every rotation re-emits `SCAN_QR_CODE`, and you must re-fetch the QR. (NOWEB marks FAILED if the QR isn't scanned in time.)
 8. **Passkeys can't be signed by the app's backend.** WebAuthn assertions must be produced on the `https://web.whatsapp.com` origin. GOWS only.
 9. **`GET /me` returns `null`** for stopped or unauthenticated sessions, yet the changelog says `me` is shown for STOPPED sessions in session info. Read `me` from `SessionInfo` and tolerate `null` everywhere.
-10. **Three different time units:** timelock and capping use **unix seconds**; event `timestamp` and `statuses[].timestamp` use **milliseconds**; GOWS ban `Expire` uses **nanoseconds**. `timestamps.activity` has no documented unit.
+10. **Three different time units:** timelock and capping use **unix seconds**; event `timestamp` and `statuses[].timestamp` use **milliseconds**; GOWS ban `Expire` is a **duration** in **nanoseconds**, counted from the event `timestamp` (engines §2.7). `timestamps.activity` has no documented unit.
 11. **Enums are open sets** (`enforcementType`, `cappingStatus`, and in practice `status`). Deserialize with an `Unknown(String)` fallback.
 12. **Duplicate `session.status` events** on servers older than 2026.1.2. Handlers must be idempotent; use the event `id` (ULID) and timestamps.
 13. **WebSocket `events=*` excludes `engine.event`.** You must also miss nothing on reconnect: after any WS reconnect, resync with `GET /api/sessions?all=true`.
