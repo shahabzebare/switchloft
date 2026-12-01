@@ -1028,22 +1028,45 @@ impl<'a> MakeWriter<'a> for CapturedLogs {
     }
 }
 
+/// TRACE-level logs of this thread, captured until it is dropped.
+struct LogCapture {
+    logs: CapturedLogs,
+    _default: tracing::subscriber::DefaultGuard,
+    _idle: tracing::Dispatch,
+}
+
+impl LogCapture {
+    fn start() -> Self {
+        let logs = CapturedLogs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(logs.clone())
+            .finish();
+        let default = tracing::subscriber::set_default(subscriber);
+        // tracing-core caches each callsite's interest for the whole process.
+        // While only one dispatcher exists, it asks the default of whichever
+        // thread reaches a callsite first, so a callsite first hit by a
+        // parallel test (no subscriber) would stay muted here and the checks
+        // would pass on empty output. A second, idle dispatcher makes it ask
+        // every live dispatcher instead; the rebuild re-asks for callsites
+        // already cached.
+        let idle = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        tracing::callsite::rebuild_interest_cache();
+        Self {
+            logs,
+            _default: default,
+            _idle: idle,
+        }
+    }
+
+    fn text(&self) -> String {
+        self.logs.text()
+    }
+}
+
 #[tokio::test]
 async fn failing_request_never_logs_or_returns_the_key() {
-    let logs = CapturedLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(logs.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    // tracing-core caches each callsite's interest for the whole process.
-    // While only one dispatcher exists, it asks the default of whichever
-    // thread reaches a callsite first, so a callsite first hit by a parallel
-    // test (no subscriber) would stay muted here and the checks below would
-    // pass on empty output. A second, idle dispatcher makes it ask every live
-    // dispatcher instead; the rebuild re-asks for callsites already cached.
-    let _idle = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    tracing::callsite::rebuild_interest_cache();
+    let logs = LogCapture::start();
 
     let server = MockServer::start().await;
     // The server echoes the key, in header form and bare, in a JSON message…
@@ -1122,4 +1145,36 @@ fn client_config_debug_hides_the_key() {
         !debug.contains("p4ssw0rd") && !debug.contains("abc"),
         "{debug}"
     );
+}
+
+/// Every log line of a request names its scope, so a failure can be tied to
+/// its session (CLAUDE.md: spans per server and session). The session name
+/// is not in this path, so only the scope can put it in the line.
+#[tokio::test]
+async fn request_logs_name_the_scope() {
+    let logs = LogCapture::start();
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let err = client(&server.uri())
+        .get::<Value>(Scope::Session("sales-team".to_owned()), "/api/sessions", &[])
+        .await
+        .expect_err("503");
+    assert!(matches!(err, ApiError::Server { status: 503, .. }), "{err:?}");
+
+    let output = logs.text();
+    let failed: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("WAHA request failed"))
+        .collect();
+    let retrying: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("retrying a WAHA GET"))
+        .collect();
+    assert_eq!((failed.len(), retrying.len()), (4, 3), "{output}");
+    for line in failed.iter().chain(&retrying) {
+        assert!(line.contains("sales-team"), "{line}");
+    }
 }
