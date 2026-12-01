@@ -152,6 +152,20 @@ fn new_rejects_an_api_key_that_is_not_a_header_value() {
 }
 
 #[test]
+fn new_accepts_an_api_key_with_a_space_tab_or_non_ascii_text() {
+    // Tab is the one control character a header value may hold; non-ASCII
+    // text goes out as its UTF-8 bytes.
+    for key in ["with space", "with\ttab", "cl\u{e9}-\u{e9}t\u{e9}"] {
+        let mut config = ClientConfig::new(url("https://h/"));
+        config.api_key = Some(ApiKey::new(key));
+        assert!(WahaClient::new(config).is_ok(), "{key:?}");
+        let header = key_header(&ApiKey::new(key)).expect("the key is a header value");
+        assert_eq!(header.as_bytes(), key.as_bytes(), "{key:?}");
+        assert!(header.is_sensitive(), "{key:?}");
+    }
+}
+
+#[test]
 fn server_version_is_stored_and_cleared() {
     let client = client("https://h/");
     assert_eq!(client.server_version(), None);
