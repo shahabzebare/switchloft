@@ -20,10 +20,12 @@ pub const MAX_QUERY_TERMS: usize = 32;
 /// past the end is cut there and searched as a prefix, so a huge paste is
 /// never normalized in full.
 pub const MAX_QUERY_CHARS: usize = 1024;
-/// FTS5's operator words, which FTS5 reads as operators only in capitals.
-/// [`search`] drops a query word that is exactly one of them, as query
-/// syntax (AC6); any other spelling (`and`, `And`, `"AND"`) is a word.
-const FTS5_OPERATORS: [&str; 4] = ["AND", "OR", "NOT", "NEAR"];
+/// The words FTS5 reads as operators, and only in capitals. [`search`]
+/// drops a query word that is exactly one of them, as query syntax (AC6);
+/// any other spelling (`and`, `And`, `"AND"`) is a word. `NEAR` is not one:
+/// FTS5 reads it as syntax only in `NEAR(…)`, and a bare `NEAR` as the word
+/// "near", so `search` searches it as a word too.
+const FTS5_OPERATORS: [&str; 3] = ["AND", "OR", "NOT"];
 
 /// A search: the text, optional filters, and a page.
 ///
@@ -37,8 +39,8 @@ const FTS5_OPERATORS: [&str; 4] = ["AND", "OR", "NOT", "NEAR"];
 pub struct SearchQuery {
     /// What to find. Each word finds messages with a word that starts with
     /// it, and a message must match every word. A word that is exactly
-    /// `AND`, `OR`, `NOT` or `NEAR` is FTS5 syntax and ignored, like `"`,
-    /// `*` and `(`; any other spelling of them is a word.
+    /// `AND`, `OR` or `NOT` is FTS5 syntax and ignored, like `"`, `*` and
+    /// `(`; any other spelling of them, and `NEAR`, is a word.
     pub text: String,
     /// Only messages cached for this server. Needless with `session`, which
     /// names its server.
@@ -148,7 +150,7 @@ fn query_words(text: &str) -> String {
 /// letter or digit is dropped (FTS5 would find no word in it), and so is a
 /// repeated one; the first [`MAX_QUERY_TERMS`] are kept. Each term is
 /// quoted, with any `"` inside doubled, and followed by `*`, so it matches
-/// words that start with it and FTS5's syntax (`AND`, `OR`, `NOT`, `NEAR`,
+/// words that start with it and FTS5's syntax (`AND`, `OR`, `NOT`, `NEAR(`,
 /// `*`, `^`, `:`, parentheses) is only ever text. FTS5 ANDs the terms.
 pub(crate) fn match_expression(normalized: &str) -> Option<String> {
     let mut terms: Vec<&str> = Vec::new();
@@ -183,8 +185,9 @@ pub(crate) fn match_expression(normalized: &str) -> Option<String> {
 ///
 /// A query with no letter or digit after normalization (only punctuation,
 /// marks or FTS5 syntax) gives an empty page, never an error (R7). So does
-/// a query of only FTS5's operator words in capitals (`AND`, `OR`, `NOT`,
-/// `NEAR`): a word that is exactly one of them is dropped as syntax (AC6).
+/// a query of only FTS5's operator words in capitals (`AND`, `OR`, `NOT`):
+/// a word that is exactly one of them is dropped as syntax (AC6). A bare
+/// `NEAR` is a word, as FTS5 reads it.
 ///
 /// # Errors
 ///
