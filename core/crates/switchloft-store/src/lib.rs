@@ -6,7 +6,11 @@
 //! to the latest schema, starts one writer thread and opens a small pool of
 //! read-only connections (Plan §4.5, §2 Threading). Every write goes through
 //! [`Store::write`] and every read through [`Store::read`]; the functions in
-//! [`repo`] run inside them.
+//! [`repo`] and [`search`] run inside them.
+//!
+//! [`search`] keeps a full-text index of message bodies and sender names
+//! (spec M1-11). Opening the store rebuilds it when the search normalization
+//! or its options changed since it was built.
 //!
 //! **Privacy:** the store holds message history, phone numbers and names.
 //! It never logs row values, and its errors never repeat them. Never log the
@@ -19,6 +23,7 @@ mod error;
 mod migrations;
 mod pool;
 pub mod repo;
+pub mod search;
 #[cfg(test)]
 mod test_support;
 mod writer;
@@ -78,6 +83,11 @@ impl Default for ReaderCount {
 pub struct StoreOptions {
     /// The read pool's size.
     pub readers: ReaderCount,
+    /// How search text is normalized (spec M1-11, R2). Every write and read
+    /// uses these: indexing and querying never take options of their own.
+    /// When they differ from the ones the index was built with, opening
+    /// rebuilds the index.
+    pub search: search::NormalizeOptions,
 }
 
 /// The store: one batching writer and a read-only pool over `store.db`.
@@ -107,6 +117,10 @@ impl Store {
     /// Opens or creates `store.db` in `data_dir`, creating the folder if
     /// needed, and migrates it before returning (spec R1). Uses
     /// [`StoreOptions::default`].
+    ///
+    /// When the search index was built with another normalization version or
+    /// other options, it is rebuilt before this returns (spec M1-11, R2):
+    /// rare, but on a large store it takes a while.
     ///
     /// # Errors
     ///
@@ -144,14 +158,17 @@ impl Store {
         let path = data_dir.join(STORE_FILE_NAME);
         let mut writer = conn::open_writer(&path)?;
         migrations::MIGRATIONS.to_latest(&mut writer)?;
+        // Before the writer thread starts and the readers open, so nothing
+        // else writes or reads a half-rebuilt index.
+        search::ensure_current(&mut writer, &search::IndexMarker::current(options.search))?;
         let readers = (0..options.readers.get())
             .map(|_| conn::open_reader(&path))
             .collect::<Result<Vec<_>, _>>()?;
-        let writer = writer::spawn(writer, config)?;
+        let writer = writer::spawn(writer, config, options.search)?;
         Ok(Store {
             inner: Arc::new(Inner {
                 writer,
-                readers: Arc::new(ReadPool::new(readers)),
+                readers: Arc::new(ReadPool::new(readers, options.search)),
             }),
         })
     }
@@ -242,7 +259,7 @@ mod tests {
 
     use super::*;
     use crate::conn::{BUSY_TIMEOUT, MMAP_SIZE};
-    use crate::repo::{chats, messages, servers, sessions};
+    use crate::repo::{chats, messages, servers, sessions, settings};
     use crate::test_support::{self as support, TempDir};
 
     #[test]
@@ -255,7 +272,8 @@ mod tests {
         assert_eq!(super::internal_dependencies(), ["waha-types"]);
     }
 
-    /// R1: `open` creates the folder and `store.db`, migrated to v1.
+    /// R1: `open` creates the folder and `store.db`, migrated to the latest
+    /// schema.
     #[tokio::test]
     async fn open_creates_store_db_in_the_data_dir() {
         let dir = TempDir::new("open-creates");
@@ -270,7 +288,7 @@ mod tests {
             })
             .await
             .expect("reads");
-        assert_eq!(version, 1);
+        assert_eq!(version, migrations::SCHEMA_VERSION);
     }
 
     /// R1: reopening keeps the data, and an up-to-date file isn't migrated
@@ -295,7 +313,37 @@ mod tests {
             })
             .await
             .expect("reads");
-        assert_eq!((exists, version), (true, 1));
+        assert_eq!((exists, version), (true, migrations::SCHEMA_VERSION));
+    }
+
+    /// Spec M1-11, R2: opening stores the normalization version, the options
+    /// and the Unicode versions the index was built with.
+    #[tokio::test]
+    async fn open_stores_the_normalize_version_and_options_in_settings() {
+        for fold_teh_marbuta in [false, true] {
+            let dir = TempDir::new("search-marker");
+            let options = StoreOptions {
+                search: search::NormalizeOptions { fold_teh_marbuta },
+                ..StoreOptions::default()
+            };
+            let store = Store::open_with(dir.path(), options).await.expect("opens");
+            let marker = store
+                .read(|conn| settings::get(conn, search::NORMALIZE_SETTINGS_KEY))
+                .await
+                .expect("reads");
+            let unicode =
+                |(major, minor, update): (u8, u8, u8)| format!("{major}.{minor}.{update}");
+            assert_eq!(
+                marker,
+                Some(serde_json::json!({
+                    "version": search::NORMALIZE_VERSION,
+                    "fold_teh_marbuta": fold_teh_marbuta,
+                    "unicode": unicode(char::UNICODE_VERSION),
+                    "unicode_normalization": unicode(unicode_normalization::UNICODE_VERSION),
+                })),
+                "fold_teh_marbuta = {fold_teh_marbuta}"
+            );
+        }
     }
 
     /// R1: a file from a newer build refuses to open instead of being

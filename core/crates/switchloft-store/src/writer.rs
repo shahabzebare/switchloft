@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::search::NormalizeOptions;
 use crate::{StoreError, WriteConn};
 
 /// The most operations one batch commits (spec R5). One queued operation
@@ -171,9 +172,11 @@ where
 }
 
 /// Starts the writer thread with `conn`, and returns the queue's sender.
+/// Every operation gets a [`WriteConn`] with the store's search options.
 pub(crate) fn spawn(
     conn: Connection,
     config: WriterConfig,
+    search: NormalizeOptions,
 ) -> Result<mpsc::Sender<WriteOp>, StoreError> {
     // Built here so a failure surfaces from `Store::open`. The thread's own
     // runtime only drives the batch timer: SQLite work stays on this thread.
@@ -184,7 +187,11 @@ pub(crate) fn spawn(
     std::thread::Builder::new()
         .name(WRITER_THREAD_NAME.to_owned())
         .spawn(move || {
-            let mut writer = Writer { conn, config };
+            let mut writer = Writer {
+                conn,
+                config,
+                search,
+            };
             runtime.block_on(writer.serve(queue));
         })?;
     Ok(sender)
@@ -194,6 +201,7 @@ pub(crate) fn spawn(
 struct Writer {
     conn: Connection,
     config: WriterConfig,
+    search: NormalizeOptions,
 }
 
 impl Writer {
@@ -276,7 +284,7 @@ impl Writer {
             job.fail(StoreError::Sqlite(error));
             return !self.conn.is_autocommit();
         }
-        let ok = job.run(&WriteConn::new(&self.conn));
+        let ok = job.run(&WriteConn::with_search(&self.conn, self.search));
         let settled = if ok {
             self.conn.execute_batch("RELEASE op")
         } else {
@@ -871,7 +879,7 @@ mod tests {
             window: BatchWindow::Timer(Duration::ZERO),
             ..WriterConfig::default()
         };
-        let writer = spawn(conn, config).expect("starts the writer");
+        let writer = spawn(conn, config, NormalizeOptions::default()).expect("starts the writer");
         for n in 1..=2_u8 {
             let (reply, result) = oneshot::channel();
             let op = WriteOp::new(

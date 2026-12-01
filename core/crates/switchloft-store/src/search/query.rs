@@ -1,0 +1,666 @@
+//! Searching the index (spec R5, R6, R7).
+
+use waha_types::{ChatId, ServerId, SessionKey};
+
+use crate::repo::Page;
+use crate::repo::messages::{MessageCursor, MessagePk};
+use crate::{ReadConn, StoreError};
+
+/// Marks where a matched word starts in [`SearchHit::snippet`].
+pub const SNIPPET_START: char = '\u{2}';
+/// Marks where a matched word ends in [`SearchHit::snippet`].
+pub const SNIPPET_END: char = '\u{3}';
+/// The most query terms a search uses. Later terms are ignored, so a long
+/// pasted text can't tie up a read connection.
+pub const MAX_QUERY_TERMS: usize = 32;
+
+/// A search: the text, optional filters (all must hold), and a page.
+///
+/// **Privacy:** the text is what the user typed. Never log it at `info` or
+/// above.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchQuery {
+    /// What to find. Each word finds messages with a word that starts with
+    /// it, and a message must match every word.
+    pub text: String,
+    /// Only messages cached for this server.
+    pub server: Option<ServerId>,
+    /// Only messages in this session.
+    pub session: Option<SessionKey>,
+    /// Only messages in this chat (in any session, unless `session` is set).
+    pub chat: Option<ChatId>,
+    /// The page size, capped at [`MAX_PAGE_LIMIT`](crate::repo::MAX_PAGE_LIMIT).
+    /// 0 gives an empty page.
+    pub limit: usize,
+    /// Where to continue: the previous page's `next`.
+    pub cursor: Option<MessageCursor>,
+}
+
+impl SearchQuery {
+    /// A search for `text` everywhere, first page.
+    pub fn new(text: impl Into<String>, limit: usize) -> Self {
+        Self {
+            text: text.into(),
+            server: None,
+            session: None,
+            chat: None,
+            limit,
+            cursor: None,
+        }
+    }
+}
+
+/// A message that matched.
+///
+/// **Privacy:** the snippet is message text. Never log it at `info` or
+/// above.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    /// The message's row id.
+    pub pk: MessagePk,
+    /// The message's session.
+    pub session: SessionKey,
+    /// The chat it is filed under.
+    pub chat_id: ChatId,
+    /// When it was sent, in Unix seconds.
+    pub ts: i64,
+    /// Up to 12 words of the normalized body (or sender name) around the
+    /// match, with each matched word between [`SNIPPET_START`] and
+    /// [`SNIPPET_END`], and `…` where text was cut.
+    pub snippet: String,
+}
+
+impl SearchHit {
+    /// The cursor just past this hit.
+    pub fn cursor(&self) -> MessageCursor {
+        MessageCursor {
+            ts: self.ts,
+            pk: self.pk,
+        }
+    }
+}
+
+/// One search page. `?1` is the FTS5 expression; `?2` to `?5` the filters,
+/// NULL when unset; `?6`, `?7` the cursor; `?8` the fetch limit.
+pub(crate) const SEARCH: &str = "SELECT m.pk, m.server_id, m.session, m.chat_id, m.ts, \
+     snippet(messages_fts, -1, char(2), char(3), '…', 12) \
+     FROM messages_fts JOIN messages AS m ON m.pk = messages_fts.rowid \
+     WHERE messages_fts MATCH ?1 \
+     AND (?2 IS NULL OR m.server_id = ?2) \
+     AND (?3 IS NULL OR (m.server_id = ?3 AND m.session = ?4)) \
+     AND (?5 IS NULL OR m.chat_id = ?5) \
+     AND (?6 IS NULL OR (m.ts, m.pk) < (?6, ?7)) \
+     ORDER BY m.ts DESC, m.pk DESC LIMIT ?8";
+
+/// The FTS5 expression for normalized query text, or `None` when no term
+/// is left.
+pub(crate) fn match_expression(_normalized: &str) -> Option<String> {
+    None
+}
+
+/// Finds messages that match every word of the query, newest first.
+pub fn search(
+    _conn: &ReadConn<'_>,
+    _query: &SearchQuery,
+) -> Result<Page<SearchHit, MessageCursor>, StoreError> {
+    Ok(Page {
+        items: Vec::new(),
+        next: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use proptest::prelude::*;
+    use proptest::test_runner::{TestCaseError, TestRunner};
+    use rusqlite::Connection;
+
+    use super::*;
+    use crate::repo::messages::Message;
+    use crate::repo::{MAX_PAGE_LIMIT, servers, sessions};
+    use crate::search::NormalizeOptions;
+    use crate::test_support::{self as support, TempDir};
+    use crate::{Store, StoreOptions, WriteConn};
+
+    fn chat_a() -> ChatId {
+        support::chat_id("15550001111")
+    }
+
+    fn group() -> ChatId {
+        ChatId::parse("120363000000000002@g.us").expect("valid")
+    }
+
+    fn empty() -> Page<SearchHit, MessageCursor> {
+        Page {
+            items: Vec::new(),
+            next: None,
+        }
+    }
+
+    /// A migrated connection with server 1's `default` session.
+    fn seeded(dir: &TempDir) -> (Connection, SessionKey) {
+        let conn = support::migrated_conn(dir);
+        let key = support::seed_session(&conn);
+        (conn, key)
+    }
+
+    fn store(conn: &Connection, message: &Message, sender: Option<&str>) -> MessagePk {
+        support::store_and_index(&WriteConn::new(conn), message, sender).expect("stores")
+    }
+
+    /// Stores `bodies` in chat A, ts 1, 2, 3… Returns their row ids.
+    fn store_bodies(conn: &Connection, key: &SessionKey, bodies: &[&str]) -> Vec<MessagePk> {
+        bodies
+            .iter()
+            .enumerate()
+            .map(|(n, body)| {
+                let ts = i64::try_from(n).expect("fits") + 1;
+                let message =
+                    support::message_with_body(key, &chat_a(), &format!("M{n}"), ts, body);
+                store(conn, &message, None)
+            })
+            .collect()
+    }
+
+    fn run(conn: &Connection, query: &SearchQuery) -> Page<SearchHit, MessageCursor> {
+        search(&ReadConn::new(conn), query).expect("searches")
+    }
+
+    fn pks(conn: &Connection, text: &str) -> Vec<MessagePk> {
+        support::search_pks(&ReadConn::new(conn), text)
+    }
+
+    /// R2, R5: the writer indexes and the readers search with the store's
+    /// options.
+    #[tokio::test]
+    async fn inserts_and_queries_use_the_store_options() {
+        for fold_teh_marbuta in [false, true] {
+            let dir = TempDir::new("search-options");
+            let options = StoreOptions {
+                search: NormalizeOptions { fold_teh_marbuta },
+                ..StoreOptions::default()
+            };
+            let store = Store::open_with(dir.path(), options).await.expect("opens");
+            let pk = store
+                .write(|conn| {
+                    let key = support::seed_session_in(conn)?;
+                    support::store_and_index(
+                        conn,
+                        &support::message_with_body(&key, &chat_a(), "A", 1, "مدرسة"),
+                        None,
+                    )
+                })
+                .await
+                .expect("stores");
+            let (heh, teh, indexed) = store
+                .read(|conn| {
+                    let indexed: String = conn.inner.query_row(
+                        "SELECT body_norm FROM message_search",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    Ok((
+                        support::search_pks(conn, "مدرسه"),
+                        support::search_pks(conn, "مدرسة"),
+                        indexed,
+                    ))
+                })
+                .await
+                .expect("searches");
+            assert_eq!(teh, [pk], "fold_teh_marbuta = {fold_teh_marbuta}");
+            if fold_teh_marbuta {
+                assert_eq!((heh, indexed.as_str()), (vec![pk], "مدرسه"));
+            } else {
+                assert_eq!((heh, indexed.as_str()), (vec![], "مدرسة"));
+            }
+        }
+    }
+
+    /// R5, R7: each term becomes a quoted prefix; quotes inside a term are
+    /// doubled; terms without a letter or digit, and controls, are dropped.
+    #[test]
+    fn match_expression_quotes_each_term_as_a_prefix() {
+        let cases: &[(&str, Option<&str>)] = &[
+            ("a b", Some(r#""a"* "b"*"#)),
+            ("  hello   world ", Some(r#""hello"* "world"*"#)),
+            (r#"a"b"#, Some(r#""a""b"*"#)),
+            (r#""quoted""#, Some(r#""""quoted"""*"#)),
+            ("and or not near", Some(r#""and"* "or"* "not"* "near"*"#)),
+            ("near(a b)", Some(r#""near(a"* "b)"*"#)),
+            ("a:b ^c -d +e", Some(r#""a:b"* "^c"* "-d"* "+e"*"#)),
+            ("a\u{0}b", Some(r#""a"* "b"*"#)),
+            ("hello\u{0}", Some(r#""hello"*"#)),
+            ("a\u{2}b\u{3}", Some(r#""a"* "b"*"#)),
+            ("مرح", Some(r#""مرح"*"#)),
+            ("x \" * ( ) ^ - : ؟", Some(r#""x"*"#)),
+            ("", None),
+            ("   ", None),
+            ("\"", None),
+            ("\"\"", None),
+            ("\"*\"", None),
+            ("*", None),
+            ("(", None),
+            ("\u{0}", None),
+            ("\u{064E}", None),
+        ];
+        for (normalized, expected) in cases {
+            assert_eq!(
+                match_expression(normalized).as_deref(),
+                *expected,
+                "{normalized:?}"
+            );
+        }
+    }
+
+    /// R5: a repeated term is used once, and at most 32 terms are used.
+    #[test]
+    fn match_expression_dedupes_and_caps_terms() {
+        assert_eq!(match_expression("a a b a").as_deref(), Some(r#""a"* "b"*"#));
+        let many: Vec<String> = (0..100).map(|n| format!("t{n}")).collect();
+        let expression = match_expression(&many.join(" ")).expect("has terms");
+        let terms: Vec<&str> = expression.split(' ').collect();
+        assert_eq!(MAX_QUERY_TERMS, 32);
+        assert_eq!(terms.len(), MAX_QUERY_TERMS);
+        assert_eq!(terms[0], r#""t0"*"#);
+        assert_eq!(terms[31], r#""t31"*"#);
+    }
+
+    /// R5: a message must match every term.
+    #[test]
+    fn search_requires_every_term() {
+        let dir = TempDir::new("search-every-term");
+        let (conn, key) = seeded(&dir);
+        let pks_ = store_bodies(
+            &conn,
+            &key,
+            &["red apple", "green apple", "red pepper", "apple red ripe"],
+        );
+        assert_eq!(pks(&conn, "red apple"), [pks_[3], pks_[0]]);
+        assert_eq!(pks(&conn, "apple"), [pks_[3], pks_[1], pks_[0]]);
+        assert_eq!(pks(&conn, "red green"), []);
+    }
+
+    /// R5: each term matches words it starts, not words it is inside.
+    #[test]
+    fn search_matches_terms_as_prefixes() {
+        let dir = TempDir::new("search-prefix");
+        let (conn, key) = seeded(&dir);
+        let pks_ = store_bodies(&conn, &key, &["mobile phone", "telephone", "مرحبا بكم"]);
+        assert_eq!(pks(&conn, "pho"), [pks_[0]]);
+        assert_eq!(pks(&conn, "phone"), [pks_[0]]);
+        assert_eq!(pks(&conn, "tele"), [pks_[1]]);
+        assert_eq!(pks(&conn, "hone"), []);
+        assert_eq!(pks(&conn, "مرح"), [pks_[2]]);
+        assert_eq!(pks(&conn, "رحبا"), []);
+    }
+
+    /// R3, R5: the sender name is searchable too.
+    #[test]
+    fn search_finds_sender_names() {
+        let dir = TempDir::new("search-sender");
+        let (conn, key) = seeded(&dir);
+        let message = support::message_with_body(&key, &group(), "A", 1, "see you soon");
+        let pk = store(&conn, &message, Some("Layla Hassan"));
+        let other = support::message_with_body(&key, &group(), "B", 2, "who is layl?");
+        let other_pk = store(&conn, &other, Some("Omar"));
+        assert_eq!(pks(&conn, "hassan"), [pk]);
+        assert_eq!(pks(&conn, "LAYL"), [other_pk, pk]);
+        assert_eq!(
+            pks(&conn, "layla soon"),
+            [pk],
+            "terms can match either column"
+        );
+    }
+
+    /// R5, R7: a double quote inside a term is searched as text and never
+    /// breaks the FTS5 query.
+    #[test]
+    fn search_escapes_double_quotes_inside_terms() {
+        let dir = TempDir::new("search-quotes");
+        let (conn, key) = seeded(&dir);
+        let pk = store_bodies(&conn, &key, &["say a\"b now"])[0];
+        assert_eq!(pks(&conn, "a\"b"), [pk]);
+        assert_eq!(pks(&conn, "\"say"), [pk]);
+        assert_eq!(pks(&conn, "now\""), [pk]);
+    }
+
+    /// R5: the server, session and chat filters all hold together.
+    #[test]
+    fn search_filters_by_server_session_and_chat() {
+        let dir = TempDir::new("search-filters");
+        let (conn, default) = seeded(&dir);
+        let work = support::session_key(support::server_id(1), "work");
+        let second = support::session_key(support::server_id(2), "default");
+        servers::insert(&WriteConn::new(&conn), &support::server(2)).expect("inserts");
+        for key in [&work, &second] {
+            sessions::upsert(&WriteConn::new(&conn), &support::session(key.clone()))
+                .expect("inserts");
+        }
+        let chat_b = support::chat_id("15550002222");
+        let in_a = store(
+            &conn,
+            &support::message_with_body(&default, &chat_a(), "A", 1, "hello"),
+            None,
+        );
+        let in_b = store(
+            &conn,
+            &support::message_with_body(&default, &chat_b, "B", 2, "hello"),
+            None,
+        );
+        let in_work = store(
+            &conn,
+            &support::message_with_body(&work, &chat_a(), "W", 3, "hello"),
+            None,
+        );
+        let in_second = store(
+            &conn,
+            &support::message_with_body(&second, &chat_a(), "S", 4, "hello"),
+            None,
+        );
+        let found = |server: Option<u8>, session: Option<&SessionKey>, chat: Option<&ChatId>| {
+            let query = SearchQuery {
+                server: server.map(support::server_id),
+                session: session.cloned(),
+                chat: chat.cloned(),
+                ..SearchQuery::new("hello", 50)
+            };
+            run(&conn, &query)
+                .items
+                .into_iter()
+                .map(|hit| hit.pk)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(None, None, None), [in_second, in_work, in_b, in_a]);
+        assert_eq!(found(Some(1), None, None), [in_work, in_b, in_a]);
+        assert_eq!(found(Some(2), None, None), [in_second]);
+        assert_eq!(found(None, Some(&default), None), [in_b, in_a]);
+        assert_eq!(found(None, Some(&work), None), [in_work]);
+        assert_eq!(found(None, Some(&second), None), [in_second]);
+        assert_eq!(
+            found(None, None, Some(&chat_a())),
+            [in_second, in_work, in_a]
+        );
+        assert_eq!(found(None, Some(&default), Some(&chat_b)), [in_b]);
+        assert_eq!(found(Some(1), None, Some(&chat_a())), [in_work, in_a]);
+        assert_eq!(found(Some(2), Some(&default), None), []);
+    }
+
+    /// R5: pages run newest first by `(ts, pk)`, and the cursor continues
+    /// just past the last hit, through equal timestamps, with nothing
+    /// repeated or skipped.
+    #[test]
+    fn search_pages_newest_first_with_a_ts_pk_cursor() {
+        let dir = TempDir::new("search-paging");
+        let (conn, key) = seeded(&dir);
+        conn.execute_batch("BEGIN").expect("begins");
+        // 7919 is prime to 50, so the timestamps come out of order, about
+        // three per value; every other message doesn't match.
+        let mut matching = Vec::new();
+        for n in 0..100_i64 {
+            let ts = (n * 7919) % 50 / 3;
+            let body = if n % 2 == 0 { "hello there" } else { "goodbye" };
+            let message =
+                support::message_with_body(&key, &chat_a(), &format!("M{n:03}"), ts, body);
+            let pk = store(&conn, &message, None);
+            if n % 2 == 0 {
+                matching.push(MessageCursor { ts, pk });
+            }
+        }
+        conn.execute_batch("COMMIT").expect("commits");
+        matching.sort();
+        matching.reverse();
+
+        let mut walked = Vec::new();
+        let mut query = SearchQuery::new("hello", 7);
+        loop {
+            let page = run(&conn, &query);
+            assert!(page.items.len() <= 7);
+            if let Some(next) = page.next {
+                assert_eq!(Some(next), page.items.last().map(SearchHit::cursor));
+            }
+            walked.extend(page.items.iter().map(SearchHit::cursor));
+            match page.next {
+                Some(next) => query.cursor = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(walked, matching);
+        let unique: HashSet<MessagePk> = walked.iter().map(|c| c.pk).collect();
+        assert_eq!(unique.len(), 50);
+    }
+
+    #[test]
+    fn search_limit_zero_is_empty_and_large_limits_are_capped() {
+        let dir = TempDir::new("search-limits");
+        let (conn, key) = seeded(&dir);
+        conn.execute_batch("BEGIN").expect("begins");
+        store_bodies(&conn, &key, &["hello"; 503]);
+        conn.execute_batch("COMMIT").expect("commits");
+        assert_eq!(run(&conn, &SearchQuery::new("hello", 0)), empty());
+        let capped = run(&conn, &SearchQuery::new("hello", 9_999));
+        assert_eq!(capped.items.len(), MAX_PAGE_LIMIT);
+        assert!(capped.next.is_some());
+        let rest = run(
+            &conn,
+            &SearchQuery {
+                cursor: capped.next,
+                ..SearchQuery::new("hello", 9_999)
+            },
+        );
+        assert_eq!(rest.items.len(), 3);
+        assert_eq!(rest.next, None);
+    }
+
+    /// R6: a hit has the message's row id, session, chat and time, and a
+    /// snippet of normalized text with each matched word marked.
+    #[test]
+    fn search_hit_has_pk_chat_ts_and_a_marked_snippet() {
+        let dir = TempDir::new("search-hit");
+        let (conn, key) = seeded(&dir);
+        let message =
+            support::message_with_body(&key, &group(), "A", 1_767_139_200, "The QUICK brown fox");
+        let pk = store(&conn, &message, Some("Sara"));
+        let page = run(&conn, &SearchQuery::new("quick", 10));
+        assert_eq!(
+            page.items,
+            [SearchHit {
+                pk,
+                session: key.clone(),
+                chat_id: group(),
+                ts: 1_767_139_200,
+                snippet: "the \u{2}quick\u{3} brown fox".to_owned(),
+            }]
+        );
+        let by_sender = run(&conn, &SearchQuery::new("sar", 10));
+        assert_eq!(by_sender.items[0].snippet, "\u{2}sara\u{3}");
+        let both = run(&conn, &SearchQuery::new("fox the", 10));
+        assert_eq!(
+            both.items[0].snippet,
+            "\u{2}the\u{3} quick brown \u{2}fox\u{3}"
+        );
+
+        let words: Vec<String> = (0..40).map(|n| format!("w{n}")).collect();
+        let long = support::message_with_body(&key, &group(), "B", 2, &words.join(" "));
+        store(&conn, &long, None);
+        let cut = run(&conn, &SearchQuery::new("w20", 10));
+        let snippet = &cut.items[0].snippet;
+        assert!(snippet.contains("\u{2}w20\u{3}"), "{snippet:?}");
+        assert!(
+            snippet.starts_with('…') && snippet.ends_with('…'),
+            "{snippet:?}"
+        );
+        assert_eq!(snippet.split_whitespace().count(), 12, "{snippet:?}");
+    }
+
+    /// R6: a body's own control characters (U+0002, U+0003, NUL) never show
+    /// up as markers, nor cut the snippet short.
+    #[test]
+    fn snippet_markers_are_only_the_real_ones_when_the_body_has_control_characters() {
+        let dir = TempDir::new("search-controls");
+        let (conn, key) = seeded(&dir);
+        let body = "a \u{2}fake\u{3} mark, a \u{0} nul, then the target word";
+        store_bodies(&conn, &key, &[body]);
+        let page = run(&conn, &SearchQuery::new("target", 10));
+        let snippet = &page.items[0].snippet;
+        assert_eq!(snippet.matches(SNIPPET_START).count(), 1, "{snippet:?}");
+        assert_eq!(snippet.matches(SNIPPET_END).count(), 1, "{snippet:?}");
+        assert!(snippet.contains("\u{2}target\u{3} word"), "{snippet:?}");
+        assert!(!snippet.contains('\u{0}'), "{snippet:?}");
+        let fake = run(&conn, &SearchQuery::new("fake", 10));
+        assert_eq!(fake.items[0].snippet.matches(SNIPPET_START).count(), 1);
+    }
+
+    /// AC6, R7: queries with no letter or digit after normalization give an
+    /// empty page, never an SQL error.
+    #[test]
+    fn queries_without_letters_or_digits_return_an_empty_page() {
+        let dir = TempDir::new("search-no-letters");
+        let (conn, key) = seeded(&dir);
+        store_bodies(&conn, &key, &["anything at all", "مرحبا بكم"]);
+        for text in [
+            "\"",
+            "*",
+            "(",
+            ")",
+            "\"\"",
+            "\"*\"",
+            "^",
+            "-",
+            ":",
+            "+",
+            "{",
+            "}",
+            "",
+            "   ",
+            "\t\n",
+            "؟",
+            "ـــ",
+            "\u{064E}",
+            "\u{0651}\u{064B}",
+            "\u{0}",
+            "\u{2}\u{3}",
+            "( * )",
+        ] {
+            let query = SearchQuery::new(text, 10);
+            assert_eq!(
+                search(&ReadConn::new(&conn), &query).expect("no SQL error"),
+                empty(),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// AC6, R5, R7: FTS5's operator words are searched as plain words: `AND`
+    /// finds nothing on a store with no word starting with "and", and finds
+    /// the word "and" once one exists. None is ever an SQL error.
+    #[test]
+    fn fts5_operator_words_are_searched_as_plain_terms() {
+        let dir = TempDir::new("search-operators");
+        let (conn, key) = seeded(&dir);
+        let rice = store_bodies(&conn, &key, &["bread or rice"])[0];
+        for text in [
+            "AND",
+            "and",
+            "NOT",
+            "NEAR",
+            "NEAR(bread rice)",
+            "bread NOT rice",
+        ] {
+            assert_eq!(run(&conn, &SearchQuery::new(text, 10)), empty(), "{text:?}");
+        }
+        assert_eq!(pks(&conn, "OR"), [rice]);
+        assert_eq!(pks(&conn, "bread OR rice"), [rice]);
+        let salt = store(
+            &conn,
+            &support::message_with_body(&key, &chat_a(), "SALT", 9, "salt and pepper"),
+            None,
+        );
+        assert_eq!(pks(&conn, "AND"), [salt]);
+        assert_eq!(pks(&conn, "salt AND pepper"), [salt]);
+    }
+
+    /// Pieces of FTS5 query syntax, and text the normalization changes.
+    const QUERY_PIECES: &[&str] = &[
+        "\"",
+        "*",
+        "(",
+        ")",
+        "^",
+        ":",
+        "-",
+        "+",
+        "{",
+        "}",
+        ",",
+        " ",
+        "AND",
+        "OR",
+        "NOT",
+        "NEAR",
+        "NEAR(",
+        "body_norm:",
+        "sender_norm:",
+        "a",
+        "b",
+        "salt",
+        "مرح",
+        "\u{0640}",
+        "\u{064E}",
+        "\u{0}",
+        "\u{2}",
+        "\u{3}",
+        "\u{200C}",
+        "'",
+        ";",
+        "--",
+    ];
+
+    /// R7, AC6: no query text gives an error.
+    #[test]
+    fn prop_search_never_errors_on_any_query_text() {
+        let dir = TempDir::new("search-prop");
+        let (conn, key) = seeded(&dir);
+        store_bodies(
+            &conn,
+            &key,
+            &[
+                "salt and pepper",
+                "bread or rice",
+                "near the body_norm",
+                "مرحبا بكم",
+            ],
+        );
+        let any_text = proptest::collection::vec(any::<char>(), 0..48)
+            .prop_map(|chars| chars.into_iter().collect::<String>());
+        let syntax = proptest::collection::vec(proptest::sample::select(QUERY_PIECES), 0..12)
+            .prop_map(|pieces| pieces.concat());
+        let mut runner = TestRunner::new(ProptestConfig::with_cases(512));
+        runner
+            .run(&prop_oneof![any_text, syntax], |text| {
+                search(&ReadConn::new(&conn), &SearchQuery::new(text, 10))
+                    .map(drop)
+                    .map_err(|error| TestCaseError::fail(error.to_string()))
+            })
+            .expect("every query runs");
+    }
+
+    /// R5: the query starts from the FTS5 index and reads each matching
+    /// message by its primary key; it never scans `messages`.
+    #[test]
+    fn search_query_uses_the_fts_index_and_the_message_primary_key() {
+        let dir = TempDir::new("search-plan");
+        let conn = support::migrated_conn(&dir);
+        let plan = support::query_plan(&conn, SEARCH);
+        assert!(
+            plan.contains("SCAN messages_fts VIRTUAL TABLE INDEX 0:M"),
+            "{plan}"
+        );
+        assert!(
+            plan.contains("SEARCH m USING INTEGER PRIMARY KEY (rowid=?)"),
+            "{plan}"
+        );
+        assert!(!plan.contains("SCAN m"), "{plan}");
+    }
+}

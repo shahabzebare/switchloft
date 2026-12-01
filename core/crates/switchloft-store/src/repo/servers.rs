@@ -337,11 +337,12 @@ mod tests {
     /// none of them. Another server's rows, media and settings stay.
     #[test]
     fn deleting_a_server_cascades_to_every_child_table() {
-        const CHILD_TABLES: [&str; 13] = [
+        const CHILD_TABLES: [&str; 14] = [
             "sessions",
             "chats",
             "chat_aliases",
             "messages",
+            "message_search",
             "reactions",
             "receipts",
             "contacts",
@@ -387,5 +388,8 @@ mod tests {
             get(&ReadConn::new(&conn), kept.id).expect("reads"),
             Some(kept)
         );
+        // The cascade went through message_search's delete trigger, so the
+        // search index lost the doomed server's row too (spec M1-11).
+        support::fts_integrity_check(&conn);
     }
 }

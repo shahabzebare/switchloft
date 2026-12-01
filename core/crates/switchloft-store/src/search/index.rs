@@ -1,0 +1,651 @@
+//! Writing `message_search` (spec R3, R4), and rebuilding it when the
+//! normalization changes (R2).
+
+use rusqlite::Connection;
+
+use crate::repo::messages::MessagePk;
+use crate::search::NormalizeOptions;
+use crate::{StoreError, WriteConn};
+
+/// How many messages one rebuild transaction recomputes.
+pub(crate) const REBUILD_CHUNK_ROWS: usize = 500;
+
+/// Indexes a message: stores its normalized body and sender name in
+/// `message_search`, replacing what was indexed for it before.
+pub fn index_message(
+    _conn: &WriteConn<'_>,
+    _pk: MessagePk,
+    _body: Option<&str>,
+    _sender_name: Option<&str>,
+) -> Result<(), StoreError> {
+    Ok(())
+}
+
+/// What the search index was built with: stored in `settings`, and checked
+/// each time the store opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IndexMarker {
+    /// [`NORMALIZE_VERSION`](crate::search::NORMALIZE_VERSION).
+    pub(crate) version: u32,
+    /// The store's options.
+    pub(crate) options: NormalizeOptions,
+    /// The Unicode version of the standard library's case tables.
+    pub(crate) unicode: (u8, u8, u8),
+    /// The Unicode version of unicode-normalization's tables.
+    pub(crate) unicode_normalization: (u8, u8, u8),
+}
+
+impl IndexMarker {
+    /// The marker for this build, with `options`.
+    pub(crate) fn current(options: NormalizeOptions) -> Self {
+        Self {
+            version: crate::search::NORMALIZE_VERSION,
+            options,
+            unicode: char::UNICODE_VERSION,
+            unicode_normalization: unicode_normalization::UNICODE_VERSION,
+        }
+    }
+
+    /// The marker as it is stored in `settings`.
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        let unicode = |(major, minor, update): (u8, u8, u8)| format!("{major}.{minor}.{update}");
+        serde_json::json!({
+            "version": self.version,
+            "fold_teh_marbuta": self.options.fold_teh_marbuta,
+            "unicode": unicode(self.unicode),
+            "unicode_normalization": unicode(self.unicode_normalization),
+        })
+    }
+}
+
+/// What [`ensure_current`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndexCheck {
+    /// The index was built with `marker` already.
+    Current,
+    /// The index was rebuilt: `rows` messages in `chunks` transactions.
+    Rebuilt { rows: usize, chunks: usize },
+}
+
+/// Rebuilds the search index unless it was built with `marker`.
+pub(crate) fn ensure_current(
+    _conn: &mut Connection,
+    _marker: &IndexMarker,
+) -> Result<IndexCheck, StoreError> {
+    Ok(IndexCheck::Current)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::ErrorCode;
+    use waha_types::ChatId;
+
+    use super::*;
+    use crate::repo::messages::{self, Message};
+    use crate::repo::{servers, settings};
+    use crate::search::{NORMALIZE_SETTINGS_KEY, NORMALIZE_VERSION, normalize_for_search};
+    use crate::test_support::{self as support, TempDir};
+    use crate::{ReadConn, Store, StoreOptions};
+
+    /// One `message_search` row: sender name, normalized body and sender.
+    type SearchRow = (Option<String>, String, String);
+
+    fn search_row(conn: &Connection, pk: MessagePk) -> Option<SearchRow> {
+        use rusqlite::OptionalExtension;
+        conn.query_row(
+            "SELECT sender_name, body_norm, sender_norm FROM message_search WHERE pk = ?1",
+            [pk.get()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .expect("reads")
+    }
+
+    fn count(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |row| row.get(0)).expect("counts")
+    }
+
+    fn chat() -> ChatId {
+        support::chat_id("15550001111")
+    }
+
+    /// A migrated connection with server 1's `default` session.
+    fn seeded(dir: &TempDir) -> (Connection, waha_types::SessionKey) {
+        let conn = support::migrated_conn(dir);
+        let key = support::seed_session(&conn);
+        (conn, key)
+    }
+
+    /// Stores and indexes a message on a plain connection.
+    fn store(conn: &Connection, message: &Message, sender: Option<&str>) -> MessagePk {
+        support::store_and_index(&WriteConn::new(conn), message, sender).expect("stores")
+    }
+
+    /// R4: indexing is part of the write operation that stores the message.
+    /// When the operation fails, neither row is kept; when it succeeds, the
+    /// message is searchable as soon as the write returns.
+    #[tokio::test]
+    async fn index_message_is_written_in_the_same_transaction_as_the_message() {
+        let dir = TempDir::new("index-same-transaction");
+        let store = Store::open(dir.path()).await.expect("opens");
+        let key = store.write(support::seed_session_in).await.expect("seeds");
+        let failing = support::message_with_body(&key, &chat(), "FAILS", 1, "lost words");
+        let error = store
+            .write(move |conn| {
+                support::store_and_index(conn, &failing, Some("Sara"))?;
+                Err::<(), _>(StoreError::NotFound)
+            })
+            .await
+            .expect_err("the operation fails");
+        assert!(matches!(error, StoreError::NotFound), "{error:?}");
+        let kept = support::message_with_body(&key, &chat(), "KEPT", 2, "kept words");
+        let pk = store
+            .write(move |conn| support::store_and_index(conn, &kept, Some("Sara")))
+            .await
+            .expect("stores");
+
+        let (rows, found) = store
+            .read(|conn| {
+                let rows: (i64, i64) = conn.inner.query_row(
+                    "SELECT (SELECT count(*) FROM messages), (SELECT count(*) FROM message_search)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                Ok((rows, support::search_pks(conn, "words")))
+            })
+            .await
+            .expect("reads");
+        assert_eq!(rows, (1, 1), "the failed operation left no rows");
+        assert_eq!(found, [pk]);
+    }
+
+    /// R4, AC4: indexing a message again replaces its row, and the old text
+    /// is no longer found.
+    #[test]
+    fn reindexing_a_message_replaces_its_search_row() {
+        let dir = TempDir::new("index-replaces");
+        let (conn, key) = seeded(&dir);
+        let message = support::message_with_body(&key, &chat(), "A", 1, "Old Words");
+        let pk = store(&conn, &message, Some("Sara"));
+        assert_eq!(
+            search_row(&conn, pk),
+            Some((
+                Some("Sara".to_owned()),
+                "old words".to_owned(),
+                "sara".to_owned()
+            ))
+        );
+        index_message(&WriteConn::new(&conn), pk, Some("New Text"), Some("Omar"))
+            .expect("indexes again");
+        assert_eq!(
+            search_row(&conn, pk),
+            Some((
+                Some("Omar".to_owned()),
+                "new text".to_owned(),
+                "omar".to_owned()
+            ))
+        );
+        let read = ReadConn::new(&conn);
+        assert_eq!(support::search_pks(&read, "old"), []);
+        assert_eq!(support::search_pks(&read, "sara"), []);
+        assert_eq!(support::search_pks(&read, "new"), [pk]);
+        assert_eq!(support::search_pks(&read, "omar"), [pk]);
+        assert_eq!(count(&conn, "SELECT count(*) FROM message_search"), 1);
+        support::fts_integrity_check(&conn);
+    }
+
+    /// R4: a message without text or without a sender name is indexed with
+    /// empty text, and the sender name is stored as given.
+    #[test]
+    fn index_message_without_body_or_sender_indexes_empty_text() {
+        let dir = TempDir::new("index-empty");
+        let (conn, key) = seeded(&dir);
+        let message = Message {
+            body: None,
+            ..support::message(&key, &chat(), "MEDIA", 1)
+        };
+        let pk = store(&conn, &message, None);
+        assert_eq!(
+            search_row(&conn, pk),
+            Some((None, String::new(), String::new()))
+        );
+        support::fts_integrity_check(&conn);
+    }
+
+    /// R3, R4: `message_search` rows belong to a message.
+    #[test]
+    fn index_message_for_a_missing_message_fails_with_a_foreign_key_error() {
+        let dir = TempDir::new("index-missing");
+        let (conn, _key) = seeded(&dir);
+        let error = index_message(
+            &WriteConn::new(&conn),
+            MessagePk::new(404),
+            Some("text"),
+            None,
+        )
+        .expect_err("no such message");
+        assert_eq!(error.sqlite_code(), Some(ErrorCode::ConstraintViolation));
+        assert_eq!(count(&conn, "SELECT count(*) FROM message_search"), 0);
+    }
+
+    /// R4: indexing the same text again writes nothing, so the FTS5 index
+    /// isn't churned when WAHA delivers a message twice.
+    #[test]
+    fn an_unchanged_reindex_does_not_touch_the_fts_index() {
+        let dir = TempDir::new("index-unchanged");
+        let (conn, key) = seeded(&dir);
+        let message = support::message_with_body(&key, &chat(), "A", 1, "same text");
+        let pk = store(&conn, &message, Some("Sara"));
+        let before = conn.total_changes();
+        index_message(&WriteConn::new(&conn), pk, Some("same text"), Some("Sara"))
+            .expect("indexes again");
+        assert_eq!(
+            conn.total_changes(),
+            before,
+            "no row of message_search or messages_fts changed"
+        );
+        support::fts_integrity_check(&conn);
+    }
+
+    /// AC4, R3: a deleted message disappears from results, whether its row
+    /// is deleted directly or through its server's cascade.
+    #[tokio::test]
+    async fn deleted_message_disappears_from_results() {
+        let dir = TempDir::new("index-deleted");
+        let store = Store::open(dir.path()).await.expect("opens");
+        let (one, two) = store
+            .write(|conn| {
+                let key = support::seed_session_in(conn)?;
+                let one = support::store_and_index(
+                    conn,
+                    &support::message_with_body(&key, &chat(), "ONE", 1, "doomed hello"),
+                    Some("Sara"),
+                )?;
+                let two = support::store_and_index(
+                    conn,
+                    &support::message_with_body(&key, &chat(), "TWO", 2, "hello again"),
+                    Some("Sara"),
+                )?;
+                Ok((one, two))
+            })
+            .await
+            .expect("seeds");
+        let found =
+            |text: &'static str| store.read(move |conn| Ok(support::search_pks(conn, text)));
+        assert_eq!(found("hello").await.expect("searches"), [two, one]);
+
+        store
+            .write(move |conn| {
+                conn.inner
+                    .execute("DELETE FROM messages WHERE pk = ?1", [one.get()])?;
+                Ok(())
+            })
+            .await
+            .expect("deletes");
+        assert_eq!(found("hello").await.expect("searches"), [two]);
+        assert_eq!(found("doomed").await.expect("searches"), []);
+
+        store
+            .write(|conn| servers::delete(conn, support::server_id(1)))
+            .await
+            .expect("deletes the server");
+        assert_eq!(found("hello").await.expect("searches"), []);
+        assert_eq!(found("sara").await.expect("searches"), []);
+        store
+            .read(|conn| {
+                support::fts_integrity_check(conn.inner);
+                Ok(())
+            })
+            .await
+            .expect("checks");
+    }
+
+    /// AC4, R4: after an edit is stored and indexed, the message is found
+    /// by its new text and not by its old.
+    #[tokio::test]
+    async fn edited_body_is_found_by_its_new_text_and_not_its_old() {
+        let dir = TempDir::new("index-edited");
+        let store = Store::open(dir.path()).await.expect("opens");
+        let key = store.write(support::seed_session_in).await.expect("seeds");
+        let original = support::message_with_body(&key, &chat(), "A", 1, "see you at nine");
+        let edited = Message {
+            edited_at: Some(5),
+            ..support::message_with_body(&key, &chat(), "A", 1, "see you at ten")
+        };
+        let pk = store
+            .write(move |conn| support::store_and_index(conn, &original, Some("Sara")))
+            .await
+            .expect("stores");
+        let again = store
+            .write(move |conn| support::store_and_index(conn, &edited, Some("Sara")))
+            .await
+            .expect("stores the edit");
+        assert_eq!(again, pk, "the edit keeps the row");
+        let (ten, nine) = store
+            .read(|conn| {
+                Ok((
+                    support::search_pks(conn, "ten"),
+                    support::search_pks(conn, "nine"),
+                ))
+            })
+            .await
+            .expect("searches");
+        assert_eq!(ten, [pk]);
+        assert_eq!(nine, []);
+    }
+
+    /// Writes a body_norm that no normalization would give, so a test can
+    /// see whether a rebuild recomputed it.
+    fn plant_stale_text(conn: &Connection) {
+        conn.execute("UPDATE message_search SET body_norm = 'stale ' || pk", [])
+            .expect("plants stale text");
+    }
+
+    fn marker_json(conn: &Connection) -> Option<serde_json::Value> {
+        settings::get(&ReadConn::new(conn), NORMALIZE_SETTINGS_KEY).expect("reads the marker")
+    }
+
+    /// Three messages, indexed and then given stale text, with the current
+    /// marker stored.
+    fn stale_index(dir: &TempDir) -> (Connection, Vec<MessagePk>) {
+        let (mut conn, key) = seeded(dir);
+        let pks = [
+            ("A", 1, "Café au lait"),
+            ("B", 2, "مُحَمَّد هنا"),
+            ("C", 3, "أحمد هناك"),
+        ]
+        .iter()
+        .map(|(bare, ts, body)| {
+            store(
+                &conn,
+                &support::message_with_body(&key, &chat(), bare, *ts, body),
+                Some("Sara"),
+            )
+        })
+        .collect();
+        ensure_current(
+            &mut conn,
+            &IndexMarker::current(NormalizeOptions::default()),
+        )
+        .expect("writes the marker");
+        plant_stale_text(&conn);
+        (conn, pks)
+    }
+
+    /// AC5, R2: a new NORMALIZE_VERSION rebuilds the index, and searches give
+    /// the right messages again.
+    #[test]
+    fn bumping_normalize_version_rebuilds_the_index() {
+        let dir = TempDir::new("rebuild-version");
+        let (mut conn, pks) = stale_index(&dir);
+        let read = ReadConn::new(&conn);
+        assert_eq!(support::search_pks(&read, "stale").len(), 3);
+        let bumped = IndexMarker {
+            version: NORMALIZE_VERSION + 1,
+            ..IndexMarker::current(NormalizeOptions::default())
+        };
+        assert_eq!(
+            ensure_current(&mut conn, &bumped).expect("rebuilds"),
+            IndexCheck::Rebuilt { rows: 3, chunks: 1 }
+        );
+        let read = ReadConn::new(&conn);
+        assert_eq!(support::search_pks(&read, "stale"), []);
+        assert_eq!(support::search_pks(&read, "cafe"), [pks[0]]);
+        assert_eq!(support::search_pks(&read, "محمد"), [pks[1]]);
+        assert_eq!(support::search_pks(&read, "احمد"), [pks[2]]);
+        assert_eq!(support::search_pks(&read, "sara"), [pks[2], pks[1], pks[0]]);
+        assert_eq!(
+            marker_json(&conn).and_then(|m| m.get("version").cloned()),
+            Some(serde_json::json!(NORMALIZE_VERSION + 1))
+        );
+        support::fts_integrity_check(&conn);
+    }
+
+    /// R2: the same version and options leave the index alone.
+    #[test]
+    fn an_unchanged_version_and_options_skip_the_rebuild() {
+        let dir = TempDir::new("rebuild-skip");
+        let (mut conn, _pks) = stale_index(&dir);
+        assert_eq!(
+            ensure_current(
+                &mut conn,
+                &IndexMarker::current(NormalizeOptions::default())
+            )
+            .expect("checks"),
+            IndexCheck::Current
+        );
+        assert_eq!(support::search_pks(&ReadConn::new(&conn), "stale").len(), 3);
+    }
+
+    /// R2: a new Unicode version in either table source changes what the
+    /// normalization gives, so it rebuilds too.
+    #[test]
+    fn a_new_unicode_version_rebuilds_the_index() {
+        let current = IndexMarker::current(NormalizeOptions::default());
+        for marker in [
+            IndexMarker {
+                unicode: (99, 0, 0),
+                ..current
+            },
+            IndexMarker {
+                unicode_normalization: (99, 0, 0),
+                ..current
+            },
+        ] {
+            let dir = TempDir::new("rebuild-unicode");
+            let (mut conn, _pks) = stale_index(&dir);
+            assert_eq!(
+                ensure_current(&mut conn, &marker).expect("rebuilds"),
+                IndexCheck::Rebuilt { rows: 3, chunks: 1 },
+                "{marker:?}"
+            );
+            assert_eq!(support::search_pks(&ReadConn::new(&conn), "stale"), []);
+        }
+    }
+
+    /// AC5, R2: opening a store whose marker names an older version rebuilds
+    /// the index before `open` returns.
+    #[tokio::test]
+    async fn reopening_with_an_older_stored_version_rebuilds_on_open() {
+        let dir = TempDir::new("rebuild-on-open");
+        let pks = {
+            let (conn, pks) = stale_index(&dir);
+            let mut older = IndexMarker::current(NormalizeOptions::default()).to_json();
+            older["version"] = serde_json::json!(0);
+            settings::set(&WriteConn::new(&conn), NORMALIZE_SETTINGS_KEY, &older)
+                .expect("plants an older marker");
+            pks
+        };
+        let store = Store::open(dir.path()).await.expect("opens");
+        let (stale, cafe, marker) = store
+            .read(|conn| {
+                Ok((
+                    support::search_pks(conn, "stale"),
+                    support::search_pks(conn, "CAFE"),
+                    settings::get(conn, NORMALIZE_SETTINGS_KEY)?,
+                ))
+            })
+            .await
+            .expect("reads");
+        assert_eq!(stale, []);
+        assert_eq!(cafe, [pks[0]]);
+        assert_eq!(
+            marker,
+            Some(IndexMarker::current(NormalizeOptions::default()).to_json())
+        );
+    }
+
+    /// AC5, R2: opening with other options rebuilds with them: with teh
+    /// marbuta folding on, `مدرسه` finds `مدرسة`.
+    #[tokio::test]
+    async fn changing_normalize_options_rebuilds_the_index() {
+        let dir = TempDir::new("rebuild-options");
+        let store = Store::open(dir.path()).await.expect("opens");
+        let pk = store
+            .write(|conn| {
+                let key = support::seed_session_in(conn)?;
+                support::store_and_index(
+                    conn,
+                    &support::message_with_body(&key, &chat(), "A", 1, "مدرسة البنات"),
+                    None,
+                )
+            })
+            .await
+            .expect("stores");
+        let heh = store
+            .read(|conn| Ok(support::search_pks(conn, "مدرسه")))
+            .await
+            .expect("searches");
+        assert_eq!(heh, [], "folding is off by default");
+        drop(store);
+
+        let folding = NormalizeOptions {
+            fold_teh_marbuta: true,
+        };
+        let store = Store::open_with(
+            dir.path(),
+            StoreOptions {
+                search: folding,
+                ..StoreOptions::default()
+            },
+        )
+        .await
+        .expect("reopens");
+        let (heh, teh, marker) = store
+            .read(|conn| {
+                Ok((
+                    support::search_pks(conn, "مدرسه"),
+                    support::search_pks(conn, "مدرسة"),
+                    settings::get(conn, NORMALIZE_SETTINGS_KEY)?,
+                ))
+            })
+            .await
+            .expect("searches");
+        assert_eq!(heh, [pk]);
+        assert_eq!(teh, [pk]);
+        assert_eq!(marker, Some(IndexMarker::current(folding).to_json()));
+    }
+
+    /// R2: the rebuild recomputes 500 messages per transaction.
+    #[test]
+    fn rebuild_recomputes_in_chunks_of_500() {
+        let dir = TempDir::new("rebuild-chunks");
+        let (mut conn, key) = seeded(&dir);
+        conn.execute_batch("BEGIN").expect("begins");
+        for n in 0..1201 {
+            let message =
+                support::message_with_body(&key, &chat(), &format!("M{n:05}"), n, "hello");
+            store(&conn, &message, None);
+        }
+        conn.execute_batch("COMMIT").expect("commits");
+        plant_stale_text(&conn);
+        assert_eq!(REBUILD_CHUNK_ROWS, 500);
+        assert_eq!(
+            ensure_current(
+                &mut conn,
+                &IndexMarker::current(NormalizeOptions::default())
+            )
+            .expect("rebuilds"),
+            IndexCheck::Rebuilt {
+                rows: 1201,
+                chunks: 3
+            }
+        );
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM message_search WHERE body_norm = 'hello'"
+            ),
+            1201
+        );
+        support::fts_integrity_check(&conn);
+    }
+
+    /// R2, R3: messages stored before they had a search row (or by a caller
+    /// that forgot to index them) get one from the rebuild.
+    #[test]
+    fn rebuild_backfills_messages_without_a_search_row() {
+        let dir = TempDir::new("rebuild-backfill");
+        let (mut conn, key) = seeded(&dir);
+        let message = support::message_with_body(&key, &chat(), "A", 1, "Unindexed Words");
+        let pk = messages::upsert(&WriteConn::new(&conn), &message).expect("stores");
+        assert_eq!(search_row(&conn, pk), None);
+        ensure_current(
+            &mut conn,
+            &IndexMarker::current(NormalizeOptions::default()),
+        )
+        .expect("rebuilds");
+        assert_eq!(
+            search_row(&conn, pk),
+            Some((None, "unindexed words".to_owned(), String::new()))
+        );
+        assert_eq!(
+            support::search_pks(&ReadConn::new(&conn), "unindexed"),
+            [pk]
+        );
+    }
+
+    /// R2: a marker that isn't JSON rebuilds the index instead of keeping
+    /// the store from opening.
+    #[test]
+    fn an_unreadable_marker_rebuilds_instead_of_failing_open() {
+        let dir = TempDir::new("rebuild-unreadable");
+        let (mut conn, _pks) = stale_index(&dir);
+        conn.execute(
+            "UPDATE settings SET value_json = 'not json' WHERE key = ?1",
+            [NORMALIZE_SETTINGS_KEY],
+        )
+        .expect("damages the marker");
+        assert_eq!(
+            ensure_current(
+                &mut conn,
+                &IndexMarker::current(NormalizeOptions::default())
+            )
+            .expect("rebuilds"),
+            IndexCheck::Rebuilt { rows: 3, chunks: 1 }
+        );
+        assert_eq!(
+            marker_json(&conn),
+            Some(IndexMarker::current(NormalizeOptions::default()).to_json())
+        );
+    }
+
+    /// R2, R4: indexing and the rebuild compute the same row from the same
+    /// message, so a rebuild never changes what is searchable. (Callers must
+    /// pass the stored body to [`index_message`].)
+    #[test]
+    fn index_message_and_a_rebuild_write_the_same_row() {
+        let dir = TempDir::new("rebuild-same-row");
+        let (mut conn, key) = seeded(&dir);
+        let options = NormalizeOptions {
+            fold_teh_marbuta: true,
+        };
+        let bodies = ["مُحَمَّد في المدرسة", "CAFÉ\u{0}crème", "", "ﻻ مـرحبا"];
+        let mut indexed = Vec::new();
+        for (n, body) in bodies.iter().enumerate() {
+            let message = support::message_with_body(&key, &chat(), &format!("M{n}"), 1, body);
+            let pk = messages::upsert(&WriteConn::new(&conn), &message).expect("stores");
+            index_message(
+                &WriteConn::with_search(&conn, options),
+                pk,
+                Some(body),
+                Some("Ahmad Ali"),
+            )
+            .expect("indexes");
+            let row = search_row(&conn, pk).expect("indexed");
+            assert_eq!(row.1, normalize_for_search(body, &options));
+            indexed.push((pk, row));
+        }
+        conn.execute(
+            "UPDATE message_search SET body_norm = 'x', sender_norm = 'y'",
+            [],
+        )
+        .expect("plants stale text");
+        let marker = IndexMarker::current(options);
+        ensure_current(&mut conn, &marker).expect("rebuilds");
+        for (pk, row) in indexed {
+            assert_eq!(search_row(&conn, pk), Some(row));
+        }
+        support::fts_integrity_check(&conn);
+    }
+}

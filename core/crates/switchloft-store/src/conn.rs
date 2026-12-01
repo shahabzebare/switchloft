@@ -8,6 +8,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::StoreError;
+use crate::search::NormalizeOptions;
 
 /// `PRAGMA mmap_size` on every connection: 256 MiB (spec R2).
 pub(crate) const MMAP_SIZE: i64 = 256 * 1024 * 1024;
@@ -70,29 +71,47 @@ pub(crate) fn apply_pragmas(conn: &Connection, role: Role) -> Result<(), StoreEr
 
 /// A connection that can only read: what [`Store::read`](crate::Store::read)
 /// hands to its closure, and what read functions in [`repo`](crate::repo)
-/// take.
+/// and [`search`](crate::search) take.
 pub struct ReadConn<'c> {
     pub(crate) inner: &'c Connection,
+    /// The store's search normalization options (spec M1-11, R2): the
+    /// search functions normalize with these, never with options a caller
+    /// passes.
+    pub(crate) search: NormalizeOptions,
 }
 
 impl<'c> ReadConn<'c> {
+    /// A connection with the default search options, for tests.
+    #[cfg(test)]
     pub(crate) fn new(inner: &'c Connection) -> Self {
-        Self { inner }
+        Self::with_search(inner, NormalizeOptions::default())
+    }
+
+    /// A connection that searches with the store's options.
+    pub(crate) fn with_search(inner: &'c Connection, search: NormalizeOptions) -> Self {
+        Self { inner, search }
     }
 }
 
 /// The writer's connection, inside the batch's transaction: what
 /// [`Store::write`](crate::Store::write) hands to its closure, and what write
-/// functions in [`repo`](crate::repo) take. It also derefs to [`ReadConn`],
-/// so an operation can read before it writes.
+/// functions in [`repo`](crate::repo) and [`search`](crate::search) take. It
+/// also derefs to [`ReadConn`], so an operation can read before it writes.
 pub struct WriteConn<'c> {
     read: ReadConn<'c>,
 }
 
 impl<'c> WriteConn<'c> {
+    /// A connection with the default search options, for tests.
+    #[cfg(test)]
     pub(crate) fn new(inner: &'c Connection) -> Self {
+        Self::with_search(inner, NormalizeOptions::default())
+    }
+
+    /// A connection that indexes with the store's search options.
+    pub(crate) fn with_search(inner: &'c Connection, search: NormalizeOptions) -> Self {
         Self {
-            read: ReadConn::new(inner),
+            read: ReadConn::with_search(inner, search),
         }
     }
 }
@@ -148,5 +167,40 @@ mod tests {
     #[test]
     fn mmap_size_is_256_mib() {
         assert_eq!(MMAP_SIZE, 268_435_456);
+    }
+
+    /// AC7 (spec M1-11): the bundled SQLite is compiled with FTS5, on the
+    /// store's own connections and on a plain in-memory one.
+    #[test]
+    fn bundled_sqlite_has_fts5() {
+        let dir = TempDir::new("fts5");
+        let path = dir.path().join("fts5.db");
+        let writer = open_writer(&path).expect("opens the writer");
+        let reader = open_reader(&path).expect("opens a reader");
+        for conn in [&writer, &reader] {
+            let enabled: i64 = conn
+                .query_row(
+                    "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("reads the compile option");
+            assert_eq!(enabled, 1, "SQLITE_ENABLE_FTS5");
+        }
+        let memory = Connection::open_in_memory().expect("opens");
+        memory
+            .execute_batch(
+                "CREATE VIRTUAL TABLE probe USING fts5 (body, tokenize = 'unicode61 remove_diacritics 2');
+                 INSERT INTO probe (body) VALUES ('fts five');",
+            )
+            .expect("creates an FTS5 table");
+        let found: i64 = memory
+            .query_row(
+                "SELECT count(*) FROM probe WHERE probe MATCH 'fiv*'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("matches");
+        assert_eq!(found, 1);
     }
 }

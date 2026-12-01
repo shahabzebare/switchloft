@@ -5,10 +5,17 @@
 use rusqlite_migration::{M, Migrations};
 
 /// Every migration, in order. The schema version is `PRAGMA user_version`.
-const MIGRATION_LIST: &[M<'static>] = &[M::up(include_str!("migrations/001_init.sql"))];
+const MIGRATION_LIST: &[M<'static>] = &[
+    M::up(include_str!("migrations/001_init.sql")),
+    M::up(include_str!("migrations/002_search.sql")),
+];
 
 /// The migration set.
 pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_LIST);
+
+/// The latest schema version: `user_version` after every migration.
+#[cfg(test)]
+pub(crate) const SCHEMA_VERSION: i64 = 2;
 
 #[cfg(test)]
 mod tests {
@@ -196,6 +203,17 @@ mod tests {
         ("settings", &["key", "value_json"]),
     ];
 
+    /// The tables migration 2 adds (spec M1-11, R3): the side table, the FTS5
+    /// table and the four shadow tables FTS5 keeps for it.
+    const V2_TABLES: &[&str] = &[
+        "message_search",
+        "messages_fts",
+        "messages_fts_config",
+        "messages_fts_data",
+        "messages_fts_docsize",
+        "messages_fts_idx",
+    ];
+
     /// A fresh file, migrated to `version`.
     fn migrated(dir: &TempDir, version: usize) -> Connection {
         let mut conn = open_writer(&dir.path().join("schema.db")).expect("opens");
@@ -233,9 +251,10 @@ mod tests {
         MIGRATIONS.validate().expect("valid migrations");
     }
 
-    /// AC1, R1, R3: an empty file migrates to v1 and gets every table.
+    /// AC1, R1, R3: an empty file migrates to the latest version and gets
+    /// every table: v1's, and v2's search tables (spec M1-11).
     #[test]
-    fn empty_file_migrates_to_v1() {
+    fn empty_file_migrates_to_the_latest_version() {
         let dir = TempDir::new("empty-file");
         let path = dir.path().join("empty.db");
         std::fs::File::create(&path).expect("creates an empty file");
@@ -244,12 +263,21 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
-        assert_eq!(version, 1);
-        let tables = strings(
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(MIGRATION_LIST.len(), 2);
+        let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
-        );
-        assert_eq!(tables.len(), TABLES.len(), "{tables:?}");
+        )
+        .into_iter()
+        .collect();
+        let expected: BTreeSet<String> = TABLES
+            .iter()
+            .map(|(t, _)| *t)
+            .chain(V2_TABLES.iter().copied())
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(tables, expected);
     }
 
     /// AC1: the schema SQL is frozen in a snapshot. A change here needs a new
@@ -258,26 +286,7 @@ mod tests {
     fn schema_v1_matches_snapshot() {
         let dir = TempDir::new("snapshot");
         let conn = migrated(&dir, 1);
-        let mut stmt = conn
-            .prepare(
-                "SELECT type, name, sql FROM sqlite_master \
-                 WHERE sql IS NOT NULL ORDER BY type DESC, name",
-            )
-            .expect("prepares");
-        let schema = stmt
-            .query_map([], |row| {
-                Ok(format!(
-                    "-- {} {}\n{};\n",
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?
-                ))
-            })
-            .expect("queries")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("reads")
-            .join("\n");
-        insta::assert_snapshot!("schema_v1", schema);
+        insta::assert_snapshot!("schema_v1", schema_text(&conn));
     }
 
     /// R3: every Plan §4.5 table exists with its listed columns.
@@ -706,5 +715,187 @@ mod tests {
             })
             .collect();
         assert_eq!(found, expected);
+    }
+
+    /// The schema (every table, index and trigger) as text, for snapshots.
+    fn schema_text(conn: &Connection) -> String {
+        let mut stmt = conn
+            .prepare(
+                "SELECT type, name, sql FROM sqlite_master \
+                 WHERE sql IS NOT NULL ORDER BY type DESC, name",
+            )
+            .expect("prepares");
+        stmt.query_map([], |row| {
+            Ok(format!(
+                "-- {} {}\n{};\n",
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?
+            ))
+        })
+        .expect("queries")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("reads")
+        .join("\n")
+    }
+
+    /// Spec M1-11, R3: schema v2 is frozen in a snapshot, FTS5's shadow
+    /// tables included (their SQL comes from the bundled SQLite).
+    #[test]
+    fn schema_v2_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v2");
+        let conn = migrated(&dir, 2);
+        insta::assert_snapshot!("schema_v2", schema_text(&conn));
+    }
+
+    /// Spec M1-11, R3: `message_search` holds the raw sender name and the
+    /// normalized text, and `messages_fts` is an external-content FTS5 table
+    /// over it with the Plan §4.5 tokenizer.
+    #[test]
+    fn migration_2_adds_message_search_and_an_external_content_fts5_table() {
+        let dir = TempDir::new("v2-tables");
+        let conn = migrated(&dir, 2);
+        assert_eq!(
+            columns(&conn, "message_search"),
+            ["pk", "sender_name", "body_norm", "sender_norm"]
+        );
+        assert!(
+            table_sql(&conn, "message_search")
+                .trim_end()
+                .ends_with("STRICT"),
+            "message_search is STRICT"
+        );
+        assert_eq!(keys(&conn, "message_search").primary, ["pk"]);
+        assert_eq!(columns(&conn, "messages_fts"), ["body_norm", "sender_norm"]);
+        let fts = table_sql(&conn, "messages_fts");
+        for option in [
+            "USING fts5",
+            "content = 'message_search'",
+            "content_rowid = 'pk'",
+            "tokenize = 'unicode61 remove_diacritics 2'",
+        ] {
+            assert!(fts.contains(option), "{option} in {fts}");
+        }
+        let triggers = strings(
+            &conn,
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' \
+             AND tbl_name = 'message_search' ORDER BY name",
+        );
+        assert_eq!(
+            triggers,
+            [
+                "message_search_after_delete",
+                "message_search_after_insert",
+                "message_search_after_update"
+            ]
+        );
+    }
+
+    /// One server, session and message, as raw rows. Returns the message pk.
+    fn insert_message(conn: &Connection, bare: &str) -> i64 {
+        conn.execute(
+            "INSERT OR IGNORE INTO servers (id, name, base_url, engine, tier) \
+             VALUES (?1, 'S', 'http://localhost:3000', 'UNKNOWN', 'UNKNOWN')",
+            [support::server_id(1).to_string()],
+        )
+        .expect("inserts the server");
+        conn.query_row(
+            "INSERT INTO messages (server_id, session, chat_id, msg_id, short_id, from_me, ts, kind) \
+             VALUES (?1, 'default', '1@c.us', 'false_1@c.us_' || ?2, ?2, 0, 1, 'text') RETURNING pk",
+            [support::server_id(1).to_string(), bare.to_owned()],
+            |row| row.get(0),
+        )
+        .expect("inserts the message")
+    }
+
+    fn fts_count(conn: &Connection, query: &str) -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH ?1",
+            [query],
+            |row| row.get(0),
+        )
+        .expect("matches")
+    }
+
+    /// Spec M1-11, R3, AC4: a `message_search` row cascades from its message.
+    #[test]
+    fn message_search_rows_cascade_from_messages() {
+        let dir = TempDir::new("v2-cascade");
+        let conn = migrated(&dir, 2);
+        let mut stmt = conn
+            .prepare(
+                "SELECT \"from\", \"table\", \"to\", on_delete \
+                 FROM pragma_foreign_key_list('message_search')",
+            )
+            .expect("prepares");
+        let links: Vec<(String, String, String, String)> = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .expect("queries")
+            .collect::<Result<_, _>>()
+            .expect("reads");
+        assert_eq!(
+            links,
+            [(
+                "pk".to_owned(),
+                "messages".to_owned(),
+                "pk".to_owned(),
+                "CASCADE".to_owned()
+            )]
+        );
+
+        let pk = insert_message(&conn, "A");
+        conn.execute(
+            "INSERT INTO message_search (pk, body_norm) VALUES (?1, 'hello')",
+            [pk],
+        )
+        .expect("indexes");
+        conn.execute("DELETE FROM messages WHERE pk = ?1", [pk])
+            .expect("deletes");
+        let left: i64 = conn
+            .query_row("SELECT count(*) FROM message_search", [], |row| row.get(0))
+            .expect("counts");
+        assert_eq!(left, 0);
+    }
+
+    /// Spec M1-11, R3, AC4: the triggers keep `messages_fts` in step with
+    /// `message_search` through inserts, upserts, deletes and cascades, and
+    /// FTS5's own integrity check agrees.
+    #[test]
+    fn message_search_triggers_keep_messages_fts_in_sync() {
+        let dir = TempDir::new("v2-triggers");
+        let conn = migrated(&dir, 2);
+        let one = insert_message(&conn, "ONE");
+        let two = insert_message(&conn, "TWO");
+        conn.execute(
+            "INSERT INTO message_search (pk, sender_name, body_norm, sender_norm) \
+             VALUES (?1, 'Sara', 'first words', 'sara'), (?2, NULL, 'second words', '')",
+            [one, two],
+        )
+        .expect("indexes");
+        assert_eq!(fts_count(&conn, "words"), 2);
+        assert_eq!(fts_count(&conn, "sara"), 1);
+        support::fts_integrity_check(&conn);
+
+        conn.execute(
+            "INSERT INTO message_search (pk, body_norm) VALUES (?1, 'edited text') \
+             ON CONFLICT (pk) DO UPDATE SET body_norm = excluded.body_norm",
+            [one],
+        )
+        .expect("upserts");
+        assert_eq!(fts_count(&conn, "first"), 0, "the old text is gone");
+        assert_eq!(fts_count(&conn, "edited"), 1);
+        assert_eq!(fts_count(&conn, "sara"), 1, "the sender is kept");
+        support::fts_integrity_check(&conn);
+
+        conn.execute("DELETE FROM message_search WHERE pk = ?1", [two])
+            .expect("deletes");
+        assert_eq!(fts_count(&conn, "second"), 0);
+        conn.execute("DELETE FROM messages WHERE pk = ?1", [one])
+            .expect("cascades");
+        assert_eq!(fts_count(&conn, "edited"), 0);
+        assert_eq!(fts_count(&conn, "sara"), 0);
+        support::fts_integrity_check(&conn);
     }
 }

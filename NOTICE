@@ -41,6 +41,8 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | libsqlite3-sys (Rust crate, via rusqlite; compiles the bundled SQLite) | 0.40.0 | MIT | linked | https://github.com/rusqlite/rusqlite/tree/master/libsqlite3-sys |
 | SQLite (C library, bundled by libsqlite3-sys) | 3.54.1 | Public domain | linked (compiled in) | https://sqlite.org/copyright.html |
 | rusqlite_migration (Rust crate; switchloft-store) | 2.9.0 | Apache-2.0 | linked | https://github.com/cljoly/rusqlite_migration |
+| unicode-normalization (Rust crate, no default features; switchloft-store search) | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | linked (switchloft-store) | https://github.com/unicode-rs/unicode-normalization |
+| tinyvec (Rust crate, via unicode-normalization; switchloft-store) | 1.13.3 | Zlib OR Apache-2.0 OR MIT | linked (switchloft-store) | https://github.com/Lokathor/tinyvec |
 | axum (Rust crate, waha-mock only) | 0.8.9 | MIT | dev tool (waha-mock), not shipped | https://github.com/tokio-rs/axum |
 | insta (Rust crate, tests only) | 1.49.0 | Apache-2.0 | tests only, not shipped | https://github.com/mitsuhiko/insta |
 | proptest (Rust crate, tests only) | 1.12.0 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/proptest-rs/proptest |
