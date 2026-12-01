@@ -143,8 +143,9 @@ impl Default for Heartbeat {
 /// defaults: [`DEFAULT_EVENTS`], [`Backoff::default`],
 /// [`Heartbeat::default`] and a 20 s connect timeout.
 ///
-/// `Debug` prints the key as `***`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` prints the key as `***`, and the base URL with any user info
+/// and `x-api-key` value masked.
+#[derive(Clone, PartialEq, Eq)]
 pub struct WsConfig {
     /// The server, echoed in every [`crate::WsSignal`].
     pub server: ServerId,
@@ -165,6 +166,39 @@ pub struct WsConfig {
     /// How long one attempt's TCP, TLS and WebSocket handshakes may take
     /// together. 20 s by default.
     pub connect_timeout: Duration,
+}
+
+impl fmt::Debug for WsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WsConfig")
+            .field("server", &self.server)
+            .field("base_url", &redacted_base_url(&self.base_url))
+            .field("api_key", &self.api_key)
+            .field("scope", &self.scope)
+            .field("events", &self.events)
+            .field("backoff", &self.backoff)
+            .field("heartbeat", &self.heartbeat)
+            .field("connect_timeout", &self.connect_timeout)
+            .finish()
+    }
+}
+
+/// The base URL for `Debug`: an `x-api-key` value scrubbed, and everything
+/// from the scheme to the last `@` (user info, which could hold a password)
+/// masked. It errs towards hiding: an `@` later in the URL masks the host
+/// too, never a secret.
+fn redacted_base_url(base_url: &str) -> String {
+    let scrubbed = waha_types::redact::scrub(base_url);
+    let start = scrubbed.find("://").map_or(0, |at| at + "://".len());
+    match scrubbed[start..].rfind('@') {
+        Some(at) => format!(
+            "{}{}{}",
+            &scrubbed[..start],
+            waha_types::redact::REDACTED,
+            &scrubbed[start + at..]
+        ),
+        None => scrubbed.into_owned(),
+    }
 }
 
 impl WsConfig {
