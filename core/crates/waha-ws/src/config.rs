@@ -143,8 +143,8 @@ impl Default for Heartbeat {
 /// defaults: [`DEFAULT_EVENTS`], [`Backoff::default`],
 /// [`Heartbeat::default`] and a 20 s connect timeout.
 ///
-/// `Debug` prints the key as `***`, and the base URL with any user info
-/// and `x-api-key` value masked.
+/// `Debug` prints the key as `***`, and the base URL with any user info,
+/// query and fragment masked.
 #[derive(Clone, PartialEq, Eq)]
 pub struct WsConfig {
     /// The server, echoed in every [`crate::WsSignal`].
@@ -183,22 +183,63 @@ impl fmt::Debug for WsConfig {
     }
 }
 
-/// The base URL for `Debug`: an `x-api-key` value scrubbed, and everything
-/// from the scheme to the last `@` (user info, which could hold a password)
-/// masked. It errs towards hiding: an `@` later in the URL masks the host
-/// too, never a secret.
+/// The base URL for `Debug`, with host, port and path readable:
+/// - everything from the scheme to the last `@` (user info, which could
+///   hold a password) is masked;
+/// - everything after the first `?` or `#` is masked, keeping that
+///   character. A valid base URL has neither, and `scrub` only knows
+///   `x-api-key=`, so a query or fragment may hold a key under any name;
+/// - when a `?` or `#` comes before the last `@`, it can't be told whether
+///   the `@` is in the query or the `?` in the password, so everything after
+///   the scheme is masked.
+///
+/// It errs towards hiding: an `@` later in the URL masks the host too, never
+/// a secret. A `://` counts as the end of the scheme only when a valid
+/// scheme name comes before it.
 fn redacted_base_url(base_url: &str) -> String {
+    use waha_types::redact::REDACTED;
+
     let scrubbed = waha_types::redact::scrub(base_url);
-    let start = scrubbed.find("://").map_or(0, |at| at + "://".len());
-    match scrubbed[start..].rfind('@') {
-        Some(at) => format!(
-            "{}{}{}",
-            &scrubbed[..start],
-            waha_types::redact::REDACTED,
-            &scrubbed[start + at..]
-        ),
-        None => scrubbed.into_owned(),
+    let (scheme, rest) = scrubbed.split_at(scheme_len(&scrubbed));
+    let user_info_end = rest.rfind('@');
+    let tail_start = rest.find(['?', '#']);
+    if let (Some(at), Some(cut)) = (user_info_end, tail_start)
+        && cut < at
+    {
+        return format!("{scheme}{REDACTED}");
     }
+    let mut shown = String::from(scheme);
+    let host_start = match user_info_end {
+        Some(at) => {
+            shown.push_str(REDACTED);
+            at
+        }
+        None => 0,
+    };
+    match tail_start {
+        // `?` and `#` are one byte, so `..=cut` keeps exactly that char.
+        Some(cut) => {
+            shown.push_str(&rest[host_start..=cut]);
+            shown.push_str(REDACTED);
+        }
+        None => shown.push_str(&rest[host_start..]),
+    }
+    shown
+}
+
+/// The length of `scheme://` at the start of `url`, or 0 when it doesn't
+/// start with one (RFC 3986 §3.1: a letter, then letters, digits, `+`, `-`
+/// or `.`).
+fn scheme_len(url: &str) -> usize {
+    let Some(at) = url.find("://") else {
+        return 0;
+    };
+    let name = &url.as_bytes()[..at];
+    let valid = name.first().is_some_and(u8::is_ascii_alphabetic)
+        && name
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+    if valid { at + "://".len() } else { 0 }
 }
 
 impl WsConfig {
@@ -507,6 +548,26 @@ mod tests {
     }
 
     proptest! {
+        /// `Debug` can run on any string a caller put in `base_url`; it
+        /// must never panic on one.
+        #[test]
+        fn redacting_any_base_url_never_panics(base_url in any::<String>()) {
+            let _ = redacted_base_url(&base_url);
+        }
+
+        /// With no `@` anywhere, the base URL shows up to its first `?` or
+        /// `#` and nothing after it. (An `@` after the `?` or `#` masks
+        /// everything after the scheme, as the example test shows.)
+        #[test]
+        fn a_query_or_fragment_is_always_masked(
+            base_url in "[a-z][a-z0-9+.-]{0,7}://[a-z0-9.:/]{1,16}",
+            separator in "[?#]",
+            tail in "[ -?A-~]{0,24}",
+        ) {
+            let shown = redacted_base_url(&format!("{base_url}{separator}{tail}"));
+            prop_assert_eq!(shown, format!("{base_url}{separator}***"));
+        }
+
         /// Whatever the heartbeat, `validate` refuses it or every deadline
         /// the task computes from it fits the clock: the idle deadline, the
         /// first ping and the one after it.
