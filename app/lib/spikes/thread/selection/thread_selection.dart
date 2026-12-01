@@ -76,6 +76,14 @@ class _SelectionModeScope extends InheritedWidget {
 String _withoutLastLineEnd(String text) =>
     text.endsWith('\n') ? text.substring(0, text.length - 1) : text;
 
+/// Directional isolates (U+2066 to U+2069) that the bubbles add around
+/// mentions (P0-13). They only steer layout, so a copy leaves them out.
+final RegExp _isolates = RegExp('[\u2066-\u2069]');
+
+/// The selected text as it is copied: no isolates, no last line break.
+String _copyText(String selected) =>
+    _withoutLastLineEnd(selected.replaceAll(_isolates, ''));
+
 /// Mode A: one selection across the whole thread. Copy (Cmd/Ctrl+C or the
 /// context menu) copies the selected texts, one line per bubble.
 class _AreaSelection extends StatefulWidget {
@@ -93,7 +101,7 @@ class _AreaSelectionState extends State<_AreaSelection> {
   Future<void> _copy() async {
     final text = _selected?.plainText ?? '';
     if (text.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: _withoutLastLineEnd(text)));
+    await Clipboard.setData(ClipboardData(text: _copyText(text)));
   }
 
   @override
@@ -189,7 +197,7 @@ class _BubbleSelectionState extends State<_BubbleSelection> {
   }
 
   Future<void> _copy({required bool whole}) async {
-    final selected = _withoutLastLineEnd(_selected?.plainText ?? '');
+    final selected = _copyText(_selected?.plainText ?? '');
     final text = whole || selected.isEmpty ? widget.body : selected;
     await Clipboard.setData(ClipboardData(text: text));
   }

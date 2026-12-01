@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/text/format_spans.dart';
 import '../../core/text/text_direction.dart';
 import '../../core/text/whatsapp_format.dart';
+import '../../core/theme/emoji_font.dart';
 import '../../src/rust/api/spike.dart';
 import 'selection/thread_selection.dart';
 
@@ -37,10 +38,10 @@ abstract final class SpikeColors {
 }
 
 /// The text style of message bodies: Inter, with Noto Sans Arabic for
-/// Arabic letters.
+/// Arabic letters, and the flags font on Windows (P0-13 R4).
 TextStyle bubbleTextStyle(BuildContext context) => TextStyle(
   fontFamily: 'Inter',
-  fontFamilyFallback: const ['NotoSansArabic'],
+  fontFamilyFallback: ['NotoSansArabic', ...emojiFontFallback()],
   fontSize: 14.5,
   height: 1.35,
   color: Theme.of(context).colorScheme.onSurface,
@@ -195,7 +196,7 @@ class MessageBubble extends StatelessWidget {
                       end: 0,
                       bottom: 0,
                       child: SelectionContainer.disabled(
-                        child: _TimeLabel(ts: m.ts),
+                        child: _TimeLabel(message: m),
                       ),
                     ),
                   ],
@@ -230,23 +231,41 @@ class _SenderLabel extends StatelessWidget {
   );
 }
 
+/// The time, and ticks on own messages, at the bubble's end (P0-13 R2).
+/// The spike has no receipts, so the ticks are always "delivered".
 class _TimeLabel extends StatelessWidget {
-  const _TimeLabel({required this.ts});
+  const _TimeLabel({required this.message});
 
-  final int ts;
+  final SpikeMessageDto message;
 
   @override
   Widget build(BuildContext context) {
-    final time = DateTime.fromMillisecondsSinceEpoch(ts * 1000);
+    final time = DateTime.fromMillisecondsSinceEpoch(message.ts * 1000);
     String two(int n) => n.toString().padLeft(2, '0');
-    return Text(
-      '${two(time.hour)}:${two(time.minute)}',
-      style: TextStyle(
-        fontFamily: 'Inter',
-        fontSize: 11,
-        height: 1.2,
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
-      ),
+    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '${two(time.hour)}:${two(time.minute)}',
+          key: ValueKey('time-${message.pk}'),
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontSize: 11,
+            height: 1.2,
+            color: color,
+          ),
+        ),
+        if (message.fromMe) ...[
+          const SizedBox(width: 3),
+          Icon(
+            Icons.done_all,
+            key: ValueKey('ticks-${message.pk}'),
+            size: 14,
+            color: color,
+          ),
+        ],
+      ],
     );
   }
 }

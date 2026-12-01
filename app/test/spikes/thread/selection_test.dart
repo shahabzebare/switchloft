@@ -3,6 +3,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:switchloft/spikes/thread/bubbles.dart';
 import 'package:switchloft/spikes/thread/selection/thread_selection.dart';
 import 'package:switchloft/spikes/thread/thread_screen.dart';
 
@@ -222,6 +223,53 @@ void main() {
         reason: 'one per bubble on screen',
       );
     });
+
+    for (final mode in SelectionMode.values) {
+      testWidgets('${mode.name}: copying a mention leaves out its direction '
+          'marks (P0-13)', (tester) async {
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData') {
+            copied.add((call.arguments as Map)['text'] as String);
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ThreadSelection(
+                mode: mode,
+                child: ListView(
+                  children: [
+                    MessageBubble(
+                      message: textMessage(
+                        1,
+                        body: 'Hi @22222222202 there',
+                        fromMe: false,
+                      ),
+                      maxWidth: 400,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await drag(
+          tester,
+          tester.getTopLeft(body(1)) + const Offset(1, 1),
+          tester.getBottomRight(body(1)) - const Offset(1, 1),
+        );
+        await pressCopy(tester);
+        expect(copied, ['Hi @22222222202 there']);
+      }, variant: _desktop);
+    }
 
     testWidgets('the screen opens with selection per bubble, the default '
         'after the macOS evaluation (R5)', (tester) async {

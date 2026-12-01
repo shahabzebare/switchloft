@@ -70,7 +70,8 @@ void main() {
       5: (styles.codeBlock, 'block\nlines'),
       6: (styles.quote, 'quote'),
       9: (styles.link, 'www.example.com'),
-      10: (styles.mention, '@123456'),
+      // A left-to-right isolate (U+2066 … U+2069), see the bidi test below.
+      10: (styles.mention, '\u2066@123456\u2069'),
     };
     for (final MapEntry(key: index, value: (style, text)) in styled.entries) {
       expect(child(root, index).style, style, reason: 'node $index');
@@ -120,6 +121,31 @@ void main() {
     expect(flat(italic), 'both');
   });
 
+  testWidgets('a mention in right-to-left text keeps its @ before the '
+      'digits (P0-13 R1)', (tester) async {
+    final span = buildFormattedSpan(parseWhatsApp('مع @123456'), styles);
+    final painter = TextPainter(
+      text: TextSpan(style: const TextStyle(fontSize: 14), children: [span]),
+      textDirection: TextDirection.rtl,
+    )..layout();
+    addTearDown(painter.dispose);
+    final text = span.toPlainText(includeSemanticsLabels: false);
+    Rect box(String char) {
+      final i = text.indexOf(char);
+      return painter
+          .getBoxesForSelection(
+            TextSelection(baseOffset: i, extentOffset: i + 1),
+          )
+          .single
+          .toRect();
+    }
+
+    // Read left to right, the mention is "@123456": the @ sits on the left
+    // of the digits, in a right-to-left paragraph too.
+    expect(box('@').left, lessThan(box('1').left));
+    expect(box('1').left, lessThan(box('6').left));
+  });
+
   testWidgets('without factories, links and mentions get no recognizer', (
     tester,
   ) async {
@@ -129,6 +155,6 @@ void main() {
     ], styles);
     expect(child(root, 0).recognizer, isNull);
     expect(child(root, 1).recognizer, isNull);
-    expect(flat(root), 'https://example.com@1');
+    expect(flat(root), 'https://example.com\u2066@1\u2069');
   });
 }

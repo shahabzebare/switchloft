@@ -94,6 +94,9 @@ final class _SpanBuilder {
     children: [for (final child in children) _span(child)],
   );
 
+  static const _lri = '\u2066'; // LEFT-TO-RIGHT ISOLATE
+  static const _pdi = '\u2069'; // POP DIRECTIONAL ISOLATE
+
   InlineSpan _span(FormatNode node) => switch (node) {
     TextNode(:final text) => TextSpan(text: text),
     BoldNode(:final children) => spanFor(children, styles.bold),
@@ -112,8 +115,11 @@ final class _SpanBuilder {
       style: styles.link,
       recognizer: linkRecognizer?.call(url),
     ),
+    // A left-to-right isolate, so "@number" reads the same in a
+    // right-to-left paragraph: otherwise the neutral @ takes the
+    // paragraph's direction and lands after the digits (P0-13).
     MentionNode(:final number) => TextSpan(
-      text: '@$number',
+      text: '$_lri@$number$_pdi',
       style: styles.mention,
       recognizer: mentionRecognizer?.call(number),
     ),
