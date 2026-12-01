@@ -831,11 +831,12 @@ mod tests {
         }
     }
 
-    /// AC6, R5, R7: FTS5 reads `AND`, `OR`, `NOT` and `NEAR` as operators
-    /// only in capitals, and `search` drops a query word that is exactly one
-    /// of them, as syntax like `"`, `*` and `(`. Any other spelling (`and`,
-    /// `And`, `"AND"`) is a word, searched as a prefix like any other. The remaining
-    /// terms are all still required, and none of it is ever an SQL error.
+    /// AC6, R5, R7: FTS5 reads `AND`, `OR` and `NOT` as operators only in
+    /// capitals, and `search` drops a query word that is exactly one of
+    /// them, as syntax like `"`, `*` and `(`. Any other spelling (`and`,
+    /// `And`, `"AND"`) is a word, searched as a prefix like any other. The
+    /// remaining terms are all still required, and none of it is ever an SQL
+    /// error.
     #[test]
     fn fts5_operator_words_in_capitals_are_dropped_as_syntax() {
         let dir = TempDir::new("search-operators");
@@ -851,7 +852,7 @@ mod tests {
                 "near the door",
             ],
         );
-        for text in ["AND", "OR", "NOT", "NEAR", "AND OR NOT NEAR", "( AND )"] {
+        for text in ["AND", "OR", "NOT", "AND OR NOT", "( AND )"] {
             assert_eq!(run(&conn, &SearchQuery::new(text, 10)), empty(), "{text:?}");
         }
         assert_eq!(pks(&conn, "and"), [ids[1], ids[0]]);
@@ -866,6 +867,35 @@ mod tests {
         assert_eq!(pks(&conn, "pepper NOT salt"), [ids[0]]);
         assert_eq!(pks(&conn, "bread OR pepper"), []);
         assert_eq!(pks(&conn, "NEAR(bread rice)"), []);
+    }
+
+    /// R5: FTS5 reads `NEAR` as syntax only when `(` follows it (`NEAR(a
+    /// b)`); on its own, even in capitals, FTS5 reads it as the word "near".
+    /// So `search` keeps it as a word: someone typing with caps lock on
+    /// (`MEET NEAR STATION`) still finds "meet near the station".
+    #[test]
+    fn near_in_capitals_is_a_word_as_fts5_reads_it() {
+        let dir = TempDir::new("search-near");
+        let (conn, key) = seeded(&dir);
+        let ids = store_bodies(
+            &conn,
+            &key,
+            &["near the door", "meet near the station", "nearby"],
+        );
+        // What FTS5 itself does with a bare NEAR: it is the word "near".
+        let bare: Vec<i64> = conn
+            .prepare(
+                "SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'NEAR' ORDER BY rowid",
+            )
+            .expect("prepares")
+            .query_map([], |row| row.get(0))
+            .expect("runs")
+            .collect::<Result<_, _>>()
+            .expect("reads");
+        assert_eq!(bare, [ids[0].get(), ids[1].get()]);
+        assert_eq!(pks(&conn, "NEAR"), [ids[2], ids[1], ids[0]]);
+        assert_eq!(pks(&conn, "MEET NEAR STATION"), [ids[1]]);
+        assert_eq!(pks(&conn, "NEAR door"), [ids[0]]);
     }
 
     /// Pieces of FTS5 query syntax, and text the normalization changes.
