@@ -9,6 +9,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use reqwest::{Method, Url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tracing::Instrument;
 use waha_types::WahaVersion;
 use waha_types::redact::REDACTED;
 
@@ -145,6 +146,11 @@ pub enum Scope {
 
 /// The REST client for one WAHA server. Cloning is cheap and shares the
 /// connection pool and rate limits.
+///
+/// Its log lines (`debug` and `trace` only) sit in a `waha_request` span
+/// with the request's [`Scope`] and method. The client doesn't know which
+/// server it serves, so the core calls it inside a span that names the
+/// server.
 ///
 /// # Examples
 ///
@@ -313,6 +319,8 @@ impl WahaClient {
         })?;
         let mut body = body;
         let repeatable = method == Method::GET;
+        // Every line of this request, retries included, names its scope.
+        let span = tracing::debug_span!("waha_request", scope = ?scope, %method);
         retry::run(&self.inner.retry, &method, || {
             let body = if repeatable {
                 body.clone()
@@ -321,6 +329,7 @@ impl WahaClient {
             };
             self.attempt(&scope, &method, path, &url, body)
         })
+        .instrument(span)
         .await
     }
 
