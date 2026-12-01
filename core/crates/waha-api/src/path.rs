@@ -27,16 +27,60 @@ impl PathError {
 /// Percent-encodes one dynamic path segment, such as a session name or chat id.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "called by the endpoint modules in #24, #25 and #26")
+    expect(
+        dead_code,
+        reason = "called by the endpoint modules in #24, #25 and #26"
+    )
 )]
 pub(crate) fn segment(text: &str) -> String {
-    text.to_owned()
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        // RFC 3986 unreserved characters, the same set as
+        // `ChatId::path_encoded` in waha-types.
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0F)]));
+        }
+    }
+    out
 }
 
 /// Joins `path` (starting with `/`, dynamic segments already escaped with
 /// [`segment`]) to the base URL, keeping its subpath, then appends `query`.
-pub(crate) fn join(base: &Url, _path: &str, _query: &[(&str, String)]) -> Result<Url, PathError> {
-    Ok(base.clone())
+///
+/// `https://h/waha` and `https://h/waha/` both give `https://h/waha/api/…`.
+/// Query pairs are added in order, so a name can repeat (`ids=a&ids=b`).
+///
+/// # Errors
+///
+/// [`PathError`] when the path has an empty segment, or when the URL parser
+/// would change it, such as by removing a `.` or `..` segment (also spelled
+/// `%2e`): the request would then reach another route.
+pub(crate) fn join(base: &Url, path: &str, query: &[(&str, String)]) -> Result<Url, PathError> {
+    let relative = path.strip_prefix('/').unwrap_or(path);
+    if relative.split('/').any(str::is_empty) {
+        return Err(PathError::EmptySegment);
+    }
+    let full = format!("{}/{relative}", base.path().trim_end_matches('/'));
+    let mut url = base.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    url.set_path(&full);
+    // `set_path` removes dot segments, turns `\` into `/` and escapes
+    // characters a path can't hold. Any such change means the server would
+    // not get the path as written.
+    if url.path() != full {
+        return Err(PathError::NotVerbatim);
+    }
+    if !query.is_empty() {
+        url.query_pairs_mut()
+            .extend_pairs(query.iter().map(|(name, value)| (*name, value.as_str())));
+    }
+    Ok(url)
 }
 
 #[cfg(test)]
@@ -93,7 +137,10 @@ mod tests {
 
     #[test]
     fn join_without_subpath_starts_at_root() {
-        assert_eq!(joined("https://h", "/api/sessions"), "https://h/api/sessions");
+        assert_eq!(
+            joined("https://h", "/api/sessions"),
+            "https://h/api/sessions"
+        );
         assert_eq!(joined("https://h/", "/ping"), "https://h/ping");
         assert_eq!(
             joined("http://127.0.0.1:3000", "/api/server/version"),
@@ -117,8 +164,12 @@ mod tests {
             ("limit", "10".to_owned()),
             ("filter.timestamp.lte", "a b&c".to_owned()),
         ];
-        let joined = join(&url("https://h/waha"), "/api/default/chats/overview", &query)
-            .expect("path joins");
+        let joined = join(
+            &url("https://h/waha"),
+            "/api/default/chats/overview",
+            &query,
+        )
+        .expect("path joins");
         assert_eq!(joined.path(), "/waha/api/default/chats/overview");
         assert_eq!(
             joined.query(),

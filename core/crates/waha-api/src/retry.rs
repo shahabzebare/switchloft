@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use backon::ExponentialBuilder;
+use backon::{ExponentialBuilder, Retryable};
 use reqwest::Method;
 
 use crate::ApiError;
@@ -24,8 +24,8 @@ pub struct RetryPolicy {
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self {
-            max_retries: 0,
-            min_delay: Duration::ZERO,
+            max_retries: 3,
+            min_delay: Duration::from_millis(500),
         }
     }
 }
@@ -34,21 +34,35 @@ impl RetryPolicy {
     /// The backon backoff for this policy.
     pub(crate) fn backoff(&self) -> ExponentialBuilder {
         ExponentialBuilder::new()
+            .with_min_delay(self.min_delay)
+            .with_factor(2.0)
+            .with_max_times(self.max_retries)
+            // Adds a random 0–100% of each delay.
+            .with_jitter()
     }
 }
 
 /// Runs `op` once, or for a `GET`, retries it on a retryable [`ApiError`]
 /// as `policy` says.
 pub(crate) async fn run<T, F, Fut>(
-    _policy: &RetryPolicy,
-    _method: &Method,
+    policy: &RetryPolicy,
+    method: &Method,
     mut op: F,
 ) -> Result<T, ApiError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, ApiError>>,
 {
-    op().await
+    if *method != Method::GET || policy.max_retries == 0 {
+        return op().await;
+    }
+    op.retry(policy.backoff())
+        .when(ApiError::is_retryable)
+        .notify(|err, delay| {
+            // `ApiError`'s Debug never holds the server's message.
+            tracing::debug!(error = ?err, ?delay, "retrying a WAHA GET");
+        })
+        .await
 }
 
 #[cfg(test)]
@@ -176,7 +190,12 @@ mod tests {
             assert_eq!(attempts.len(), 4, "one call plus three retries");
             for (pair, (low, high)) in attempts.windows(2).zip(ranges) {
                 let gap = (pair[1] - pair[0]).as_millis();
-                assert!(gap >= low && gap < high, "gap {gap} ms not in [{low}, {high})");
+                // tokio's timer rounds a deadline up to the next whole
+                // millisecond, so a 999.9 ms delay fires at 1000 ms.
+                assert!(
+                    gap >= low && gap <= high,
+                    "gap {gap} ms not in [{low}, {high}]"
+                );
                 above_base |= gap > low;
             }
         }

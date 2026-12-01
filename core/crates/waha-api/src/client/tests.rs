@@ -67,7 +67,10 @@ async fn received(server: &MockServer) -> Vec<wiremock::Request> {
 /// retried) and returns its error.
 async fn error_for(response: ResponseTemplate) -> ApiError {
     let server = MockServer::start().await;
-    Mock::given(any()).respond_with(response).mount(&server).await;
+    Mock::given(any())
+        .respond_with(response)
+        .mount(&server)
+        .await;
     let result: Result<Value, ApiError> = client(&server.uri())
         .send::<(), _>(session(), Method::POST, "/api/sendText", None)
         .await;
@@ -125,8 +128,15 @@ fn new_rejects_a_base_url_that_is_not_http_or_has_a_query() {
         assert!(matches!(err, ConfigError::BaseUrl(_)), "{base}: {err:?}");
         assert!(!err.to_string().contains("p4ssw0rd"), "{err}");
     }
-    for base in ["http://localhost:3000", "https://h/waha/", "http://[::1]:3000/"] {
-        assert!(WahaClient::new(ClientConfig::new(url(base))).is_ok(), "{base}");
+    for base in [
+        "http://localhost:3000",
+        "https://h/waha/",
+        "http://[::1]:3000/",
+    ] {
+        assert!(
+            WahaClient::new(ClientConfig::new(url(base))).is_ok(),
+            "{base}"
+        );
     }
 }
 
@@ -253,7 +263,12 @@ async fn dot_segment_path_is_refused_before_sending() {
     let name = "..";
     let request_path = format!("/api/sessions/{}", path::segment(name));
     let err = client
-        .send::<(), Value>(Scope::Session(name.to_owned()), Method::DELETE, &request_path, None)
+        .send::<(), Value>(
+            Scope::Session(name.to_owned()),
+            Method::DELETE,
+            &request_path,
+            None,
+        )
         .await
         .expect_err("a `..` segment is refused");
     assert!(matches!(err, ApiError::InvalidRequest { .. }), "{err:?}");
@@ -275,7 +290,12 @@ async fn api_key_header_is_sent_on_api_paths_for_get_and_send() {
         .await
         .expect("GET");
     let _: Value = client
-        .send(session(), Method::POST, "/api/sendText", Some(&json!({ "text": "hi" })))
+        .send(
+            session(),
+            Method::POST,
+            "/api/sendText",
+            Some(&json!({ "text": "hi" })),
+        )
         .await
         .expect("POST");
     let _: Value = client
@@ -371,7 +391,12 @@ async fn no_api_key_configured_sends_no_header() {
         .get(Scope::Server, "/api/sessions", &[])
         .await
         .expect("GET");
-    assert!(received(&server).await[0].headers.get("x-api-key").is_none());
+    assert!(
+        received(&server).await[0]
+            .headers
+            .get("x-api-key")
+            .is_none()
+    );
 }
 
 // ---- R5 and R6 (AC3): one test per row --------------------------------------
@@ -382,7 +407,10 @@ async fn status_401_is_unauthorized_with_the_server_message() {
     let err = error_for(
         ResponseTemplate::new(401)
             .insert_header("traceparent", TRACEPARENT)
-            .set_body_raw(r#"{"message":"Unauthorized","statusCode":401}"#, "application/json"),
+            .set_body_raw(
+                r#"{"message":"Unauthorized","statusCode":401}"#,
+                "application/json",
+            ),
     )
     .await;
     assert!(matches!(err, ApiError::Unauthorized { .. }), "{err:?}");
@@ -414,14 +442,20 @@ async fn status_501_is_unsupported() {
 #[tokio::test]
 async fn status_463_is_reachout_timelock() {
     let err = error_for(json_error(463, "timelocked")).await;
-    assert!(matches!(err, ApiError::ReachoutTimelock { status: 463, .. }), "{err:?}");
+    assert!(
+        matches!(err, ApiError::ReachoutTimelock { status: 463, .. }),
+        "{err:?}"
+    );
     assert_eq!(err.message(), Some("timelocked"));
 }
 
 #[tokio::test]
 async fn status_475_is_message_capped() {
     let err = error_for(json_error(475, "capped")).await;
-    assert!(matches!(err, ApiError::MessageCapped { status: 475, .. }), "{err:?}");
+    assert!(
+        matches!(err, ApiError::MessageCapped { status: 475, .. }),
+        "{err:?}"
+    );
 }
 
 #[tokio::test]
@@ -435,7 +469,10 @@ async fn status_429_is_rate_limited() {
 async fn other_4xx_is_rejected_with_status_and_message() {
     for status in [400, 409, 422] {
         let err = error_for(json_error(status, "chatId must be a string")).await;
-        assert!(matches!(err, ApiError::Rejected { status: s, .. } if s == status), "{err:?}");
+        assert!(
+            matches!(err, ApiError::Rejected { status: s, .. } if s == status),
+            "{err:?}"
+        );
         assert_eq!(err.message(), Some("chatId must be a string"));
     }
 }
@@ -444,7 +481,10 @@ async fn other_4xx_is_rejected_with_status_and_message() {
 async fn status_5xx_is_server_with_status_and_message() {
     for status in [500, 502, 503] {
         let err = error_for(json_error(status, "Internal server error")).await;
-        assert!(matches!(err, ApiError::Server { status: s, .. } if s == status), "{err:?}");
+        assert!(
+            matches!(err, ApiError::Server { status: s, .. } if s == status),
+            "{err:?}"
+        );
         assert_eq!(err.message(), Some("Internal server error"));
     }
 }
@@ -463,7 +503,15 @@ async fn refused_connection_is_network_connect() {
         .send::<(), Value>(Scope::Server, Method::POST, "/api/sessions", None)
         .await
         .expect_err("refused");
-    assert!(matches!(err, ApiError::Network { kind: NetworkKind::Connect }), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            ApiError::Network {
+                kind: NetworkKind::Connect
+            }
+        ),
+        "{err:?}"
+    );
 }
 
 /// Network row: timeout. The listener never accepts, so the request waits
@@ -486,7 +534,15 @@ async fn request_timeout_is_network_timeout() {
         .expect("the client's own timeout fires first")
         .expect_err("times out");
     let elapsed = start.elapsed();
-    assert!(matches!(err, ApiError::Network { kind: NetworkKind::Timeout }), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            ApiError::Network {
+                kind: NetworkKind::Timeout
+            }
+        ),
+        "{err:?}"
+    );
     assert!(
         elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(3),
         "the configured request timeout applies: {elapsed:?}"
@@ -519,7 +575,15 @@ async fn tls_handshake_failure_is_network_tls() {
         .await
         .expect_err("handshake fails");
     drop(client);
-    assert!(matches!(err, ApiError::Network { kind: NetworkKind::Tls }), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            ApiError::Network {
+                kind: NetworkKind::Tls
+            }
+        ),
+        "{err:?}"
+    );
     server.join().expect("server thread");
 }
 
@@ -542,7 +606,15 @@ async fn dns_failure_is_network_dns() {
         .send::<(), Value>(Scope::Server, Method::POST, "/api/sessions", None)
         .await
         .expect_err("does not resolve");
-    assert!(matches!(err, ApiError::Network { kind: NetworkKind::Dns }), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            ApiError::Network {
+                kind: NetworkKind::Dns
+            }
+        ),
+        "{err:?}"
+    );
 }
 
 #[derive(Debug, Deserialize)]
@@ -566,7 +638,10 @@ async fn body_that_does_not_fit_the_model_is_decode() {
         .get::<Counter>(session(), "/api/default/counter", &[])
         .await
         .expect_err("wrong type");
-    assert!(matches!(err, ApiError::Decode { status: 200, .. }), "{err:?}");
+    assert!(
+        matches!(err, ApiError::Decode { status: 200, .. }),
+        "{err:?}"
+    );
     assert_eq!(err.trace_id(), Some(TRACE_ID));
     let message = err.message().expect("a position");
     assert!(message.contains("line 1"), "{message}");
@@ -616,7 +691,10 @@ async fn server_500_saying_error_463_is_timelock_and_keeps_the_trace_id() {
         "failed to send message: server returned error 463",
     ))
     .await;
-    assert!(matches!(err, ApiError::ReachoutTimelock { status: 500, .. }), "{err:?}");
+    assert!(
+        matches!(err, ApiError::ReachoutTimelock { status: 500, .. }),
+        "{err:?}"
+    );
     assert_eq!(err.trace_id(), Some(TRACE_ID));
     assert_eq!(
         err.message(),
@@ -666,7 +744,10 @@ async fn engine_not_implemented_message_is_kept_raw() {
     assert!(matches!(err, ApiError::Unsupported { .. }), "{err:?}");
     assert_eq!(err.message(), Some(text));
     let err = error_for(json_error(500, text)).await;
-    assert!(matches!(err, ApiError::Server { status: 500, .. }), "{err:?}");
+    assert!(
+        matches!(err, ApiError::Server { status: 500, .. }),
+        "{err:?}"
+    );
     assert_eq!(err.message(), Some(text));
 }
 
@@ -738,7 +819,10 @@ async fn post_put_and_delete_503_are_sent_once() {
             .send::<(), Value>(session(), verb.clone(), "/api/sendText", None)
             .await
             .expect_err("503");
-        assert!(matches!(err, ApiError::Server { status: 503, .. }), "{err:?}");
+        assert!(
+            matches!(err, ApiError::Server { status: 503, .. }),
+            "{err:?}"
+        );
         assert_eq!(received(&server).await.len(), 1, "{verb} is sent once");
     }
 }
@@ -754,8 +838,15 @@ async fn get_stops_after_three_retries() {
         .get::<Value>(session(), "/api/default/chats", &[])
         .await
         .expect_err("503 every time");
-    assert!(matches!(err, ApiError::Server { status: 503, .. }), "{err:?}");
-    assert_eq!(received(&server).await.len(), 4, "one call plus three retries");
+    assert!(
+        matches!(err, ApiError::Server { status: 503, .. }),
+        "{err:?}"
+    );
+    assert_eq!(
+        received(&server).await.len(),
+        4,
+        "one call plus three retries"
+    );
 }
 
 #[tokio::test]
@@ -790,7 +881,10 @@ async fn get_timelock_or_capped_is_never_retried() {
         ResponseTemplate::new(501),
     ] {
         let server = MockServer::start().await;
-        Mock::given(any()).respond_with(response).mount(&server).await;
+        Mock::given(any())
+            .respond_with(response)
+            .mount(&server)
+            .await;
         let err = client(&server.uri())
             .get::<Value>(session(), "/api/default/chats", &[])
             .await
@@ -817,7 +911,10 @@ async fn requests_draw_from_their_own_scope_bucket() {
     let a = Scope::Session("a".to_owned());
     let b = Scope::Session("b".to_owned());
     for _ in 0..2 {
-        let _: Value = client.get(Scope::Server, "/api/server/version", &[]).await.expect("server");
+        let _: Value = client
+            .get(Scope::Server, "/api/server/version", &[])
+            .await
+            .expect("server");
     }
     for _ in 0..3 {
         let _: Value = client.get(a.clone(), "/api/a/chats", &[]).await.expect("a");
@@ -827,7 +924,10 @@ async fn requests_draw_from_their_own_scope_bucket() {
         .await
         .expect("b");
     // A retried GET takes a token for each attempt.
-    let _: Value = client.get(a.clone(), "/api/a/retry", &[]).await.expect("a, retried");
+    let _: Value = client
+        .get(a.clone(), "/api/a/retry", &[])
+        .await
+        .expect("a, retried");
     let limiters = &client.inner.limiters;
     assert_eq!(limiters.grants(&Scope::Server), 2);
     assert_eq!(limiters.grants(&a), 5);
@@ -876,6 +976,14 @@ async fn failing_request_never_logs_or_returns_the_key() {
         .with_writer(logs.clone())
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    // tracing-core caches each callsite's interest for the whole process.
+    // While only one dispatcher exists, it asks the default of whichever
+    // thread reaches a callsite first, so a callsite first hit by a parallel
+    // test (no subscriber) would stay muted here and the checks below would
+    // pass on empty output. A second, idle dispatcher makes it ask every live
+    // dispatcher instead; the rebuild re-asks for callsites already cached.
+    let _idle = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    tracing::callsite::rebuild_interest_cache();
 
     let server = MockServer::start().await;
     // The server echoes the key, in header form and bare, in a JSON message…
@@ -883,7 +991,9 @@ async fn failing_request_never_logs_or_returns_the_key() {
         .respond_with(
             ResponseTemplate::new(500)
                 .insert_header("traceparent", TRACEPARENT)
-                .set_body_json(json!({ "message": format!("X-Api-Key: {KEY} rejected; key {KEY}") })),
+                .set_body_json(
+                    json!({ "message": format!("X-Api-Key: {KEY} rejected; key {KEY}") }),
+                ),
         )
         .mount(&server)
         .await;
@@ -914,7 +1024,10 @@ async fn failing_request_never_logs_or_returns_the_key() {
         assert!(!shown.contains(KEY), "{shown}");
     }
     for err in [&retried, &refused] {
-        assert!(err.message().is_some_and(|m| m.contains(REDACTED)), "{err:?}");
+        assert!(
+            err.message().is_some_and(|m| m.contains(REDACTED)),
+            "{err:?}"
+        );
     }
     assert!(!format!("{client:?}").contains(KEY));
 
@@ -945,5 +1058,8 @@ fn client_config_debug_hides_the_key() {
     // Credentials in a (refused) base URL don't show either.
     let config = ClientConfig::new(url("https://user:p4ssw0rd@h/waha?x-api-key=abc"));
     let debug = format!("{config:?}");
-    assert!(!debug.contains("p4ssw0rd") && !debug.contains("abc"), "{debug}");
+    assert!(
+        !debug.contains("p4ssw0rd") && !debug.contains("abc"),
+        "{debug}"
+    );
 }

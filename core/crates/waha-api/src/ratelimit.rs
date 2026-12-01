@@ -3,7 +3,10 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::Scope;
 
@@ -25,26 +28,62 @@ impl RateLimit {
 
 impl Default for RateLimit {
     fn default() -> Self {
-        Self::new(NonZeroU32::MIN, NonZeroU32::MIN)
+        const FIVE: NonZeroU32 = NonZeroU32::new(5).expect("5 is not zero");
+        const TEN: NonZeroU32 = NonZeroU32::new(10).expect("10 is not zero");
+        Self::new(FIVE, TEN)
     }
 }
 
-/// One bucket.
+/// One bucket, as a GCRA (generic cell rate algorithm): it keeps the
+/// "theoretical arrival time" of the next request instead of a token count.
+///
+/// Each request reserves the next slot and then sleeps until it, so callers
+/// are served in the order they arrive and nobody is turned away. A caller
+/// that is cancelled while it sleeps loses its slot, which only makes later
+/// callers wait a little longer.
 pub(crate) struct TokenBucket {
+    /// Time between requests at the steady rate: 1 s / rate.
+    interval: Duration,
+    /// How far ahead of the steady rate a burst may run: (burst − 1) × interval.
+    tolerance: Duration,
+    /// When the next request would go at the steady rate; `None` before the
+    /// first one. Never held across an `.await`.
+    next: Mutex<Option<Instant>>,
     #[cfg(test)]
     grants: std::sync::atomic::AtomicUsize,
 }
 
 impl TokenBucket {
-    pub(crate) fn new(_limit: RateLimit) -> Self {
+    pub(crate) fn new(limit: RateLimit) -> Self {
+        let interval = Duration::from_secs(1) / limit.per_second.get();
         Self {
+            interval,
+            tolerance: interval.saturating_mul(limit.burst.get() - 1),
+            next: Mutex::new(None),
             #[cfg(test)]
             grants: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
     /// Waits until this bucket lets one request go.
-    pub(crate) async fn acquire(&self) {}
+    pub(crate) async fn acquire(&self) {
+        let at = self.reserve(Instant::now());
+        #[cfg(test)]
+        self.grants
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if at > Instant::now() {
+            tokio::time::sleep_until(at).await;
+        }
+    }
+
+    /// Reserves the next slot and returns when it starts.
+    fn reserve(&self, now: Instant) -> Instant {
+        let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+        let due = next.map_or(now, |next| next.max(now));
+        *next = Some(due.checked_add(self.interval).unwrap_or(due));
+        due.checked_sub(self.tolerance)
+            .map_or(now, |start| start.max(now))
+    }
 
     #[cfg(test)]
     pub(crate) fn grants(&self) -> usize {
@@ -68,8 +107,25 @@ impl Limiters {
         }
     }
 
-    /// Waits until the bucket for `scope` lets one request go.
-    pub(crate) async fn acquire(&self, _scope: &Scope) {}
+    /// Waits until the bucket for `scope` lets one request go. A session's
+    /// bucket is made on its first request.
+    pub(crate) async fn acquire(&self, scope: &Scope) {
+        match scope {
+            Scope::Server => self.server.acquire().await,
+            Scope::Session(name) => self.session(name).acquire().await,
+        }
+    }
+
+    /// The bucket for one session. The lock is released before anyone waits.
+    fn session(&self, name: &str) -> Arc<TokenBucket> {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(bucket) = sessions.get(name) {
+            return Arc::clone(bucket);
+        }
+        let bucket = Arc::new(TokenBucket::new(self.session_rate));
+        sessions.insert(name.to_owned(), Arc::clone(&bucket));
+        bucket
+    }
 
     /// How many requests the bucket for `scope` has let through.
     #[cfg(test)]
@@ -79,7 +135,7 @@ impl Limiters {
             Scope::Session(name) => self
                 .sessions
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .get(name)
                 .map_or(0, |bucket| bucket.grants()),
         }
@@ -188,7 +244,11 @@ mod tests {
         limiters.acquire(&b).await;
         assert_eq!(millis_since(start), 0, "each bucket has its own token");
         limiters.acquire(&a).await;
-        assert_eq!(millis_since(start), 1_000, "session a waits for its own refill");
+        assert_eq!(
+            millis_since(start),
+            1_000,
+            "session a waits for its own refill"
+        );
         limiters.acquire(&Scope::Server).await;
         limiters.acquire(&b).await;
         assert_eq!(millis_since(start), 1_000, "the others refilled meanwhile");

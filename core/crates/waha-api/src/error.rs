@@ -3,6 +3,18 @@
 
 use std::error::Error as StdError;
 use std::fmt;
+use std::io;
+
+use waha_types::redact::{REDACTED, scrub};
+
+/// How much of a body that isn't a JSON `{"message": "…"}` is kept, in
+/// characters (spec M1-03, design notes).
+const EXCERPT_CHARS: usize = 200;
+
+/// The text WAHA puts in an error for WhatsApp's reach-out timelock and
+/// message capping (research sending §8). Matched in any ASCII case.
+const TIMELOCK_MARKER: &str = "server returned error 463";
+const CAPPED_MARKER: &str = "server returned error 475";
 
 /// Why a WAHA request failed.
 ///
@@ -53,7 +65,9 @@ pub enum ApiError {
     /// WhatsApp's reach-out timelock: messages to new contacts are blocked
     /// for a while. A restriction, not a failure: never retry it
     /// automatically, and never suggest restart or logout (Plan §6.5).
-    #[error("reach-out timelock: WhatsApp blocks messages to new contacts for now (status {status})")]
+    #[error(
+        "reach-out timelock: WhatsApp blocks messages to new contacts for now (status {status})"
+    )]
     ReachoutTimelock {
         /// The HTTP status: 463, or any status whose body says
         /// `server returned error 463`.
@@ -95,7 +109,7 @@ pub enum ApiError {
         /// The trace id from the `traceparent` response header.
         trace_id: Option<String>,
     },
-    /// A server error (5xx other than 501).
+    /// A server error: 5xx other than 501, and the nonstandard codes above 599.
     #[error("server error ({status})")]
     Server {
         /// The HTTP status.
@@ -135,32 +149,126 @@ pub enum ApiError {
 impl ApiError {
     /// The HTTP status, when the error comes from a response.
     pub fn status(&self) -> Option<u16> {
-        None
+        match self {
+            ApiError::Unauthorized { .. } => Some(401),
+            ApiError::Forbidden { .. } => Some(403),
+            ApiError::NotFound { .. } => Some(404),
+            ApiError::Unsupported { .. } => Some(501),
+            ApiError::RateLimited { .. } => Some(429),
+            ApiError::ReachoutTimelock { status, .. }
+            | ApiError::MessageCapped { status, .. }
+            | ApiError::Rejected { status, .. }
+            | ApiError::Server { status, .. }
+            | ApiError::Decode { status, .. } => Some(*status),
+            ApiError::Network { .. } | ApiError::InvalidRequest { .. } => None,
+        }
     }
 
     /// The server's message (scrubbed), when the response had one.
     ///
     /// **Privacy:** it can hold phone numbers; don't log it at `info` or above.
     pub fn message(&self) -> Option<&str> {
-        None
+        self.response_fields()
+            .and_then(|(message, _)| message.as_deref())
     }
 
     /// The trace id from the response's `traceparent` header, for finding the
     /// request in the WAHA logs.
     pub fn trace_id(&self) -> Option<&str> {
-        None
+        self.response_fields()
+            .and_then(|(_, trace_id)| trace_id.as_deref())
     }
 
     /// Whether a `GET` that failed this way may be retried (R7): network
     /// failures, server errors and rate limiting.
     pub(crate) fn is_retryable(&self) -> bool {
-        false
+        matches!(
+            self,
+            ApiError::Network { .. } | ApiError::Server { .. } | ApiError::RateLimited { .. }
+        )
+    }
+
+    /// The `message` and `trace_id` of an error that comes from a response.
+    fn response_fields(&self) -> Option<(&Option<String>, &Option<String>)> {
+        match self {
+            ApiError::Unauthorized { message, trace_id }
+            | ApiError::Forbidden { message, trace_id }
+            | ApiError::NotFound { message, trace_id }
+            | ApiError::Unsupported { message, trace_id }
+            | ApiError::RateLimited { message, trace_id }
+            | ApiError::ReachoutTimelock {
+                message, trace_id, ..
+            }
+            | ApiError::MessageCapped {
+                message, trace_id, ..
+            }
+            | ApiError::Rejected {
+                message, trace_id, ..
+            }
+            | ApiError::Server {
+                message, trace_id, ..
+            }
+            | ApiError::Decode {
+                message, trace_id, ..
+            } => Some((message, trace_id)),
+            ApiError::Network { .. } | ApiError::InvalidRequest { .. } => None,
+        }
+    }
+
+    /// The variant's name, for [`Debug`](fmt::Debug).
+    fn variant_name(&self) -> &'static str {
+        match self {
+            ApiError::Unauthorized { .. } => "Unauthorized",
+            ApiError::Forbidden { .. } => "Forbidden",
+            ApiError::NotFound { .. } => "NotFound",
+            ApiError::Unsupported { .. } => "Unsupported",
+            ApiError::ReachoutTimelock { .. } => "ReachoutTimelock",
+            ApiError::MessageCapped { .. } => "MessageCapped",
+            ApiError::RateLimited { .. } => "RateLimited",
+            ApiError::Rejected { .. } => "Rejected",
+            ApiError::Server { .. } => "Server",
+            ApiError::Network { .. } => "Network",
+            ApiError::Decode { .. } => "Decode",
+            ApiError::InvalidRequest { .. } => "InvalidRequest",
+        }
     }
 }
 
+/// `Debug` shows the variant, status and trace id, and only the length of
+/// the server's message: the message can hold phone numbers (a NestJS 404
+/// says `Cannot GET /api/default/chats/<number>%40c.us/messages`), and
+/// `Debug` is what usually ends up in logs.
 impl fmt::Debug for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ApiError")
+        let mut out = f.debug_struct(self.variant_name());
+        match self {
+            ApiError::Network { kind } => {
+                out.field("kind", kind);
+            }
+            ApiError::InvalidRequest { reason } => {
+                out.field("reason", reason);
+            }
+            _ => {
+                if let Some(status) = self.status() {
+                    out.field("status", &status);
+                }
+                out.field("message", &MessageLength(self.message()));
+                out.field("trace_id", &self.trace_id());
+            }
+        }
+        out.finish()
+    }
+}
+
+/// Prints `<N chars>` for a message, never its text.
+struct MessageLength<'a>(Option<&'a str>);
+
+impl fmt::Debug for MessageLength<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(text) => write!(f, "<{} chars>", text.chars().count()),
+            None => f.write_str("None"),
+        }
     }
 }
 
@@ -207,32 +315,143 @@ pub enum ConfigError {
 }
 
 /// Maps a non-2xx response to an [`ApiError`] (R5 and R6).
+///
+/// The message is the body's top-level JSON `message` string, or else the
+/// first 200 characters of the body. Either way it is scrubbed and loses
+/// every copy of `key` first, so a cut never leaves part of a secret behind.
+/// A body that says `server returned error 463` or `475` (any ASCII case,
+/// anywhere in the body) is a timelock or capping, whatever the status.
 pub(crate) fn from_response(
     status: u16,
-    _body: &[u8],
-    _trace_id: Option<String>,
-    _key: Option<&str>,
+    body: &[u8],
+    trace_id: Option<String>,
+    key: Option<&str>,
 ) -> ApiError {
-    ApiError::Server {
-        status,
-        message: None,
-        trace_id: None,
+    let text = String::from_utf8_lossy(body);
+    let message = message_from_body(&text, key);
+    if contains_ignore_ascii_case(&text, TIMELOCK_MARKER) {
+        return ApiError::ReachoutTimelock {
+            status,
+            message,
+            trace_id,
+        };
+    }
+    if contains_ignore_ascii_case(&text, CAPPED_MARKER) {
+        return ApiError::MessageCapped {
+            status,
+            message,
+            trace_id,
+        };
+    }
+    match status {
+        401 => ApiError::Unauthorized { message, trace_id },
+        403 => ApiError::Forbidden { message, trace_id },
+        404 => ApiError::NotFound { message, trace_id },
+        429 => ApiError::RateLimited { message, trace_id },
+        463 => ApiError::ReachoutTimelock {
+            status,
+            message,
+            trace_id,
+        },
+        475 => ApiError::MessageCapped {
+            status,
+            message,
+            trace_id,
+        },
+        501 => ApiError::Unsupported { message, trace_id },
+        500.. => ApiError::Server {
+            status,
+            message,
+            trace_id,
+        },
+        // Other 4xx, and the 1xx and 3xx this client doesn't follow.
+        _ => ApiError::Rejected {
+            status,
+            message,
+            trace_id,
+        },
     }
 }
 
-/// The trace id (32 hex digits) of a W3C `traceparent` header value.
-pub(crate) fn trace_id_from_traceparent(_value: &str) -> Option<String> {
-    None
+/// The JSON `message` string, or a 200-character excerpt of the body, both
+/// redacted. `None` for a blank body.
+fn message_from_body(text: &str, key: Option<&str>) -> Option<String> {
+    if let Ok(serde_json::Value::Object(object)) = serde_json::from_str(text)
+        && let Some(serde_json::Value::String(message)) = object.get("message")
+    {
+        return Some(redact(message, key)).filter(|m| !m.trim().is_empty());
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Redact the whole text before cutting it.
+    Some(redact(trimmed, key).chars().take(EXCERPT_CHARS).collect())
+}
+
+/// Whether `text` contains `needle` (ASCII lowercase), ignoring ASCII case.
+fn contains_ignore_ascii_case(text: &str, needle: &str) -> bool {
+    text.as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// The trace id (32 hex digits, lowercase) of a W3C `traceparent` header
+/// value: `version-traceid-parentid-flags`. `None` when the header is
+/// malformed, or the trace id or parent id is all zeros.
+pub(crate) fn trace_id_from_traceparent(value: &str) -> Option<String> {
+    let is_hex = |part: &str, len: usize| {
+        part.len() == len && part.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    let is_zero = |part: &str| part.bytes().all(|byte| byte == b'0');
+    let mut parts = value.trim().split('-');
+    let version = parts.next()?;
+    let trace_id = parts.next()?;
+    let parent_id = parts.next()?;
+    let flags = parts.next()?;
+    // Version 00 has exactly four fields; later versions may add more.
+    let extra = parts.next().is_some();
+    let valid = is_hex(version, 2)
+        && !version.eq_ignore_ascii_case("ff")
+        && !(version == "00" && extra)
+        && is_hex(trace_id, 32)
+        && !is_zero(trace_id)
+        && is_hex(parent_id, 16)
+        && !is_zero(parent_id)
+        && is_hex(flags, 2);
+    valid.then(|| trace_id.to_ascii_lowercase())
 }
 
 /// Picks the [`NetworkKind`]: timeout, then DNS, then TLS, then connect.
-pub(crate) fn classify(_timeout: bool, _dns: bool, _tls: bool, _connect: bool) -> NetworkKind {
-    NetworkKind::Other
+pub(crate) fn classify(timeout: bool, dns: bool, tls: bool, connect: bool) -> NetworkKind {
+    if timeout {
+        NetworkKind::Timeout
+    } else if dns {
+        NetworkKind::Dns
+    } else if tls {
+        NetworkKind::Tls
+    } else if connect {
+        NetworkKind::Connect
+    } else {
+        NetworkKind::Other
+    }
 }
 
 /// Whether a `rustls::Error` is anywhere in the error chain, including inside
 /// `io::Error`s (whose `source()` skips the error they wrap).
-pub(crate) fn has_rustls_error(_err: &(dyn StdError + 'static)) -> bool {
+pub(crate) fn has_rustls_error(err: &(dyn StdError + 'static)) -> bool {
+    let mut current = Some(err);
+    while let Some(err) = current {
+        if err.is::<rustls::Error>() {
+            return true;
+        }
+        if let Some(wrapped) = err.downcast_ref::<io::Error>().and_then(io::Error::get_ref)
+            && has_rustls_error(wrapped)
+        {
+            return true;
+        }
+        current = err.source();
+    }
     false
 }
 
@@ -248,13 +467,24 @@ pub(crate) fn network_kind(err: &reqwest::Error) -> NetworkKind {
 
 /// Scrubs `text` ([`waha_types::redact::scrub`]) and masks every literal copy
 /// of the client's key.
-pub(crate) fn redact(text: &str, _key: Option<&str>) -> String {
-    text.to_owned()
+pub(crate) fn redact(text: &str, key: Option<&str>) -> String {
+    let scrubbed = scrub(text);
+    match key {
+        Some(key) if !key.is_empty() && scrubbed.contains(key) => scrubbed.replace(key, REDACTED),
+        _ => scrubbed.into_owned(),
+    }
 }
 
-/// Where a JSON (de)serialization error happened, without the offending value.
+/// Where a JSON (de)serialization error happened, without the offending value
+/// (serde's own text quotes it, and it can be a phone number or a key).
 pub(crate) fn describe_json_error(err: &serde_json::Error) -> String {
-    err.to_string()
+    let category = match err.classify() {
+        serde_json::error::Category::Io => "I/O error",
+        serde_json::error::Category::Syntax => "syntax error",
+        serde_json::error::Category::Data => "data error",
+        serde_json::error::Category::Eof => "unexpected end of input",
+    };
+    format!("{category} at line {}, column {}", err.line(), err.column())
 }
 
 #[cfg(test)]
@@ -281,7 +511,10 @@ mod tests {
 
     #[test]
     fn message_is_read_from_the_json_message_field() {
-        let err = error(400, r#"{"statusCode":400,"message":"chatId is wrong","error":"Bad Request"}"#);
+        let err = error(
+            400,
+            r#"{"statusCode":400,"message":"chatId is wrong","error":"Bad Request"}"#,
+        );
         assert_eq!(err.message(), Some("chatId is wrong"));
     }
 
@@ -303,7 +536,8 @@ mod tests {
 
     #[test]
     fn json_without_a_string_message_falls_back_to_the_excerpt() {
-        let body = r#"{"statusCode":400,"message":["text must be a string"],"error":"Bad Request"}"#;
+        let body =
+            r#"{"statusCode":400,"message":["text must be a string"],"error":"Bad Request"}"#;
         assert_eq!(error(400, body).message(), Some(body));
         let body = r#"{"error":"boom"}"#;
         assert_eq!(error(500, body).message(), Some(body));
@@ -334,7 +568,10 @@ mod tests {
     fn json_message_field_is_scrubbed_and_key_masked() {
         let err = error(400, r#"{"message":"got X-Api-Key: other-secret"}"#);
         assert_eq!(err.message(), Some("got X-Api-Key: ***"));
-        let err = error(400, r#"{"message":"url /ws?x-api-key=abc&session=default"}"#);
+        let err = error(
+            400,
+            r#"{"message":"url /ws?x-api-key=abc&session=default"}"#,
+        );
         assert_eq!(err.message(), Some("url /ws?x-api-key=***&session=default"));
     }
 
@@ -370,21 +607,39 @@ mod tests {
     #[test]
     fn marker_text_overrides_the_status() {
         let err = error(500, r#"{"message":"Error: server returned error 463"}"#);
-        assert!(matches!(err, ApiError::ReachoutTimelock { status: 500, .. }), "{err:?}");
+        assert!(
+            matches!(err, ApiError::ReachoutTimelock { status: 500, .. }),
+            "{err:?}"
+        );
         let err = error(400, "failed: Server Returned Error 475 (capped)");
-        assert!(matches!(err, ApiError::MessageCapped { status: 400, .. }), "{err:?}");
+        assert!(
+            matches!(err, ApiError::MessageCapped { status: 400, .. }),
+            "{err:?}"
+        );
         // Also when the marker is in another field of the JSON body.
-        let err = error(404, r#"{"message":"Send failed","details":"server returned error 463"}"#);
-        assert!(matches!(err, ApiError::ReachoutTimelock { status: 404, .. }), "{err:?}");
+        let err = error(
+            404,
+            r#"{"message":"Send failed","details":"server returned error 463"}"#,
+        );
+        assert!(
+            matches!(err, ApiError::ReachoutTimelock { status: 404, .. }),
+            "{err:?}"
+        );
         assert_eq!(err.message(), Some("Send failed"));
         // Without the marker, the status decides.
         let err = error(500, r#"{"message":"server returned error 500"}"#);
-        assert!(matches!(err, ApiError::Server { status: 500, .. }), "{err:?}");
+        assert!(
+            matches!(err, ApiError::Server { status: 500, .. }),
+            "{err:?}"
+        );
     }
 
     #[test]
     fn traceparent_trace_id_is_parsed_and_malformed_gives_none() {
-        assert_eq!(trace_id_from_traceparent(TRACEPARENT).as_deref(), Some(TRACE_ID));
+        assert_eq!(
+            trace_id_from_traceparent(TRACEPARENT).as_deref(),
+            Some(TRACE_ID)
+        );
         assert_eq!(
             trace_id_from_traceparent(&TRACEPARENT.to_ascii_uppercase()).as_deref(),
             Some(TRACE_ID)
@@ -508,7 +763,10 @@ mod tests {
         let network = ApiError::Network {
             kind: NetworkKind::Timeout,
         };
-        assert_eq!((network.status(), network.message(), network.trace_id()), (None, None, None));
+        assert_eq!(
+            (network.status(), network.message(), network.trace_id()),
+            (None, None, None)
+        );
         let decode = ApiError::Decode {
             status: 200,
             message: Some("data error at line 1, column 2".to_owned()),
@@ -524,8 +782,13 @@ mod tests {
         let description = describe_json_error(&err);
         assert!(!description.contains("4915551234567"), "{description}");
         assert_eq!(description, "data error at line 1, column 15");
-        let err = serde_json::from_str::<u32>("{").expect_err("truncated");
-        assert_eq!(describe_json_error(&err), "unexpected end of input at line 1, column 1");
+        // As a `Value`, so the parser reaches the end of the input (a `u32`
+        // would fail on the `{` itself, as a data error).
+        let err = serde_json::from_str::<serde_json::Value>("{").expect_err("truncated");
+        assert_eq!(
+            describe_json_error(&err),
+            "unexpected end of input at line 1, column 1"
+        );
     }
 
     #[test]
@@ -534,7 +797,10 @@ mod tests {
             redact(&format!("X-Api-Key: {KEY}"), Some(KEY)),
             "X-Api-Key: ***"
         );
-        assert_eq!(redact(&format!("a {KEY} b {KEY}"), Some(KEY)), "a *** b ***");
+        assert_eq!(
+            redact(&format!("a {KEY} b {KEY}"), Some(KEY)),
+            "a *** b ***"
+        );
         assert_eq!(redact("x-api-key=abc&b=1", None), "x-api-key=***&b=1");
         assert_eq!(redact("nothing here", Some(KEY)), "nothing here");
         // An empty key never matches everything.
