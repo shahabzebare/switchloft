@@ -334,32 +334,61 @@ mod tests {
         assert!(printed.contains("api_key: ***"), "{printed}");
     }
 
-    /// `spawn` refuses a base URL with user info or a query, but a caller
-    /// may log the config before that: `Debug` must not print either secret.
+    /// `spawn` refuses a base URL with user info, a query or a fragment, but
+    /// a caller may log the config before that: `Debug` must not print any
+    /// of them. `scrub` only knows `x-api-key=`, so a key under another name
+    /// (`apikey=`, a percent-encoded `x-api-key%3D`, a `#token=`) must be
+    /// hidden by masking the whole query and fragment. Host, port and path
+    /// stay readable.
     #[test]
     fn ws_config_debug_hides_user_info_and_a_key_in_the_base_url() {
         let cases = [
             ("https://admin:hunter2@h/waha", "\"https://***@h/waha\""),
-            (
-                "https://h/?x-api-key=pasted-key",
-                "\"https://h/?x-api-key=***\"",
-            ),
+            ("https://h/?x-api-key=pasted-key", "\"https://h/?***\""),
             (
                 "https://admin:p@ss:hunter2@h:8443/?x-api-key=pasted-key",
-                "\"https://***@h:8443/?x-api-key=***\"",
+                "\"https://***@h:8443/?***\"",
             ),
             ("admin:hunter2@h", "\"***@h\""),
             ("http://h:3000/waha", "\"http://h:3000/waha\""),
+            ("https://h/?apikey=SECRET", "\"https://h/?***\""),
+            ("https://h/#token=SECRET", "\"https://h/#***\""),
+            ("https://h/?x-api-key%3DSECRET", "\"https://h/?***\""),
+            (
+                "https://h:8443/waha#SECRET?x=1",
+                "\"https://h:8443/waha#***\"",
+            ),
+            // An `@` in the query: it can't be told from user info, so
+            // everything after the scheme is hidden.
+            (
+                "https://admin:hunter2@h/?mail=a@b&apikey=SECRET",
+                "\"https://***\"",
+            ),
+            // A raw `?` in the password: the same.
+            ("https://admin:hunter2?SECRET@h/", "\"https://***\""),
+            // A `://` that only appears inside the query is not a scheme.
+            ("h/?apikey=SECRET&next=https://x", "\"h/?***\""),
+            ("admin:hunter2@h/?next=https://x", "\"***@h/?***\""),
         ];
+        let mut wrong = Vec::new();
         for (base_url, shown) in cases {
             let mut config = config();
             config.base_url = base_url.to_owned();
             let printed = format!("{config:?}");
-            for secret in ["admin", "hunter2", "p@ss", "pasted-key"] {
-                assert!(!printed.contains(secret), "{secret} in {printed}");
+            let leaked: Vec<&str> = ["admin", "hunter2", "p@ss", "pasted-key", "SECRET"]
+                .into_iter()
+                .filter(|secret| printed.contains(secret))
+                .collect();
+            if !leaked.is_empty() || !printed.contains(&format!("base_url: {shown}")) {
+                let start = printed.find("base_url: ").unwrap_or(0);
+                let end = printed.find(", api_key").unwrap_or(printed.len());
+                wrong.push(format!(
+                    "{base_url} -> {} (want {shown}, leaks {leaked:?})",
+                    &printed[start..end]
+                ));
             }
-            assert!(printed.contains(&format!("base_url: {shown}")), "{printed}");
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
