@@ -737,6 +737,52 @@ mod tests {
         assert_eq!(caps.can(&gows, None, Action::Forward), LEARNED_NO);
     }
 
+    /// A learned Unsupported overrides Yes and Unknown (Plan §7), but a
+    /// definite No from the table keeps its own reason, which tells the
+    /// user more: the engine, the minimum version or the tier.
+    #[tokio::test]
+    async fn learned_unsupported_keeps_the_tables_reason_for_a_definite_no() {
+        let store = MemoryLearnedStore::new();
+        let caps = Caps::new();
+        let gows = gows();
+        caps.learn(&store, &gows, Action::PinMessage, Learned::Unsupported)
+            .await
+            .expect("learns");
+        assert_eq!(
+            caps.can(&gows, None, Action::PinMessage),
+            Capability::No(Reason::EngineUnsupported)
+        );
+
+        // GOWS 2026.3.0 on CORE: below Merge's minimum and the tier cutoff.
+        let old_core = facts(2, Engine::Gows, Some("2026.3.0"));
+        for action in [Action::Merge, Action::SendMedia, Action::ChatsApi] {
+            caps.learn(&store, &old_core, action, Learned::Unsupported)
+                .await
+                .expect("learns");
+        }
+        assert_eq!(
+            caps.can(&old_core, None, Action::Merge),
+            Capability::No(Reason::VersionTooOld {
+                min: WahaVersion::V2026_3_1
+            })
+        );
+        assert_eq!(
+            caps.can(&old_core, None, Action::SendMedia),
+            Capability::No(Reason::TierLimit)
+        );
+        // A control: on a ✓ cell the learned answer still wins.
+        assert_eq!(caps.can(&old_core, None, Action::ChatsApi), LEARNED_NO);
+
+        // It still wins over a session condition: the server lacks the
+        // route, so turning the store on wouldn't help.
+        let noweb = facts(3, Engine::Noweb, Some("2026.10.1"));
+        caps.learn(&store, &noweb, Action::ChatsApi, Learned::Unsupported)
+            .await
+            .expect("learns");
+        let off = SessionFacts::from_config_json(Some(r#"{"noweb":{"store":{"enabled":false}}}"#));
+        assert_eq!(caps.can(&noweb, Some(&off), Action::ChatsApi), LEARNED_NO);
+    }
+
     #[tokio::test]
     async fn learned_unsupported_applies_only_to_its_server() {
         let store = MemoryLearnedStore::new();
