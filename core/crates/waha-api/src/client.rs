@@ -471,8 +471,8 @@ fn check_base_url(url: &Url) -> Result<(), ConfigError> {
 }
 
 /// The key as a sensitive header value. It must not be empty or hold a
-/// control character (such as a newline, NUL or DEL); spaces, tabs and
-/// bytes 0x80–0xFF are sent as they are.
+/// control character other than tab (such as a newline, NUL or DEL).
+/// Spaces, tabs and non-ASCII text are sent as they are, as UTF-8 bytes.
 fn key_header(key: &ApiKey) -> Result<HeaderValue, ConfigError> {
     if key.expose().is_empty() {
         return Err(ConfigError::ApiKey);
