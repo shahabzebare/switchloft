@@ -2,9 +2,10 @@
 //! answers or ignores pings, a wall clock tied to Tokio's paused clock,
 //! fixed jitter, and log capture.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{DuplexStream, duplex};
@@ -29,22 +30,22 @@ pub(crate) enum Script {
     Hang,
 }
 
+/// The server ends of the pipes a [`FakeDial`] opens.
+pub(crate) type ServerEnds = mpsc::UnboundedReceiver<WebSocketStream<DuplexStream>>;
+
+/// When each dial started.
+pub(crate) type DialTimes = Arc<Mutex<Vec<Instant>>>;
+
 /// A dialer that follows a script. Once the script runs out it hangs.
 pub(crate) struct FakeDial {
     script: VecDeque<Script>,
     servers: mpsc::UnboundedSender<WebSocketStream<DuplexStream>>,
-    dials: Arc<Mutex<Vec<Instant>>>,
+    dials: DialTimes,
 }
 
 impl FakeDial {
     /// The dialer, the server ends it opens, and when each dial started.
-    pub(crate) fn new(
-        script: Vec<Script>,
-    ) -> (
-        Self,
-        mpsc::UnboundedReceiver<WebSocketStream<DuplexStream>>,
-        Arc<Mutex<Vec<Instant>>>,
-    ) {
+    pub(crate) fn new(script: Vec<Script>) -> (Self, ServerEnds, DialTimes) {
         let (servers, server_ends) = mpsc::unbounded_channel();
         let dials = Arc::new(Mutex::new(Vec::new()));
         let dial = Self {
@@ -162,6 +163,41 @@ impl Jitter for FixedJitter {
 #[derive(Clone, Default)]
 pub(crate) struct Logs(Arc<Mutex<Vec<u8>>>);
 
+thread_local! {
+    /// Where this thread's log lines go while a capture is on.
+    static CAPTURE: RefCell<Option<Logs>> = const { RefCell::new(None) };
+}
+
+/// Ends a capture on this thread when dropped.
+pub(crate) struct CaptureGuard;
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        CAPTURE.with(|capture| capture.borrow_mut().take());
+    }
+}
+
+/// Writes to the capture of the thread the event happened on, if any.
+struct ThreadWriter;
+
+impl io::Write for ThreadWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        CAPTURE.with(|capture| {
+            if let Some(logs) = capture.borrow().as_ref() {
+                logs.0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend_from_slice(bytes);
+            }
+        });
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Logs {
     pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner)).into_owned()
@@ -170,28 +206,26 @@ impl Logs {
     /// Captures every event at TRACE on this thread until the guard drops.
     /// A current-thread test runtime runs spawned tasks on this thread, so
     /// their logs are captured too.
-    pub(crate) fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+    ///
+    /// One global subscriber at TRACE serves every test, writing to the
+    /// capture of the event's thread. A per-thread subscriber
+    /// (`set_default`) would be flaky here: tracing caches each callsite's
+    /// interest and the global max level process-wide, so another test's
+    /// thread, with no subscriber, can switch the captured events off.
+    pub(crate) fn capture() -> (Self, CaptureGuard) {
+        static GLOBAL: Once = Once::new();
+        GLOBAL.call_once(|| {
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(|| ThreadWriter)
+                .finish();
+            // Only this helper sets one; if something else did, the
+            // assertions on the captured text fail loudly.
+            let _ = tracing::subscriber::set_global_default(subscriber);
+        });
         let logs = Self::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || writer.clone())
-            .finish();
-        (logs, tracing::subscriber::set_default(subscriber))
-    }
-}
-
-impl io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        CAPTURE.with(|capture| *capture.borrow_mut() = Some(logs.clone()));
+        (logs, CaptureGuard)
     }
 }
 
