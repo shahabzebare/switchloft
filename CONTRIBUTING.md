@@ -70,16 +70,20 @@ done
 - The CI build also sets `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and `CARGO_INCREMENTAL=0`, so its compiler settings differ from a local `flutter build`. It is a compile check and never runs: full debug info would make the entry about a quarter bigger, and incremental data would only add to it.
 - To start cold, delete the `cargokit-` entries under *Actions → Caches*.
 
-| OS | `cargokit-` entry (compressed) | Folder on disk |
+| OS | `cargokit-` entry (compressed) | Folder on disk: saved, and after a build |
 |---|---|---|
-| Linux | pending: first run on `main` or a manual run | pending |
-| Windows | pending: first run on `main` or a manual run | pending |
-| macOS | about 86 MB (local build, gzip estimate) | 315 MB saved, 399 MB after a build (local build) |
+| Linux | 185.5 MB | 779 MB, 1 023 MB |
+| Windows | 99.3 MB | 414 MB, 574 MB |
+| macOS | 112.0 MB | 460 MB, 594 MB |
+
+Measured on `main` on 2026-12-01: the first run after the cache landed saved the entries ([run 46639952584](https://github.com/shahabzebare/switchloft/actions/runs/46639952584)), and a manual run restored them ([run 46642469380](https://github.com/shahabzebare/switchloft/actions/runs/46642469380)). The three entries add about 0.4 GB.
+
+**What the cache saves is small.** On a warm run cargo reuses every third-party unit and rebuilds only the 9 workspace crates, but the debug build step took about the same time: Linux 1m46s cold and 1m56s warm, Windows 3m07s and 2m24s, macOS 4m13s and 4m01s. Most of that step is the Flutter build itself and the workspace crates, which the cache doesn't cover.
 
 GitHub keeps at most 10 GB of caches per repo, evicts the least recently used entries above that, and drops entries unused for 7 days. On 2026-11-30, before the `cargokit-` cache, the repo already held 10.73 GB in 48 entries (Actions caches API). That is 9.99 GiB, so the repo was at the limit whether GitHub counts it in GB or GiB, and eviction was already happening:
 - `main` held 7.4 GB. The Flutter SDK entries are the largest: Linux 1.67 GB, Windows 1.87 GB and macOS 2.12 GB.
 - Each open pull request held 0.7–1.1 GB, mostly rust-cache entries for Linux and Windows.
-- The `cargokit-` cache adds one entry per OS on `main` and none for pull requests. If Linux and Windows are near the macOS estimate, that is about 0.3 GB more, so the repo asks for about 11 GB (10.3 GiB), and eviction removes the least recently used entries to stay at the limit.
+- The `cargokit-` cache adds one entry per OS on `main` and none for pull requests, about 0.4 GB in all (table above). Eviction removes the least recently used entries to stay at the limit.
 
 **Spike builds:** for downloadable Windows and Linux builds of a branch, open *Actions → Spike builds → Run workflow* and enter the branch, tag or commit. Each build is uploaded as `switchloft-spike-<os>-<commit>` and kept for 14 days. Spike tasks add their files to its "Spike data" step.
 
