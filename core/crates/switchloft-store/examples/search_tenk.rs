@@ -7,7 +7,13 @@
 //! cd core && cargo run --release -p switchloft-store --example search_tenk
 //! # or pass another messages.jsonl:
 //! cd core && cargo run --release -p switchloft-store --example search_tenk -- path/to/messages.jsonl
+//! # or index the fixture 10 times over (100k messages):
+//! cd core && cargo run --release -p switchloft-store --example search_tenk -- --repeat 10
 //! ```
+//!
+//! `--repeat N` stores N copies of each fixture message, with their own ids
+//! and each copy's timestamps after the previous copy's, so a search finds N
+//! times as many messages.
 //!
 //! The fixture has none of AC3's words, so a few of its messages get one
 //! added to their text first (see `PLANTED`): the AC3 searches then show
@@ -74,13 +80,21 @@ const PAGE: usize = 50;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let fixture = std::env::args_os().nth(1).map_or_else(
-        || {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../tools/fixtures/generated/tenk/messages.jsonl")
-        },
-        PathBuf::from,
-    );
+    let mut fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tools/fixtures/generated/tenk/messages.jsonl");
+    let mut repeat: usize = 1;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--repeat" {
+            repeat = args
+                .next()
+                .ok_or("--repeat needs a count")?
+                .parse::<usize>()?
+                .max(1);
+        } else {
+            fixture = PathBuf::from(arg);
+        }
+    }
     let text = std::fs::read_to_string(&fixture).map_err(|error| {
         format!(
             "can't read {}: {error} (run `just fixtures` first)",
@@ -101,10 +115,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
         server: ServerId::new(),
         name: "default".to_owned(),
     };
-    let mut rows = wa
-        .into_iter()
-        .map(|m| row(&key, &chat, m))
-        .collect::<Result<Vec<_>, _>>()?;
+    let span = match (
+        wa.iter().map(|m| m.timestamp).min(),
+        wa.iter().map(|m| m.timestamp).max(),
+    ) {
+        (Some(first), Some(last)) => last - first + 1,
+        _ => 1,
+    };
+    let mut rows = Vec::with_capacity(wa.len() * repeat);
+    for copy in 0..repeat {
+        let shift = span * i64::try_from(copy)?;
+        for m in &wa {
+            rows.push(row(&key, &chat, copy_of(m, copy, shift)?)?);
+        }
+    }
     let mut planted = 0;
     for (word, every, from) in PLANTED {
         for (message, _) in rows.iter_mut().skip(*from).step_by(*every) {
@@ -320,6 +344,29 @@ fn new_chat(key: &SessionKey, chat: &ChatId) -> Chat {
         draft: None,
         raw_json: None,
     }
+}
+
+/// Copy number `copy` of a fixture message: copy 0 is the message itself;
+/// later copies get their own id and are `shift` seconds later.
+fn copy_of(wa: &WaMessage, copy: usize, shift: i64) -> Result<WaMessage, Box<dyn Error>> {
+    if copy == 0 {
+        return Ok(wa.clone());
+    }
+    let id = MessageId::parse(&wa.id)?;
+    let participant = id
+        .participant()
+        .map(|participant| format!("_{participant}"))
+        .unwrap_or_default();
+    Ok(WaMessage {
+        id: format!(
+            "{}_{}_{}C{copy}{participant}",
+            id.from_me(),
+            id.chat(),
+            id.bare()
+        ),
+        timestamp: wa.timestamp + shift,
+        ..wa.clone()
+    })
 }
 
 /// A store row for a fixture message, roughly as ingest (M3-04) will build
