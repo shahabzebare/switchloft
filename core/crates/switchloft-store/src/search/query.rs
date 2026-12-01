@@ -102,13 +102,14 @@ impl SearchHit {
 /// NULL when unset; `?6`, `?7` the cursor; `?8` the fetch limit. Revoked
 /// messages are left out.
 ///
-/// It runs in two steps, so a page costs the same whether 50 messages
-/// match or 50 000. `page` finds the page's rows, with no snippet: SQLite
-/// computes every result column of every match before sorting them, and
-/// `snippet()` reads and tokenizes the message again. Then the same MATCH,
-/// joined to `page` (`CROSS JOIN` keeps the MATCH as the outer loop, so it
-/// runs once), gives the snippets for those rows only. Both steps run in
-/// one statement, so they see the same rows.
+/// It runs in two steps, so only the page's rows pay for a snippet.
+/// `page` finds the page's rows, with no snippet: SQLite computes every
+/// result column of every match before sorting them, and `snippet()` reads
+/// and tokenizes the message again. Then the same MATCH, joined to `page`
+/// (`CROSS JOIN` keeps the MATCH as the outer loop, so it runs once), gives
+/// the snippets for those rows only. Both steps run in one statement, so
+/// they see the same rows. Every match is still read and sorted by
+/// `(ts, pk)`, which no index can give.
 pub(crate) const SEARCH: &str = "WITH page AS MATERIALIZED (\
      SELECT m.pk, m.server_id, m.session, m.chat_id, m.ts \
      FROM messages_fts JOIN messages AS m ON m.pk = messages_fts.rowid \
@@ -170,10 +171,13 @@ pub(crate) fn match_expression(normalized: &str) -> Option<String> {
 }
 
 /// Finds the messages with a word starting with each word of the query,
-/// newest first (spec R5). Revoked messages ("deleted for everyone") are
-/// never found, though their search rows are kept. The text is normalized with the store's options,
-/// as indexed text was. Pass the previous page's `next` as the query's
-/// `cursor` to continue; the cursor's message itself is never repeated.
+/// newest first (spec R5). The text is normalized with the store's
+/// options, as indexed text was. Pass the previous page's `next` as the
+/// query's `cursor` to continue; the cursor's message itself is never
+/// repeated.
+///
+/// Revoked messages ("deleted for everyone") are never found, though their
+/// search rows are kept.
 ///
 /// Only the first [`MAX_QUERY_CHARS`] characters of the text are read.
 ///
