@@ -608,6 +608,41 @@ async fn tls_handshake_failure_is_network_tls() {
     server.join().expect("server thread");
 }
 
+/// R5: every error carries the trace id when the server sent one, also when
+/// the body breaks off after the headers (a reset, a proxy timeout).
+#[tokio::test]
+async fn body_cut_off_after_the_headers_keeps_the_trace_id() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("address");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("read timeout");
+        let mut request = [0_u8; 4096];
+        let _ = stream.read(&mut request);
+        // Promises 100 bytes of body, sends 6, then ends the stream.
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ntraceparent: {TRACEPARENT}\r\n\
+             content-type: application/json\r\ncontent-length: 100\r\n\r\n{{\"id\":"
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.shutdown(Shutdown::Write);
+        // Drain until the client closes, so no reset discards our reply.
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest);
+    });
+    let client = client(&format!("http://{addr}"));
+    let err = client
+        .send::<(), Value>(Scope::Server, Method::POST, "/api/sessions", None)
+        .await
+        .expect_err("the body is cut off");
+    drop(client);
+    server.join().expect("server thread");
+    assert!(matches!(err, ApiError::Network { .. }), "{err:?}");
+    assert_eq!(err.trace_id(), Some(TRACE_ID), "{err:?}");
+}
+
 struct FailingResolver;
 
 impl reqwest::dns::Resolve for FailingResolver {
