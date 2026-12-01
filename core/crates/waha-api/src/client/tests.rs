@@ -1235,10 +1235,17 @@ async fn request_logs_name_the_scope() {
         .mount(&server)
         .await;
     let err = client(&server.uri())
-        .get::<Value>(Scope::Session("sales-team".to_owned()), "/api/sessions", &[])
+        .get::<Value>(
+            Scope::Session("sales-team".to_owned()),
+            "/api/sessions",
+            &[],
+        )
         .await
         .expect_err("503");
-    assert!(matches!(err, ApiError::Server { status: 503, .. }), "{err:?}");
+    assert!(
+        matches!(err, ApiError::Server { status: 503, .. }),
+        "{err:?}"
+    );
 
     let output = logs.text();
     let failed: Vec<&str> = output

@@ -24,9 +24,7 @@ impl PathError {
         match self {
             PathError::EmptySegment => "the request path has an empty segment",
             PathError::NotVerbatim => "the request path would change in the URL (a dot segment?)",
-            PathError::Unescaped => {
-                "the request path has a character that must be percent-encoded"
-            }
+            PathError::Unescaped => "the request path has a character that must be percent-encoded",
         }
     }
 }
