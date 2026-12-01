@@ -5,7 +5,10 @@
 //! M3 read path (spec M3-02) it adds the chats, media, people and presence
 //! endpoints, expiring `/api/files`, a foreign origin for S3-like and CDN
 //! URLs, fault injection ([`MockHandle::fault`]), a request log
-//! ([`MockHandle::requests`]) and event payload [`builders`].
+//! ([`MockHandle::requests`]) and event payload [`builders`]. For the
+//! WebSocket client (spec M1-09) it can cut every socket
+//! ([`MockHandle::drop_sockets`]) and stop answering pings
+//! ([`MockHandle::set_ignore_pings`]).
 //!
 //! ```no_run
 //! # async fn demo() -> std::io::Result<()> {
@@ -244,7 +247,9 @@ impl MockHandle {
     /// Cuts every open `/ws` socket at once, with no close frame, as a
     /// network drop would (spec M1-09, AC4). Clients see the stream end
     /// without a close handshake; new sockets open as usual.
-    pub fn drop_sockets(&self) {}
+    pub fn drop_sockets(&self) {
+        self.state.drop_sockets();
+    }
 
     /// While `ignore` is true, `/ws` sockets stop reading what clients send,
     /// so a ping gets no pong (spec M1-09, AC5). Events are still sent. Set
@@ -252,7 +257,7 @@ impl MockHandle {
     /// turning it off makes sockets read again and answer the pings that
     /// waited.
     pub fn set_ignore_pings(&self, ignore: bool) {
-        let _ = ignore;
+        self.state.set_ignore_pings(ignore);
     }
 
     /// Stops the server: open sockets get a "going away" close frame, new
