@@ -43,6 +43,11 @@ pub const DEFAULT_EVENTS: [&str; 22] = [
 /// empty name.
 const FORBIDDEN_EVENTS: [&str; 3] = ["*", "engine.event", ""];
 
+/// The longest ping interval or idle timeout [`WsConfig`] takes. A keepalive
+/// slower than this finds a dead socket too late to matter, and a value near
+/// `Duration::MAX` would overflow the clock when the task sets a deadline.
+pub(crate) const MAX_HEARTBEAT: Duration = Duration::from_secs(3_600);
+
 /// How long the client waits for the TCP, TLS and WebSocket handshakes of one
 /// attempt by default.
 pub(crate) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -115,12 +120,13 @@ impl Default for Backoff {
 /// Keepalive timing (spec R4): a ping every `ping_every`, and a reconnect
 /// when no frame (an event, a pong or anything else) arrives for
 /// `idle_timeout`. Time spent waiting for room in a full output channel
-/// doesn't count.
+/// doesn't count. Neither may be longer than an hour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Heartbeat {
     /// 10 s by default, as WAHA's docs suggest.
     pub ping_every: Duration,
-    /// 20 s by default. Must be longer than `ping_every`.
+    /// 20 s by default. Must be longer than `ping_every`, and at most an
+    /// hour.
     pub idle_timeout: Duration,
 }
 
@@ -211,6 +217,12 @@ impl WsConfig {
         if idle_timeout <= ping_every {
             return Err(WsError::InvalidHeartbeat(
                 "the idle timeout must be longer than the ping interval",
+            ));
+        }
+        // The idle timeout is the longer one, so this bounds both.
+        if idle_timeout > MAX_HEARTBEAT {
+            return Err(WsError::InvalidHeartbeat(
+                "the idle timeout is longer than an hour",
             ));
         }
         let Backoff {

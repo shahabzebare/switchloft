@@ -18,7 +18,8 @@ pub enum WsError {
     /// [`crate::Scope::Session`] with an empty name.
     #[error("the session name is empty")]
     EmptySessionName,
-    /// A zero ping interval, or an idle timeout no longer than it.
+    /// A zero ping interval, an idle timeout no longer than it, or an idle
+    /// timeout longer than an hour.
     #[error("invalid heartbeat: {0}")]
     InvalidHeartbeat(&'static str),
     /// A zero delay, `initial` longer than `max`, or a zero `reset_after`.
