@@ -251,10 +251,14 @@ impl SessionFacts {
 /// The rule's answer for this server and session (spec R3), given the
 /// answer learned on this server's engine and version, if any (spec R5).
 ///
-/// A learned Unsupported comes first: a 501 or 404 overrides the table
-/// (Plan §7). Then the checks run in R3's order, and any definite `No`
-/// wins over `Unknown`: a `–` cell, then a known version below the
-/// minimum, then the CORE tier limit, then a failed session condition.
+/// The checks run in R3's order, and any definite `No` wins over
+/// `Unknown`: a `–` cell, then a known version below the minimum, then the
+/// CORE tier limit, then a learned Unsupported, then a failed session
+/// condition. A learned Unsupported (a 501 or 404) overrides a Yes or an
+/// Unknown (Plan §7), but a definite No from the table keeps its own
+/// reason, which tells the user more. It comes before the session
+/// condition: the server lacks the action, whatever the session's config.
+///
 /// `Unknown` comes from a `?` cell, an unknown engine, an unknown version
 /// where a minimum applies, or a session condition without a config. A
 /// learned Supported clears only the first three: the session condition
@@ -265,9 +269,6 @@ pub(crate) fn evaluate(
     session: Option<&SessionFacts>,
     learned: Option<Learned>,
 ) -> Capability {
-    if learned == Some(Learned::Unsupported) {
-        return Capability::No(Reason::LearnedUnsupported);
-    }
     let cell = rule.cells.get(server.engine);
     if cell == Some(Cell::No) {
         return Capability::No(Reason::EngineUnsupported);
@@ -285,6 +286,9 @@ pub(crate) fn evaluate(
             .is_some_and(|version| version < cutoff)
     {
         return Capability::No(Reason::TierLimit);
+    }
+    if learned == Some(Learned::Unsupported) {
+        return Capability::No(Reason::LearnedUnsupported);
     }
     let server_unknown = matches!(cell, None | Some(Cell::Unknown))
         || (rule.min_version.is_some() && server.version.is_none());

@@ -340,11 +340,13 @@ impl Caps {
     /// Whether `server`, and `session` when given, support `action`.
     ///
     /// Synchronous and without I/O (spec R8): it reads the static table and
-    /// the answers learned in memory. A learned Unsupported overrides the
-    /// table (Plan §7: a 501 or 404 overrides it). A learned Supported
-    /// turns an Unknown that comes from the server's engine, version or
-    /// tier into Yes, but it never lifts a definite No or a session's
-    /// config condition.
+    /// the answers learned in memory. A learned Unsupported turns a Yes or
+    /// an Unknown into `No(LearnedUnsupported)` (Plan §7: a 501 or 404
+    /// overrides the table); a definite No from the table keeps its own
+    /// reason. A learned Supported turns an Unknown that comes from the
+    /// server's engine or version (a `?` cell, an unknown engine, or an
+    /// unknown version where a minimum applies) into Yes, but it never
+    /// lifts a definite No or a session's config condition.
     pub fn can(
         &self,
         server: &ServerFacts,
