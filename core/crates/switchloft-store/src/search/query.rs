@@ -15,6 +15,10 @@ pub const SNIPPET_END: char = '\u{3}';
 /// The most query terms a search uses. Later terms are ignored, so a long
 /// pasted text can't tie up a read connection.
 pub const MAX_QUERY_TERMS: usize = 32;
+/// FTS5's operator words, which FTS5 reads as operators only in capitals.
+/// [`search`] drops a query word that is exactly one of them, as query
+/// syntax (AC6); any other spelling (`and`, `And`, `"AND"`) is a word.
+const FTS5_OPERATORS: [&str; 4] = ["AND", "OR", "NOT", "NEAR"];
 
 /// A search: the text, optional filters (all must hold), and a page.
 ///
@@ -23,7 +27,9 @@ pub const MAX_QUERY_TERMS: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
     /// What to find. Each word finds messages with a word that starts with
-    /// it, and a message must match every word.
+    /// it, and a message must match every word. A word that is exactly
+    /// `AND`, `OR`, `NOT` or `NEAR` is FTS5 syntax and ignored, like `"`,
+    /// `*` and `(`; any other spelling of them is a word.
     pub text: String,
     /// Only messages cached for this server.
     pub server: Option<ServerId>,
@@ -94,6 +100,16 @@ pub(crate) const SEARCH: &str = "SELECT m.pk, m.server_id, m.session, m.chat_id,
      AND (?6 IS NULL OR (m.ts, m.pk) < (?6, ?7)) \
      ORDER BY m.ts DESC, m.pk DESC LIMIT ?8";
 
+/// The query's words without those that are exactly one of FTS5's
+/// operator words, which are query syntax (AC6). Words are split where [`match_expression`] splits
+/// terms, at whitespace and control characters.
+fn without_operators(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty() && !FTS5_OPERATORS.contains(word))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The FTS5 expression for normalized query text, or `None` when no term
 /// is left.
 ///
@@ -129,7 +145,9 @@ pub(crate) fn match_expression(normalized: &str) -> Option<String> {
 /// `cursor` to continue; the cursor's message itself is never repeated.
 ///
 /// A query with no letter or digit after normalization (only punctuation,
-/// marks or FTS5 syntax) gives an empty page, never an error (R7).
+/// marks or FTS5 syntax) gives an empty page, never an error (R7). So does
+/// a query of only FTS5's operator words in capitals (`AND`, `OR`, `NOT`,
+/// `NEAR`): a word that is exactly one of them is dropped as syntax (AC6).
 ///
 /// # Errors
 ///
@@ -140,7 +158,7 @@ pub fn search(
     query: &SearchQuery,
 ) -> Result<Page<SearchHit, MessageCursor>, StoreError> {
     let limit = page_limit(query.limit);
-    let normalized = normalize_for_search(&query.text, &conn.search);
+    let normalized = normalize_for_search(&without_operators(&query.text), &conn.search);
     let Some(expression) = match_expression(&normalized).filter(|_| limit > 0) else {
         return Ok(Page {
             items: Vec::new(),
@@ -675,9 +693,9 @@ mod tests {
     }
 
     /// AC6, R5, R7: FTS5 reads `AND`, `OR`, `NOT` and `NEAR` as operators
-    /// only in capitals, and so does `search`: in capitals they are query
-    /// syntax, like `"`, `*` and `(`, and are dropped. In any other case
-    /// they are words, searched as prefixes like any other. The remaining
+    /// only in capitals, and `search` drops a query word that is exactly one
+    /// of them, as syntax like `"`, `*` and `(`. Any other spelling (`and`,
+    /// `And`, `"AND"`) is a word, searched as a prefix like any other. The remaining
     /// terms are all still required, and none of it is ever an SQL error.
     #[test]
     fn fts5_operator_words_in_capitals_are_dropped_as_syntax() {
@@ -694,19 +712,13 @@ mod tests {
                 "near the door",
             ],
         );
-        for text in [
-            "AND",
-            "OR",
-            "NOT",
-            "NEAR",
-            "AND OR NOT NEAR",
-            "( AND )",
-            "\"AND\"",
-        ] {
+        for text in ["AND", "OR", "NOT", "NEAR", "AND OR NOT NEAR", "( AND )"] {
             assert_eq!(run(&conn, &SearchQuery::new(text, 10)), empty(), "{text:?}");
         }
         assert_eq!(pks(&conn, "and"), [ids[1], ids[0]]);
         assert_eq!(pks(&conn, "And"), [ids[1], ids[0]]);
+        // Quoted, it is a word, as FTS5 reads it.
+        assert_eq!(pks(&conn, "\"AND\""), [ids[1], ids[0]]);
         assert_eq!(pks(&conn, "or"), [ids[2]]);
         assert_eq!(pks(&conn, "Not"), [ids[3]]);
         assert_eq!(pks(&conn, "near"), [ids[4]]);
