@@ -1,6 +1,11 @@
 //! Search normalization (spec R1, Plan §4.5): the one function that turns
 //! both indexed text and query text into the form the FTS5 index holds.
 
+use std::ops::RangeInclusive;
+
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::{canonical_combining_class, is_combining_mark};
+
 /// The normalization's version. Bump it whenever [`normalize_for_search`]
 /// gives a different result for any text: the store then rebuilds the
 /// search index the next time it opens (spec R2).
@@ -18,16 +23,82 @@ pub struct NormalizeOptions {
     pub fold_teh_marbuta: bool,
 }
 
-/// Normalizes `text` for the search index and for search queries.
-pub fn normalize_for_search(text: &str, _options: &NormalizeOptions) -> String {
-    text.to_owned()
+const ALEF: char = '\u{0627}';
+const YEH: char = '\u{064A}';
+const KAF: char = '\u{0643}';
+const HEH: char = '\u{0647}';
+const TEH_MARBUTA: char = '\u{0629}';
+const TATWEEL: char = '\u{0640}';
+const ZWNJ: char = '\u{200C}';
+/// Fathatan to sukun, shadda included.
+const HARAKAT: RangeInclusive<char> = '\u{064B}'..='\u{0652}';
+/// Madda above, hamza above and hamza below: on an alef they spell آ, أ and
+/// إ.
+const ALEF_MARKS: RangeInclusive<char> = '\u{0653}'..='\u{0655}';
+
+/// Normalizes `text` for the search index and for search queries (spec
+/// R1):
+///
+/// - NFKC: compatibility forms such as the lam-alef ligature `ﻻ` become
+///   their letters (`لا`), and accented letters come out composed;
+/// - Arabic folding: `ي ی ى` → `ي`, `ك ک` → `ك`, `أ إ آ ٱ` → `ا`, and
+///   `ة` → `ه` when [`NormalizeOptions::fold_teh_marbuta`] is set;
+/// - tatweel (U+0640), harakat (U+064B–U+0652) and ZWNJ (U+200C) removed;
+/// - lowercase;
+/// - control characters (Unicode `Cc`, NUL included) turned into spaces.
+///   FTS5 already splits words at them, so no search changes, but a body
+///   can't fake the snippet markers and a NUL can't cut a query short.
+///
+/// Normalizing the result again changes nothing (AC2). Run once in the
+/// order listed, those steps don't promise that: folding or a removal can
+/// bring a letter and a mark together that the next NFKC composes, as in
+/// `أ` + madda, which gives `ا` + madda and then `آ`. So the steps run on
+/// decomposed text instead: NFKD, lowercase, the removals and the folds,
+/// then NFKC. The hamza and madda marks (U+0653–U+0655) that sit on an
+/// alef are dropped with the alef fold, which is what folding `أ إ آ`
+/// does to them. Each step is one pass over the text.
+pub fn normalize_for_search(text: &str, options: &NormalizeOptions) -> String {
+    let lower = text.nfkd().collect::<String>().to_lowercase();
+    let mut folded = String::with_capacity(lower.len());
+    // Whether the last starter (combining class 0) was an alef: a mark
+    // after it would compose with it.
+    let mut after_alef = false;
+    for c in lower.chars() {
+        if c == TATWEEL || c == ZWNJ || HARAKAT.contains(&c) {
+            continue;
+        }
+        let c = if c.is_control() {
+            ' '
+        } else {
+            fold(c, options)
+        };
+        if canonical_combining_class(c) == 0 {
+            after_alef = c == ALEF;
+        } else if after_alef && ALEF_MARKS.contains(&c) {
+            continue;
+        }
+        folded.push(c);
+    }
+    folded.nfkc().collect()
+}
+
+/// The Arabic letter folds.
+fn fold(c: char, options: &NormalizeOptions) -> char {
+    match c {
+        '\u{064A}' | '\u{06CC}' | '\u{0649}' => YEH,
+        '\u{0643}' | '\u{06A9}' => KAF,
+        '\u{0623}' | '\u{0625}' | '\u{0622}' | '\u{0671}' => ALEF,
+        TEH_MARBUTA if options.fold_teh_marbuta => HEH,
+        c => c,
+    }
 }
 
 /// Whether `text` has a letter or a digit. A combining mark doesn't count,
 /// although Unicode calls some of them alphabetic: FTS5 doesn't index marks
 /// on their own.
-pub(crate) fn has_letter_or_digit(_text: &str) -> bool {
-    true
+pub(crate) fn has_letter_or_digit(text: &str) -> bool {
+    text.chars()
+        .any(|c| (c.is_alphabetic() && !is_combining_mark(c)) || c.is_numeric())
 }
 
 #[cfg(test)]

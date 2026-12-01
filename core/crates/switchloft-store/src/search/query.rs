@@ -1,9 +1,11 @@
 //! Searching the index (spec R5, R6, R7).
 
+use rusqlite::Row;
 use waha_types::{ChatId, ServerId, SessionKey};
 
-use crate::repo::Page;
 use crate::repo::messages::{MessageCursor, MessagePk};
+use crate::repo::{Page, corrupt, fetch_limit, into_page, page_limit};
+use crate::search::normalize::{has_letter_or_digit, normalize_for_search};
 use crate::{ReadConn, StoreError};
 
 /// Marks where a matched word starts in [`SearchHit::snippet`].
@@ -94,19 +96,118 @@ pub(crate) const SEARCH: &str = "SELECT m.pk, m.server_id, m.session, m.chat_id,
 
 /// The FTS5 expression for normalized query text, or `None` when no term
 /// is left.
-pub(crate) fn match_expression(_normalized: &str) -> Option<String> {
-    None
+///
+/// Terms are split at whitespace and control characters. A term without a
+/// letter or digit is dropped (FTS5 would find no word in it), and so is a
+/// repeated one; the first [`MAX_QUERY_TERMS`] are kept. Each term is
+/// quoted, with any `"` inside doubled, and followed by `*`, so it matches
+/// words that start with it and FTS5's syntax (`AND`, `OR`, `NOT`, `NEAR`,
+/// `*`, `^`, `:`, parentheses) is only ever text. FTS5 ANDs the terms.
+pub(crate) fn match_expression(normalized: &str) -> Option<String> {
+    let mut terms: Vec<&str> = Vec::new();
+    for term in normalized.split(|c: char| c.is_whitespace() || c.is_control()) {
+        if terms.len() == MAX_QUERY_TERMS {
+            break;
+        }
+        if has_letter_or_digit(term) && !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    if terms.is_empty() {
+        return None;
+    }
+    let quoted: Vec<String> = terms
+        .iter()
+        .map(|term| format!("\"{}\"*", term.replace('"', "\"\"")))
+        .collect();
+    Some(quoted.join(" "))
 }
 
-/// Finds messages that match every word of the query, newest first.
+/// Finds the messages with a word starting with each word of the query,
+/// newest first (spec R5). The text is normalized with the store's options,
+/// as indexed text was. Pass the previous page's `next` as the query's
+/// `cursor` to continue; the cursor's message itself is never repeated.
+///
+/// A query with no letter or digit after normalization (only punctuation,
+/// marks or FTS5 syntax) gives an empty page, never an error (R7).
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a matching row doesn't decode, or any
+/// SQLite error.
 pub fn search(
-    _conn: &ReadConn<'_>,
-    _query: &SearchQuery,
+    conn: &ReadConn<'_>,
+    query: &SearchQuery,
 ) -> Result<Page<SearchHit, MessageCursor>, StoreError> {
-    Ok(Page {
-        items: Vec::new(),
-        next: None,
-    })
+    let limit = page_limit(query.limit);
+    let normalized = normalize_for_search(&query.text, &conn.search);
+    let Some(expression) = match_expression(&normalized).filter(|_| limit > 0) else {
+        return Ok(Page {
+            items: Vec::new(),
+            next: None,
+        });
+    };
+    let raw = conn
+        .inner
+        .prepare_cached(SEARCH)?
+        .query_map(
+            rusqlite::params![
+                expression,
+                query.server.map(|server| server.to_string()),
+                query.session.as_ref().map(|key| key.server.to_string()),
+                query.session.as_ref().map(|key| key.name.as_str()),
+                query.chat.as_ref().map(ToString::to_string),
+                query.cursor.map(|cursor| cursor.ts),
+                query.cursor.map(|cursor| cursor.pk.get()),
+                fetch_limit(limit),
+            ],
+            RawHit::from_row,
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let hits = raw
+        .into_iter()
+        .map(RawHit::decode)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(into_page(hits, limit, SearchHit::cursor))
+}
+
+/// A hit as SQLite returns it, before decoding.
+struct RawHit {
+    pk: i64,
+    server_id: String,
+    session: String,
+    chat_id: String,
+    ts: i64,
+    snippet: Option<String>,
+}
+
+impl RawHit {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            pk: row.get(0)?,
+            server_id: row.get(1)?,
+            session: row.get(2)?,
+            chat_id: row.get(3)?,
+            ts: row.get(4)?,
+            snippet: row.get(5)?,
+        })
+    }
+
+    fn decode(self) -> Result<SearchHit, StoreError> {
+        Ok(SearchHit {
+            pk: MessagePk::new(self.pk),
+            session: SessionKey {
+                server: self
+                    .server_id
+                    .parse()
+                    .map_err(|_| corrupt("messages", "server_id"))?,
+                name: self.session,
+            },
+            chat_id: ChatId::parse(&self.chat_id).map_err(|_| corrupt("messages", "chat_id"))?,
+            ts: self.ts,
+            snippet: self.snippet.unwrap_or_default(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -646,21 +747,20 @@ mod tests {
             .expect("every query runs");
     }
 
-    /// R5: the query starts from the FTS5 index and reads each matching
-    /// message by its primary key; it never scans `messages`.
+    /// R5: the query starts from the FTS5 index (`M`: a MATCH) and reads
+    /// each matching message by its primary key; it never scans `messages`.
+    /// The matches are then sorted by `(ts, pk)`: the FTS5 rowid is the pk,
+    /// not the time, so no index gives that order. Pinned word for word (the
+    /// SQLite build is bundled, so the text is the same on every OS).
     #[test]
     fn search_query_uses_the_fts_index_and_the_message_primary_key() {
         let dir = TempDir::new("search-plan");
         let conn = support::migrated_conn(&dir);
-        let plan = support::query_plan(&conn, SEARCH);
-        assert!(
-            plan.contains("SCAN messages_fts VIRTUAL TABLE INDEX 0:M"),
-            "{plan}"
+        assert_eq!(
+            support::query_plan(&conn, SEARCH),
+            "SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
+             SEARCH m USING INTEGER PRIMARY KEY (rowid=?)\n\
+             USE TEMP B-TREE FOR ORDER BY"
         );
-        assert!(
-            plan.contains("SEARCH m USING INTEGER PRIMARY KEY (rowid=?)"),
-            "{plan}"
-        );
-        assert!(!plan.contains("SCAN m"), "{plan}");
     }
 }

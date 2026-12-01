@@ -1,31 +1,91 @@
 //! Writing `message_search` (spec R3, R4), and rebuilding it when the
 //! normalization changes (R2).
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::repo::messages::MessagePk;
-use crate::search::NormalizeOptions;
-use crate::{StoreError, WriteConn};
+use crate::repo::settings;
+use crate::search::{
+    NORMALIZE_SETTINGS_KEY, NORMALIZE_VERSION, NormalizeOptions, normalize_for_search,
+};
+use crate::{ReadConn, StoreError, WriteConn};
 
 /// How many messages one rebuild transaction recomputes.
 pub(crate) const REBUILD_CHUNK_ROWS: usize = 500;
 
-/// Indexes a message: stores its normalized body and sender name in
-/// `message_search`, replacing what was indexed for it before.
+/// Writes one row. Never `INSERT OR REPLACE`: its implicit delete skips the
+/// delete trigger and would leave the old words in `messages_fts`. An
+/// unchanged row isn't written at all, so its index entries aren't churned.
+const UPSERT: &str = "INSERT INTO message_search (pk, sender_name, body_norm, sender_norm) \
+     VALUES (?1, ?2, ?3, ?4) \
+     ON CONFLICT (pk) DO UPDATE SET sender_name = excluded.sender_name, \
+     body_norm = excluded.body_norm, sender_norm = excluded.sender_norm \
+     WHERE message_search.sender_name IS NOT excluded.sender_name \
+     OR message_search.body_norm IS NOT excluded.body_norm \
+     OR message_search.sender_norm IS NOT excluded.sender_norm";
+
+/// The next rebuild chunk: messages after a row id, with the sender name
+/// stored for them (NULL when they have no search row yet).
+const REBUILD_CHUNK: &str = "SELECT m.pk, m.body, s.sender_name FROM messages AS m \
+     LEFT JOIN message_search AS s ON s.pk = m.pk \
+     WHERE m.pk > ?1 ORDER BY m.pk LIMIT ?2";
+
+/// Indexes a message: stores its body and sender name, normalized with the
+/// store's options, in `message_search`, replacing what was indexed for it
+/// before. A `None` body or sender name is indexed as empty text, and a
+/// `None` sender name is stored as unknown.
+///
+/// Call it in the same write operation as
+/// [`messages::upsert`](crate::repo::messages::upsert), every time a
+/// message is stored or edited (spec R4), so a message and its index row
+/// commit or roll back together. Pass the body that was stored: a rebuild
+/// recomputes the row from `messages.body` and the stored sender name, so
+/// any other text would change what is found after the next rebuild.
+/// Messages stored without being indexed are only found after a rebuild.
+///
+/// # Errors
+///
+/// A foreign key violation when no message has `pk`, or any SQLite error.
 pub fn index_message(
-    _conn: &WriteConn<'_>,
-    _pk: MessagePk,
-    _body: Option<&str>,
-    _sender_name: Option<&str>,
+    conn: &WriteConn<'_>,
+    pk: MessagePk,
+    body: Option<&str>,
+    sender_name: Option<&str>,
 ) -> Result<(), StoreError> {
+    write_row(conn.inner, &conn.search, pk.get(), body, sender_name)
+}
+
+/// Normalizes and writes one `message_search` row.
+fn write_row(
+    conn: &Connection,
+    options: &NormalizeOptions,
+    pk: i64,
+    body: Option<&str>,
+    sender_name: Option<&str>,
+) -> Result<(), StoreError> {
+    let normalize = |text: Option<&str>| {
+        text.map(|text| normalize_for_search(text, options))
+            .unwrap_or_default()
+    };
+    conn.prepare_cached(UPSERT)?.execute(rusqlite::params![
+        pk,
+        sender_name,
+        normalize(body),
+        normalize(sender_name)
+    ])?;
     Ok(())
 }
 
 /// What the search index was built with: stored in `settings`, and checked
-/// each time the store opens.
+/// each time the store opens (spec R2).
+///
+/// Besides the version and the options, it records the Unicode versions of
+/// the tables [`normalize_for_search`] uses (the standard library's case
+/// tables, unicode-normalization's tables): a toolchain or crate update can
+/// change its results without a new [`NORMALIZE_VERSION`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IndexMarker {
-    /// [`NORMALIZE_VERSION`](crate::search::NORMALIZE_VERSION).
+    /// [`NORMALIZE_VERSION`].
     pub(crate) version: u32,
     /// The store's options.
     pub(crate) options: NormalizeOptions,
@@ -39,7 +99,7 @@ impl IndexMarker {
     /// The marker for this build, with `options`.
     pub(crate) fn current(options: NormalizeOptions) -> Self {
         Self {
-            version: crate::search::NORMALIZE_VERSION,
+            version: NORMALIZE_VERSION,
             options,
             unicode: char::UNICODE_VERSION,
             unicode_normalization: unicode_normalization::UNICODE_VERSION,
@@ -47,7 +107,7 @@ impl IndexMarker {
     }
 
     /// The marker as it is stored in `settings`.
-    pub(crate) fn to_json(&self) -> serde_json::Value {
+    pub(crate) fn to_json(self) -> serde_json::Value {
         let unicode = |(major, minor, update): (u8, u8, u8)| format!("{major}.{minor}.{update}");
         serde_json::json!({
             "version": self.version,
@@ -61,18 +121,84 @@ impl IndexMarker {
 /// What [`ensure_current`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndexCheck {
-    /// The index was built with `marker` already.
+    /// The index was built with the marker already.
     Current,
     /// The index was rebuilt: `rows` messages in `chunks` transactions.
     Rebuilt { rows: usize, chunks: usize },
 }
 
-/// Rebuilds the search index unless it was built with `marker`.
+/// Rebuilds the search index unless `settings` says it was built with
+/// `marker` (spec R2). A missing marker, or one that doesn't decode, counts
+/// as different.
+///
+/// The rebuild recomputes `message_search` from `messages.body` and the
+/// stored sender names, [`REBUILD_CHUNK_ROWS`] messages per `BEGIN
+/// IMMEDIATE` transaction (giving messages without a search row one), then
+/// rebuilds `messages_fts` from it and stores the new marker in one last
+/// transaction. If it stops part way, the old marker is still there, so
+/// the next open starts it again.
+///
+/// It runs on the writer's connection before the writer thread starts and
+/// the readers open (see [`Store::open`](crate::Store::open)), so nothing
+/// else writes or reads meanwhile.
 pub(crate) fn ensure_current(
-    _conn: &mut Connection,
-    _marker: &IndexMarker,
+    conn: &mut Connection,
+    marker: &IndexMarker,
 ) -> Result<IndexCheck, StoreError> {
-    Ok(IndexCheck::Current)
+    let expected = marker.to_json();
+    let stored = match settings::get(
+        &ReadConn::with_search(conn, marker.options),
+        NORMALIZE_SETTINGS_KEY,
+    ) {
+        Ok(stored) => stored,
+        Err(StoreError::Corrupt { .. }) => None,
+        Err(error) => return Err(error),
+    };
+    if stored.as_ref() == Some(&expected) {
+        return Ok(IndexCheck::Current);
+    }
+
+    let fetch = i64::try_from(REBUILD_CHUNK_ROWS).unwrap_or(i64::MAX);
+    let mut after = i64::MIN;
+    let (mut rows, mut chunks) = (0, 0);
+    loop {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let chunk: Vec<(i64, Option<String>, Option<String>)> = tx
+            .prepare_cached(REBUILD_CHUNK)?
+            .query_map(rusqlite::params![after, fetch], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let Some(&(last, _, _)) = chunk.last() else {
+            break;
+        };
+        for (pk, body, sender_name) in &chunk {
+            write_row(
+                &tx,
+                &marker.options,
+                *pk,
+                body.as_deref(),
+                sender_name.as_deref(),
+            )?;
+        }
+        tx.commit()?;
+        rows += chunk.len();
+        chunks += 1;
+        after = last;
+        if chunk.len() < REBUILD_CHUNK_ROWS {
+            break;
+        }
+    }
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch("INSERT INTO messages_fts (messages_fts) VALUES ('rebuild')")?;
+    settings::set(
+        &WriteConn::with_search(&tx, marker.options),
+        NORMALIZE_SETTINGS_KEY,
+        &expected,
+    )?;
+    tx.commit()?;
+    Ok(IndexCheck::Rebuilt { rows, chunks })
 }
 
 #[cfg(test)]
@@ -291,8 +417,9 @@ mod tests {
             .expect("deletes the server");
         assert_eq!(found("hello").await.expect("searches"), []);
         assert_eq!(found("sara").await.expect("searches"), []);
+        // The integrity check is an FTS5 command, so it runs on the writer.
         store
-            .read(|conn| {
+            .write(|conn| {
                 support::fts_integrity_check(conn.inner);
                 Ok(())
             })
