@@ -364,16 +364,22 @@ mod tests {
 
     #[test]
     fn waha_version_constants_match_their_strings() {
-        for (constant, text) in [
+        let constants = [
             (WahaVersion::V2026_3_1, "2026.3.1"),
             (WahaVersion::V2026_4_3, "2026.4.3"),
             (WahaVersion::V2026_6_1, "2026.6.1"),
-        ] {
-            assert_eq!(constant, version(text));
-            assert_eq!(constant.as_str(), text);
+            (WahaVersion::V2026_7_1, "2026.7.1"),
+            (WahaVersion::V2026_8_1, "2026.8.1"),
+            (WahaVersion::V2026_8_2, "2026.8.2"),
+            (WahaVersion::V2026_10_1, "2026.10.1"),
+        ];
+        for (constant, text) in &constants {
+            assert_eq!(*constant, version(text));
+            assert_eq!(constant.as_str(), *text);
         }
-        assert!(WahaVersion::V2026_3_1 < WahaVersion::V2026_4_3);
-        assert!(WahaVersion::V2026_4_3 < WahaVersion::V2026_6_1);
+        for pair in constants.windows(2) {
+            assert!(pair[0].0 < pair[1].0, "{} < {}", pair[0].1, pair[1].1);
+        }
     }
 
     proptest! {
