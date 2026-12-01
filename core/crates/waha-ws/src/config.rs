@@ -300,6 +300,34 @@ mod tests {
         assert!(printed.contains("api_key: ***"), "{printed}");
     }
 
+    /// `spawn` refuses a base URL with user info or a query, but a caller
+    /// may log the config before that: `Debug` must not print either secret.
+    #[test]
+    fn ws_config_debug_hides_user_info_and_a_key_in_the_base_url() {
+        let cases = [
+            ("https://admin:hunter2@h/waha", "\"https://***@h/waha\""),
+            (
+                "https://h/?x-api-key=pasted-key",
+                "\"https://h/?x-api-key=***\"",
+            ),
+            (
+                "https://admin:p@ss:hunter2@h:8443/?x-api-key=pasted-key",
+                "\"https://***@h:8443/?x-api-key=***\"",
+            ),
+            ("admin:hunter2@h", "\"***@h\""),
+            ("http://h:3000/waha", "\"http://h:3000/waha\""),
+        ];
+        for (base_url, shown) in cases {
+            let mut config = config();
+            config.base_url = base_url.to_owned();
+            let printed = format!("{config:?}");
+            for secret in ["admin", "hunter2", "p@ss", "pasted-key"] {
+                assert!(!printed.contains(secret), "{secret} in {printed}");
+            }
+            assert!(printed.contains(&format!("base_url: {shown}")), "{printed}");
+        }
+    }
+
     #[test]
     fn events_star_engine_event_and_an_empty_list_are_rejected() {
         for bad in ["*", "engine.event", ""] {
