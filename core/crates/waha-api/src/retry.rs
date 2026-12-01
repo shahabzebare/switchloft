@@ -88,9 +88,11 @@ mod tests {
         let retryable = [
             ApiError::Network {
                 kind: NetworkKind::Connect,
+                trace_id: None,
             },
             ApiError::Network {
                 kind: NetworkKind::Timeout,
+                trace_id: None,
             },
             server_error(),
             ApiError::RateLimited {

@@ -119,11 +119,15 @@ pub enum ApiError {
         /// The trace id from the `traceparent` response header.
         trace_id: Option<String>,
     },
-    /// The request didn't get a response: connect, DNS, TLS or timeout.
+    /// The request didn't get a whole response: connect, DNS, TLS or
+    /// timeout, or the body broke off after the headers.
     #[error("network error: {kind}")]
     Network {
         /// What failed.
         kind: NetworkKind,
+        /// The trace id from the `traceparent` response header, when the
+        /// headers arrived before the failure. `None` when no response came.
+        trace_id: Option<String>,
     },
     /// A successful response whose body doesn't fit the expected model.
     #[error("the response body doesn't fit the model ({status})")]
@@ -175,8 +179,12 @@ impl ApiError {
     /// The trace id from the response's `traceparent` header, for finding the
     /// request in the WAHA logs.
     pub fn trace_id(&self) -> Option<&str> {
-        self.response_fields()
-            .and_then(|(_, trace_id)| trace_id.as_deref())
+        match self {
+            ApiError::Network { trace_id, .. } => trace_id.as_deref(),
+            _ => self
+                .response_fields()
+                .and_then(|(_, trace_id)| trace_id.as_deref()),
+        }
     }
 
     /// Whether a `GET` that failed this way may be retried (R7): network
@@ -242,8 +250,9 @@ impl fmt::Debug for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut out = f.debug_struct(self.variant_name());
         match self {
-            ApiError::Network { kind } => {
+            ApiError::Network { kind, trace_id } => {
                 out.field("kind", kind);
+                out.field("trace_id", trace_id);
             }
             ApiError::InvalidRequest { reason } => {
                 out.field("reason", reason);
@@ -745,8 +754,12 @@ mod tests {
         assert!(debug.contains("chars"), "{debug}");
         let network = ApiError::Network {
             kind: NetworkKind::Tls,
+            trace_id: None,
         };
-        assert_eq!(format!("{network:?}"), "Network { kind: Tls }");
+        assert_eq!(
+            format!("{network:?}"),
+            "Network { kind: Tls, trace_id: None }"
+        );
     }
 
     #[test]
@@ -762,10 +775,19 @@ mod tests {
         assert_eq!(err.trace_id(), Some(TRACE_ID));
         let network = ApiError::Network {
             kind: NetworkKind::Timeout,
+            trace_id: None,
         };
         assert_eq!(
             (network.status(), network.message(), network.trace_id()),
             (None, None, None)
+        );
+        let cut_off = ApiError::Network {
+            kind: NetworkKind::Other,
+            trace_id: Some(TRACE_ID.to_owned()),
+        };
+        assert_eq!(
+            (cut_off.status(), cut_off.message(), cut_off.trace_id()),
+            (None, None, Some(TRACE_ID))
         );
         let decode = ApiError::Decode {
             status: 200,

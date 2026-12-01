@@ -364,7 +364,7 @@ impl WahaClient {
         let request = self.build_request(method, path, url, body)?;
         let response = match self.inner.http.execute(request).await {
             Ok(response) => response,
-            Err(err) => return Err(self.network_error(method, path, &err)),
+            Err(err) => return Err(self.network_error(method, path, &err, None)),
         };
         let status = response.status().as_u16();
         let trace_id = response
@@ -374,7 +374,8 @@ impl WahaClient {
             .and_then(error::trace_id_from_traceparent);
         let bytes = match response.bytes().await {
             Ok(bytes) => bytes,
-            Err(err) => return Err(self.network_error(method, path, &err)),
+            // The headers came, so their trace id is kept (R5).
+            Err(err) => return Err(self.network_error(method, path, &err, trace_id)),
         };
         let result = if (200..300).contains(&status) {
             // Many WAHA endpoints answer with no body: read it as `null`, so
@@ -410,16 +411,24 @@ impl WahaClient {
     }
 
     /// Maps a failed send or body read to `Network`, and logs it.
-    fn network_error(&self, method: &Method, path: &str, err: &reqwest::Error) -> ApiError {
+    /// `trace_id` is the response's, when the headers came before the failure.
+    fn network_error(
+        &self,
+        method: &Method,
+        path: &str,
+        err: &reqwest::Error,
+        trace_id: Option<String>,
+    ) -> ApiError {
         let kind = error::network_kind(err);
         tracing::debug!(
             %method,
             path = %self.loggable(path),
             ?kind,
+            trace_id = trace_id.as_deref().unwrap_or("none"),
             error = %self.loggable(&error_chain(err)),
-            "WAHA request failed without a response"
+            "WAHA request failed without a whole response"
         );
-        ApiError::Network { kind }
+        ApiError::Network { kind, trace_id }
     }
 
     /// The configured key, for masking echoes of it.

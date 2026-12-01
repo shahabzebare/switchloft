@@ -528,7 +528,8 @@ async fn refused_connection_is_network_connect() {
         matches!(
             err,
             ApiError::Network {
-                kind: NetworkKind::Connect
+                kind: NetworkKind::Connect,
+                ..
             }
         ),
         "{err:?}"
@@ -559,7 +560,8 @@ async fn request_timeout_is_network_timeout() {
         matches!(
             err,
             ApiError::Network {
-                kind: NetworkKind::Timeout
+                kind: NetworkKind::Timeout,
+                ..
             }
         ),
         "{err:?}"
@@ -600,7 +602,8 @@ async fn tls_handshake_failure_is_network_tls() {
         matches!(
             err,
             ApiError::Network {
-                kind: NetworkKind::Tls
+                kind: NetworkKind::Tls,
+                ..
             }
         ),
         "{err:?}"
@@ -666,7 +669,8 @@ async fn dns_failure_is_network_dns() {
         matches!(
             err,
             ApiError::Network {
-                kind: NetworkKind::Dns
+                kind: NetworkKind::Dns,
+                ..
             }
         ),
         "{err:?}"
