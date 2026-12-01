@@ -111,12 +111,21 @@ impl IndexMarker {
 
     /// The marker as it is stored in `settings`.
     pub(crate) fn to_json(self) -> serde_json::Value {
-        let unicode = |(major, minor, update): (u8, u8, u8)| format!("{major}.{minor}.{update}");
+        // Destructured, so a new field or option doesn't compile until it is
+        // stored here too: changing it must rebuild the index (R2).
+        let Self {
+            version,
+            options: NormalizeOptions { fold_teh_marbuta },
+            unicode,
+            unicode_normalization,
+        } = self;
+        let unicode_version =
+            |(major, minor, update): (u8, u8, u8)| format!("{major}.{minor}.{update}");
         serde_json::json!({
-            "version": self.version,
-            "fold_teh_marbuta": self.options.fold_teh_marbuta,
-            "unicode": unicode(self.unicode),
-            "unicode_normalization": unicode(self.unicode_normalization),
+            "version": version,
+            "fold_teh_marbuta": fold_teh_marbuta,
+            "unicode": unicode_version(unicode),
+            "unicode_normalization": unicode_version(unicode_normalization),
         })
     }
 }

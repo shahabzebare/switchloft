@@ -25,7 +25,11 @@ pub const MAX_QUERY_CHARS: usize = 1024;
 /// syntax (AC6); any other spelling (`and`, `And`, `"AND"`) is a word.
 const FTS5_OPERATORS: [&str; 4] = ["AND", "OR", "NOT", "NEAR"];
 
-/// A search: the text, optional filters (all must hold), and a page.
+/// A search: the text, optional filters, and a page.
+///
+/// Every filter that is set must hold. `server` and `session` overlap (a
+/// session belongs to a server), so a pair that disagrees, such as server 2
+/// with a session on server 1, gives an empty page rather than an error.
 ///
 /// **Privacy:** the text is what the user typed. Never log it at `info` or
 /// above.
@@ -36,9 +40,10 @@ pub struct SearchQuery {
     /// `AND`, `OR`, `NOT` or `NEAR` is FTS5 syntax and ignored, like `"`,
     /// `*` and `(`; any other spelling of them is a word.
     pub text: String,
-    /// Only messages cached for this server.
+    /// Only messages cached for this server. Needless with `session`, which
+    /// names its server.
     pub server: Option<ServerId>,
-    /// Only messages in this session.
+    /// Only messages in this session (on its own server).
     pub session: Option<SessionKey>,
     /// Only messages in this chat (in any session, unless `session` is set).
     pub chat: Option<ChatId>,
