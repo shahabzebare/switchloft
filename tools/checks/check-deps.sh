@@ -1,7 +1,8 @@
 #!/bin/sh
 # Enforces the crate dependency direction from Plan §2 (spec P0-03, AC3).
-# For each workspace crate, lists its direct internal dependencies (normal,
-# build and dev) and fails if any is not in the allowed list below.
+# For each workspace crate, lists its direct internal dependencies and fails
+# if one is not allowed: normal and build dependencies must be in `allowed`;
+# dev-dependencies may also use `allowed_dev`, the edges only tests need.
 # POSIX sh; needs only cargo.
 set -u
 cd "$(dirname "$0")/../../core" || exit 1
@@ -18,26 +19,44 @@ allowed() {
   esac
 }
 
+# Edges allowed only as dev-dependencies. waha-ws integration tests run
+# against the mock (Plan §9; spec M1-09, AC4 and AC5); waha-ws itself never
+# links it, so a normal waha-ws -> waha-mock edge still fails.
+allowed_dev() {
+  case "$1" in
+    waha-ws) echo "waha-mock" ;;
+    *)       echo "" ;;
+  esac
+}
+
 internal="waha-types waha-api waha-ws switchloft-store switchloft-media switchloft-voice switchloft-sys switchloft-core switchloft-bridge waha-mock"
 failed=0
-for crate in $internal; do
-  ok_list=$(allowed "$crate")
-  if [ "$ok_list" = "UNKNOWN" ]; then echo "FAIL  $crate: not in the allowed table"; failed=1; continue; fi
-  # Fail closed: if cargo tree itself fails, the check fails.
-  if ! tree=$(cargo tree -p "$crate" -e normal,build,dev --depth 1 --prefix none --quiet 2>&1); then
-    echo "FAIL  cargo tree -p $crate failed: $tree"; failed=1; continue
+# Checks the direct internal dependencies of one crate, of the given edge
+# kinds, against a list. Fails closed: if cargo tree itself fails, so does
+# the check.
+check_edges() {
+  edge_crate=$1; edge_kinds=$2; edge_ok=$3; edge_what=$4
+  if ! tree=$(cargo tree -p "$edge_crate" -e "$edge_kinds" --depth 1 --prefix none --quiet 2>&1); then
+    echo "FAIL  cargo tree -p $edge_crate failed: $tree"; failed=1; return
   fi
   deps=$(printf '%s\n' "$tree" | tail -n +2 | cut -d' ' -f1 | sort -u)
   for dep in $deps; do
     case " $internal " in *" $dep "*) ;; *) continue ;; esac   # external crate: ignore
     # A dev-dependency on the crate itself only turns on its own features for
     # its tests (switchloft-sys/test-util); it is not an edge between crates.
-    [ "$dep" = "$crate" ] && continue
-    case " $ok_list " in
+    [ "$dep" = "$edge_crate" ] && continue
+    case " $edge_ok " in
       *" $dep "*) ;;
-      *) echo "FAIL  $crate -> $dep is not allowed (Plan §2)"; failed=1 ;;
+      *) echo "FAIL  $edge_crate -> $dep is not allowed $edge_what (Plan §2)"; failed=1 ;;
     esac
   done
+}
+
+for crate in $internal; do
+  ok_list=$(allowed "$crate")
+  if [ "$ok_list" = "UNKNOWN" ]; then echo "FAIL  $crate: not in the allowed table"; failed=1; continue; fi
+  check_edges "$crate" normal,build "$ok_list" "as a normal or build dependency"
+  check_edges "$crate" normal,build,dev "$ok_list $(allowed_dev "$crate")" "even as a dev-dependency"
 done
 # External crates a crate must never depend on, directly or transitively.
 # switchloft-core stays free of Flutter and FRB (Plan §2, principle 8; spec P0-05, R10).
