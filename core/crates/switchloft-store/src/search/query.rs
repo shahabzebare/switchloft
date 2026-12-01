@@ -15,6 +15,11 @@ pub const SNIPPET_END: char = '\u{3}';
 /// The most query terms a search uses. Later terms are ignored, so a long
 /// pasted text can't tie up a read connection.
 pub const MAX_QUERY_TERMS: usize = 32;
+/// The most characters of the query text a search reads. Later words are
+/// ignored, as words past [`MAX_QUERY_TERMS`] are, and a word that runs
+/// past the end is cut there and searched as a prefix, so a huge paste is
+/// never normalized in full.
+pub const MAX_QUERY_CHARS: usize = 1024;
 /// FTS5's operator words, which FTS5 reads as operators only in capitals.
 /// [`search`] drops a query word that is exactly one of them, as query
 /// syntax (AC6); any other spelling (`and`, `And`, `"AND"`) is a word.
@@ -388,6 +393,29 @@ mod tests {
                 "{normalized:?}"
             );
         }
+    }
+
+    /// The first MAX_QUERY_CHARS characters of the query are read, so a huge
+    /// paste isn't normalized in full: words after them are ignored, and a
+    /// word cut by the end is searched as the prefix before it.
+    #[test]
+    fn search_reads_only_the_first_max_query_chars_of_the_text() {
+        let dir = TempDir::new("search-long-query");
+        let (conn, key) = seeded(&dir);
+        let pk = store_bodies(&conn, &key, &["hello world"])[0];
+        assert_eq!(MAX_QUERY_CHARS, 1024);
+        let padding = " ".repeat(MAX_QUERY_CHARS - "hello".len() - "world".len());
+        let fits = format!("hello{padding}world");
+        assert_eq!(fits.chars().count(), MAX_QUERY_CHARS);
+        assert_eq!(pks(&conn, &fits), [pk]);
+        assert_eq!(pks(&conn, &format!("{fits} missing")), [pk]);
+        assert_eq!(pks(&conn, &format!("{fits}missing")), []);
+        let cut = format!("{}helloXYZ", " ".repeat(MAX_QUERY_CHARS - 3));
+        assert_eq!(pks(&conn, &cut), [pk], "searched as \"hel\"");
+        assert_eq!(
+            run(&conn, &SearchQuery::new("x".repeat(100_000), 10)),
+            empty()
+        );
     }
 
     /// R5: a repeated term is used once, and at most 32 terms are used.
