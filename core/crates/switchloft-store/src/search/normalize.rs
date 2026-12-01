@@ -43,7 +43,9 @@ const ALEF_MARKS: RangeInclusive<char> = '\u{0653}'..='\u{0655}';
 ///   their letters (`لا`), and accented letters come out composed;
 /// - Arabic folding: `ي ی ى` → `ي`, `ك ک` → `ك`, `أ إ آ ٱ` → `ا`, and
 ///   `ة` → `ه` when [`NormalizeOptions::fold_teh_marbuta`] is set;
-/// - tatweel (U+0640), harakat (U+064B–U+0652) and ZWNJ (U+200C) removed;
+/// - tatweel (U+0640), harakat (U+064B–U+0652) and ZWNJ (U+200C) removed
+///   (other Arabic marks, such as superscript alef U+0670, are kept: see
+///   the [module docs](crate::search));
 /// - lowercase;
 /// - control characters (Unicode `Cc`, NUL included) turned into spaces.
 ///   FTS5 already splits words at them, so no search changes, but a body
@@ -298,6 +300,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Open question 2 on #31, not answered yet: R1 removes only the
+    /// harakat (U+064B–U+0652), so superscript alef (U+0670), the Quranic
+    /// marks (U+0610–U+061A, U+06D6–U+06ED) and the other Arabic marks
+    /// (U+0656–U+065F) are kept, and so are hamza and madda (U+0653–U+0655)
+    /// on letters they don't compose with. Pinned so that a change is
+    /// deliberate: if the owner wants them removed, these rows change.
+    #[test]
+    fn normalize_keeps_superscript_alef_and_quranic_marks() {
+        assert_table(
+            OFF,
+            &[
+                ("الرحم\u{0670}ن", "الرحم\u{0670}ن"),
+                ("ه\u{0670}ذا", "ه\u{0670}ذا"),
+                // The shadda goes; the superscript alef stays.
+                ("الل\u{0651}\u{0670}ه", "الل\u{0670}ه"),
+                ("محمد\u{0610}", "محمد\u{0610}"),
+                ("قال\u{06D6}", "قال\u{06D6}"),
+                ("مال\u{06E1}ك", "مال\u{06E1}ك"),
+                ("ب\u{0656}", "ب\u{0656}"),
+                ("ب\u{0654}", "ب\u{0654}"),
+            ],
+        );
     }
 
     /// R5, R7: letters and digits of any script count; marks, punctuation,

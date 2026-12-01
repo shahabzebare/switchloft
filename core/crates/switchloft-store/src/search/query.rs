@@ -723,6 +723,42 @@ mod tests {
         }
     }
 
+    /// Open question 2 on #31, not answered yet: a mark the normalization
+    /// keeps, such as superscript alef (U+0670), splits the word in the
+    /// index. FTS5's unicode61 tokenizer counts only letters, digits and
+    /// private-use characters as word characters, plus the combining marks
+    /// U+0300–U+0331 it can fold away. So `الرحمٰن` is indexed as `الرحم` and
+    /// `ن`: its plain spelling `الرحمن` doesn't find it, while its marked
+    /// form and the part before the mark do. Pinned until the owner
+    /// answers; if the marks are removed, `الرحمن` finds it.
+    #[test]
+    fn a_kept_arabic_mark_splits_the_word_in_the_index() {
+        let dir = TempDir::new("search-marks");
+        let (conn, key) = seeded(&dir);
+        let ids = store_bodies(
+            &conn,
+            &key,
+            &[
+                "بسم الله الرحم\u{0670}ن الرحيم",
+                "ه\u{0670}ذا الكتاب",
+                "قال الل\u{0651}\u{0670}ه",
+            ],
+        );
+        assert_eq!(pks(&conn, "الرحمن"), []);
+        assert_eq!(pks(&conn, "الرحم\u{0670}ن"), [ids[0]]);
+        assert_eq!(pks(&conn, "الرحم"), [ids[0]]);
+        assert_eq!(pks(&conn, "هذا"), []);
+        assert_eq!(pks(&conn, "ه\u{0670}ذا"), [ids[1]]);
+        assert_eq!(pks(&conn, "الله"), [ids[0]]);
+        assert_eq!(pks(&conn, "الل\u{0651}\u{0670}ه"), [ids[2]]);
+        // The marked form matches both parts as one phrase, marked as one.
+        let page = run(&conn, &SearchQuery::new("الرحم\u{0670}ن", 10));
+        assert_eq!(
+            page.items[0].snippet,
+            "بسم الله \u{2}الرحم\u{0670}ن\u{3} الرحيم"
+        );
+    }
+
     /// AC6: `"`, `*`, `AND` and `(` each give an empty page, even on a
     /// store with words that start with "and".
     #[test]

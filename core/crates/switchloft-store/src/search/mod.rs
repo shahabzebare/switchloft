@@ -22,6 +22,15 @@
 //! (#84) can highlight the original. A word with an attached clitic isn't
 //! found by its stem (`الكتاب` for `كتاب`): Plan §4.5 defers a trigram index.
 //!
+//! Arabic marks other than the harakat are kept (R1 names only U+064B to
+//! U+0652; whether to remove more is open question 2 on #31): superscript
+//! alef (U+0670), the Quranic marks (U+0610 to U+061A, U+06D6 to U+06ED),
+//! U+0656 to U+065F, and hamza or madda on a letter they don't compose
+//! with. FTS5's unicode61 tokenizer splits words at them, so a word written
+//! with one, such as `الرحمٰن` or `اللّٰه`, is found by its marked form or
+//! by the part before the mark, but not by its plain spelling (`الرحمن`,
+//! `الله`).
+//!
 //! **Privacy:** `message_search` holds message text and sender names, and
 //! queries, hits and snippets are personal data. Never log them at `info`
 //! or above.
