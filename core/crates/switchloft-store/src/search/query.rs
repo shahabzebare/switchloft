@@ -653,33 +653,68 @@ mod tests {
         }
     }
 
-    /// AC6, R5, R7: FTS5's operator words are searched as plain words: `AND`
-    /// finds nothing on a store with no word starting with "and", and finds
-    /// the word "and" once one exists. None is ever an SQL error.
+    /// AC6: `"`, `*`, `AND` and `(` each give an empty page, even on a
+    /// store with words that start with "and".
     #[test]
-    fn fts5_operator_words_are_searched_as_plain_terms() {
+    fn ac6_syntax_queries_give_an_empty_page_on_a_store_with_and_words() {
+        let dir = TempDir::new("search-ac6");
+        let (conn, key) = seeded(&dir);
+        store_bodies(
+            &conn,
+            &key,
+            &["salt and pepper", "my android phone", "anything at all"],
+        );
+        for text in ["\"", "*", "AND", "("] {
+            let query = SearchQuery::new(text, 10);
+            assert_eq!(
+                search(&ReadConn::new(&conn), &query).expect("no SQL error"),
+                empty(),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// AC6, R5, R7: FTS5 reads `AND`, `OR`, `NOT` and `NEAR` as operators
+    /// only in capitals, and so does `search`: in capitals they are query
+    /// syntax, like `"`, `*` and `(`, and are dropped. In any other case
+    /// they are words, searched as prefixes like any other. The remaining
+    /// terms are all still required, and none of it is ever an SQL error.
+    #[test]
+    fn fts5_operator_words_in_capitals_are_dropped_as_syntax() {
         let dir = TempDir::new("search-operators");
         let (conn, key) = seeded(&dir);
-        let rice = store_bodies(&conn, &key, &["bread or rice"])[0];
+        let ids = store_bodies(
+            &conn,
+            &key,
+            &[
+                "salt and pepper",
+                "my android phone",
+                "bread or rice",
+                "not now",
+                "near the door",
+            ],
+        );
         for text in [
             "AND",
-            "and",
+            "OR",
             "NOT",
             "NEAR",
-            "NEAR(bread rice)",
-            "bread NOT rice",
+            "AND OR NOT NEAR",
+            "( AND )",
+            "\"AND\"",
         ] {
             assert_eq!(run(&conn, &SearchQuery::new(text, 10)), empty(), "{text:?}");
         }
-        assert_eq!(pks(&conn, "OR"), [rice]);
-        assert_eq!(pks(&conn, "bread OR rice"), [rice]);
-        let salt = store(
-            &conn,
-            &support::message_with_body(&key, &chat_a(), "SALT", 9, "salt and pepper"),
-            None,
-        );
-        assert_eq!(pks(&conn, "AND"), [salt]);
-        assert_eq!(pks(&conn, "salt AND pepper"), [salt]);
+        assert_eq!(pks(&conn, "and"), [ids[1], ids[0]]);
+        assert_eq!(pks(&conn, "And"), [ids[1], ids[0]]);
+        assert_eq!(pks(&conn, "or"), [ids[2]]);
+        assert_eq!(pks(&conn, "Not"), [ids[3]]);
+        assert_eq!(pks(&conn, "near"), [ids[4]]);
+        assert_eq!(pks(&conn, "salt AND pepper"), [ids[0]]);
+        assert_eq!(pks(&conn, "bread OR rice"), [ids[2]]);
+        assert_eq!(pks(&conn, "pepper NOT salt"), [ids[0]]);
+        assert_eq!(pks(&conn, "bread OR pepper"), []);
+        assert_eq!(pks(&conn, "NEAR(bread rice)"), []);
     }
 
     /// Pieces of FTS5 query syntax, and text the normalization changes.
