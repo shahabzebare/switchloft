@@ -506,10 +506,50 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, PoisonError};
 
+    use proptest::prelude::*;
+    use serde_json::json;
     use switchloft_store::StoreError;
     use tokio::sync::oneshot;
 
     use super::*;
+
+    /// Any JSON value, a few levels deep: input for the parser property
+    /// tests here and in `learn.rs`.
+    pub(super) fn arb_json() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::Bool),
+            any::<i64>().prop_map(Value::from),
+            any::<f64>()
+                .prop_filter("JSON has no NaN or infinity", |f| f.is_finite())
+                .prop_map(Value::from),
+            "\\PC{0,8}".prop_map(Value::from),
+        ];
+        leaf.prop_recursive(4, 48, 6, |inner| {
+            prop_oneof![
+                proptest::collection::vec(inner.clone(), 0..5).prop_map(Value::Array),
+                proptest::collection::btree_map("\\PC{0,6}", inner, 0..5)
+                    .prop_map(|m| Value::Object(m.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// Session configs: both flags set to booleans, both set to any JSON,
+    /// or any JSON value at all.
+    fn arb_config_json() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            (any::<bool>(), any::<bool>()).prop_map(|(store, tags)| json!({
+                "noweb": { "store": { "enabled": store } },
+                "webjs": { "tagsEventsOn": tags },
+            })),
+            (arb_json(), arb_json(), arb_json()).prop_map(|(store, tags, other)| json!({
+                "noweb": { "store": { "enabled": store } },
+                "webjs": { "tagsEventsOn": tags },
+                "proxy": other,
+            })),
+            arb_json(),
+        ]
+    }
 
     const YES: Capability = Capability::Yes;
     const UNKNOWN: Capability = Capability::Unknown;
@@ -664,6 +704,16 @@ mod tests {
         );
         assert_eq!(Action::from_name("teleport"), None);
         assert_eq!(Action::from_name("PinMessage"), None);
+    }
+
+    /// `Action::ALL` is exactly the variants in declaration order: no
+    /// duplicates, no gaps, nothing moved. `table.rs` checks that the
+    /// table follows the same order.
+    #[test]
+    fn action_all_is_every_variant_in_declaration_order() {
+        for (index, action) in Action::ALL.into_iter().enumerate() {
+            assert_eq!(action as usize, index, "{action:?}");
+        }
     }
 
     // ---- R5: learning ----------------------------------------------------
@@ -941,6 +991,37 @@ mod tests {
         assert_eq!(reloaded.can(&gows, None, Action::CreateChannel), YES);
     }
 
+    /// A learn with partly known facts (a failed re-probe) replaces the
+    /// answers in memory; `load` once the facts are known again brings
+    /// back what was saved for them. The core calls `load` every time a
+    /// server's facts change.
+    #[tokio::test]
+    async fn load_after_the_facts_are_known_again_restores_the_saved_answers() {
+        let store = MemoryLearnedStore::new();
+        let gows = gows();
+        let caps = loaded(&store, &gows).await;
+        caps.learn(&store, &gows, Action::Forward, Learned::Unsupported)
+            .await
+            .expect("learns");
+        let probe_failed = facts(1, Engine::Gows, None);
+        caps.learn(
+            &store,
+            &probe_failed,
+            Action::CreateChannel,
+            Learned::Unsupported,
+        )
+        .await
+        .expect("learns");
+        assert_eq!(
+            caps.can(&probe_failed, None, Action::CreateChannel),
+            LEARNED_NO
+        );
+
+        caps.load(&store, &gows).await.expect("loads");
+        assert_eq!(caps.can(&gows, None, Action::Forward), LEARNED_NO);
+        assert_eq!(caps.can(&gows, None, Action::CreateChannel), YES);
+    }
+
     /// `learn` before any `load` keeps what the store already had.
     #[tokio::test]
     async fn learning_without_a_load_keeps_the_stored_answers() {
@@ -1125,5 +1206,28 @@ mod tests {
         ));
         assert_eq!(facts.noweb_store_enabled, Some(true));
         assert!(!format!("{facts:?}").contains("hunter2"));
+    }
+
+    proptest! {
+        /// `from_config_json` reads a column the app doesn't control: any
+        /// text gives facts, never a panic.
+        #[test]
+        fn prop_session_facts_never_panic_on_any_text(text in "\\PC{0,64}") {
+            let _ = SessionFacts::from_config_json(Some(&text));
+        }
+
+        /// Any JSON object gives both flags, each on only when it is
+        /// `true`; any other JSON value gives neither.
+        #[test]
+        fn prop_session_facts_read_only_true_as_on(config in arb_config_json()) {
+            let facts = SessionFacts::from_config_json(Some(&config.to_string()));
+            if config.is_object() {
+                let on = |pointer: &str| Some(config.pointer(pointer) == Some(&Value::Bool(true)));
+                prop_assert_eq!(facts.noweb_store_enabled, on("/noweb/store/enabled"));
+                prop_assert_eq!(facts.webjs_tags_events_on, on("/webjs/tagsEventsOn"));
+            } else {
+                prop_assert_eq!(facts, SessionFacts::default());
+            }
+        }
     }
 }

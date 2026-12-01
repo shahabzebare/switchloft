@@ -293,10 +293,12 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use proptest::prelude::*;
     use serde_json::json;
     use waha_types::Tier;
 
     use super::*;
+    use crate::caps::tests::arb_json;
     use crate::caps::{Capability, Caps, Reason};
 
     const YES: Capability = Capability::Yes;
@@ -413,6 +415,137 @@ mod tests {
             json!({ "engine": "GOWS", "version": null, "learned": {} })
         );
         assert_eq!(LearnedSet::from_json(&empty.to_json()), Some(empty));
+    }
+
+    /// Every engine is stored under WAHA's own name, which the
+    /// `waha_types::Engine` decoder reads back, so a stored set never
+    /// turns stale because of its engine's name.
+    #[test]
+    fn every_engine_round_trips_through_json_under_its_waha_name() {
+        let engines = [
+            Engine::Webjs,
+            Engine::Wpp,
+            Engine::Noweb,
+            Engine::Gows,
+            Engine::Unknown,
+        ];
+        for engine in engines {
+            // No wildcard arm: a new `Engine` variant stops this test
+            // compiling until it is added to `engines` above.
+            match engine {
+                Engine::Webjs | Engine::Wpp | Engine::Noweb | Engine::Gows | Engine::Unknown => {}
+            }
+            let mut set = LearnedSet::new(&ServerFacts {
+                engine,
+                ..webjs("2026.10.1")
+            });
+            set.insert(Action::Forward, Learned::Unsupported);
+            let value = set.to_json();
+            let decoded: Engine =
+                serde_json::from_value(value["engine"].clone()).expect("any JSON decodes");
+            assert_eq!(decoded, engine, "{value}");
+            assert_eq!(LearnedSet::from_json(&value), Some(set), "{value}");
+        }
+    }
+
+    /// Any learned set.
+    fn arb_set() -> impl Strategy<Value = LearnedSet> {
+        let engine = prop_oneof![
+            Just(Engine::Webjs),
+            Just(Engine::Wpp),
+            Just(Engine::Noweb),
+            Just(Engine::Gows),
+            Just(Engine::Unknown),
+        ];
+        let version = proptest::option::of(
+            (0u32..3000, 0u32..20, 0u32..200, any::<bool>()).prop_filter_map(
+                "a CalVer version",
+                |(year, month, build, pad)| {
+                    let text = if pad {
+                        format!("{year}.{month:02}.{build}")
+                    } else {
+                        format!("{year}.{month}.{build}")
+                    };
+                    WahaVersion::parse(&text).ok()
+                },
+            ),
+        );
+        let answers = proptest::collection::btree_map(
+            proptest::sample::select(Action::ALL.to_vec()),
+            prop_oneof![Just(Learned::Supported), Just(Learned::Unsupported)],
+            0..12,
+        );
+        (engine, version, answers).prop_map(|(engine, version, answers)| LearnedSet {
+            engine,
+            version,
+            answers,
+        })
+    }
+
+    /// Stored values: the right shape with names and answers that may or
+    /// may not be known, or any JSON value at all.
+    fn arb_stored_json() -> impl Strategy<Value = Value> {
+        let engine = prop_oneof![
+            prop_oneof![
+                Just("WEBJS"),
+                Just("WPP"),
+                Just("NOWEB"),
+                Just("GOWS"),
+                Just("UNKNOWN")
+            ]
+            .prop_map(Value::from),
+            arb_json(),
+        ];
+        let version = prop_oneof![
+            Just(Value::Null),
+            (0u32..3000, 0u32..20, 0u32..200)
+                .prop_map(|(year, month, build)| Value::from(format!("{year}.{month}.{build}"))),
+            arb_json(),
+        ];
+        let name = prop_oneof![
+            proptest::sample::select(Action::ALL.to_vec()).prop_map(|a| a.as_str().to_owned()),
+            "\\PC{0,12}",
+        ];
+        let answer = prop_oneof![
+            Just(Value::from("supported")),
+            Just(Value::from("unsupported")),
+            arb_json(),
+        ];
+        let learned = prop_oneof![
+            proptest::collection::btree_map(name, answer, 0..6)
+                .prop_map(|m| Value::Object(m.into_iter().collect())),
+            arb_json(),
+        ];
+        prop_oneof![
+            (engine, version, learned).prop_map(|(engine, version, learned)| json!({
+                "engine": engine,
+                "version": version,
+                "learned": learned,
+            })),
+            arb_json(),
+        ]
+    }
+
+    proptest! {
+        /// Any set comes back from its stored JSON text unchanged.
+        #[test]
+        fn prop_learned_set_round_trips_through_stored_text(set in arb_set()) {
+            let text = serde_json::to_string(&set.to_json())
+                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            let value: Value = serde_json::from_str(&text)
+                .map_err(|e| TestCaseError::fail(e.to_string()))?;
+            prop_assert_eq!(LearnedSet::from_json(&value), Some(set));
+        }
+
+        /// `from_json` reads a setting the app doesn't control: any value
+        /// decodes without a panic, and a set it decodes stores and reads
+        /// back as itself.
+        #[test]
+        fn prop_from_json_never_panics_and_what_it_reads_is_stable(value in arb_stored_json()) {
+            if let Some(set) = LearnedSet::from_json(&value) {
+                prop_assert_eq!(LearnedSet::from_json(&set.to_json()), Some(set.clone()));
+            }
+        }
     }
 
     /// A stored value that isn't JSON counts as no set, so the next save
