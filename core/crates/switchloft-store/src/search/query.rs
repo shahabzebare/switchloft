@@ -89,11 +89,13 @@ impl SearchHit {
 }
 
 /// One search page. `?1` is the FTS5 expression; `?2` to `?5` the filters,
-/// NULL when unset; `?6`, `?7` the cursor; `?8` the fetch limit.
+/// NULL when unset; `?6`, `?7` the cursor; `?8` the fetch limit. Revoked
+/// messages are left out.
 pub(crate) const SEARCH: &str = "SELECT m.pk, m.server_id, m.session, m.chat_id, m.ts, \
      snippet(messages_fts, -1, char(2), char(3), '…', 12) \
      FROM messages_fts JOIN messages AS m ON m.pk = messages_fts.rowid \
      WHERE messages_fts MATCH ?1 \
+     AND m.revoked = 0 \
      AND (?2 IS NULL OR m.server_id = ?2) \
      AND (?3 IS NULL OR (m.server_id = ?3 AND m.session = ?4)) \
      AND (?5 IS NULL OR m.chat_id = ?5) \
@@ -140,7 +142,8 @@ pub(crate) fn match_expression(normalized: &str) -> Option<String> {
 }
 
 /// Finds the messages with a word starting with each word of the query,
-/// newest first (spec R5). The text is normalized with the store's options,
+/// newest first (spec R5). Revoked messages ("deleted for everyone") are
+/// never found, though their search rows are kept. The text is normalized with the store's options,
 /// as indexed text was. Pass the previous page's `next` as the query's
 /// `cursor` to continue; the cursor's message itself is never repeated.
 ///

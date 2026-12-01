@@ -43,6 +43,9 @@ const REBUILD_CHUNK: &str = "SELECT m.pk, m.body, s.sender_name FROM messages AS
 /// any other text would change what is found after the next rebuild.
 /// Messages stored without being indexed are only found after a rebuild.
 ///
+/// A revoke needs nothing here: [`search`](crate::search::search) leaves
+/// out messages whose `revoked` flag is set, whatever their row holds.
+///
 /// # Errors
 ///
 /// A foreign key violation when no message has `pk`, or any SQLite error.

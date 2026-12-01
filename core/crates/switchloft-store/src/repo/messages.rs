@@ -183,7 +183,8 @@ pub(crate) const PAGE_NEWER_AFTER: &str = concat!(
 ///
 /// To keep the message searchable, call
 /// [`search::index_message`](crate::search::index_message) in the same write
-/// operation, with the returned row id and the same `body`.
+/// operation, with the returned row id and the same `body`. Once `revoked`
+/// is set, [`search::search`](crate::search::search) no longer finds it.
 ///
 /// # Errors
 ///

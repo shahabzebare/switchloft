@@ -10,7 +10,8 @@
 //!   [`messages::upsert`](crate::repo::messages::upsert), with the body that
 //!   was stored.
 //! - [`search`] pages through the messages that have a word starting with
-//!   each query word, newest first, with a marked snippet per hit.
+//!   each query word, newest first, with a marked snippet per hit. Revoked
+//!   messages are left out.
 //!
 //! The index remembers what it was built with (the [`NORMALIZE_VERSION`],
 //! the options and the Unicode versions) in `settings` under
