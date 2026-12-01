@@ -11,6 +11,7 @@
 //! `info`; never the `Debug` of [`StatusData`] or of a body that holds it.
 
 use std::fmt;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
@@ -418,6 +419,12 @@ impl FailedReason {
     /// it.** Read as Unix seconds, a 24-hour duration is a moment in 1970, so
     /// the ban would look over, and research says a banned account must wait
     /// and never re-pair (engines §2.7, sessions §4.12).
+    /// How long the ban lasts (stub for the red run of #181).
+    #[must_use]
+    pub fn ban_duration(&self) -> Option<Duration> {
+        None
+    }
+
     #[must_use]
     pub fn expires_at_secs(&self) -> Option<i64> {
         const NANOS_PER_SEC: i64 = 1_000_000_000;
@@ -972,24 +979,28 @@ mod tests {
         assert_eq!(odd.raw["Reason"], json!("401"));
     }
 
-    /// R11 and the design notes: `expires_at_secs()` converts nanoseconds to
-    /// seconds. The value is research engines §2.7's example (24 h).
+    /// #181: GOWS's `Expire` is how long the ban lasts (whatsmeow's
+    /// `TemporaryBan.Expire` is a Go `time.Duration`, which serialises as
+    /// nanoseconds). Research engines §2.7's example is 24 hours.
     #[test]
-    fn temporary_ban_expire_converts_nanoseconds_to_seconds() {
+    fn temporary_ban_duration_is_expire_in_nanoseconds() {
         let ban = |expire: Value| {
             failed_reason(json!({ "event": "TemporaryBan", "Code": 101, "Expire": expire }))
         };
         assert_eq!(
-            ban(json!(86_400_000_000_000_i64)).expires_at_secs(),
-            Some(86_400)
+            ban(json!(86_400_000_000_000_i64)).ban_duration(),
+            Some(Duration::from_secs(24 * 60 * 60))
         );
-        assert_eq!(ban(json!(1_500_000_000)).expires_at_secs(), Some(1));
-        assert_eq!(ban(json!(0)).expires_at_secs(), None, "0 means unknown");
         assert_eq!(
-            failed_reason(json!({ "event": "TemporaryBan", "Code": 101 })).expires_at_secs(),
+            ban(json!(1_500_000_000)).ban_duration(),
+            Some(Duration::from_millis(1_500))
+        );
+        assert_eq!(ban(json!(0)).ban_duration(), None, "0 means unknown");
+        assert_eq!(ban(json!(-5)).ban_duration(), None);
+        assert_eq!(
+            failed_reason(json!({ "event": "TemporaryBan", "Code": 101 })).ban_duration(),
             None
         );
-        assert_eq!(ban(json!(-5)).expires_at_secs(), None);
     }
 
     #[test]

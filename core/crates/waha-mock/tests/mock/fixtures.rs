@@ -282,8 +282,14 @@ fn timestamps_use_the_documented_units() {
                     assert!(is_seconds(&cap["cycleEnd"]), "{where_}: cycleEnd in s");
                 }
                 if let Some(expire) = data.pointer("/reason/Expire") {
+                    // A duration in nanoseconds (#181): whole seconds, and at
+                    // most a year, so a point in time (Unix ns) fails here.
+                    const YEAR_NS: i64 = 366 * 24 * 60 * 60 * 1_000_000_000;
                     let ns = expire.as_i64().expect("Expire is an integer");
-                    assert!(ns > 1_000_000_000_000_000_000, "{where_}: Expire in ns");
+                    assert!(
+                        ns > 0 && ns <= YEAR_NS && ns % 1_000_000_000 == 0,
+                        "{where_}: Expire is a duration in ns, got {ns}"
+                    );
                 }
             }
             _ => {}
