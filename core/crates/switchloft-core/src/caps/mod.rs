@@ -12,10 +12,15 @@
 //!   enable the action and learn from the first response, so the UI treats
 //!   `Unknown` as enabled.
 
+mod learn;
 mod table;
 
 use serde_json::Value;
 use waha_types::{Engine, ServerId, Tier, WahaVersion};
+
+pub use learn::{
+    CapsError, Learned, LearnedSet, LearnedStore, MemoryLearnedStore, SettingsLearnedStore,
+};
 
 /// What a server is known to run: the input to [`Caps::can`] for every
 /// action. The core fills it from `GET /api/server/version` or an event's
@@ -235,6 +240,17 @@ impl Action {
         Action::MultipleSessions,
         Action::SendMedia,
     ];
+
+    /// The action's stable name, as stored with learned answers: for
+    /// example `pin_message`.
+    pub const fn as_str(self) -> &'static str {
+        ""
+    }
+
+    /// The action with this [`Action::as_str`] name.
+    pub fn from_name(_name: &str) -> Option<Self> {
+        None
+    }
 }
 
 /// The capability registry.
@@ -263,11 +279,605 @@ impl Caps {
             table::evaluate(rule, server, session)
         })
     }
+
+    /// Restores the answers saved for `server` (after a restart).
+    ///
+    /// # Errors
+    ///
+    /// [`CapsError`] when the store fails.
+    pub async fn load(
+        &self,
+        _store: &impl LearnedStore,
+        _server: &ServerFacts,
+    ) -> Result<(), CapsError> {
+        Ok(())
+    }
+
+    /// Records what a call taught the app about `action` on `server`.
+    ///
+    /// # Errors
+    ///
+    /// [`CapsError`] when the store fails.
+    pub async fn learn(
+        &self,
+        _store: &impl LearnedStore,
+        _server: &ServerFacts,
+        _action: Action,
+        _learned: Learned,
+    ) -> Result<(), CapsError> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::future::Future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
+
+    use switchloft_store::StoreError;
+    use tokio::sync::oneshot;
+
     use super::*;
+
+    const YES: Capability = Capability::Yes;
+    const UNKNOWN: Capability = Capability::Unknown;
+    const LEARNED_NO: Capability = Capability::No(Reason::LearnedUnsupported);
+
+    fn server_id(n: u8) -> ServerId {
+        format!("{n:026}").parse().expect("a valid ULID")
+    }
+
+    fn facts(n: u8, engine: Engine, version: Option<&str>) -> ServerFacts {
+        ServerFacts {
+            id: server_id(n),
+            engine,
+            version: version.map(|text| WahaVersion::parse(text).expect("a CalVer version")),
+            tier: Tier::Core,
+        }
+    }
+
+    /// GOWS 2026.10.1: Forward is `?`, CreateChannel and ChatsApi are ✓.
+    fn gows() -> ServerFacts {
+        facts(1, Engine::Gows, Some("2026.10.1"))
+    }
+
+    /// A store whose first save waits until the gate opens.
+    struct GatedSaves {
+        inner: MemoryLearnedStore,
+        gate: Mutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl LearnedStore for GatedSaves {
+        fn load(
+            &self,
+            server: ServerId,
+        ) -> impl Future<Output = Result<Option<LearnedSet>, CapsError>> + Send {
+            self.inner.load(server)
+        }
+
+        fn save(
+            &self,
+            server: ServerId,
+            set: LearnedSet,
+        ) -> impl Future<Output = Result<(), CapsError>> + Send {
+            let gate = self
+                .gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let inner = self.inner.clone();
+            async move {
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
+                inner.save(server, set).await
+            }
+        }
+    }
+
+    /// A store whose first load reads at once but answers only once the
+    /// gate opens: a slow read that returns what was stored before.
+    struct GatedLoads {
+        inner: MemoryLearnedStore,
+        gate: Mutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl LearnedStore for GatedLoads {
+        fn load(
+            &self,
+            server: ServerId,
+        ) -> impl Future<Output = Result<Option<LearnedSet>, CapsError>> + Send {
+            let gate = self
+                .gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let read = self.inner.load(server);
+            async move {
+                let stored = read.await;
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
+                stored
+            }
+        }
+
+        fn save(
+            &self,
+            server: ServerId,
+            set: LearnedSet,
+        ) -> impl Future<Output = Result<(), CapsError>> + Send {
+            self.inner.save(server, set)
+        }
+    }
+
+    /// A store whose first `failures` saves fail.
+    struct FailingSaves {
+        inner: MemoryLearnedStore,
+        failures: AtomicUsize,
+    }
+
+    impl LearnedStore for FailingSaves {
+        fn load(
+            &self,
+            server: ServerId,
+        ) -> impl Future<Output = Result<Option<LearnedSet>, CapsError>> + Send {
+            self.inner.load(server)
+        }
+
+        fn save(
+            &self,
+            server: ServerId,
+            set: LearnedSet,
+        ) -> impl Future<Output = Result<(), CapsError>> + Send {
+            let fail = self
+                .failures
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            let inner = self.inner.clone();
+            async move {
+                if fail {
+                    return Err(CapsError::Store(StoreError::WriterGone));
+                }
+                inner.save(server, set).await
+            }
+        }
+    }
+
+    /// A fresh registry that has loaded `facts` from `store`.
+    async fn loaded(store: &impl LearnedStore, facts: &ServerFacts) -> Caps {
+        let caps = Caps::new();
+        caps.load(store, facts).await.expect("loads");
+        caps
+    }
+
+    // ---- R1, R6, R7: stable action names -------------------------------
+
+    #[test]
+    fn action_names_round_trip_and_are_unique() {
+        let mut names = HashSet::new();
+        for action in Action::ALL {
+            let name = action.as_str();
+            assert!(
+                !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "{action:?}: {name:?}"
+            );
+            assert!(names.insert(name), "{name} is used twice");
+            assert_eq!(Action::from_name(name), Some(action), "{name}");
+        }
+        assert_eq!(Action::PinMessage.as_str(), "pin_message");
+        assert_eq!(
+            Action::PregeneratedMessageId.as_str(),
+            "pregenerated_message_id"
+        );
+        assert_eq!(Action::from_name("teleport"), None);
+        assert_eq!(Action::from_name("PinMessage"), None);
+    }
+
+    // ---- R5: learning ----------------------------------------------------
+
+    #[tokio::test]
+    async fn learned_unsupported_makes_can_say_learned_unsupported() {
+        let store = MemoryLearnedStore::new();
+        let caps = Caps::new();
+        let webjs = facts(1, Engine::Webjs, Some("2026.10.1"));
+        assert_eq!(caps.can(&webjs, None, Action::PinMessage), YES);
+        caps.learn(&store, &webjs, Action::PinMessage, Learned::Unsupported)
+            .await
+            .expect("learns");
+        assert_eq!(caps.can(&webjs, None, Action::PinMessage), LEARNED_NO);
+        assert_eq!(caps.can(&webjs, None, Action::StarMessage), YES);
+        // It also overrides a `?` cell.
+        let gows = gows();
+        caps.learn(&store, &gows, Action::Forward, Learned::Unsupported)
+            .await
+            .expect("learns");
+        assert_eq!(caps.can(&gows, None, Action::Forward), LEARNED_NO);
+    }
+
+    #[tokio::test]
+    async fn learned_unsupported_applies_only_to_its_server() {
+        let store = MemoryLearnedStore::new();
+        let caps = Caps::new();
+        let first = facts(1, Engine::Webjs, Some("2026.10.1"));
+        let second = facts(2, Engine::Webjs, Some("2026.10.1"));
+        caps.learn(&store, &first, Action::PinMessage, Learned::Unsupported)
+            .await
+            .expect("learns");
+        assert_eq!(caps.can(&first, None, Action::PinMessage), LEARNED_NO);
+        assert_eq!(caps.can(&second, None, Action::PinMessage), YES);
+    }
+
+    #[tokio::test]
+    async fn learned_supported_turns_an_unknown_into_yes() {
+        let store = MemoryLearnedStore::new();
+        let caps = Caps::new();
+        let gows = gows();
+        assert_eq!(caps.can(&gows, None, Action::Forward), UNKNOWN);
+        caps.learn(&store, &gows, Action::Forward, Learned::Supported)
+            .await
+            .expect("learns");
+        assert_eq!(caps.can(&gows, None, Action::Forward), YES);
+
+        // An unknown engine, and a `?` cell with an unknown version.
+        let unknown_engine = facts(2, Engine::Unknown, Some("2026.10.1"));
+        caps.learn(&store, &unknown_engine, Action::Merge, Learned::Supported)
+            .await
+            .expect("learns");
+        assert_eq!(caps.can(&unknown_engine, None, Action::Merge), YES);
+        let unversioned = facts(3, Engine::Webjs, None);
+        assert_eq!(
+            caps.can(&unversioned, None, Action::MessageCapping),
+            UNKNOWN
+        );
+        caps.learn(
+            &store,
+            &unversioned,
+            Action::MessageCapping,
+            Learned::Supported,
+        )
+        .await
+        .expect("learns");
+        assert_eq!(caps.can(&unversioned, None, Action::MessageCapping), YES);
+    }
+
+    /// A success is learned per server; it never lifts a static `No` or
+    /// a session's config condition, which belongs to each session.
+    #[tokio::test]
+    async fn learned_supported_never_lifts_a_session_condition_or_a_static_no() {
+        let store = MemoryLearnedStore::new();
+        let caps = Caps::new();
+        let gows = gows();
+        caps.learn(&store, &gows, Action::Forward, Learned::Supported)
+            .await
+            .expect("learns");
+        assert_eq!(caps.can(&gows, None, Action::Forward), YES, "a control");
+
+        caps.learn(&store, &gows, Action::PinMessage, Learned::Supported)
+            .await
+            .expect("learns");
+        assert_eq!(
+            caps.can(&gows, None, Action::PinMessage),
+            Capability::No(Reason::EngineUnsupported)
+        );
+
+        let noweb = facts(2, Engine::Noweb, Some("2026.10.1"));
+        caps.learn(&store, &noweb, Action::ChatsApi, Learned::Supported)
+            .await
+            .expect("learns");
+        let off = SessionFacts::from_config_json(Some(r#"{"noweb":{"store":{"enabled":false}}}"#));
+        assert_eq!(
+            caps.can(&noweb, Some(&off), Action::ChatsApi),
+            Capability::No(Reason::SessionConfig)
+        );
+        assert_eq!(caps.can(&noweb, None, Action::ChatsApi), UNKNOWN);
+
+        let old_core = ServerFacts {
+            version: Some(WahaVersion::parse("2026.3.0").expect("a CalVer version")),
+            ..facts(3, Engine::Gows, None)
+        };
+        for action in [Action::Merge, Action::SendMedia] {
+            caps.learn(&store, &old_core, action, Learned::Supported)
+                .await
+                .expect("learns");
+        }
+        assert_eq!(
+            caps.can(&old_core, None, Action::Merge),
+            Capability::No(Reason::VersionTooOld {
+                min: WahaVersion::V2026_3_1
+            })
+        );
+        assert_eq!(
+            caps.can(&old_core, None, Action::SendMedia),
+            Capability::No(Reason::TierLimit)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_later_learned_answer_replaces_the_earlier_one() {
+        let store = MemoryLearnedStore::new();
+        let caps = Caps::new();
+        let gows = gows();
+        for (learned, expected) in [
+            (Learned::Unsupported, LEARNED_NO),
+            (Learned::Supported, YES),
+            (Learned::Unsupported, LEARNED_NO),
+        ] {
+            caps.learn(&store, &gows, Action::Forward, learned)
+                .await
+                .expect("learns");
+            assert_eq!(
+                caps.can(&gows, None, Action::Forward),
+                expected,
+                "{learned:?}"
+            );
+        }
+    }
+
+    // ---- R6: engine and version tags --------------------------------------
+
+    #[tokio::test]
+    async fn learned_answers_are_ignored_after_an_engine_or_version_change() {
+        let store = MemoryLearnedStore::new();
+        let caps = Caps::new();
+        let gows = gows();
+        let upgraded = facts(1, Engine::Gows, Some("2026.11.1"));
+        let switched = facts(1, Engine::Wpp, Some("2026.10.1"));
+
+        caps.learn(&store, &gows, Action::Forward, Learned::Unsupported)
+            .await
+            .expect("learns");
+        assert_eq!(caps.can(&gows, None, Action::Forward), LEARNED_NO);
+        assert_eq!(caps.can(&upgraded, None, Action::Forward), UNKNOWN);
+        assert_eq!(caps.can(&switched, None, Action::Forward), YES);
+
+        caps.learn(&store, &gows, Action::Forward, Learned::Supported)
+            .await
+            .expect("learns");
+        assert_eq!(caps.can(&gows, None, Action::Forward), YES);
+        assert_eq!(caps.can(&upgraded, None, Action::Forward), UNKNOWN);
+        let unknown_engine = facts(1, Engine::Unknown, Some("2026.10.1"));
+        assert_eq!(caps.can(&unknown_engine, None, Action::Forward), UNKNOWN);
+    }
+
+    #[tokio::test]
+    async fn learning_on_a_new_version_drops_entries_from_the_old_one() {
+        let store = MemoryLearnedStore::new();
+        let caps = Caps::new();
+        let gows = gows();
+        let upgraded = facts(1, Engine::Gows, Some("2026.11.1"));
+        caps.learn(&store, &gows, Action::Forward, Learned::Unsupported)
+            .await
+            .expect("learns");
+        caps.learn(
+            &store,
+            &upgraded,
+            Action::CreateChannel,
+            Learned::Unsupported,
+        )
+        .await
+        .expect("learns");
+        assert_eq!(caps.can(&upgraded, None, Action::CreateChannel), LEARNED_NO);
+        assert_eq!(caps.can(&upgraded, None, Action::Forward), UNKNOWN);
+        assert_eq!(caps.can(&gows, None, Action::Forward), UNKNOWN);
+
+        let reloaded = loaded(&store, &upgraded).await;
+        assert_eq!(
+            reloaded.can(&upgraded, None, Action::CreateChannel),
+            LEARNED_NO
+        );
+        assert_eq!(reloaded.can(&upgraded, None, Action::Forward), UNKNOWN);
+    }
+
+    // ---- AC5: reloads ------------------------------------------------------
+
+    #[tokio::test]
+    async fn memory_store_learned_answer_survives_a_reload() {
+        let store = MemoryLearnedStore::new();
+        let gows = gows();
+        let caps = loaded(&store, &gows).await;
+        caps.learn(&store, &gows, Action::Forward, Learned::Unsupported)
+            .await
+            .expect("learns");
+        caps.learn(&store, &gows, Action::CreateChannel, Learned::Supported)
+            .await
+            .expect("learns");
+
+        let reloaded = loaded(&store, &gows).await;
+        assert_eq!(reloaded.can(&gows, None, Action::Forward), LEARNED_NO);
+        assert_eq!(reloaded.can(&gows, None, Action::CreateChannel), YES);
+    }
+
+    #[tokio::test]
+    async fn memory_store_version_change_clears_learned_answers() {
+        let store = MemoryLearnedStore::new();
+        let gows = gows();
+        let upgraded = facts(1, Engine::Gows, Some("2026.11.1"));
+        let caps = loaded(&store, &gows).await;
+        caps.learn(&store, &gows, Action::Forward, Learned::Unsupported)
+            .await
+            .expect("learns");
+        let control = loaded(&store, &gows).await;
+        assert_eq!(control.can(&gows, None, Action::Forward), LEARNED_NO);
+
+        let after_upgrade = loaded(&store, &upgraded).await;
+        assert_eq!(after_upgrade.can(&upgraded, None, Action::Forward), UNKNOWN);
+        let back = loaded(&store, &gows).await;
+        assert_eq!(
+            back.can(&gows, None, Action::Forward),
+            UNKNOWN,
+            "the stale answers were removed from the store, not only hidden"
+        );
+    }
+
+    /// A failed probe (unknown engine or version) never wipes what was
+    /// learned on a known one, and answers learned without a known engine
+    /// and version stay in memory only.
+    #[tokio::test]
+    async fn facts_that_are_not_fully_known_never_replace_the_stored_answers() {
+        let store = MemoryLearnedStore::new();
+        let gows = gows();
+        let caps = Caps::new();
+        caps.learn(&store, &gows, Action::Forward, Learned::Unsupported)
+            .await
+            .expect("learns");
+
+        for partial in [
+            facts(1, Engine::Gows, None),
+            facts(1, Engine::Unknown, Some("2026.10.1")),
+        ] {
+            let probe_failed = loaded(&store, &partial).await;
+            assert_eq!(probe_failed.can(&partial, None, Action::Forward), UNKNOWN);
+            probe_failed
+                .learn(
+                    &store,
+                    &partial,
+                    Action::CreateChannel,
+                    Learned::Unsupported,
+                )
+                .await
+                .expect("learns");
+            assert_eq!(
+                probe_failed.can(&partial, None, Action::CreateChannel),
+                LEARNED_NO,
+                "in memory for this run"
+            );
+        }
+
+        let reloaded = loaded(&store, &gows).await;
+        assert_eq!(reloaded.can(&gows, None, Action::Forward), LEARNED_NO);
+        assert_eq!(reloaded.can(&gows, None, Action::CreateChannel), YES);
+    }
+
+    /// `learn` before any `load` keeps what the store already had.
+    #[tokio::test]
+    async fn learning_without_a_load_keeps_the_stored_answers() {
+        let store = MemoryLearnedStore::new();
+        let gows = gows();
+        Caps::new()
+            .learn(&store, &gows, Action::Forward, Learned::Unsupported)
+            .await
+            .expect("learns");
+        Caps::new()
+            .learn(&store, &gows, Action::CreateChannel, Learned::Unsupported)
+            .await
+            .expect("learns");
+        let reloaded = loaded(&store, &gows).await;
+        assert_eq!(reloaded.can(&gows, None, Action::Forward), LEARNED_NO);
+        assert_eq!(reloaded.can(&gows, None, Action::CreateChannel), LEARNED_NO);
+    }
+
+    // ---- Ordering and failures ---------------------------------------------
+
+    /// Two learns at once: the second changes memory only after the
+    /// first's save is done, so the saves land in order and both answers
+    /// reach the store.
+    #[tokio::test]
+    async fn concurrent_learns_apply_one_at_a_time_and_both_reach_the_store() {
+        let (open, gate) = oneshot::channel();
+        let store = GatedSaves {
+            inner: MemoryLearnedStore::new(),
+            gate: Mutex::new(Some(gate)),
+        };
+        let gows = gows();
+        let caps = loaded(&store, &gows).await;
+        let first = caps.learn(&store, &gows, Action::Forward, Learned::Unsupported);
+        let second = caps.learn(&store, &gows, Action::CreateChannel, Learned::Unsupported);
+        let check_then_open = async {
+            // The first learn waits on its save, the second on the first.
+            assert_eq!(caps.can(&gows, None, Action::Forward), LEARNED_NO);
+            assert_eq!(caps.can(&gows, None, Action::CreateChannel), YES);
+            let _ = open.send(());
+        };
+        let (first, second, ()) = tokio::join!(first, second, check_then_open);
+        first.expect("learns forward");
+        second.expect("learns create channel");
+
+        let reloaded = loaded(&store.inner, &gows).await;
+        assert_eq!(reloaded.can(&gows, None, Action::Forward), LEARNED_NO);
+        assert_eq!(reloaded.can(&gows, None, Action::CreateChannel), LEARNED_NO);
+    }
+
+    /// A slow `load` never overwrites an answer learned while it waited.
+    #[tokio::test]
+    async fn a_slow_load_keeps_an_answer_learned_meanwhile() {
+        let (open, gate) = oneshot::channel();
+        let store = GatedLoads {
+            inner: MemoryLearnedStore::new(),
+            gate: Mutex::new(Some(gate)),
+        };
+        let gows = gows();
+        let caps = Caps::new();
+        let load = caps.load(&store, &gows);
+        let learn = caps.learn(&store, &gows, Action::Forward, Learned::Unsupported);
+        let opener = async {
+            let _ = open.send(());
+        };
+        let (load, learn, ()) = tokio::join!(load, learn, opener);
+        load.expect("loads");
+        learn.expect("learns");
+        assert_eq!(caps.can(&gows, None, Action::Forward), LEARNED_NO);
+        let reloaded = loaded(&store.inner, &gows).await;
+        assert_eq!(reloaded.can(&gows, None, Action::Forward), LEARNED_NO);
+    }
+
+    /// A failed save returns the error and keeps the answer in memory; the
+    /// next save writes it too.
+    #[tokio::test]
+    async fn a_failed_save_keeps_the_answer_and_the_next_save_stores_it() {
+        let store = FailingSaves {
+            inner: MemoryLearnedStore::new(),
+            failures: AtomicUsize::new(1),
+        };
+        let gows = gows();
+        let caps = loaded(&store, &gows).await;
+        let failed = caps
+            .learn(&store, &gows, Action::Forward, Learned::Unsupported)
+            .await;
+        assert!(
+            matches!(failed, Err(CapsError::Store(StoreError::WriterGone))),
+            "{failed:?}"
+        );
+        assert_eq!(caps.can(&gows, None, Action::Forward), LEARNED_NO);
+
+        caps.learn(&store, &gows, Action::CreateChannel, Learned::Unsupported)
+            .await
+            .expect("learns");
+        let reloaded = loaded(&store.inner, &gows).await;
+        assert_eq!(reloaded.can(&gows, None, Action::Forward), LEARNED_NO);
+        assert_eq!(reloaded.can(&gows, None, Action::CreateChannel), LEARNED_NO);
+    }
+
+    // ---- R8, AC6: `can` is synchronous and holds no store --------------
+
+    /// A plain test with no Tokio runtime: `can` needs none.
+    #[test]
+    fn can_answers_without_a_runtime() {
+        let caps = Caps::new();
+        let webjs = facts(1, Engine::Webjs, Some("2026.10.1"));
+        assert_eq!(caps.can(&webjs, None, Action::PinMessage), YES);
+    }
+
+    /// Compile-time checks: `can` is a plain function of the registry, the
+    /// facts and the action (no store, no future), the registry has no
+    /// store type parameter, and it can be shared across tasks.
+    #[test]
+    fn can_is_sync_and_caps_is_send_and_sync_with_send_futures() {
+        let _: fn(&Caps, &ServerFacts, Option<&SessionFacts>, Action) -> Capability = Caps::can;
+        fn send_sync<T: Send + Sync>() {}
+        send_sync::<Caps>();
+        send_sync::<SettingsLearnedStore>();
+        send_sync::<MemoryLearnedStore>();
+        fn futures_are_send<S: LearnedStore>(caps: &Caps, store: &S, server: &ServerFacts) {
+            fn send<T: Send>(_: &T) {}
+            send(&caps.load(store, server));
+            send(&caps.learn(store, server, Action::Forward, Learned::Supported));
+        }
+        let _ = futures_are_send::<SettingsLearnedStore>;
+        let _ = futures_are_send::<MemoryLearnedStore>;
+    }
 
     fn flags(config_json: Option<&str>) -> (Option<bool>, Option<bool>) {
         let facts = SessionFacts::from_config_json(config_json);
