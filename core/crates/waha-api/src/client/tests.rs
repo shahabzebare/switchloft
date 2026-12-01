@@ -646,6 +646,82 @@ async fn body_cut_off_after_the_headers_keeps_the_trace_id() {
     assert_eq!(err.trace_id(), Some(TRACE_ID), "{err:?}");
 }
 
+/// A resolver that never answers, so the connection is never made.
+struct HangingResolver;
+
+impl reqwest::dns::Resolve for HangingResolver {
+    fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// R1: the configured connect timeout applies, well before the request
+/// timeout (on a paused clock: no real waiting, no real lookup).
+#[tokio::test(start_paused = true)]
+async fn connect_timeout_applies_before_the_request_timeout() {
+    let mut config = test_config("http://waha.invalid/");
+    config.timeouts = Timeouts {
+        connect: Duration::from_secs(2),
+        request: Duration::from_secs(30),
+    };
+    let client = WahaClient::with_builder(config, |builder| builder.dns_resolver(HangingResolver))
+        .expect("client builds");
+    let start = Instant::now();
+    // A safety net, so a missing timeout fails the test instead of hanging it.
+    let request = client.send::<(), Value>(Scope::Server, Method::POST, "/api/sessions", None);
+    let err = tokio::time::timeout(Duration::from_secs(60), request)
+        .await
+        .expect("the client's own timeout fires first")
+        .expect_err("times out");
+    let elapsed = start.elapsed();
+    assert!(
+        matches!(
+            err,
+            ApiError::Network {
+                kind: NetworkKind::Timeout,
+                trace_id: None,
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(3),
+        "the configured connect timeout applies: {elapsed:?}"
+    );
+}
+
+/// The client never follows a redirect, which could carry `X-Api-Key` to
+/// another host (Plan §8): the 3xx comes back as `Rejected`, and the other
+/// host gets nothing.
+#[tokio::test]
+async fn redirect_is_not_followed() {
+    let elsewhere = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&elsewhere)
+        .await;
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{}/api/sessions", elsewhere.uri())),
+        )
+        .mount(&server)
+        .await;
+    let result: Result<Value, ApiError> = client(&server.uri())
+        .get(Scope::Server, "/api/sessions", &[])
+        .await;
+    assert!(
+        received(&elsewhere).await.is_empty(),
+        "the redirect was followed"
+    );
+    assert!(
+        matches!(result, Err(ApiError::Rejected { status: 307, .. })),
+        "{result:?}"
+    );
+    assert_eq!(received(&server).await.len(), 1, "a 3xx is not retried");
+}
+
 struct FailingResolver;
 
 impl reqwest::dns::Resolve for FailingResolver {
