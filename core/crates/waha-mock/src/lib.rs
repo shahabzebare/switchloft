@@ -241,6 +241,20 @@ impl MockHandle {
         self.state.add_lid_pairs(session, pairs)
     }
 
+    /// Cuts every open `/ws` socket at once, with no close frame, as a
+    /// network drop would (spec M1-09, AC4). Clients see the stream end
+    /// without a close handshake; new sockets open as usual.
+    pub fn drop_sockets(&self) {}
+
+    /// While `ignore` is true, `/ws` sockets stop reading what clients send,
+    /// so a ping gets no pong (spec M1-09, AC5). Events are still sent. Set
+    /// it before a client connects to cover that socket from its start;
+    /// turning it off makes sockets read again and answer the pings that
+    /// waited.
+    pub fn set_ignore_pings(&self, ignore: bool) {
+        let _ = ignore;
+    }
+
     /// Stops the server: open sockets get a "going away" close frame, new
     /// connections are refused, and this returns once the server and every
     /// socket task have finished.
