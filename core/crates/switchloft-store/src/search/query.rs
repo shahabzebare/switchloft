@@ -433,6 +433,41 @@ mod tests {
         );
     }
 
+    /// A message revoked ("deleted for everyone") disappears from results,
+    /// by its text and by its sender name, though its row and its stored
+    /// body are kept. Paging still fills whole pages from the rest.
+    #[test]
+    fn revoked_message_disappears_from_results() {
+        let dir = TempDir::new("search-revoked");
+        let (conn, key) = seeded(&dir);
+        let secret = support::message_with_body(&key, &chat_a(), "S", 3, "the secret plan");
+        let secret_pk = store(&conn, &secret, Some("Sara"));
+        let kept = store_bodies(&conn, &key, &["plan one", "plan two"]);
+        assert_eq!(pks(&conn, "plan"), [secret_pk, kept[1], kept[0]]);
+
+        let revoked = Message {
+            revoked: true,
+            ..secret
+        };
+        assert_eq!(store(&conn, &revoked, Some("Sara")), secret_pk);
+        assert_eq!(pks(&conn, "secret"), []);
+        assert_eq!(pks(&conn, "sara"), []);
+        assert_eq!(pks(&conn, "plan"), [kept[1], kept[0]]);
+        let page = run(&conn, &SearchQuery::new("plan", 1));
+        assert_eq!(
+            page.items.iter().map(|hit| hit.pk).collect::<Vec<_>>(),
+            [kept[1]]
+        );
+        assert!(page.next.is_some(), "a full page has a next");
+
+        let unrevoked = Message {
+            revoked: false,
+            ..revoked
+        };
+        store(&conn, &unrevoked, Some("Sara"));
+        assert_eq!(pks(&conn, "secret"), [secret_pk]);
+    }
+
     /// R5, R7: a double quote inside a term is searched as text and never
     /// breaks the FTS5 query.
     #[test]
