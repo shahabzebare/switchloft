@@ -177,7 +177,7 @@ switchloft/
 | Images | image 0.25.10 · fast_image_resize 6.2.0 | |
 | QR | qrcode | 0.15.0 |
 | IDs / hashing | ulid 3.0.0 · sha2 0.11.2 | |
-| Errors / retry / logs | thiserror 2.0.21 · backon 1.6.0 · tracing 0.1.44 | |
+| Errors / retry / logs | thiserror 2.0.21 · backon 1.6.0 · tracing 0.1.44 · tracing-subscriber 0.3.23 · tracing-appender 0.2.5 | |
 | Text | unicode-normalization 0.1.26 | |
 | Tests | axum 0.8.9 (mock) · insta 1.49.0 · wiremock 0.6.5 · futures-util 0.3.34 (WebSocket test client) · proptest 1.12.0 | |
 

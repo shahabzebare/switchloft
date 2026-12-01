@@ -42,6 +42,13 @@ axum = { version = "=0.8.9", default-features = false, features = ["http1", "jso
 # waha-mock fixtures (spec P0-08): JPEG generation and sha256 of generated files.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 sha2 = { version = "=0.11.2", default-features = false }
+# Structured logs (Plan §4.1).
+tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+# switchloft-sys logging (spec M1-02): the global subscriber with EnvFilter, and
+# the rolling file appender with its non-blocking writer. No `ansi` (log files
+# are plain text) and no `tracing-log` bridge.
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "env-filter"] }
+tracing-appender = { version = "=0.2.5", default-features = false }
 # Tests only.
 insta = { version = "=1.49.0", default-features = false }
 # Property tests (spec M1-01). Only `std`: no fork or timeout runners.
