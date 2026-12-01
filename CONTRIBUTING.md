@@ -30,7 +30,7 @@ Desktop build tools for your OS:
 | `just codegen` | Regenerates the flutter_rust_bridge bindings |
 | `just dev-mock` | Runs the mock WAHA server for UI work without a phone. `just dev-mock --seed tenk` adds a 10,000-message Arabic/English group chat |
 | `just fixtures` | Generates the 10k test chat (messages, images) into `tools/fixtures/generated/` (git-ignored). See `tools/fixtures/README.md` |
-| `just test` | Runs the Rust and Flutter tests |
+| `just test` | Runs the Rust and Flutter tests, then `just test-ci` (the tests of the CI scripts in `tools/ci`) |
 | `just fmt` | Formats Rust and Dart code |
 | `just lint` | Runs clippy (warnings as errors) and `flutter analyze`, then `just check-secrets` |
 | `just run` | Runs the desktop app in debug mode |
@@ -43,7 +43,7 @@ Desktop build tools for your OS:
 | Job | What it runs | Reproduce locally |
 |---|---|---|
 | `rust` (one per OS) | `cargo fmt --check`, clippy with warnings as errors, `cargo test`, the crate dependency check, the secrets-in-the-bridge check. On Linux also: the Secret Service fallback test | `just lint-rust && just test-rust && just check-deps && just check-secrets`. Linux only: `cd core && cargo test -p switchloft-sys --lib -- --ignored --exact secrets::tests::linux_without_secret_service_opens_locked_file_store` (needs a machine without a Secret Service) |
-| `app` (one per OS) | `just setup`, `dart format` check, `flutter analyze`, `flutter test` (golden tests on Linux only), and a debug desktop build that also compiles the Rust core | `just setup && just lint-app && just test-app`, then `flutter build <os> --debug` in `app/` |
+| `app` (one per OS) | `just setup`, `dart format` check, `flutter analyze`, `flutter test` (golden tests on Linux only), `just test-ci`, and a debug desktop build that also compiles the Rust core (its Cargo build folder is cached, see **Caches** below) | `just setup && just lint-app && just test-app && just test-ci`, then `flutter build <os> --debug` in `app/` |
 | `codegen drift` (Linux) | Regenerates the flutter_rust_bridge code and fails if it differs from what's committed | `just codegen && git status --porcelain` (must print nothing) |
 | `ci-ok` | Passes only if every job above passed | |
 
@@ -60,6 +60,26 @@ for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
   cargo clippy -p switchloft-sys --target "$target" --no-default-features --all-targets -- -D warnings
 done
 ```
+
+**Caches:** `Swatinem/rust-cache` keeps `~/.cargo` and `core/target` for each job and OS, and `subosito/flutter-action` keeps the Flutter SDK and the pub cache. The `app` job also keeps the bridge's Cargo build folder (spec P0-06c):
+- Cargokit gives cargo its own `--target-dir` inside the Flutter build tree, which rust-cache doesn't see. So the debug build sets Cargo's `build.build-dir` (`CARGO_BUILD_BUILD_DIR`) to `$RUNNER_TEMP/cargokit-build`. Cargo builds everything there and copies only the final libraries into cargokit's folder. The job caches that folder, minus the workspace crates: never cargokit's Dart tool, Xcode's files or the Flutter build output.
+- The key is `cargokit-<OS>-<CPU>-flutter<version>-rustc<release>-<hash of rust-toolchain.toml>-<hash of core/Cargo.lock>`. The rustc release is there because `rust-toolchain.toml` only says `stable`. When only `Cargo.lock` changed, the job starts from the newest entry with the same prefix and rebuilds what changed. The old crate versions stay in the folder next to the new ones, so an entry grows a little with each dependency change until a new stable Rust or Flutter version starts a fresh one.
+- A cache never hides a change under `core/`. The job touches every file in `core/crates` before the build, so the workspace crates always recompile, and only third-party crates come from the cache. That is also why the workspace crates, the bridge's own libraries among them, are left out of the saved entry. The step that drops them ([`tools/ci/cargokit-cache-prune.sh`](tools/ci/cargokit-cache-prune.sh)) prints how many it dropped, and warns if it found none, for example after a change in Cargo's build folder layout.
+- Only pushes to `main` and manual runs save an entry, and only when no entry matches the key exactly. Pull requests restore `main`'s entry and never save their own, because only later runs of the same pull request could read it. So after a new Flutter or Rust version, pull requests build the bridge cold until `main` has an entry for it.
+- The step "Report what cargo rebuilt for the bridge" ([`tools/ci/cargokit-cache-report.sh`](tools/ci/cargokit-cache-report.sh)) prints how many units cargo reused and rebuilt, and lists the rebuilt ones. It fails the job if cargo didn't build in the cached folder, for example after a Flutter or cargokit upgrade: on a cold run the folder is missing, and on a warm run `switchloft-bridge` wasn't rebuilt in it. `just test-ci` tests both scripts against fake build folders.
+- The CI build also sets `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and `CARGO_INCREMENTAL=0`, so its compiler settings differ from a local `flutter build`. It is a compile check and never runs: full debug info would make the entry about a quarter bigger, and incremental data would only add to it.
+- To start cold, delete the `cargokit-` entries under *Actions → Caches*.
+
+| OS | `cargokit-` entry (compressed) | Folder on disk |
+|---|---|---|
+| Linux | pending: first run on `main` or a manual run | pending |
+| Windows | pending: first run on `main` or a manual run | pending |
+| macOS | about 86 MB (local build, gzip estimate) | 315 MB saved, 399 MB after a build (local build) |
+
+GitHub keeps at most 10 GB of caches per repo, evicts the least recently used entries above that, and drops entries unused for 7 days. On 2026-11-30, before the `cargokit-` cache, the repo already held 10.73 GB in 48 entries (Actions caches API). That is 9.99 GiB, so the repo was at the limit whether GitHub counts it in GB or GiB, and eviction was already happening:
+- `main` held 7.4 GB. The Flutter SDK entries are the largest: Linux 1.67 GB, Windows 1.87 GB and macOS 2.12 GB.
+- Each open pull request held 0.7–1.1 GB, mostly rust-cache entries for Linux and Windows.
+- The `cargokit-` cache adds one entry per OS on `main` and none for pull requests. If Linux and Windows are near the macOS estimate, that is about 0.3 GB more, so the repo asks for about 11 GB (10.3 GiB), and eviction removes the least recently used entries to stay at the limit.
 
 **Spike builds:** for downloadable Windows and Linux builds of a branch, open *Actions → Spike builds → Run workflow* and enter the branch, tag or commit. Each build is uploaded as `switchloft-spike-<os>-<commit>` and kept for 14 days. Spike tasks add their files to its "Spike data" step.
 

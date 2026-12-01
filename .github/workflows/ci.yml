@@ -113,10 +113,80 @@ jobs:
       - name: Test
         # Golden tests render pixels and only run on Linux (spec P0-06, R4).
         run: just test-app ${{ runner.os != 'Linux' && '--exclude-tags golden' || '' }}
+      - name: Test the CI scripts (just test-ci)
+        run: just test-ci
+      # Cargokit builds the bridge with its own --target-dir inside the Flutter
+      # build tree, which rust-cache doesn't see (spec P0-06c). With Cargo's
+      # build.build-dir set, cargo builds everything in a fixed folder and
+      # copies only the final libraries into cargokit's. That folder is cached,
+      # minus the workspace crates. The Flutter build output isn't.
+      - name: Prepare the cargokit cache key
+        id: cargokit-key
+        env:
+          TOOLCHAIN_HASH: ${{ hashFiles('rust-toolchain.toml') }}
+        # rust-toolchain.toml only says "stable", so the rustc release is in
+        # the key too: a new stable Rust on the runner starts a new entry.
+        # The folder and the marker are named once here, for the steps below.
+        run: |
+          release=$(rustc -vV | tr -d '\r' | sed -n 's/^release: //p')
+          if [ -z "$release" ]; then
+            echo "::error::Could not read the rustc release for the cargokit cache key."
+            exit 1
+          fi
+          echo "prefix=cargokit-$RUNNER_OS-$RUNNER_ARCH-flutter$FLUTTER_VERSION-rustc$release-$TOOLCHAIN_HASH-" >> "$GITHUB_OUTPUT"
+          printf 'CARGOKIT_BUILD_DIR=%s\n' "$RUNNER_TEMP/cargokit-build" >> "$GITHUB_ENV"
+          printf 'CARGOKIT_BUILD_MARKER=%s\n' "$RUNNER_TEMP/cargokit-build-start" >> "$GITHUB_ENV"
+      - name: Restore the cargokit build folder
+        id: cargokit-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGOKIT_BUILD_DIR }}
+          key: ${{ steps.cargokit-key.outputs.prefix }}${{ hashFiles('core/Cargo.lock') }}
+          # Without the lock hash: a Cargo.lock change reuses the newest entry
+          # and rebuilds only the crates that changed.
+          restore-keys: ${{ steps.cargokit-key.outputs.prefix }}
+      - name: Make the workspace sources newer than the cache
+        # Cargo judges workspace crates by file times. An entry saved by a run
+        # that compiled after this checkout would look newer than these sources
+        # and hide their changes, so every workspace crate recompiles and only
+        # third-party crates come from the cache. The marker lets the report
+        # step tell this run's units from restored ones.
+        run: |
+          find core/crates -type f -exec touch {} +
+          touch "$CARGOKIT_BUILD_MARKER"
       - name: Debug desktop build (also compiles the Rust core through cargokit)
         working-directory: app
+        env:
+          CARGO_BUILD_BUILD_DIR: ${{ env.CARGOKIT_BUILD_DIR }}
+          # rust-cache sets this for the job already. Repeated here because
+          # incremental data would only make the cache entry bigger.
+          CARGO_INCREMENTAL: 0
+          # This build is a compile check and never runs, so line tables are
+          # enough. Full debug info (a local build's default) makes the entry
+          # about a quarter bigger.
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
         # RUNNER_OS is Linux, macOS or Windows; flutter build takes it in lower case.
         run: flutter build "$(printf '%s' "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')" --debug
+      - name: Report what cargo rebuilt for the bridge
+        # Fails if cargo didn't build in the cached folder (see the script).
+        env:
+          EXACT_HIT: ${{ steps.cargokit-cache.outputs.cache-hit == 'true' }}
+        run: sh tools/ci/cargokit-cache-report.sh "$CARGOKIT_BUILD_DIR" "$CARGOKIT_BUILD_MARKER" "$EXACT_HIT"
+      # Only pushes to main and manual runs save, and only without an exact
+      # hit. A pull request's entry could be read only by later runs of the
+      # same pull request, and the repo's caches are near GitHub's 10 GB limit
+      # (CONTRIBUTING, "Caches"). Pull requests restore main's entry.
+      - name: Drop the workspace crates from the cargokit build folder
+        # They recompile on every run (see the touch step), so saving them,
+        # the bridge's own libraries among them, would only make the entry bigger.
+        if: github.event_name != 'pull_request' && steps.cargokit-cache.outputs.cache-hit != 'true'
+        run: sh tools/ci/cargokit-cache-prune.sh "$CARGOKIT_BUILD_DIR"
+      - name: Save the cargokit build folder
+        if: github.event_name != 'pull_request' && steps.cargokit-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CARGOKIT_BUILD_DIR }}
+          key: ${{ steps.cargokit-cache.outputs.cache-primary-key }}
 
   codegen-drift:
     name: codegen drift
