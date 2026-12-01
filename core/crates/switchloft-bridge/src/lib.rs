@@ -42,3 +42,8 @@ mod tests {
         );
     }
 }
+
+/// Throwaway for P0-06c AC2 (#163): a type error. Never merged.
+pub fn p0_06c_throwaway() -> u32 {
+    "not a number"
+}
