@@ -211,6 +211,12 @@ pub enum CapsError {
 ///     }
 /// }
 /// ```
+///
+/// Stable rustdoc doesn't check the `E0277` code, so this example would
+/// also pass if it broke for another reason, such as a method added to
+/// the trait. The test `the_doctests_store_works_once_sealed` in this
+/// module keeps the same `Elsewhere` with the seal added: a change to the
+/// trait breaks that test, and this example must change with it.
 pub trait LearnedStore: sealed::Sealed + Send + Sync {
     /// The set saved for `server`, if any.
     fn load(
@@ -737,5 +743,52 @@ mod tests {
             let caps = loaded(&learned, &server).await;
             assert_eq!(caps.can(&server, None, Action::PinMessage), YES, "{wrong}");
         }
+    }
+
+    /// The `compile_fail` example on [`LearnedStore`], copied with the
+    /// same imports and bodies, plus the one line it leaves out: the seal.
+    /// Stable rustdoc doesn't check that example's error code, so if the
+    /// trait gained a method or changed a signature, the example would
+    /// still pass without proving the seal. This copy then stops
+    /// compiling, and the example must be updated with it.
+    mod doctest_store {
+        use std::future::{self, Future};
+
+        use crate::caps::{CapsError, LearnedSet, LearnedStore};
+        use waha_types::ServerId;
+
+        pub(super) struct Elsewhere;
+
+        impl LearnedStore for Elsewhere {
+            fn load(
+                &self,
+                _server: ServerId,
+            ) -> impl Future<Output = Result<Option<LearnedSet>, CapsError>> + Send {
+                future::ready(Ok(None))
+            }
+
+            fn save(
+                &self,
+                _server: ServerId,
+                _set: LearnedSet,
+            ) -> impl Future<Output = Result<(), CapsError>> + Send {
+                future::ready(Ok(()))
+            }
+        }
+
+        impl crate::caps::learn::sealed::Sealed for Elsewhere {}
+    }
+
+    /// The doctest's store is a working `LearnedStore` once sealed, so the
+    /// seal is the only thing that example lacks.
+    #[tokio::test]
+    async fn the_doctests_store_works_once_sealed() {
+        let store = doctest_store::Elsewhere;
+        let server = webjs("2026.10.1");
+        let caps = loaded(&store, &server).await;
+        caps.learn(&store, &server, Action::PinMessage, Learned::Unsupported)
+            .await
+            .expect("learns");
+        assert_eq!(caps.can(&server, None, Action::PinMessage), LEARNED_NO);
     }
 }
