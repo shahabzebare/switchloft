@@ -12,6 +12,10 @@ pub(crate) enum PathError {
     /// URL parsing would change the path (a `.` or `..` segment in any
     /// spelling, a backslash, a blank), so the server wouldn't get it as written.
     NotVerbatim,
+    /// The path holds a character that [`segment`] would have escaped (such
+    /// as a raw `@`), or a `%` that doesn't start a `%XX` escape: a dynamic
+    /// segment was put in without [`segment`] (R4).
+    Unescaped,
 }
 
 impl PathError {
@@ -20,8 +24,38 @@ impl PathError {
         match self {
             PathError::EmptySegment => "the request path has an empty segment",
             PathError::NotVerbatim => "the request path would change in the URL (a dot segment?)",
+            PathError::Unescaped => {
+                "the request path has a character that must be percent-encoded"
+            }
         }
     }
+}
+
+/// Whether a byte is an RFC 3986 unreserved character: what [`segment`]
+/// keeps as it is.
+fn is_unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
+}
+
+/// Whether `relative` holds only what [`segment`] makes, joined by `/`:
+/// unreserved characters and `%XX` escapes.
+fn is_escaped(relative: &str) -> bool {
+    let bytes = relative.as_bytes();
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        if byte == b'%' {
+            let escape = bytes.get(i + 1..i + 3);
+            if !escape.is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit)) {
+                return false;
+            }
+            i += 3;
+        } else if byte == b'/' || is_unreserved(byte) {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
 }
 
 /// Percent-encodes one dynamic path segment, such as a session name or chat id.
@@ -38,7 +72,7 @@ pub(crate) fn segment(text: &str) -> String {
     for byte in text.bytes() {
         // RFC 3986 unreserved characters, the same set as
         // `ChatId::path_encoded` in waha-types.
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+        if is_unreserved(byte) {
             out.push(char::from(byte));
         } else {
             out.push('%');
@@ -59,7 +93,10 @@ pub(crate) fn segment(text: &str) -> String {
 ///
 /// [`PathError`] when the path has an empty segment, or when the URL parser
 /// would change it, such as by removing a `.` or `..` segment (also spelled
-/// `%2e`): the request would then reach another route.
+/// `%2e`): the request would then reach another route. Also when it holds
+/// anything but unreserved characters, `%XX` escapes and `/`, so a dynamic
+/// segment put in without [`segment`] fails at once (R4). Every static WAHA
+/// path fits that set.
 pub(crate) fn join(base: &Url, path: &str, query: &[(&str, String)]) -> Result<Url, PathError> {
     let relative = path.strip_prefix('/').unwrap_or(path);
     if relative.split('/').any(str::is_empty) {
@@ -75,6 +112,9 @@ pub(crate) fn join(base: &Url, path: &str, query: &[(&str, String)]) -> Result<U
     // not get the path as written.
     if url.path() != full {
         return Err(PathError::NotVerbatim);
+    }
+    if !is_escaped(relative) {
+        return Err(PathError::Unescaped);
     }
     if !query.is_empty() {
         url.query_pairs_mut()
@@ -254,8 +294,9 @@ mod tests {
             "/api/a%4",
             "/api/a%zz",
         ] {
-            assert!(
-                join(&url("https://h/waha"), path, &[]).is_err(),
+            assert_eq!(
+                join(&url("https://h/waha"), path, &[]),
+                Err(PathError::Unescaped),
                 "{path:?}"
             );
         }
