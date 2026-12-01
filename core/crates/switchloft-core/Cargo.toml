@@ -18,6 +18,9 @@ switchloft-store.workspace = true
 switchloft-media.workspace = true
 switchloft-voice.workspace = true
 switchloft-sys.workspace = true
+# caps: reads session config_json (SessionFacts) and encodes learned
+# capabilities for the settings table.
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 
 [dev-dependencies]

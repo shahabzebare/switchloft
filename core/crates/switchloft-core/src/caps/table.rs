@@ -1,8 +1,13 @@
 //! The Plan §7 capability matrix as data (spec R2).
+//!
+//! One [`Rule`] per [`Action`], each with a comment quoting its Plan §7
+//! row, so a WAHA change is reviewed in this one file. Where research
+//! disagrees with Plan §7, the rule follows research and its comment says
+//! so.
 
-use waha_types::WahaVersion;
+use waha_types::{Engine, Tier, WahaVersion};
 
-use super::{Action, Capability, ServerFacts, SessionFacts};
+use super::{Action, Capability, Reason, ServerFacts, SessionFacts};
 
 /// One engine's cell in a Plan §7 row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +47,19 @@ pub(crate) struct Cells {
     pub(crate) gows: Cell,
 }
 
+impl Cells {
+    /// The engine's cell. `None` for an engine this build doesn't know.
+    fn get(self, engine: Engine) -> Option<Cell> {
+        match engine {
+            Engine::Webjs => Some(self.webjs),
+            Engine::Wpp => Some(self.wpp),
+            Engine::Noweb => Some(self.noweb),
+            Engine::Gows => Some(self.gows),
+            Engine::Unknown => None,
+        }
+    }
+}
+
 /// One row of the matrix: the action, its cells and its gates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Rule {
@@ -51,21 +69,228 @@ pub(crate) struct Rule {
     pub(crate) tier: Option<TierGate>,
 }
 
-/// The matrix: one rule per [`Action`].
-pub(crate) static TABLE: &[Rule] = &[];
+impl Rule {
+    /// A rule with cells in WEBJS, WPP, NOWEB, GOWS order.
+    const fn new(
+        action: Action,
+        [webjs, wpp, noweb, gows]: [Cell; 4],
+        min_version: Option<WahaVersion>,
+        tier: Option<TierGate>,
+    ) -> Self {
+        Self {
+            action,
+            cells: Cells {
+                webjs,
+                wpp,
+                noweb,
+                gows,
+            },
+            min_version,
+            tier,
+        }
+    }
+}
 
-/// The rule for `action`.
+const Y: Cell = Cell::Yes;
+const N: Cell = Cell::No;
+const Q: Cell = Cell::Unknown;
+/// NOWEB `config.noweb.store.enabled`.
+const STORE: Cell = Cell::Needs(SessionCondition::NowebStoreEnabled);
+/// WEBJS `config.webjs.tagsEventsOn`.
+const TAGS: Cell = Cell::Needs(SessionCondition::WebjsTagsEventsOn);
+/// Before 2026.6.1 the CORE tier allowed one session and no media.
+const CORE_BEFORE_2026_6_1: Option<TierGate> = Some(TierGate::CoreBefore(WahaVersion::V2026_6_1));
+
+/// The matrix: one rule per [`Action`], in Plan §7 row order. Cells are
+/// WEBJS, WPP, NOWEB, GOWS. The comments quote Plan §7 (WAHA 2026.10.1
+/// docs).
+pub(crate) static TABLE: &[Rule] = &[
+    // Plan §7 row: "Chats/messages/contacts APIs | ✓ | ✓ | store only | ✓ |
+    // NOWEB needs `store.enabled`".
+    Rule::new(Action::ChatsApi, [Y, Y, STORE, Y], None, None),
+    // Plan §7 row: "`merge` (@lid + @c.us) | ✓ | ✓ | ✓ | ✓ | 2026.3.1".
+    Rule::new(
+        Action::Merge,
+        [Y, Y, Y, Y],
+        Some(WahaVersion::V2026_3_1),
+        None,
+    ),
+    // Plan §7 row: "Gap-fill `chats/all/messages` | – | – | ✓ | ✓".
+    Rule::new(Action::GapFillAllMessages, [N, N, Y, Y], None, None),
+    // Plan §7 row: "Pre-generated message id | ✓ | ✓ | ✓ | ✓ | 2026.4.3;
+    // text/poll/location/vCard/forward only". WEBJS and WPP follow research
+    // instead: sending §4 says "not stated", and apps §8.3 names only
+    // NOWEB and GOWS.
+    Rule::new(
+        Action::PregeneratedMessageId,
+        [Q, Q, Y, Y],
+        Some(WahaVersion::V2026_4_3),
+        None,
+    ),
+    // Plan §7 row: "`message.ack` / `presence.update` | tagsEventsOn | ✓ |
+    // ✓ | ✓".
+    Rule::new(Action::AckPresenceEvents, [TAGS, Y, Y, Y], None, None),
+    // Plan §7 row: "Archive / unarchive / delete chat | ✓ | ✓ | ✓ | –"
+    // (archive and unarchive).
+    Rule::new(Action::ArchiveChat, [Y, Y, Y, N], None, None),
+    // Plan §7 row: "Archive / unarchive / delete chat | ✓ | ✓ | ✓ | –"
+    // (delete). NOWEB follows research instead: receiving §5.1 and §8 mark
+    // delete chat on WEBJS and WPP only.
+    Rule::new(Action::DeleteChat, [Y, Y, N, N], None, None),
+    // Plan §7 row: "`chat.archive` event | ✓ | – | – | –".
+    Rule::new(Action::ChatArchiveEvent, [Y, N, N, N], None, None),
+    // Plan §7 row: "Star message | ✓ | ✓ | ✓ | –".
+    Rule::new(Action::StarMessage, [Y, Y, Y, N], None, None),
+    // Plan §7 row: "Pin message | ✓ | – | ✓ | –".
+    Rule::new(Action::PinMessage, [Y, N, Y, N], None, None),
+    // Plan §7 row: "Forward | ✓ | ✓ | ✓ | ? | GOWS unconfirmed".
+    Rule::new(Action::Forward, [Y, Y, Y, Q], None, None),
+    // Plan §7 row: "Contact About / block | ✓ | ✓ | – | –" (About).
+    Rule::new(Action::ContactAbout, [Y, Y, N, N], None, None),
+    // Plan §7 row: "Contact About / block | ✓ | ✓ | – | –" (block).
+    Rule::new(Action::BlockContact, [Y, Y, N, N], None, None),
+    // Plan §7 row: "Label events `upsert/deleted` | – | – | ✓ | ✓".
+    Rule::new(Action::LabelEvents, [N, N, Y, Y], None, None),
+    // Plan §7 row: "Passkey pairing | – | – | – | ✓ | 2026.7" (2026.7.1,
+    // spec R4).
+    Rule::new(
+        Action::PasskeyPairing,
+        [N, N, N, Y],
+        Some(WahaVersion::V2026_7_1),
+        None,
+    ),
+    // Plan §7 row: "Reach-out timelock | ✓ | ? | ✓ | ✓ | 2026.7" (2026.7.1,
+    // spec R4).
+    Rule::new(
+        Action::ReachoutTimelock,
+        [Y, Q, Y, Y],
+        Some(WahaVersion::V2026_7_1),
+        None,
+    ),
+    // Plan §7 row: "Message capping | ? | ? | ? | ✓ | 2026.8; docs unclear
+    // per engine" (2026.8.1, spec R4).
+    Rule::new(
+        Action::MessageCapping,
+        [Q, Q, Q, Y],
+        Some(WahaVersion::V2026_8_1),
+        None,
+    ),
+    // Plan §7 row: "Group join requests | ✓ | ✓ | ✓ | ✓ | 2026.8
+    // (WEBJS/WPP: create events only)" (2026.8.2, spec R4).
+    Rule::new(
+        Action::GroupJoinRequests,
+        [Y, Y, Y, Y],
+        Some(WahaVersion::V2026_8_2),
+        None,
+    ),
+    // Plan §7 row: "Stickers (send) | ✓ | ✓ | ✓ | ✓ | 2026.8" (2026.8.2,
+    // spec R4).
+    Rule::new(
+        Action::SendSticker,
+        [Y, Y, Y, Y],
+        Some(WahaVersion::V2026_8_2),
+        None,
+    ),
+    // Plan §7 row: "Member tags | ✓ | – | ✓ | ✓ | 2026.10" (2026.10.1,
+    // spec R4).
+    Rule::new(
+        Action::MemberTags,
+        [Y, N, Y, Y],
+        Some(WahaVersion::V2026_10_1),
+        None,
+    ),
+    // Plan §7 row: "Follow / mute channel | – | ✓ | – | ✓".
+    Rule::new(Action::FollowMuteChannel, [N, Y, N, Y], None, None),
+    // Plan §7 row: "Create channel | – | ✓ | ✓ | ✓".
+    Rule::new(Action::CreateChannel, [N, Y, Y, Y], None, None),
+    // Plan §7 row: "Status audience list / delete status | – | – | ✓ | ✓ |
+    // NOWEB needs store". Research channels §5 differs (WPP `?` for an
+    // audience; NOWEB delete status without the store): see the Action docs.
+    Rule::new(Action::StatusAudience, [N, N, STORE, Y], None, None),
+    // Plan §7 row: "Event messages (RSVP) | – | – | – | ✓".
+    Rule::new(Action::EventMessages, [N, N, N, Y], None, None),
+    // Plan §7 row: "Session screenshot | ✓ | ✓ | – | –".
+    Rule::new(Action::SessionScreenshot, [Y, Y, N, N], None, None),
+    // Plan §7 row: "Scoped API keys | all | | | | 2026.4" (2026.4.3, spec R4).
+    Rule::new(
+        Action::ScopedApiKeys,
+        [Y, Y, Y, Y],
+        Some(WahaVersion::V2026_4_3),
+        None,
+    ),
+    // Plan §7 row: "Multiple sessions / media sending | all | | | | Before
+    // 2026.6 the CORE tier allowed 1 session and no media" (sessions).
+    Rule::new(
+        Action::MultipleSessions,
+        [Y, Y, Y, Y],
+        None,
+        CORE_BEFORE_2026_6_1,
+    ),
+    // Plan §7 row: "Multiple sessions / media sending | all | | | | Before
+    // 2026.6 the CORE tier allowed 1 session and no media" (media).
+    Rule::new(Action::SendMedia, [Y, Y, Y, Y], None, CORE_BEFORE_2026_6_1),
+];
+
+/// The rule for `action`. A test checks that every action has exactly one.
 pub(crate) fn rule(action: Action) -> Option<&'static Rule> {
     TABLE.iter().find(|rule| rule.action == action)
 }
 
-/// The rule's answer for this server and session.
+impl SessionFacts {
+    /// Whether the session's config meets `condition`; `None` without a
+    /// config.
+    fn meets(&self, condition: SessionCondition) -> Option<bool> {
+        match condition {
+            SessionCondition::NowebStoreEnabled => self.noweb_store_enabled,
+            SessionCondition::WebjsTagsEventsOn => self.webjs_tags_events_on,
+        }
+    }
+}
+
+/// The rule's answer for this server and session (spec R3).
+///
+/// The checks run in R3's order, and any definite `No` wins over
+/// `Unknown`: a `–` cell, then a known version below the minimum, then
+/// the CORE tier limit, then a failed session condition. `Unknown` comes
+/// from a `?` cell, an unknown engine, an unknown version where a minimum
+/// applies, or a session condition without a config.
 pub(crate) fn evaluate(
-    _rule: &Rule,
-    _server: &ServerFacts,
-    _session: Option<&SessionFacts>,
+    rule: &Rule,
+    server: &ServerFacts,
+    session: Option<&SessionFacts>,
 ) -> Capability {
-    Capability::Unknown
+    let cell = rule.cells.get(server.engine);
+    if cell == Some(Cell::No) {
+        return Capability::No(Reason::EngineUnsupported);
+    }
+    if let (Some(min), Some(version)) = (&rule.min_version, &server.version)
+        && version < min
+    {
+        return Capability::No(Reason::VersionTooOld { min: min.clone() });
+    }
+    if let Some(TierGate::CoreBefore(cutoff)) = &rule.tier
+        && server.tier == Tier::Core
+        && server
+            .version
+            .as_ref()
+            .is_some_and(|version| version < cutoff)
+    {
+        return Capability::No(Reason::TierLimit);
+    }
+    let mut unknown = matches!(cell, None | Some(Cell::Unknown))
+        || (rule.min_version.is_some() && server.version.is_none());
+    if let Some(Cell::Needs(condition)) = cell {
+        match session.and_then(|session| session.meets(condition)) {
+            Some(false) => return Capability::No(Reason::SessionConfig),
+            Some(true) => {}
+            None => unknown = true,
+        }
+    }
+    if unknown {
+        Capability::Unknown
+    } else {
+        Capability::Yes
+    }
 }
 
 #[cfg(test)]
@@ -366,8 +591,10 @@ mod tests {
             .filter_map(|rule| Some((rule.action, rule.min_version.as_ref()?.as_str())))
             .collect();
         gated.sort();
-        let mut expected: Vec<(Action, &str)> =
-            GATES.iter().map(|(action, _, min)| (*action, *min)).collect();
+        let mut expected: Vec<(Action, &str)> = GATES
+            .iter()
+            .map(|(action, _, min)| (*action, *min))
+            .collect();
         expected.sort();
         assert_eq!(gated, expected);
     }
@@ -405,7 +632,7 @@ mod tests {
             );
         }
         // A positive control: an ungated ✓ cell stays Yes.
-        assert_eq!(caps.can(&unversioned, None, Action::ArchiveChat), YES);
+        assert_eq!(caps.can(&unversioned, None, Action::ChatsApi), YES);
     }
 
     // ---- AC3: session conditions ----------------------------------------
@@ -418,9 +645,17 @@ mod tests {
         let on = session(r#"{"noweb":{"store":{"enabled":true}}}"#);
         let no_config = SessionFacts::from_config_json(None);
         for action in [Action::ChatsApi, Action::StatusAudience] {
-            assert_eq!(caps.can(&noweb, Some(&off), action), NO_CONFIG, "{action:?}");
+            assert_eq!(
+                caps.can(&noweb, Some(&off), action),
+                NO_CONFIG,
+                "{action:?}"
+            );
             assert_eq!(caps.can(&noweb, Some(&on), action), YES, "{action:?}");
-            assert_eq!(caps.can(&noweb, Some(&no_config), action), UNKNOWN, "{action:?}");
+            assert_eq!(
+                caps.can(&noweb, Some(&no_config), action),
+                UNKNOWN,
+                "{action:?}"
+            );
             assert_eq!(caps.can(&noweb, None, action), UNKNOWN, "{action:?}");
         }
     }
@@ -453,7 +688,11 @@ mod tests {
             (Engine::Gows, Action::AckPresenceEvents),
         ] {
             let facts = current(engine);
-            assert_eq!(caps.can(&facts, Some(&off), action), YES, "{engine:?} {action:?}");
+            assert_eq!(
+                caps.can(&facts, Some(&off), action),
+                YES,
+                "{engine:?} {action:?}"
+            );
             assert_eq!(caps.can(&facts, None, action), YES, "{engine:?} {action:?}");
         }
     }

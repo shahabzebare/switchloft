@@ -14,6 +14,7 @@
 
 mod table;
 
+use serde_json::Value;
 use waha_types::{Engine, ServerId, Tier, WahaVersion};
 
 /// What a server is known to run: the input to [`Caps::can`] for every
@@ -45,9 +46,24 @@ pub struct SessionFacts {
 }
 
 impl SessionFacts {
-    /// The facts in a session's `config_json` column.
-    pub fn from_config_json(_config_json: Option<&str>) -> Self {
-        Self::default()
+    /// The facts in a session's `config_json` column (the session's
+    /// `config` object).
+    ///
+    /// - No config, or text that isn't a JSON object: both flags unknown,
+    ///   so the rules that depend on them answer `Unknown`.
+    /// - A config object: each flag is on only when it is `true`. WAHA
+    ///   defaults both to false (research engines §2.5), and §8.1 item 5
+    ///   treats anything but `true` as off.
+    pub fn from_config_json(config_json: Option<&str>) -> Self {
+        let config = config_json.and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let Some(config) = config.filter(Value::is_object) else {
+            return Self::default();
+        };
+        let is_true = |pointer: &str| Some(config.pointer(pointer) == Some(&Value::Bool(true)));
+        Self {
+            noweb_store_enabled: is_true("/noweb/store/enabled"),
+            webjs_tags_events_on: is_true("/webjs/tagsEventsOn"),
+        }
     }
 }
 
