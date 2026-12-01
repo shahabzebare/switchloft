@@ -141,8 +141,10 @@ pub enum ApiError {
         trace_id: Option<String>,
     },
     /// The request couldn't be built, so nothing was sent: a path segment
-    /// the URL can't carry (`.`, `..`, empty), or a body that doesn't
-    /// serialize to JSON.
+    /// the URL can't carry (`.`, `..`, empty), a dynamic segment that wasn't
+    /// percent-encoded with `path::segment` (a raw `@`, a reserved character
+    /// or a broken `%XX` escape, R4), or a body that doesn't serialize to
+    /// JSON.
     #[error("invalid request: {reason}")]
     InvalidRequest {
         /// Why, without the path or body.
