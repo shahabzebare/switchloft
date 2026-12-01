@@ -170,7 +170,8 @@ switchloft/
 | WebSocket | tokio-tungstenite | 0.30.0 |
 | JSON | serde · serde_json | 1.0.229 · 1.0.154 |
 | SQLite | rusqlite (bundled, FTS5) + rusqlite_migration | 0.43.0 + 2.9.0 |
-| Keychain | keyring | 4.2.0 |
+| Keychain | keyring · keyring-core | 4.2.0 · 1.1.0 |
+| Secrets file (Linux fallback) and wiping | argon2 0.6.0 · chacha20poly1305 0.11.0 · getrandom 0.4.3 · zeroize 1.9.2 | |
 | Updates | velopack | 1.2.161 |
 | SSH tunnel | russh | 0.65.4 |
 | Voice | opus 0.4.0 · ogg 0.9.2 · cpal 0.18.2 · symphonia 0.6.1 (fallback decode) | |
@@ -271,6 +272,7 @@ Crate naming: `waha-*` crates model the WAHA protocol (`waha-types`, `waha-api`,
 
 ### 4.8 `switchloft-sys`
 - **Keychain** (`keyring`): Windows Credential Manager, macOS Keychain, Linux Secret Service. Fallback: a file encrypted with a user passphrase when no Secret Service exists.
+  - The fallback is `<app data dir>/secrets.enc`: a versioned header (magic, version, Argon2id settings, salt, nonce) and an XChaCha20-Poly1305 ciphertext of a JSON map from key ref to key. The key is derived with Argon2id and kept in memory for the session only; the passphrase is never stored. Stores that share the file lock `secrets.enc.lock` and reload the file before each change, so no write is lost. Built on Linux only (spec M1-12).
 - **Updater** (`velopack`): GitHub Releases feed with stable/beta channels. Flatpak builds disable it (Flathub updates them).
 - **SSH tunnel** (v1.0, `russh`): key/agent auth, local port-forward to the WAHA port, and auto-reconnect alongside the WebSocket.
 - **TLS options:** system roots, custom CA file, or a pinned SHA-256 certificate fingerprint. A warning is shown for plain `http://` to non-localhost hosts.

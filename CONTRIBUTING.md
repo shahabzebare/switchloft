@@ -32,8 +32,9 @@ Desktop build tools for your OS:
 | `just fixtures` | Generates the 10k test chat (messages, images) into `tools/fixtures/generated/` (git-ignored). See `tools/fixtures/README.md` |
 | `just test` | Runs the Rust and Flutter tests |
 | `just fmt` | Formats Rust and Dart code |
-| `just lint` | Runs clippy (warnings as errors) and `flutter analyze` |
+| `just lint` | Runs clippy (warnings as errors) and `flutter analyze`, then `just check-secrets` |
 | `just run` | Runs the desktop app in debug mode |
+| `just check-secrets` | Fails if the bridge crate mentions `Secret`, `SecretStore` or `expose(`: secrets never cross the bridge |
 
 ## CI and required checks
 
@@ -41,7 +42,7 @@ Desktop build tools for your OS:
 
 | Job | What it runs | Reproduce locally |
 |---|---|---|
-| `rust` (one per OS) | `cargo fmt --check`, clippy with warnings as errors, `cargo test`, the crate dependency check | `just lint-rust && just test-rust && just check-deps` |
+| `rust` (one per OS) | `cargo fmt --check`, clippy with warnings as errors, `cargo test`, the crate dependency check, the secrets-in-the-bridge check. On Linux also: the Secret Service fallback test | `just lint-rust && just test-rust && just check-deps && just check-secrets`. Linux only: `cd core && cargo test -p switchloft-sys --lib -- --ignored --exact secrets::tests::linux_without_secret_service_opens_locked_file_store` (needs a machine without a Secret Service) |
 | `app` (one per OS) | `just setup`, `dart format` check, `flutter analyze`, `flutter test` (golden tests on Linux only), and a debug desktop build that also compiles the Rust core | `just setup && just lint-app && just test-app`, then `flutter build <os> --debug` in `app/` |
 | `codegen drift` (Linux) | Regenerates the flutter_rust_bridge code and fails if it differs from what's committed | `just codegen && git status --porcelain` (must print nothing) |
 | `ci-ok` | Passes only if every job above passed | |
@@ -49,6 +50,16 @@ Desktop build tools for your OS:
 **Required checks on `main`:** `ci-ok`, and `Claude review` from [`claude-pr-review.yml`](.github/workflows/claude-pr-review.yml). A new push cancels the previous run of the same pull request. Every push to `main` runs to the end.
 
 **macOS before merging:** pull request CI has no macOS job, so on a Mac run `just lint` and `just test` before you push. To run the full three-OS matrix on a branch, open *Actions → CI → Run workflow* and pick the branch, or run `gh workflow run ci.yml --ref <branch>`. Do this before merging anything that could break only on macOS, such as changes to the Xcode project, cargokit or a macOS plugin.
+
+**The secrets file's `cfg` cases:** `switchloft-sys` builds the encrypted secrets file only on Linux with the `file-fallback` feature, and in tests. CI builds each OS with default features only, so when you change those `cfg`s, check every case from any machine (add the targets once with `rustup target add x86_64-unknown-linux-gnu x86_64-pc-windows-msvc`):
+
+```sh
+cd core
+for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+  cargo clippy -p switchloft-sys --target "$target" --all-targets -- -D warnings
+  cargo clippy -p switchloft-sys --target "$target" --no-default-features --all-targets -- -D warnings
+done
+```
 
 **Spike builds:** for downloadable Windows and Linux builds of a branch, open *Actions → Spike builds → Run workflow* and enter the branch, tag or commit. Each build is uploaded as `switchloft-spike-<os>-<commit>` and kept for 14 days. Spike tasks add their files to its "Spike data" step.
 

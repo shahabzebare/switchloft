@@ -54,6 +54,20 @@ jobs:
         run: just test-rust
       - name: Crate dependency direction
         run: just check-deps
+      - name: Secrets stay out of the bridge
+        run: just check-secrets
+      # Linux CI has no Secret Service, so the real detection must fail and
+      # fall back to the encrypted file (spec M1-12, AC6). The test is ignored
+      # in `just test` (a Linux desktop with GNOME Keyring has a Secret
+      # Service); this step runs it by name and fails unless exactly one test
+      # ran and passed.
+      - name: Secret Service fallback (Linux)
+        if: runner.os == 'Linux'
+        working-directory: core
+        run: |
+          out=$(cargo test -p switchloft-sys --lib -- --ignored --exact secrets::tests::linux_without_secret_service_opens_locked_file_store 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          grep -q 'test result: ok. 1 passed' <<< "$out"
 
   app:
     name: app (${{ matrix.os }})

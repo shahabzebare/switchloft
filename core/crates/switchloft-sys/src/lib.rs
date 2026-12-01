@@ -4,6 +4,10 @@
 
 pub mod logging;
 
+// API key storage: the OS keychain, with an encrypted-file fallback on Linux
+// (spec M1-12). The module's own docs (in secrets/mod.rs) describe it.
+pub mod secrets;
+
 /// The crate's package name, used by the workspace smoke tests.
 pub fn crate_name() -> &'static str {
     env!("CARGO_PKG_NAME")

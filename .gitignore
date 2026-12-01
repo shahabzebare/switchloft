@@ -38,6 +38,8 @@ tools/fixtures/generated/
 *.p12
 *.keystore
 secrets/
+# ...except the switchloft-sys secrets module's source code (spec M1-12).
+!core/crates/switchloft-sys/src/secrets/
 
 # Python helpers (brand tools)
 .venv/
