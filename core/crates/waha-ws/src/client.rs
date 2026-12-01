@@ -248,6 +248,18 @@ mod tests {
         ));
     }
 
+    /// An idle timeout of `Duration::MAX` ("never time out") is refused at
+    /// spawn, before the task could overflow the clock and panic.
+    #[tokio::test]
+    async fn spawn_rejects_a_heartbeat_too_long_for_the_clock() {
+        let mut never = config("http://127.0.0.1:9");
+        never.heartbeat.idle_timeout = std::time::Duration::MAX;
+        assert!(matches!(
+            WsClient::spawn(never).err(),
+            Some(WsError::InvalidHeartbeat(_))
+        ));
+    }
+
     #[tokio::test]
     async fn spawn_returns_a_running_client() {
         let (handle, _outputs) = WsClient::spawn(config("http://127.0.0.1:9")).expect("spawns");

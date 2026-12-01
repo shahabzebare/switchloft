@@ -239,6 +239,7 @@ impl WsConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     /// The list as Plan §4.4 writes it.
     const PLAN_4_4: &str = "session.status, message.any, message.ack, message.ack.group, \
@@ -357,5 +358,71 @@ mod tests {
             no_connect_time.validate(),
             Err(WsError::InvalidConnectTimeout)
         );
+    }
+
+    /// `Duration::MAX` as "never time out" would overflow the clock when the
+    /// task computes its first deadline, and panic there. A ping interval or
+    /// idle timeout over an hour is refused up front.
+    #[test]
+    fn a_heartbeat_longer_than_an_hour_is_rejected() {
+        let hour = Duration::from_secs(3_600);
+        let ten = Duration::from_secs(10);
+        let nano = Duration::from_nanos(1);
+        let too_long = [
+            (ten, Duration::MAX),
+            (ten, hour + nano),
+            (hour + nano, hour * 2),
+            (Duration::MAX - nano, Duration::MAX),
+        ];
+        for (ping_every, idle_timeout) in too_long {
+            let mut config = config();
+            config.heartbeat = Heartbeat {
+                ping_every,
+                idle_timeout,
+            };
+            assert!(
+                matches!(config.validate(), Err(WsError::InvalidHeartbeat(_))),
+                "{ping_every:?} / {idle_timeout:?}"
+            );
+        }
+        let mut longest = config();
+        longest.heartbeat = Heartbeat {
+            ping_every: hour - ten,
+            idle_timeout: hour,
+        };
+        assert_eq!(longest.validate(), Ok(()));
+    }
+
+    /// Mostly durations up to two hours, so both sides of the bound are
+    /// tried, and some anywhere up to `Duration::MAX`.
+    fn arb_duration() -> impl Strategy<Value = Duration> {
+        prop_oneof![
+            3 => (0_u64..=7_200_000_000_000).prop_map(Duration::from_nanos),
+            1 => (any::<u64>(), 0_u32..1_000_000_000)
+                .prop_map(|(secs, nanos)| Duration::new(secs, nanos)),
+        ]
+    }
+
+    proptest! {
+        /// Whatever the heartbeat, `validate` refuses it or every deadline
+        /// the task computes from it fits the clock: the idle deadline, the
+        /// first ping and the one after it.
+        #[test]
+        fn any_heartbeat_is_rejected_or_fits_the_clock(
+            ping_every in arb_duration(),
+            idle_timeout in arb_duration(),
+        ) {
+            let mut config = config();
+            config.heartbeat = Heartbeat { ping_every, idle_timeout };
+            if config.validate().is_ok() {
+                let now = std::time::Instant::now();
+                prop_assert!(now.checked_add(idle_timeout).is_some());
+                prop_assert!(
+                    now.checked_add(ping_every)
+                        .and_then(|first| first.checked_add(ping_every))
+                        .is_some()
+                );
+            }
+        }
     }
 }
