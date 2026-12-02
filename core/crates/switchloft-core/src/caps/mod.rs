@@ -895,6 +895,14 @@ mod tests {
             self.saves.load(Ordering::SeqCst)
         }
 
+        /// How many saves wait in the queue, not landed yet.
+        fn queued(&self) -> usize {
+            self.queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len()
+        }
+
         /// Lands every queued save, in the order they were queued.
         async fn commit(&self) {
             let queue =
@@ -940,26 +948,36 @@ mod tests {
         std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut *future).poll(cx))).await
     }
 
-    /// Runs `future` until it waits on a queued save, lands every queued
-    /// save, then runs it to the end.
+    /// Runs `future` to the end, landing every queued save each time it
+    /// waits. It may only wait on queued saves: when it waits with none
+    /// queued, or still waits after `ROUNDS` commits, the test fails
+    /// instead of hanging.
     async fn run_committing<F: Future>(store: &QueuedSaves, future: F) -> F::Output {
+        const ROUNDS: usize = 8;
         let mut future = pin!(future);
-        let polled = poll_once(&mut future).await;
-        store.commit().await;
-        match polled {
-            Poll::Ready(output) => output,
-            Poll::Pending => future.await,
+        for _ in 0..ROUNDS {
+            if let Poll::Ready(output) = poll_once(&mut future).await {
+                return output;
+            }
+            assert!(
+                store.queued() > 0,
+                "waits on something other than a queued save"
+            );
+            store.commit().await;
         }
+        panic!("still waits after {ROUNDS} rounds of commits");
     }
 
-    /// Polls a `load` or `learn` once, then drops it while it waits on its
-    /// queued save, as a timeout or a `select!` would.
-    async fn cancel_once_queued<F: Future>(future: F, what: &str) {
+    /// Polls a `load` or `learn` once, then drops it while it waits on the
+    /// one save it queued, as a timeout or a `select!` would.
+    async fn cancel_once_queued<F: Future>(store: &QueuedSaves, future: F, what: &str) {
+        let saves = store.saves();
         let mut future = pin!(future);
         assert!(
             poll_once(&mut future).await.is_pending(),
             "{what}: waits on its queued save"
         );
+        assert_eq!(store.saves(), saves + 1, "{what}: queued one save");
     }
 
     /// A fresh registry that has loaded `facts` from `store`.
@@ -1472,6 +1490,7 @@ mod tests {
                 caps.load(&store, &old).await.expect("loads");
             }
             cancel_once_queued(
+                &store,
                 caps.learn(&store, &old, Action::Forward, Learned::Unsupported),
                 &format!("load_first {load_first}"),
             )
@@ -1504,6 +1523,7 @@ mod tests {
         let store = QueuedSaves::new();
         let caps = loaded(&store, &gows).await;
         cancel_once_queued(
+            &store,
             caps.learn(&store, &gows, Action::Forward, Learned::Unsupported),
             "the learn",
         )
@@ -1547,7 +1567,7 @@ mod tests {
             .await
             .expect("seeds");
         let caps = Caps::new();
-        cancel_once_queued(caps.load(&store, &new), "the upgrade's clear").await;
+        cancel_once_queued(&store, caps.load(&store, &new), "the upgrade's clear").await;
 
         run_committing(&store, caps.load(&store, &old))
             .await
@@ -1573,6 +1593,7 @@ mod tests {
         // Nothing stored and nothing learned: nothing to save.
         let caps = loaded(&store, &gows).await;
         cancel_once_queued(
+            &store,
             caps.learn(&store, &gows, Action::Forward, Learned::Unsupported),
             "the learn",
         )
