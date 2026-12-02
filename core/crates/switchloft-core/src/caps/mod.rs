@@ -311,12 +311,21 @@ impl Action {
 /// current facts is ignored, and replaced on the next load or learn
 /// (spec R6).
 ///
-/// Dropping a `load` or `learn` future (a timeout, a `select!`) is safe.
-/// The store may still land a save its caller stopped waiting for, as
-/// `Store::write` does, and a read may not show it yet. So the registry
-/// keeps that save's set: the next `load` or `learn` that reaches the
-/// store for that server starts from it instead of a read, and saves
-/// again, after that one. A failed save is kept the same way.
+/// Dropping a `load` or `learn` future (a timeout, a `select!`) is safe,
+/// and so is a store call that fails. The registry keeps what a read of
+/// the store may not show yet:
+///
+/// - A save its caller stopped waiting for, or that failed. The store may
+///   still land it, as `Store::write` does, and a read may not show it
+///   yet. The next `load` or `learn` that reaches the store for that
+///   server starts from that save's set instead of a read, and saves
+///   again, after that one.
+/// - A `learn` that moved memory to an engine and version, then stopped
+///   at its read of the store. The stored set predates that move, so the
+///   next `load` or `learn` for any other facts drops it, even when it
+///   was saved for them: v1, v2, v1 finds none (R6). A `learn` with an
+///   unknown engine or version records no move, so a failed probe never
+///   drops what was learned.
 #[derive(Debug, Default)]
 pub struct Caps {
     /// The learned answers per server. `can` reads it. `load` and `learn`
@@ -326,12 +335,52 @@ pub struct Caps {
     /// Held by `load` and `learn` from before they change memory until
     /// their save is done, so memory and the store change in one order.
     ///
-    /// It holds, per server, the set of the last save that didn't
-    /// finish: its caller stopped waiting, or it failed. The store may
-    /// still land that save after the lock is free, so a read may not
-    /// show what the store will hold. The next sync for the server starts
-    /// from this set instead of a read, and saves even if nothing changed.
-    persist: tokio::sync::Mutex<HashMap<ServerId, LearnedSet>>,
+    /// It holds, per server, what a read of the store may not show:
+    /// see [`Unsaved`].
+    persist: tokio::sync::Mutex<HashMap<ServerId, Unsaved>>,
+}
+
+/// What a read of one server's stored set may not show, kept under
+/// `persist` until a sync for the server finishes.
+#[derive(Debug)]
+enum Unsaved {
+    /// The set of the last save that didn't finish: its caller stopped
+    /// waiting, or it failed. The store may still land that save after
+    /// the lock is free, so a read may not show what the store will hold.
+    /// The next sync starts from this set instead of a read, and saves
+    /// even if nothing changed.
+    Set(LearnedSet),
+    /// A `learn` moved memory to these facts, both known, and its sync
+    /// didn't finish reading the store: the read was cancelled or failed.
+    /// The stored set was saved before the move: a sync for these facts
+    /// may still merge it, a sync for any other facts drops it.
+    Moved {
+        /// The engine memory moved to.
+        engine: Engine,
+        /// The version memory moved to: always `Some`.
+        version: Option<WahaVersion>,
+    },
+}
+
+impl Unsaved {
+    /// A move to `server`'s facts.
+    fn moved_to(server: &ServerFacts) -> Self {
+        Self::Moved {
+            engine: server.engine,
+            version: server.version.clone(),
+        }
+    }
+
+    /// Whether this is a move to facts other than `server`'s, so the
+    /// stored set is stale for them.
+    fn moved_away_from(&self, server: &ServerFacts) -> bool {
+        match self {
+            Self::Moved { engine, version } => {
+                *engine != server.engine || *version != server.version
+            }
+            Self::Set(_) => false,
+        }
+    }
 }
 
 /// One server's learned answers in memory.
@@ -451,7 +500,10 @@ impl Caps {
         }
         match snapshot {
             Some(set) => save(store, &mut unsaved, server.id, set).await,
-            None => self.sync(store, server, &mut unsaved).await,
+            None => {
+                note_move(&mut unsaved, server);
+                self.sync(store, server, &mut unsaved).await
+            }
         }
     }
 
@@ -482,18 +534,27 @@ impl Caps {
     /// set with another engine or version is dropped, and an empty set
     /// tagged with the current facts replaces it in the store.
     ///
-    /// When an earlier save for the server didn't finish (`unsaved`), its
-    /// set stands for the stored one: it is what the store holds once that
-    /// save lands, or what it was meant to hold if the save failed. The
-    /// store isn't read, and the result is saved even if it is the same,
-    /// so that it lands last.
+    /// When an earlier save for the server didn't finish
+    /// ([`Unsaved::Set`]), its set stands for the stored one: it is what
+    /// the store holds once that save lands, or what it was meant to hold
+    /// if the save failed. The store isn't read, and the result is saved
+    /// even if it is the same, so that it lands last.
+    ///
+    /// When a `learn` moved memory to other facts and stopped at its read
+    /// ([`Unsaved::Moved`]), the stored set is dropped even if it matches
+    /// these facts: it was saved before that move.
     async fn sync(
         &self,
         store: &impl LearnedStore,
         server: &ServerFacts,
-        unsaved: &mut HashMap<ServerId, LearnedSet>,
+        unsaved: &mut HashMap<ServerId, Unsaved>,
     ) -> Result<(), CapsError> {
-        let unfinished = unsaved.get(&server.id).cloned();
+        let pending = unsaved.get(&server.id);
+        let unfinished = match pending {
+            Some(Unsaved::Set(set)) => Some(set.clone()),
+            Some(Unsaved::Moved { .. }) | None => None,
+        };
+        let moved_away = pending.is_some_and(|pending| pending.moved_away_from(server));
         let forced = unfinished.is_some();
         let stored = match unfinished {
             Some(set) => Some(set),
@@ -503,7 +564,7 @@ impl Caps {
             let mut slots = self.slots_mut();
             let mut set = stored
                 .clone()
-                .filter(|stored| stored.is_for(server))
+                .filter(|stored| !moved_away && stored.is_for(server))
                 .unwrap_or_else(|| LearnedSet::new(server));
             if let Some(slot) = slots.get(&server.id).filter(|slot| slot.set.is_for(server)) {
                 set.extend_from(&slot.set);
@@ -523,14 +584,40 @@ impl Caps {
             );
             to_save
         };
-        if let Some(set) = to_save {
-            save(store, unsaved, server.id, set).await?;
-            if let Some(slot) = self.slots_mut().get_mut(&server.id) {
-                slot.synced = true;
+        match to_save {
+            Some(set) => {
+                save(store, unsaved, server.id, set).await?;
+                if let Some(slot) = self.slots_mut().get_mut(&server.id) {
+                    slot.synced = true;
+                }
+            }
+            // The store already holds the set for these facts (not
+            // forced, so no unfinished save): a recorded move is done.
+            None => {
+                unsaved.remove(&server.id);
             }
         }
         Ok(())
     }
+}
+
+/// Records, before a `learn` reads the store, that it moved memory to
+/// `server`'s facts, so a read that is cancelled or fails can't undo the
+/// move.
+///
+/// - Nothing recorded: records the move.
+/// - A move to the same facts, or a save that didn't finish: kept.
+/// - A move to other facts: the stored set was saved before both moves,
+///   so it is stale whatever facts it was saved for. An empty set for
+///   `server`'s facts stands for it, as an unfinished save's set would:
+///   the sync doesn't read the store, and saves.
+fn note_move(unsaved: &mut HashMap<ServerId, Unsaved>, server: &ServerFacts) {
+    let note = match unsaved.get(&server.id) {
+        None => Unsaved::moved_to(server),
+        Some(pending) if pending.moved_away_from(server) => Unsaved::Set(LearnedSet::new(server)),
+        Some(_) => return,
+    };
+    unsaved.insert(server.id, note);
 }
 
 /// Saves `set` for `server`, keeping a copy in `unsaved` until the store
@@ -538,11 +625,11 @@ impl Caps {
 /// copy stays there, and the next sync for the server starts from it.
 async fn save(
     store: &impl LearnedStore,
-    unsaved: &mut HashMap<ServerId, LearnedSet>,
+    unsaved: &mut HashMap<ServerId, Unsaved>,
     server: ServerId,
     set: LearnedSet,
 ) -> Result<(), CapsError> {
-    unsaved.insert(server, set.clone());
+    unsaved.insert(server, Unsaved::Set(set.clone()));
     store.save(server, set).await?;
     unsaved.remove(&server);
     Ok(())
