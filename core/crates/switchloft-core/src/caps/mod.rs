@@ -750,6 +750,8 @@ mod tests {
     struct QueuedSaves {
         landed: MemoryLearnedStore,
         queue: Mutex<Vec<(ServerId, LearnedSet, oneshot::Sender<()>)>>,
+        /// Every save called so far, landed or not.
+        saves: AtomicUsize,
     }
 
     impl QueuedSaves {
@@ -757,7 +759,13 @@ mod tests {
             Self {
                 landed: MemoryLearnedStore::new(),
                 queue: Mutex::new(Vec::new()),
+                saves: AtomicUsize::new(0),
             }
+        }
+
+        /// How many saves were called so far.
+        fn saves(&self) -> usize {
+            self.saves.load(Ordering::SeqCst)
         }
 
         /// Lands every queued save, in the order they were queued.
@@ -787,6 +795,7 @@ mod tests {
             set: LearnedSet,
         ) -> impl Future<Output = Result<(), CapsError>> + Send {
             let (done, landed) = oneshot::channel();
+            self.saves.fetch_add(1, Ordering::SeqCst);
             self.queue
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1357,6 +1366,36 @@ mod tests {
                 "load_first {load_first}: the old answers were dropped"
             );
         }
+    }
+
+    /// Once a save that followed a cancelled one has finished, nothing
+    /// is unfinished any more: a further `load` with nothing new saves
+    /// nothing, and doesn't write on every re-probe.
+    #[tokio::test]
+    async fn a_finished_save_ends_the_extra_saves_after_a_cancelled_one() {
+        let gows = gows();
+        let store = QueuedSaves::new();
+        let caps = loaded(&store, &gows).await;
+        cancel_once_queued(
+            caps.learn(&store, &gows, Action::Forward, Learned::Unsupported),
+            "the learn",
+        )
+        .await;
+        store.commit().await;
+        assert_eq!(store.saves(), 1, "the cancelled save landed");
+
+        // The store holds the set now, but that save never told the
+        // registry so: the next load saves once more.
+        run_committing(&store, caps.load(&store, &gows))
+            .await
+            .expect("loads");
+        assert_eq!(store.saves(), 2, "one save after the cancelled one");
+
+        run_committing(&store, caps.load(&store, &gows))
+            .await
+            .expect("loads");
+        assert_eq!(store.saves(), 2, "nothing new to save");
+        assert_eq!(caps.can(&gows, None, Action::Forward), LEARNED_NO);
     }
 
     /// The stored set for `server`: `gows {Forward: Unsupported}`.
