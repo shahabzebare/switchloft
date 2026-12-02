@@ -1,0 +1,53 @@
+//! Full-text search over messages (spec M1-11, Plan §4.5).
+//!
+//! - [`normalize_for_search`] turns text into the form the index holds:
+//!   Arabic letter variants folded, tatweel, harakat and ZWNJ removed,
+//!   lowercased. The same function, with the store's [`NormalizeOptions`],
+//!   runs on indexed text and on query text.
+//! - [`index_message`] stores a message's normalized body and sender name
+//!   in `message_search`, whose triggers keep the FTS5 index `messages_fts`
+//!   in sync. Call it in the same write operation as
+//!   [`messages::upsert`](crate::repo::messages::upsert), with the body that
+//!   was stored.
+//! - [`search`] pages through the messages that have a word starting with
+//!   each query word, newest first, with a marked snippet per hit. Revoked
+//!   messages are left out.
+//!
+//! The index remembers what it was built with (the [`NORMALIZE_VERSION`],
+//! the options and the Unicode versions) in `settings` under
+//! [`NORMALIZE_SETTINGS_KEY`]. When any of them differs,
+//! [`Store::open`](crate::Store::open) rebuilds the index before it returns.
+//!
+//! Snippets show normalized text, not what the sender wrote; the search UI
+//! (#84) can highlight the original. A word with an attached clitic isn't
+//! found by its stem (`الكتاب` for `كتاب`): Plan §4.5 defers a trigram index.
+//!
+//! Arabic marks other than the harakat are kept (R1 names only U+064B to
+//! U+0652; whether to remove more is open question 2 on #31): superscript
+//! alef (U+0670), the Quranic marks (U+0610 to U+061A, U+06D6 to U+06ED),
+//! U+0656 to U+065F, and hamza or madda on a letter they don't compose
+//! with. FTS5's unicode61 tokenizer splits words at them, so a word written
+//! with one, such as `الرحمٰن` or `اللّٰه`, is found by its marked form or
+//! by the part before the mark, but not by its plain spelling (`الرحمن`,
+//! `الله`).
+//!
+//! **Privacy:** `message_search` holds message text and sender names, and
+//! queries, hits and snippets are personal data. Never log them at `info`
+//! or above.
+
+mod index;
+mod normalize;
+mod query;
+
+#[cfg(test)]
+mod corpus_tests;
+
+pub use index::index_message;
+pub(crate) use index::{IndexMarker, ensure_current};
+pub use normalize::{NORMALIZE_VERSION, NormalizeOptions, normalize_for_search};
+pub use query::{
+    MAX_QUERY_CHARS, MAX_QUERY_TERMS, SNIPPET_END, SNIPPET_START, SearchHit, SearchQuery, search,
+};
+
+/// The `settings` key that records what the search index was built with.
+pub const NORMALIZE_SETTINGS_KEY: &str = "search.normalize";
