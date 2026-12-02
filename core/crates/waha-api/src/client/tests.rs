@@ -1275,3 +1275,45 @@ async fn request_logs_name_the_scope() {
         assert!(line.contains("sales-team"), "{line}");
     }
 }
+
+/// The scope's session name goes through the same redaction as the path:
+/// a session named after the key, or holding an `x-api-key=` value, must
+/// not put either secret in the span that every line of the request carries.
+#[tokio::test]
+async fn request_logs_never_show_the_key_in_the_scope() {
+    let logs = LogCapture::start();
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let client = client(&server.uri());
+    for name in [
+        format!("team-{KEY}"),
+        "x-api-key=another-secret".to_owned(),
+    ] {
+        let err = client
+            .get::<Value>(Scope::Session(name), "/api/sessions", &[])
+            .await
+            .expect_err("503");
+        assert!(
+            matches!(err, ApiError::Server { status: 503, .. }),
+            "{err:?}"
+        );
+    }
+
+    let output = logs.text();
+    assert!(!output.contains(KEY), "{output}");
+    assert!(!output.contains("another-secret"), "{output}");
+    // The lines were logged inside the span, so the checks above mean
+    // something.
+    let failed: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("WAHA request failed"))
+        .collect();
+    assert_eq!(failed.len(), 8, "{output}");
+    for line in failed {
+        assert!(line.contains("Session(\""), "{line}");
+        assert!(line.contains(REDACTED), "{line}");
+    }
+}
