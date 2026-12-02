@@ -4,6 +4,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::io;
+use std::ops::Range;
 
 use waha_types::redact::{REDACTED, scrub};
 
@@ -15,6 +16,9 @@ const EXCERPT_CHARS: usize = 200;
 /// message capping (research sending §8). Matched in any ASCII case.
 const TIMELOCK_MARKER: &str = "server returned error 463";
 const CAPPED_MARKER: &str = "server returned error 475";
+
+/// The name [`scrub`] masks the value after, in any ASCII case.
+const KEY_MARKER: &str = "x-api-key";
 
 /// Why a WAHA request failed.
 ///
@@ -478,12 +482,49 @@ pub(crate) fn network_kind(err: &reqwest::Error) -> NetworkKind {
 
 /// Scrubs `text` ([`waha_types::redact::scrub`]) and masks every literal copy
 /// of the client's key.
+///
+/// Copies of the key are masked before the scrub, so a key with a space or a
+/// quote is masked whole where scrub would end an `x-api-key` value inside
+/// it. Copies that overlap an `x-api-key` marker are masked after the scrub
+/// instead, so the marker still finds its value.
 pub(crate) fn redact(text: &str, key: Option<&str>) -> String {
-    let scrubbed = scrub(text);
-    match key {
-        Some(key) if !key.is_empty() && scrubbed.contains(key) => scrubbed.replace(key, REDACTED),
-        _ => scrubbed.into_owned(),
+    let Some(key) = key.filter(|key| !key.is_empty()) else {
+        return scrub(text).into_owned();
+    };
+    let markers = marker_spans(text);
+    let early = mask_copies(text, key, |copy| {
+        !markers
+            .iter()
+            .any(|marker| copy.start < marker.end && marker.start < copy.end)
+    });
+    scrub(&early).replace(key, REDACTED)
+}
+
+/// The byte ranges of every `x-api-key` in `text`, in any ASCII case.
+fn marker_spans(text: &str) -> Vec<Range<usize>> {
+    text.as_bytes()
+        .windows(KEY_MARKER.len())
+        .enumerate()
+        .filter(|(_, window)| window.eq_ignore_ascii_case(KEY_MARKER.as_bytes()))
+        .map(|(start, _)| start..start + KEY_MARKER.len())
+        .collect()
+}
+
+/// `text` with each copy of `key` that `wanted` accepts replaced by
+/// [`REDACTED`].
+fn mask_copies(text: &str, key: &str, wanted: impl Fn(&Range<usize>) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (start, _) in text.match_indices(key) {
+        let copy = start..start + key.len();
+        if wanted(&copy) {
+            out.push_str(&text[copied..copy.start]);
+            out.push_str(REDACTED);
+            copied = copy.end;
+        }
     }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// Where a JSON (de)serialization error happened, without the offending value
