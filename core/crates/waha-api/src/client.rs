@@ -319,8 +319,13 @@ impl WahaClient {
         })?;
         let mut body = body;
         let repeatable = method == Method::GET;
-        // Every line of this request, retries included, names its scope.
-        let span = tracing::debug_span!("waha_request", scope = ?scope, %method);
+        // Every line of this request, retries included, names its scope,
+        // redacted like the path. The rate limit still uses the real name.
+        let logged_scope = match &scope {
+            Scope::Server => Scope::Server,
+            Scope::Session(name) => Scope::Session(self.loggable(name)),
+        };
+        let span = tracing::debug_span!("waha_request", scope = ?logged_scope, %method);
         retry::run(&self.inner.retry, &method, || {
             let body = if repeatable {
                 body.clone()
