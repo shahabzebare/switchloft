@@ -1317,18 +1317,43 @@ async fn request_logs_never_show_the_key_in_the_scope() {
 
 /// A 32-hex-digit key fits the trace id field of `traceparent`, so a
 /// server or proxy that echoes the key there must not get it into the
-/// error, its `Debug` or the logs. The check runs before the trace id is
-/// lowercased, so an uppercase key doesn't come back in lowercase.
+/// error, its `Debug` or the logs. The trace id is lowercased, so the echo
+/// counts in any letter case, whatever the case of the configured key. Part
+/// of a longer key, a shorter key inside the trace id, and a key with a dash
+/// echoed across two fields count too.
 #[tokio::test]
 async fn traceparent_echoing_the_key_never_shows_it() {
     const HEX_KEY: &str = "0123456789abcdef0123456789abcdef";
+    // Every key below holds these 16 digits, and every echo shows them in
+    // the trace id field.
+    const SECRET: &str = "0123456789abcdef";
+    let upper = HEX_KEY.to_ascii_uppercase();
+    // The configured key, then the header's version and trace id fields.
+    let cases = [
+        (HEX_KEY.to_owned(), format!("00-{HEX_KEY}")),
+        (upper.clone(), format!("00-{upper}")),
+        (HEX_KEY.to_owned(), format!("00-{upper}")),
+        (upper.clone(), format!("00-{HEX_KEY}")),
+        (
+            format!("{HEX_KEY}fedcba9876543210fedcba9876543210"),
+            format!("00-{upper}"),
+        ),
+        (
+            SECRET.to_ascii_uppercase(),
+            format!("00-{SECRET}fedcba9876543210"),
+        ),
+        (
+            format!("ab-{SECRET}"),
+            format!("AB-{}FEDCBA9876543210", SECRET.to_ascii_uppercase()),
+        ),
+    ];
     let logs = LogCapture::start();
-    for key in [HEX_KEY.to_owned(), HEX_KEY.to_ascii_uppercase()] {
+    for (key, echo) in &cases {
         let server = MockServer::start().await;
         Mock::given(any())
             .respond_with(
                 ResponseTemplate::new(500)
-                    .insert_header("traceparent", format!("00-{key}-00f067aa0ba902b7-01")),
+                    .insert_header("traceparent", format!("{echo}-00f067aa0ba902b7-01")),
             )
             .mount(&server)
             .await;
@@ -1343,18 +1368,18 @@ async fn traceparent_echoing_the_key_never_shows_it() {
             matches!(err, ApiError::Server { status: 500, .. }),
             "{err:?}"
         );
-        assert_eq!(err.trace_id(), None, "{key}");
+        assert_eq!(err.trace_id(), None, "{key} {echo}");
         let shown = format!("{err} {err:?}").to_ascii_lowercase();
-        assert!(!shown.contains(HEX_KEY), "{shown}");
+        assert!(!shown.contains(SECRET), "{key} {echo}: {shown}");
     }
 
     let output = logs.text();
-    assert!(!output.to_ascii_lowercase().contains(HEX_KEY), "{output}");
-    // Both requests failed inside the capture, so the check above means
-    // something.
+    assert!(!output.to_ascii_lowercase().contains(SECRET), "{output}");
+    // Every request failed inside the capture, four attempts each, so the
+    // check above means something.
     let failed = output
         .lines()
         .filter(|line| line.contains("WAHA request failed"))
         .count();
-    assert_eq!(failed, 8, "{output}");
+    assert_eq!(failed, 4 * cases.len(), "{output}");
 }
