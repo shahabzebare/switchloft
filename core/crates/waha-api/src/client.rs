@@ -321,11 +321,12 @@ impl WahaClient {
         let repeatable = method == Method::GET;
         // Every line of this request, retries included, names its scope,
         // redacted like the path. The rate limit still uses the real name.
-        let logged_scope = match &scope {
-            Scope::Server => Scope::Server,
-            Scope::Session(name) => Scope::Session(self.loggable(name)),
-        };
-        let span = tracing::debug_span!("waha_request", scope = ?logged_scope, %method);
+        // The macro builds the redacted scope only when the span is enabled.
+        let span = tracing::debug_span!(
+            "waha_request",
+            scope = ?self.loggable_scope(&scope),
+            %method
+        );
         retry::run(&self.inner.retry, &method, || {
             let body = if repeatable {
                 body.clone()
@@ -455,6 +456,14 @@ impl WahaClient {
     /// `text` scrubbed and without any copy of the key.
     fn loggable(&self, text: &str) -> String {
         error::redact(text, self.key())
+    }
+
+    /// `scope` with its session name redacted like [`Self::loggable`].
+    fn loggable_scope(&self, scope: &Scope) -> Scope {
+        match scope {
+            Scope::Server => Scope::Server,
+            Scope::Session(name) => Scope::Session(self.loggable(name)),
+        }
     }
 }
 
