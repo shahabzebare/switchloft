@@ -381,11 +381,14 @@ impl WahaClient {
             Err(err) => return Err(self.network_error(method, path, &err, None)),
         };
         let status = response.status().as_u16();
+        // Redacted before parsing: a header that echoes the key (a 32-hex
+        // key fits the trace id field) then fails the hex check and gives
+        // no trace id, in any letter case.
         let trace_id = response
             .headers()
             .get(TRACEPARENT)
             .and_then(|value| value.to_str().ok())
-            .and_then(error::trace_id_from_traceparent);
+            .and_then(|value| error::trace_id_from_traceparent(&self.loggable(value)));
         let bytes = match response.bytes().await {
             Ok(bytes) => bytes,
             // The headers came, so their trace id is kept (R5).
