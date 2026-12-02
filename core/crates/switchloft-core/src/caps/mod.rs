@@ -304,7 +304,9 @@ impl Action {
 /// It holds no store. [`Caps::can`] reads only the static table and the
 /// learned answers in memory. [`Caps::load`] and [`Caps::learn`] take the
 /// [`LearnedStore`] as an argument, and they are the only calls that read
-/// or save learned answers.
+/// or save learned answers. Pass the same store to every `load` and
+/// `learn` on one registry: it keeps what a read of that store may not
+/// show yet (below).
 ///
 /// Learned answers are kept per server, tagged with the engine and version
 /// they were learned on. A set whose tag doesn't match the server's

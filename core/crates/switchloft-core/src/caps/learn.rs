@@ -232,7 +232,7 @@ pub trait LearnedStore: sealed::Sealed + Send + Sync {
     /// later, as with `Store::write`; one dropped before that never lands.
     /// The registry awaits each save as soon as it calls it, while it
     /// holds its lock, and saves again after a save it stopped waiting
-    /// for.
+    /// for or that failed.
     fn save(
         &self,
         server: ServerId,
