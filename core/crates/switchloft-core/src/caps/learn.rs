@@ -225,6 +225,10 @@ pub trait LearnedStore: sealed::Sealed + Send + Sync {
     ) -> impl Future<Output = Result<Option<LearnedSet>, CapsError>> + Send;
 
     /// Saves `set` for `server`, replacing the earlier one.
+    ///
+    /// Saves land in the order they are called. A save whose future is
+    /// dropped may still land later, as with `Store::write`: the registry
+    /// then saves again, after it.
     fn save(
         &self,
         server: ServerId,

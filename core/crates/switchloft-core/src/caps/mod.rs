@@ -21,7 +21,7 @@
 mod learn;
 mod table;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 
 use serde_json::Value;
@@ -310,6 +310,11 @@ impl Action {
 /// they were learned on. A set whose tag doesn't match the server's
 /// current facts is ignored, and replaced on the next load or learn
 /// (spec R6).
+///
+/// Dropping a `load` or `learn` future (a timeout, a `select!`) is safe.
+/// The store may still land a save its caller stopped waiting for, as
+/// `Store::write` does, so the next `load` or `learn` that reaches the
+/// store for that server saves again, and its save lands after that one.
 #[derive(Debug, Default)]
 pub struct Caps {
     /// The learned answers per server. `can` reads it. `load` and `learn`
@@ -318,7 +323,12 @@ pub struct Caps {
     learned: RwLock<HashMap<ServerId, Slot>>,
     /// Held by `load` and `learn` from before they change memory until
     /// their save is done, so memory and the store change in one order.
-    persist: tokio::sync::Mutex<()>,
+    ///
+    /// It holds the servers whose last save didn't finish: its caller
+    /// stopped waiting, or it failed. The store may still land that save
+    /// after the lock is free, so a read may not show what the store will
+    /// hold, and the next sync for the server saves anyway.
+    persist: tokio::sync::Mutex<HashSet<ServerId>>,
 }
 
 /// One server's learned answers in memory.
@@ -385,11 +395,11 @@ impl Caps {
         store: &impl LearnedStore,
         server: &ServerFacts,
     ) -> Result<(), CapsError> {
-        let _persist = self.persist.lock().await;
+        let mut unsaved = self.persist.lock().await;
         if !server.is_fully_known() {
             return Ok(());
         }
-        self.sync(store, server).await
+        self.sync(store, server, &mut unsaved).await
     }
 
     /// Records what a call taught the app about `action` on `server` (spec
@@ -423,7 +433,7 @@ impl Caps {
         action: Action,
         learned: Learned,
     ) -> Result<(), CapsError> {
-        let _persist = self.persist.lock().await;
+        let mut unsaved = self.persist.lock().await;
         let snapshot = {
             let mut slots = self.slots_mut();
             let slot = slots.entry(server.id).or_insert_with(|| Slot::new(server));
@@ -437,8 +447,8 @@ impl Caps {
             return Ok(());
         }
         match snapshot {
-            Some(set) => store.save(server.id, set).await,
-            None => self.sync(store, server).await,
+            Some(set) => save(store, &mut unsaved, server.id, set).await,
+            None => self.sync(store, server, &mut unsaved).await,
         }
     }
 
@@ -467,8 +477,15 @@ impl Caps {
     ///
     /// Answers in memory win over stored ones: they are newer. A stored
     /// set with another engine or version is dropped, and an empty set
-    /// tagged with the current facts replaces it in the store.
-    async fn sync(&self, store: &impl LearnedStore, server: &ServerFacts) -> Result<(), CapsError> {
+    /// tagged with the current facts replaces it in the store. When an
+    /// earlier save for the server didn't finish (`unsaved`), the result
+    /// is saved even if the store already seems to hold it.
+    async fn sync(
+        &self,
+        store: &impl LearnedStore,
+        server: &ServerFacts,
+        unsaved: &mut HashSet<ServerId>,
+    ) -> Result<(), CapsError> {
         let stored = store.load(server.id).await?;
         let to_save = {
             let mut slots = self.slots_mut();
@@ -479,10 +496,11 @@ impl Caps {
             if let Some(slot) = slots.get(&server.id).filter(|slot| slot.set.is_for(server)) {
                 set.extend_from(&slot.set);
             }
-            let changed = match &stored {
-                Some(stored) => *stored != set,
-                None => !set.is_empty(),
-            };
+            let changed = unsaved.contains(&server.id)
+                || match &stored {
+                    Some(stored) => *stored != set,
+                    None => !set.is_empty(),
+                };
             let to_save = changed.then(|| set.clone());
             slots.insert(
                 server.id,
@@ -494,13 +512,28 @@ impl Caps {
             to_save
         };
         if let Some(set) = to_save {
-            store.save(server.id, set).await?;
+            save(store, unsaved, server.id, set).await?;
             if let Some(slot) = self.slots_mut().get_mut(&server.id) {
                 slot.synced = true;
             }
         }
         Ok(())
     }
+}
+
+/// Saves `set` for `server`, keeping the server in `unsaved` until the
+/// store confirms the save. If the caller stops waiting, or the save
+/// fails, it stays there, and the next sync saves again.
+async fn save(
+    store: &impl LearnedStore,
+    unsaved: &mut HashSet<ServerId>,
+    server: ServerId,
+    set: LearnedSet,
+) -> Result<(), CapsError> {
+    unsaved.insert(server);
+    store.save(server, set).await?;
+    unsaved.remove(&server);
+    Ok(())
 }
 
 impl Slot {
