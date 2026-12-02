@@ -1288,10 +1288,7 @@ async fn request_logs_never_show_the_key_in_the_scope() {
         .mount(&server)
         .await;
     let client = client(&server.uri());
-    for name in [
-        format!("team-{KEY}"),
-        "x-api-key=another-secret".to_owned(),
-    ] {
+    for name in [format!("team-{KEY}"), "x-api-key=another-secret".to_owned()] {
         let err = client
             .get::<Value>(Scope::Session(name), "/api/sessions", &[])
             .await
@@ -1316,4 +1313,48 @@ async fn request_logs_never_show_the_key_in_the_scope() {
         assert!(line.contains("Session(\""), "{line}");
         assert!(line.contains(REDACTED), "{line}");
     }
+}
+
+/// A 32-hex-digit key fits the trace id field of `traceparent`, so a
+/// server or proxy that echoes the key there must not get it into the
+/// error, its `Debug` or the logs. The check runs before the trace id is
+/// lowercased, so an uppercase key doesn't come back in lowercase.
+#[tokio::test]
+async fn traceparent_echoing_the_key_never_shows_it() {
+    const HEX_KEY: &str = "0123456789abcdef0123456789abcdef";
+    let logs = LogCapture::start();
+    for key in [HEX_KEY.to_owned(), HEX_KEY.to_ascii_uppercase()] {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(
+                ResponseTemplate::new(500)
+                    .insert_header("traceparent", format!("00-{key}-00f067aa0ba902b7-01")),
+            )
+            .mount(&server)
+            .await;
+        let mut config = test_config(&server.uri());
+        config.api_key = Some(ApiKey::new(key.clone()));
+        let err = WahaClient::new(config)
+            .expect("client builds")
+            .get::<Value>(Scope::Server, "/api/sessions", &[])
+            .await
+            .expect_err("500");
+        assert!(
+            matches!(err, ApiError::Server { status: 500, .. }),
+            "{err:?}"
+        );
+        assert_eq!(err.trace_id(), None, "{key}");
+        let shown = format!("{err} {err:?}").to_ascii_lowercase();
+        assert!(!shown.contains(HEX_KEY), "{shown}");
+    }
+
+    let output = logs.text();
+    assert!(!output.to_ascii_lowercase().contains(HEX_KEY), "{output}");
+    // Both requests failed inside the capture, so the check above means
+    // something.
+    let failed = output
+        .lines()
+        .filter(|line| line.contains("WAHA request failed"))
+        .count();
+    assert_eq!(failed, 8, "{output}");
 }
