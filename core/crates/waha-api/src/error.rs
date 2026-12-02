@@ -830,4 +830,39 @@ mod tests {
         // An empty key never matches everything.
         assert_eq!(redact("text", Some("")), "text");
     }
+
+    /// The header check accepts keys with a space or a quote, and scrub ends
+    /// an `x-api-key` value at whitespace (query form) or at an unescaped
+    /// quote (header form). Such a key must still be masked whole, not cut
+    /// into a mask and a readable rest.
+    #[test]
+    fn redact_masks_a_key_that_scrub_would_cut_short() {
+        let key = "alpha beta";
+        assert_eq!(
+            redact(&format!("x-api-key={key}"), Some(key)),
+            "x-api-key=***"
+        );
+        let err = from_response(500, b"bad x-api-key=alpha beta here", None, Some(key));
+        assert_eq!(err.message(), Some("bad x-api-key=*** here"));
+
+        let key = r#"ab"cd"#;
+        assert_eq!(
+            redact(&format!("X-Api-Key: {key}"), Some(key)),
+            "X-Api-Key: ***"
+        );
+        let body = r#"{"message":"got X-Api-Key: ab\"cd"}"#;
+        let err = from_response(400, body.as_bytes(), None, Some(key));
+        assert_eq!(err.message(), Some("got X-Api-Key: ***"));
+
+        // A key that overlaps the marker still lets scrub find the value
+        // after it, and is masked too.
+        assert_eq!(
+            redact("x-api-key=other-secret", Some("api")),
+            "x-***-key=***"
+        );
+        assert_eq!(
+            redact("abcx-api-key=other-secret", Some("abcx")),
+            "***-api-key=***"
+        );
+    }
 }
