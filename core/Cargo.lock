@@ -2158,10 +2158,13 @@ dependencies = [
 name = "switchloft-core"
 version = "0.0.0"
 dependencies = [
+ "proptest",
+ "serde_json",
  "switchloft-media",
  "switchloft-store",
  "switchloft-sys",
  "switchloft-voice",
+ "thiserror",
  "tokio",
  "waha-api",
  "waha-types",

@@ -107,6 +107,18 @@ impl WahaVersion {
     /// 2026.6.1: WAHA Plus merged into Core, so tier limits no longer apply
     /// (research apps §6.1, channels §1).
     pub const V2026_6_1: WahaVersion = WahaVersion::known(2026, 6, 1, "2026.6.1");
+    /// 2026.7.1: GOWS passkey pairing and `me.reachoutTimelock` (research
+    /// apps §8.3, engines §7).
+    pub const V2026_7_1: WahaVersion = WahaVersion::known(2026, 7, 1, "2026.7.1");
+    /// 2026.8.1: message capping, `GET /api/sessions/{s}/capping` (research
+    /// apps §8.3).
+    pub const V2026_8_1: WahaVersion = WahaVersion::known(2026, 8, 1, "2026.8.1");
+    /// 2026.8.2: `POST /api/sendSticker` and group join requests (research
+    /// apps §8.3, sending §10, contacts §6).
+    pub const V2026_8_2: WahaVersion = WahaVersion::known(2026, 8, 2, "2026.8.2");
+    /// 2026.10.1: group member tags and their event (research apps §8.3,
+    /// contacts §6, "Feature → minimum server version").
+    pub const V2026_10_1: WahaVersion = WahaVersion::known(2026, 10, 1, "2026.10.1");
 
     const fn known(year: u32, month: u32, build: u32, raw: &'static str) -> Self {
         Self {
@@ -364,16 +376,22 @@ mod tests {
 
     #[test]
     fn waha_version_constants_match_their_strings() {
-        for (constant, text) in [
+        let constants = [
             (WahaVersion::V2026_3_1, "2026.3.1"),
             (WahaVersion::V2026_4_3, "2026.4.3"),
             (WahaVersion::V2026_6_1, "2026.6.1"),
-        ] {
-            assert_eq!(constant, version(text));
-            assert_eq!(constant.as_str(), text);
+            (WahaVersion::V2026_7_1, "2026.7.1"),
+            (WahaVersion::V2026_8_1, "2026.8.1"),
+            (WahaVersion::V2026_8_2, "2026.8.2"),
+            (WahaVersion::V2026_10_1, "2026.10.1"),
+        ];
+        for (constant, text) in &constants {
+            assert_eq!(*constant, version(text));
+            assert_eq!(constant.as_str(), *text);
         }
-        assert!(WahaVersion::V2026_3_1 < WahaVersion::V2026_4_3);
-        assert!(WahaVersion::V2026_4_3 < WahaVersion::V2026_6_1);
+        for pair in constants.windows(2) {
+            assert!(pair[0].0 < pair[1].0, "{} < {}", pair[0].1, pair[1].1);
+        }
     }
 
     proptest! {
