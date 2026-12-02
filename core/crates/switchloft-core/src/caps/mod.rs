@@ -517,8 +517,10 @@ impl Slot {
 mod tests {
     use std::collections::HashSet;
     use std::future::Future;
+    use std::pin::{Pin, pin};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, PoisonError};
+    use std::task::Poll;
 
     use proptest::prelude::*;
     use serde_json::json;
@@ -694,6 +696,67 @@ mod tests {
                 inner.save(server, set).await
             }
         }
+    }
+
+    /// A store that queues saves the way `Store::write` does: a save joins
+    /// the queue when it is called, and lands only when the test calls
+    /// [`QueuedSaves::commit`], even if its caller has stopped waiting.
+    /// Loads see only the saves that have landed.
+    struct QueuedSaves {
+        landed: MemoryLearnedStore,
+        queue: Mutex<Vec<(ServerId, LearnedSet, oneshot::Sender<()>)>>,
+    }
+
+    impl QueuedSaves {
+        fn new() -> Self {
+            Self {
+                landed: MemoryLearnedStore::new(),
+                queue: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// Lands every queued save, in the order they were queued.
+        async fn commit(&self) {
+            let queue =
+                std::mem::take(&mut *self.queue.lock().unwrap_or_else(PoisonError::into_inner));
+            for (server, set, done) in queue {
+                self.landed.save(server, set).await.expect("lands");
+                let _ = done.send(());
+            }
+        }
+    }
+
+    impl learn::sealed::Sealed for QueuedSaves {}
+
+    impl LearnedStore for QueuedSaves {
+        fn load(
+            &self,
+            server: ServerId,
+        ) -> impl Future<Output = Result<Option<LearnedSet>, CapsError>> + Send {
+            self.landed.load(server)
+        }
+
+        fn save(
+            &self,
+            server: ServerId,
+            set: LearnedSet,
+        ) -> impl Future<Output = Result<(), CapsError>> + Send {
+            let (done, landed) = oneshot::channel();
+            self.queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((server, set, done));
+            async move {
+                let _ = landed.await;
+                Ok(())
+            }
+        }
+    }
+
+    /// Polls `future` once, without waiting: `Pending` when it waits on
+    /// something.
+    async fn poll_once<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
+        std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut *future).poll(cx))).await
     }
 
     /// A fresh registry that has loaded `facts` from `store`.
@@ -1185,6 +1248,56 @@ mod tests {
         let reloaded = loaded(&store.inner, &gows).await;
         assert_eq!(reloaded.can(&gows, None, Action::Forward), LEARNED_NO);
         assert_eq!(reloaded.can(&gows, None, Action::CreateChannel), LEARNED_NO);
+    }
+
+    /// A `learn` whose caller stops waiting (a timeout, a `select!`)
+    /// once its save is queued: the store still lands that save, after
+    /// the lock is free, as `Store::write` does. A `load` for a new
+    /// version must still leave the new version's empty set on disk, so
+    /// the old version's answers never come back (R6). Covers both saves
+    /// in `learn`: the sync before the first load, and the plain save
+    /// after it.
+    #[tokio::test]
+    async fn a_save_cancelled_after_it_was_queued_never_outlives_a_version_change() {
+        let old = gows();
+        let new = facts(1, Engine::Gows, Some("2026.11.1"));
+        for load_first in [false, true] {
+            let store = QueuedSaves::new();
+            let caps = Caps::new();
+            if load_first {
+                // Nothing stored and nothing learned: nothing to save.
+                caps.load(&store, &old).await.expect("loads");
+            }
+            {
+                let mut learn =
+                    pin!(caps.learn(&store, &old, Action::Forward, Learned::Unsupported));
+                assert!(
+                    poll_once(&mut learn).await.is_pending(),
+                    "load_first {load_first}: waits on its queued save"
+                );
+            }
+
+            let mut load = pin!(caps.load(&store, &new));
+            let polled = poll_once(&mut load).await;
+            store.commit().await;
+            match polled {
+                Poll::Ready(loaded) => loaded,
+                Poll::Pending => load.await,
+            }
+            .expect("loads");
+
+            assert_eq!(
+                store.landed.load(new.id).await.expect("reads"),
+                Some(LearnedSet::new(&new)),
+                "load_first {load_first}: the new version's empty set landed last"
+            );
+            let downgraded = loaded(&store.landed, &old).await;
+            assert_eq!(
+                downgraded.can(&old, None, Action::Forward),
+                UNKNOWN,
+                "load_first {load_first}: the old answers were dropped"
+            );
+        }
     }
 
     // ---- R8, AC6: `can` is synchronous and holds no store --------------
