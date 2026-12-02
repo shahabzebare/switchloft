@@ -1747,6 +1747,44 @@ mod tests {
         }
     }
 
+    /// A `learn` stopped at its read on the stored set's own facts, then
+    /// a `learn` on new facts while reads still fail, then a `load` for
+    /// the old facts: the new facts came in between, so the old answers
+    /// must be gone (R6: v1, v2, v1 finds none).
+    #[tokio::test]
+    async fn a_learn_on_new_facts_after_one_stopped_at_its_read_drops_the_old_answers() {
+        let old = gows();
+        let new = facts(1, Engine::Gows, Some("2026.11.1"));
+        let store = FailingLoads {
+            inner: MemoryLearnedStore::new(),
+            failures: AtomicUsize::new(2),
+        };
+        store
+            .inner
+            .save(old.id, forward_unsupported(&old))
+            .await
+            .expect("seeds");
+        let caps = Caps::new();
+        let failed = caps
+            .learn(&store, &old, Action::CreateChannel, Learned::Unsupported)
+            .await;
+        assert!(failed.is_err(), "the first read fails: {failed:?}");
+        // It may fail at its read too: what counts is what is kept.
+        let _second = caps
+            .learn(&store, &new, Action::CreateChannel, Learned::Unsupported)
+            .await;
+        store.failures.store(0, Ordering::SeqCst);
+
+        caps.load(&store, &old).await.expect("loads");
+
+        assert_eq!(caps.can(&old, None, Action::Forward), UNKNOWN, "in memory");
+        assert_eq!(
+            store.inner.load(old.id).await.expect("reads"),
+            Some(LearnedSet::new(&old)),
+            "on disk"
+        );
+    }
+
     // ---- R8, AC6: `can` is synchronous and holds no store --------------
 
     /// A plain test with no Tokio runtime: `can` needs none.
