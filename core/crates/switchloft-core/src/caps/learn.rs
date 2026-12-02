@@ -226,9 +226,13 @@ pub trait LearnedStore: sealed::Sealed + Send + Sync {
 
     /// Saves `set` for `server`, replacing the earlier one.
     ///
-    /// Saves land in the order they are called. A save whose future is
-    /// dropped may still land later, as with `Store::write`: the registry
-    /// then saves again, after it.
+    /// A save joins the store's queue by its first poll, or once the
+    /// queue has room after that, and saves land in the order they join.
+    /// A save whose future is dropped after it joined may still land
+    /// later, as with `Store::write`; one dropped before that never lands.
+    /// The registry awaits each save as soon as it calls it, while it
+    /// holds its lock, and saves again after a save it stopped waiting
+    /// for.
     fn save(
         &self,
         server: ServerId,

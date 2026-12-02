@@ -743,10 +743,13 @@ mod tests {
         }
     }
 
-    /// A store that queues saves the way `Store::write` does: a save joins
-    /// the queue when it is called, and lands only when the test calls
+    /// A store that queues saves the way `Store::write` does once a save
+    /// has joined its queue: the save lands only when the test calls
     /// [`QueuedSaves::commit`], even if its caller has stopped waiting.
-    /// Loads see only the saves that have landed.
+    /// `Store::write` joins on its first poll, when the queue has room;
+    /// here a save joins when it is called. For the registry that is the
+    /// same, as it awaits each save as soon as it calls it. Loads see
+    /// only the saves that have landed.
     struct QueuedSaves {
         landed: MemoryLearnedStore,
         queue: Mutex<Vec<(ServerId, LearnedSet, oneshot::Sender<()>)>>,
