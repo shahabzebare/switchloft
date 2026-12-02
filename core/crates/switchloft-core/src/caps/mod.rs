@@ -792,6 +792,28 @@ mod tests {
         std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut *future).poll(cx))).await
     }
 
+    /// Runs `future` until it waits on a queued save, lands every queued
+    /// save, then runs it to the end.
+    async fn run_committing<F: Future>(store: &QueuedSaves, future: F) -> F::Output {
+        let mut future = pin!(future);
+        let polled = poll_once(&mut future).await;
+        store.commit().await;
+        match polled {
+            Poll::Ready(output) => output,
+            Poll::Pending => future.await,
+        }
+    }
+
+    /// Polls a `load` or `learn` once, then drops it while it waits on its
+    /// queued save, as a timeout or a `select!` would.
+    async fn cancel_once_queued<F: Future>(future: F, what: &str) {
+        let mut future = pin!(future);
+        assert!(
+            poll_once(&mut future).await.is_pending(),
+            "{what}: waits on its queued save"
+        );
+    }
+
     /// A fresh registry that has loaded `facts` from `store`.
     async fn loaded(store: &impl LearnedStore, facts: &ServerFacts) -> Caps {
         let caps = Caps::new();
@@ -1301,23 +1323,15 @@ mod tests {
                 // Nothing stored and nothing learned: nothing to save.
                 caps.load(&store, &old).await.expect("loads");
             }
-            {
-                let mut learn =
-                    pin!(caps.learn(&store, &old, Action::Forward, Learned::Unsupported));
-                assert!(
-                    poll_once(&mut learn).await.is_pending(),
-                    "load_first {load_first}: waits on its queued save"
-                );
-            }
+            cancel_once_queued(
+                caps.learn(&store, &old, Action::Forward, Learned::Unsupported),
+                &format!("load_first {load_first}"),
+            )
+            .await;
 
-            let mut load = pin!(caps.load(&store, &new));
-            let polled = poll_once(&mut load).await;
-            store.commit().await;
-            match polled {
-                Poll::Ready(loaded) => loaded,
-                Poll::Pending => load.await,
-            }
-            .expect("loads");
+            run_committing(&store, caps.load(&store, &new))
+                .await
+                .expect("loads");
 
             assert_eq!(
                 store.landed.load(new.id).await.expect("reads"),
@@ -1331,6 +1345,117 @@ mod tests {
                 "load_first {load_first}: the old answers were dropped"
             );
         }
+    }
+
+    /// The stored set for `server`: `gows {Forward: Unsupported}`.
+    fn forward_unsupported(server: &ServerFacts) -> LearnedSet {
+        let mut set = LearnedSet::new(server);
+        set.insert(Action::Forward, Learned::Unsupported);
+        set
+    }
+
+    /// A `load` for a new version whose clear is cancelled once queued,
+    /// then a `load` for the old version again: the read doesn't show
+    /// the queued clear yet, but the old answers must stay dropped, in
+    /// memory and on disk (R6: v1, v2, v1 finds none).
+    #[tokio::test]
+    async fn a_cancelled_clear_never_brings_old_answers_back_on_a_downgrade() {
+        let old = gows();
+        let new = facts(1, Engine::Gows, Some("2026.11.1"));
+        let store = QueuedSaves::new();
+        store
+            .landed
+            .save(old.id, forward_unsupported(&old))
+            .await
+            .expect("seeds");
+        let caps = Caps::new();
+        cancel_once_queued(caps.load(&store, &new), "the upgrade's clear").await;
+
+        run_committing(&store, caps.load(&store, &old))
+            .await
+            .expect("loads");
+
+        assert_eq!(caps.can(&old, None, Action::Forward), UNKNOWN, "in memory");
+        assert_eq!(
+            store.landed.load(old.id).await.expect("reads"),
+            Some(LearnedSet::new(&old)),
+            "the old version's empty set landed last"
+        );
+    }
+
+    /// A save cancelled once queued, then a `learn` with partly known
+    /// facts (a failed re-probe) that replaces the set in memory: the
+    /// next `load` for the known facts must bring the answer back, and
+    /// keep it on disk, though the read doesn't show the queued save yet.
+    #[tokio::test]
+    async fn a_cancelled_save_is_kept_after_a_failed_re_probe_replaced_memory() {
+        let gows = gows();
+        let probe_failed = facts(1, Engine::Gows, None);
+        let store = QueuedSaves::new();
+        // Nothing stored and nothing learned: nothing to save.
+        let caps = loaded(&store, &gows).await;
+        cancel_once_queued(
+            caps.learn(&store, &gows, Action::Forward, Learned::Unsupported),
+            "the learn",
+        )
+        .await;
+        // Not fully known: memory only, no save.
+        caps.learn(
+            &store,
+            &probe_failed,
+            Action::CreateChannel,
+            Learned::Unsupported,
+        )
+        .await
+        .expect("learns");
+
+        run_committing(&store, caps.load(&store, &gows))
+            .await
+            .expect("loads");
+
+        assert_eq!(
+            caps.can(&gows, None, Action::Forward),
+            LEARNED_NO,
+            "in memory"
+        );
+        assert_eq!(
+            store.landed.load(gows.id).await.expect("reads"),
+            Some(forward_unsupported(&gows)),
+            "the answer is still on disk"
+        );
+    }
+
+    /// The same as a cancelled clear, with a clear that failed: the next
+    /// `load` saves what the failed save meant to hold, not the store's
+    /// older set, so v1, v2, v1 still finds none.
+    #[tokio::test]
+    async fn a_failed_clear_never_brings_old_answers_back_on_a_downgrade() {
+        let old = gows();
+        let new = facts(1, Engine::Gows, Some("2026.11.1"));
+        let store = FailingSaves {
+            inner: MemoryLearnedStore::new(),
+            failures: AtomicUsize::new(1),
+        };
+        store
+            .inner
+            .save(old.id, forward_unsupported(&old))
+            .await
+            .expect("seeds");
+        let caps = Caps::new();
+        let failed = caps.load(&store, &new).await;
+        assert!(
+            matches!(failed, Err(CapsError::Store(StoreError::WriterGone))),
+            "{failed:?}"
+        );
+
+        caps.load(&store, &old).await.expect("loads");
+
+        assert_eq!(caps.can(&old, None, Action::Forward), UNKNOWN, "in memory");
+        assert_eq!(
+            store.inner.load(old.id).await.expect("reads"),
+            Some(LearnedSet::new(&old)),
+            "the old version's empty set is on disk"
+        );
     }
 
     // ---- R8, AC6: `can` is synchronous and holds no store --------------
