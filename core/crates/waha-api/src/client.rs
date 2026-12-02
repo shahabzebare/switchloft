@@ -453,7 +453,8 @@ impl WahaClient {
         self.inner.api_key.as_ref().map(ApiKey::expose)
     }
 
-    /// `text` scrubbed and without any copy of the key.
+    /// `text` scrubbed and without any copy of the key, except where the key
+    /// itself holds `x-api-key` text (see `error::redact`).
     fn loggable(&self, text: &str) -> String {
         error::redact(text, self.key())
     }

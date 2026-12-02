@@ -26,7 +26,9 @@ const KEY_MARKER: &str = "x-api-key";
 /// Response errors carry the server's JSON `message` (or a short excerpt of
 /// a body that isn't JSON) and the `traceparent` trace id, when present.
 /// The message passes through [`waha_types::redact::scrub`] and loses every
-/// copy of the client's API key first. The trace id is left out when the
+/// copy of the client's API key first, except where the key itself holds
+/// `x-api-key` text, which can leave part of it readable. The trace id is
+/// left out when the
 /// header echoes the key in any letter case, or when it is part of the key.
 ///
 /// **Privacy:** the message can hold phone numbers and chat ids (WAHA puts
@@ -335,7 +337,8 @@ pub enum ConfigError {
 ///
 /// The message is the body's top-level JSON `message` string, or else the
 /// first 200 characters of the body. Either way it is scrubbed and loses
-/// every copy of `key` first, so a cut never leaves part of a secret behind.
+/// every copy of `key` first, so a cut never leaves part of a secret behind
+/// (except where the key itself holds `x-api-key` text; see `redact`).
 /// A body that says `server returned error 463` or `475` (any ASCII case,
 /// anywhere in the body) is a timelock or capping, whatever the status.
 pub(crate) fn from_response(
@@ -512,8 +515,9 @@ pub(crate) fn network_kind(err: &reqwest::Error) -> NetworkKind {
 /// a marker and runs past it is masked only if it is still whole after the
 /// scrub. When scrub ends the value inside the copy, the rest stays
 /// readable: the key `key=alpha beta` in `x-api-key=alpha beta` gives
-/// `x-api-key=*** beta`. The text before the marker stays readable too: the
-/// key `zzz x-api-key=alpha` gives `zzz x-api-key=***`. Masking the part
+/// `x-api-key=*** beta`. The text before the marker stays readable too:
+/// redacting the text `zzz x-api-key=alpha` with that same key gives
+/// `zzz x-api-key=***`. Masking the part
 /// after the marker before the scrub doesn't fix this: the key `key=al` in
 /// `x-api-key=al-other-secret` would give `x-api-key***-other-secret`,
 /// because scrub would no longer find the value.
