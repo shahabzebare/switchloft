@@ -24,8 +24,9 @@ const KEY_MARKER: &str = "x-api-key";
 ///
 /// Response errors carry the server's JSON `message` (or a short excerpt of
 /// a body that isn't JSON) and the `traceparent` trace id, when present.
-/// Both pass through [`waha_types::redact::scrub`] and lose any copy of the
-/// client's API key first.
+/// The message passes through [`waha_types::redact::scrub`] and loses every
+/// copy of the client's API key first. The trace id is left out when the
+/// header echoes the key in any letter case, or when it is part of the key.
 ///
 /// **Privacy:** the message can hold phone numbers and chat ids (WAHA puts
 /// them in its error text). [`Display`](fmt::Display) and [`Debug`] never
@@ -435,6 +436,23 @@ pub(crate) fn trace_id_from_traceparent(value: &str) -> Option<String> {
         && !is_zero(parent_id)
         && is_hex(flags, 2);
     valid.then(|| trace_id.to_ascii_lowercase())
+}
+
+/// [`trace_id_from_traceparent`], but `None` when the trace id could show the
+/// client's key.
+///
+/// A 32-hex-digit key has the shape of a trace id, and the trace id comes
+/// back lowercased, so the key counts in any ASCII letter case: every copy
+/// of it in the header is masked before parsing (the field that held it then
+/// fails the hex check), and a trace id that is part of a longer key is
+/// dropped.
+pub(crate) fn trace_id_without_key(traceparent: &str, key: Option<&str>) -> Option<String> {
+    let Some(key) = key.filter(|key| !key.is_empty()) else {
+        return trace_id_from_traceparent(traceparent);
+    };
+    let key = key.to_ascii_lowercase();
+    let masked = mask_copies(&traceparent.to_ascii_lowercase(), &key, |_| true);
+    trace_id_from_traceparent(&masked).filter(|id| !key.contains(id.as_str()))
 }
 
 /// Picks the [`NetworkKind`]: timeout, then DNS, then TLS, then connect.
