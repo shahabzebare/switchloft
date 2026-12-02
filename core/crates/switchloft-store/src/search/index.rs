@@ -30,6 +30,9 @@ const REBUILD_CHUNK: &str = "SELECT m.pk, m.body, s.sender_name FROM messages AS
      LEFT JOIN message_search AS s ON s.pk = m.pk \
      WHERE m.pk > ?1 ORDER BY m.pk LIMIT ?2";
 
+/// Removes the stored marker before a rebuild changes any row.
+const REMOVE_MARKER: &str = "DELETE FROM settings WHERE key = ?1";
+
 /// Indexes a message: stores its body and sender name, normalized with the
 /// store's options, in `message_search`, replacing what was indexed for it
 /// before. A `None` body or sender name is indexed as empty text, and a
@@ -147,8 +150,14 @@ pub(crate) enum IndexCheck {
 /// stored sender names, [`REBUILD_CHUNK_ROWS`] messages per `BEGIN
 /// IMMEDIATE` transaction (giving messages without a search row one), then
 /// rebuilds `messages_fts` from it and stores the new marker in one last
-/// transaction. If it stops part way, the old marker is still there, so
-/// the next open starts it again.
+/// transaction.
+///
+/// Before the first chunk, it removes the stored marker in a transaction
+/// of its own. If the rebuild stops part way, the index then holds rows
+/// from two normalizations and no marker, so the next open rebuilds it
+/// again, whatever options it opens with. (Had the old marker stayed,
+/// opening with the old options would skip the rebuild and leave the rows
+/// already rewritten unfindable.)
 ///
 /// It runs on the writer's connection before the writer thread starts and
 /// the readers open (see [`Store::open`](crate::Store::open)), so nothing
@@ -169,6 +178,10 @@ pub(crate) fn ensure_current(
     if stored.as_ref() == Some(&expected) {
         return Ok(IndexCheck::Current);
     }
+
+    // Autocommit: it commits before the first chunk starts.
+    conn.prepare_cached(REMOVE_MARKER)?
+        .execute([NORMALIZE_SETTINGS_KEY])?;
 
     let fetch = i64::try_from(REBUILD_CHUNK_ROWS).unwrap_or(i64::MAX);
     let mut after = i64::MIN;
