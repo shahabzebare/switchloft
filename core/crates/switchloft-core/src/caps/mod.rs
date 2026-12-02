@@ -743,6 +743,43 @@ mod tests {
         }
     }
 
+    /// A store whose first `failures` loads fail.
+    struct FailingLoads {
+        inner: MemoryLearnedStore,
+        failures: AtomicUsize,
+    }
+
+    impl learn::sealed::Sealed for FailingLoads {}
+
+    impl LearnedStore for FailingLoads {
+        fn load(
+            &self,
+            server: ServerId,
+        ) -> impl Future<Output = Result<Option<LearnedSet>, CapsError>> + Send {
+            let fail = self
+                .failures
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            let read = self.inner.load(server);
+            async move {
+                if fail {
+                    return Err(CapsError::Store(StoreError::Io(std::io::Error::other(
+                        "the read failed",
+                    ))));
+                }
+                read.await
+            }
+        }
+
+        fn save(
+            &self,
+            server: ServerId,
+            set: LearnedSet,
+        ) -> impl Future<Output = Result<(), CapsError>> + Send {
+            self.inner.save(server, set)
+        }
+    }
+
     /// A store that queues saves the way `Store::write` does once a save
     /// has joined its queue: the save lands only when the test calls
     /// [`QueuedSaves::commit`], even if its caller has stopped waiting.
@@ -1510,6 +1547,204 @@ mod tests {
             Some(LearnedSet::new(&old)),
             "the old version's empty set is on disk"
         );
+    }
+
+    /// What brings a server back to its old facts after a `learn` on new
+    /// facts stopped at its read.
+    #[derive(Debug, Clone, Copy)]
+    enum BackToOld {
+        /// A `load` for the old facts.
+        Load,
+        /// A `learn` on the old facts.
+        Learn,
+        /// A `learn` with partly known facts (a failed re-probe), then a
+        /// `load` for the old facts.
+        FailedProbeThenLoad,
+    }
+
+    impl BackToOld {
+        const ALL: [Self; 3] = [Self::Load, Self::Learn, Self::FailedProbeThenLoad];
+
+        /// Runs the steps back to `old`, and returns the set the store
+        /// must then hold for it: none of the answers saved before the
+        /// new facts.
+        async fn run(
+            self,
+            caps: &Caps,
+            store: &impl LearnedStore,
+            old: &ServerFacts,
+        ) -> LearnedSet {
+            let mut expected = LearnedSet::new(old);
+            match self {
+                Self::Load => caps.load(store, old).await.expect("loads"),
+                Self::Learn => {
+                    caps.learn(store, old, Action::CreateChannel, Learned::Unsupported)
+                        .await
+                        .expect("learns");
+                    expected.insert(Action::CreateChannel, Learned::Unsupported);
+                }
+                Self::FailedProbeThenLoad => {
+                    let probe_failed = ServerFacts {
+                        version: None,
+                        ..old.clone()
+                    };
+                    caps.learn(
+                        store,
+                        &probe_failed,
+                        Action::CreateChannel,
+                        Learned::Unsupported,
+                    )
+                    .await
+                    .expect("learns");
+                    caps.load(store, old).await.expect("loads");
+                }
+            }
+            expected
+        }
+    }
+
+    /// A `learn` on a new version moves memory to it before it reads the
+    /// store. If its caller stops waiting at the read, bringing the
+    /// server back to the old version must not restore the old answers
+    /// the read never got to replace, in memory or on disk (R6: v1, v2,
+    /// v1 finds none).
+    #[tokio::test]
+    async fn a_learn_cancelled_at_its_read_never_brings_old_answers_back_on_a_downgrade() {
+        let old = gows();
+        let new = facts(1, Engine::Gows, Some("2026.11.1"));
+        for back in BackToOld::ALL {
+            // Kept alive: the first read waits on the gate for good.
+            let (_open, gate) = oneshot::channel();
+            let store = GatedLoads {
+                inner: MemoryLearnedStore::new(),
+                gate: Mutex::new(Some(gate)),
+            };
+            store
+                .inner
+                .save(old.id, forward_unsupported(&old))
+                .await
+                .expect("seeds");
+            let caps = Caps::new();
+            {
+                let mut learn =
+                    pin!(caps.learn(&store, &new, Action::CreateChannel, Learned::Unsupported));
+                assert!(
+                    poll_once(&mut learn).await.is_pending(),
+                    "{back:?}: the learn waits on its read"
+                );
+            }
+
+            let expected = back.run(&caps, &store, &old).await;
+
+            assert_eq!(
+                caps.can(&old, None, Action::Forward),
+                UNKNOWN,
+                "{back:?}: in memory"
+            );
+            assert_eq!(
+                store.inner.load(old.id).await.expect("reads"),
+                Some(expected),
+                "{back:?}: on disk"
+            );
+        }
+    }
+
+    /// The same as a `learn` cancelled at its read, with a read that
+    /// failed.
+    #[tokio::test]
+    async fn a_learn_whose_read_failed_never_brings_old_answers_back_on_a_downgrade() {
+        let old = gows();
+        let new = facts(1, Engine::Gows, Some("2026.11.1"));
+        for back in BackToOld::ALL {
+            let store = FailingLoads {
+                inner: MemoryLearnedStore::new(),
+                failures: AtomicUsize::new(1),
+            };
+            store
+                .inner
+                .save(old.id, forward_unsupported(&old))
+                .await
+                .expect("seeds");
+            let caps = Caps::new();
+            let failed = caps
+                .learn(&store, &new, Action::CreateChannel, Learned::Unsupported)
+                .await;
+            assert!(
+                matches!(failed, Err(CapsError::Store(StoreError::Io(_)))),
+                "{back:?}: {failed:?}"
+            );
+
+            let expected = back.run(&caps, &store, &old).await;
+
+            assert_eq!(
+                caps.can(&old, None, Action::Forward),
+                UNKNOWN,
+                "{back:?}: in memory"
+            );
+            assert_eq!(
+                store.inner.load(old.id).await.expect("reads"),
+                Some(expected),
+                "{back:?}: on disk"
+            );
+        }
+    }
+
+    /// A `learn` stopped at its read on the facts the stored set was
+    /// saved for is no version change, so the next `load` for those
+    /// facts keeps the stored answers, also after a failed re-probe in
+    /// between.
+    #[tokio::test]
+    async fn a_learn_stopped_at_its_read_on_the_same_facts_keeps_the_stored_answers() {
+        let gows = gows();
+        let probe_failed = facts(1, Engine::Gows, None);
+        for failed_probe in [false, true] {
+            let (_open, gate) = oneshot::channel();
+            let store = GatedLoads {
+                inner: MemoryLearnedStore::new(),
+                gate: Mutex::new(Some(gate)),
+            };
+            store
+                .inner
+                .save(gows.id, forward_unsupported(&gows))
+                .await
+                .expect("seeds");
+            let caps = Caps::new();
+            {
+                let mut learn =
+                    pin!(caps.learn(&store, &gows, Action::CreateChannel, Learned::Unsupported));
+                assert!(
+                    poll_once(&mut learn).await.is_pending(),
+                    "failed_probe {failed_probe}: the learn waits on its read"
+                );
+            }
+            let mut expected = forward_unsupported(&gows);
+            if failed_probe {
+                // Replaces the set in memory, CreateChannel included.
+                caps.learn(
+                    &store,
+                    &probe_failed,
+                    Action::MessageCapping,
+                    Learned::Unsupported,
+                )
+                .await
+                .expect("learns");
+            } else {
+                expected.insert(Action::CreateChannel, Learned::Unsupported);
+            }
+
+            caps.load(&store, &gows).await.expect("loads");
+
+            assert_eq!(
+                caps.can(&gows, None, Action::Forward),
+                LEARNED_NO,
+                "failed_probe {failed_probe}: in memory"
+            );
+            assert_eq!(
+                store.inner.load(gows.id).await.expect("reads"),
+                Some(expected),
+                "failed_probe {failed_probe}: on disk"
+            );
+        }
     }
 
     // ---- R8, AC6: `can` is synchronous and holds no store --------------
