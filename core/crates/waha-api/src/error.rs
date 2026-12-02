@@ -1,6 +1,7 @@
 //! The one error type for WAHA requests, and how responses map to it (spec
 //! M1-03, R5, R6 and R9).
 
+use std::borrow::Cow;
 use std::error::Error as StdError;
 use std::fmt;
 use std::io;
@@ -451,7 +452,8 @@ pub(crate) fn trace_id_without_key(traceparent: &str, key: Option<&str>) -> Opti
         return trace_id_from_traceparent(traceparent);
     };
     let key = key.to_ascii_lowercase();
-    let masked = mask_copies(&traceparent.to_ascii_lowercase(), &key, |_| true);
+    let lowercase = traceparent.to_ascii_lowercase();
+    let masked = mask_copies(&lowercase, &key, |_| true);
     trace_id_from_traceparent(&masked).filter(|id| !key.contains(id.as_str()))
 }
 
@@ -505,17 +507,35 @@ pub(crate) fn network_kind(err: &reqwest::Error) -> NetworkKind {
 /// quote is masked whole where scrub would end an `x-api-key` value inside
 /// it. Copies that overlap an `x-api-key` marker are masked after the scrub
 /// instead, so the marker still finds its value.
+///
+/// The work grows with the length of `text`, however many markers and
+/// copies it holds: it runs on whole error bodies, which have no size cap.
 pub(crate) fn redact(text: &str, key: Option<&str>) -> String {
     let Some(key) = key.filter(|key| !key.is_empty()) else {
         return scrub(text).into_owned();
     };
     let markers = marker_spans(text);
+    // Copies and markers both come in ascending order, and markers never
+    // overlap each other, so a cursor that only moves forward finds the one
+    // marker that can overlap each copy: the first that ends after its start.
+    let mut next = 0;
     let early = mask_copies(text, key, |copy| {
+        while markers
+            .get(next)
+            .is_some_and(|marker| marker.end <= copy.start)
+        {
+            next += 1;
+        }
         !markers
-            .iter()
-            .any(|marker| copy.start < marker.end && marker.start < copy.end)
+            .get(next)
+            .is_some_and(|marker| marker.start < copy.end)
     });
-    scrub(&early).replace(key, REDACTED)
+    let scrubbed = scrub(&early);
+    if scrubbed.contains(key) {
+        scrubbed.replace(key, REDACTED)
+    } else {
+        scrubbed.into_owned()
+    }
 }
 
 /// The byte ranges of every `x-api-key` in `text`, in any ASCII case.
@@ -529,20 +549,31 @@ fn marker_spans(text: &str) -> Vec<Range<usize>> {
 }
 
 /// `text` with each copy of `key` that `wanted` accepts replaced by
-/// [`REDACTED`].
-fn mask_copies(text: &str, key: &str, wanted: impl Fn(&Range<usize>) -> bool) -> String {
-    let mut out = String::with_capacity(text.len());
+/// [`REDACTED`]. `wanted` sees the copies once each, in order and without
+/// overlaps. `text` comes back borrowed when no copy is masked.
+fn mask_copies<'a>(
+    text: &'a str,
+    key: &str,
+    mut wanted: impl FnMut(&Range<usize>) -> bool,
+) -> Cow<'a, str> {
+    let mut out: Option<String> = None;
     let mut copied = 0;
     for (start, _) in text.match_indices(key) {
         let copy = start..start + key.len();
         if wanted(&copy) {
+            let out = out.get_or_insert_with(|| String::with_capacity(text.len()));
             out.push_str(&text[copied..copy.start]);
             out.push_str(REDACTED);
             copied = copy.end;
         }
     }
-    out.push_str(&text[copied..]);
-    out
+    match out {
+        None => Cow::Borrowed(text),
+        Some(mut out) => {
+            out.push_str(&text[copied..]);
+            Cow::Owned(out)
+        }
+    }
 }
 
 /// Where a JSON (de)serialization error happened, without the offending value
@@ -560,6 +591,7 @@ pub(crate) fn describe_json_error(err: &serde_json::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use std::io;
     use waha_types::redact::REDACTED;
 
@@ -946,5 +978,43 @@ mod tests {
             "{elapsed:?} for {PAIRS} markers and {} copies",
             2 * PAIRS
         );
+    }
+
+    /// Text and keys built from pieces of the marker, so copies of the key
+    /// often overlap markers, sit next to them or hold one.
+    fn marker_pieces(len: std::ops::Range<usize>) -> impl Strategy<Value = String> {
+        let pieces = vec![
+            "x-api-key",
+            "X-Api-Key",
+            "x-",
+            "api",
+            "-key",
+            "key",
+            "=",
+            ": ",
+            " ",
+            "a",
+            "\"",
+        ];
+        prop::collection::vec(prop::sample::select(pieces), len).prop_map(|parts| parts.concat())
+    }
+
+    proptest! {
+        /// The forward cursor in `redact` masks the same copies before the
+        /// scrub as checking each copy against every marker.
+        #[test]
+        fn redact_masks_what_checking_every_marker_masks(
+            text in marker_pieces(0..24),
+            key in marker_pieces(1..4),
+        ) {
+            let markers = marker_spans(&text);
+            let early = mask_copies(&text, &key, |copy| {
+                !markers
+                    .iter()
+                    .any(|marker| copy.start < marker.end && marker.start < copy.end)
+            });
+            let expected = scrub(&early).replace(&key, REDACTED);
+            prop_assert_eq!(redact(&text, Some(&key)), expected);
+        }
     }
 }
