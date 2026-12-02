@@ -238,6 +238,20 @@ pub(crate) struct State {
     /// Cloned into each socket task. Dropped at shutdown, so the receiver
     /// ends once the last socket task has finished.
     sockets: Mutex<Option<SocketGuard>>,
+    /// Bumped by [`State::drop_sockets`]: open sockets end at once, with no
+    /// close frame (spec M1-09, AC4).
+    drop_sockets: watch::Sender<u64>,
+    /// While `true`, sockets don't read client frames, so pings get no pong
+    /// (spec M1-09, AC5).
+    ignore_pings: watch::Sender<bool>,
+}
+
+/// What a socket task watches besides the stop signal: the drop counter and
+/// the ignore-pings flag. Taken before the upgrade, so a drop that came
+/// earlier never cuts the new socket.
+pub(crate) struct SocketHooks {
+    pub(crate) drops: watch::Receiver<u64>,
+    pub(crate) ignore_pings: watch::Receiver<bool>,
 }
 
 impl State {
@@ -284,6 +298,8 @@ impl State {
             foreign: OnceCell::new(),
             stopping: watch::Sender::new(false),
             sockets: Mutex::new(Some(sockets)),
+            drop_sockets: watch::Sender::new(0),
+            ignore_pings: watch::Sender::new(false),
         };
         (state, sockets_done)
     }
@@ -295,6 +311,26 @@ impl State {
         let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
         let guard = sockets.as_ref()?.clone();
         Some((guard, self.stopping.subscribe()))
+    }
+
+    /// The drop counter and ignore-pings flag for a new socket. Subscribing
+    /// marks the current values as seen.
+    pub(crate) fn socket_hooks(&self) -> SocketHooks {
+        SocketHooks {
+            drops: self.drop_sockets.subscribe(),
+            ignore_pings: self.ignore_pings.subscribe(),
+        }
+    }
+
+    /// Cuts every open socket, with no close frame.
+    pub(crate) fn drop_sockets(&self) {
+        self.drop_sockets
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    /// Makes sockets stop (or resume) reading client frames.
+    pub(crate) fn set_ignore_pings(&self, ignore: bool) {
+        self.ignore_pings.send_replace(ignore);
     }
 
     /// A receiver that turns `true` when the mock stops.

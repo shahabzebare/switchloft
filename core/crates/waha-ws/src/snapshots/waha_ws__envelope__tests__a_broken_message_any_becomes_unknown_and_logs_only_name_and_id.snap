@@ -1,0 +1,54 @@
+---
+source: crates/waha-ws/src/envelope.rs
+assertion_line: 460
+expression: envelope
+---
+Envelope {
+    id: "evt_01kdvdpqwrhfh8nqntnn13rf99",
+    timestamp: 1767225647000,
+    event: "message.any",
+    session: "default",
+    metadata: Some(
+        {
+            "user.id": String("123"),
+        },
+    ),
+    me: Some(
+        MeInfo {
+            id: "11111111111@c.us",
+            lid: None,
+            jid: None,
+            push_name: Some(
+                "Switchloft Fixture",
+            ),
+            reachout_timelock: None,
+            message_capping: None,
+        },
+    ),
+    engine: Some(
+        Gows,
+    ),
+    environment: Some(
+        WahaEnvironment {
+            version: Some(
+                "2026.10.1",
+            ),
+            engine: Gows,
+            tier: Core,
+            browser: None,
+            platform: None,
+            worker: None,
+        },
+    ),
+    payload: Unknown {
+        event: "message.any",
+        payload: Object {
+            "_data": Object {
+                "x": Number(1),
+            },
+            "body": String("SECRET BODY TEXT"),
+            "id": Number(42),
+            "timestamp": String("SECRET-TIMESTAMP-TEXT"),
+        },
+    },
+}

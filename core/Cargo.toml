@@ -74,8 +74,23 @@ insta = { version = "=1.49.0", default-features = false }
 # Property tests (spec M1-01). Only `std`: no fork or timeout runners.
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "query"] }
+# waha-ws (spec M1-09) adds the `rustls-tls-native-roots` feature, the public
+# feature that enables tungstenite's rustls support (`Connector::Rustls`).
+# waha-ws always passes its own config, so the native roots it pulls in are
+# never loaded by tokio-tungstenite itself.
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
+# TLS (Plan §4.1). No default features: each crate turns on what it needs.
+# waha-ws (spec M1-09) adds `tls12` and the aws-lc-rs provider, the provider
+# reqwest's `rustls` feature uses, so the app ships one.
+rustls = { version = "=0.23.46", default-features = false, features = ["std"] }
+# waha-ws (spec M1-09): checks server certificates against the OS trust store,
+# with the same verifier reqwest 0.13 uses for REST.
+rustls-platform-verifier = { version = "=0.7.1", default-features = false }
+# waha-ws (spec M1-09, R3): compiles `log` records above debug out of every
+# build. tungstenite logs the raw handshake request, API key included, at
+# trace level; with this cap that line never exists, whatever logger runs.
+log = { version = "=0.4.35", default-features = false, features = ["max_level_debug", "release_max_level_debug"] }
 # Internal crates
 waha-types = { path = "crates/waha-types" }
 waha-api = { path = "crates/waha-api" }

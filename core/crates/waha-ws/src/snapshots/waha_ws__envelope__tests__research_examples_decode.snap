@@ -1,0 +1,487 @@
+---
+source: crates/waha-ws/src/envelope.rs
+assertion_line: 420
+expression: by_name
+---
+{
+    "ack-group-form-named-message-ack": MessageAck(
+        MessageAck {
+            id: "true_120363000000000001@g.us_4CC5AAAA_9999@lid",
+            from: Some(
+                "120363000000000001@g.us",
+            ),
+            to: Some(
+                "11111111111@c.us",
+            ),
+            participant: Some(
+                "9999@lid",
+            ),
+            from_me: Some(
+                true,
+            ),
+            ack: Some(
+                Read,
+            ),
+            ack_name: Some(
+                "READ",
+            ),
+            data: Object {},
+        },
+    ),
+    "call-accepted": CallAccepted(
+        CallData {
+            id: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            from: None,
+            timestamp: Some(
+                1721374005,
+            ),
+            is_video: Some(
+                true,
+            ),
+            is_group: Some(
+                false,
+            ),
+            data: Object {},
+        },
+    ),
+    "call-received": CallReceived(
+        CallData {
+            id: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            from: Some(
+                "22222222222@c.us",
+            ),
+            timestamp: Some(
+                1721374000,
+            ),
+            is_video: Some(
+                false,
+            ),
+            is_group: Some(
+                false,
+            ),
+            data: Object {},
+        },
+    ),
+    "call-rejected": CallRejected(
+        CallData {
+            id: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            from: Some(
+                "22222222222@c.us",
+            ),
+            timestamp: Some(
+                1721374010,
+            ),
+            is_video: Some(
+                false,
+            ),
+            is_group: Some(
+                true,
+            ),
+            data: Object {},
+        },
+    ),
+    "chat-archive": ChatArchive(
+        ChatArchive {
+            id: "123123123@c.us",
+            timestamp: Some(
+                1667561485,
+            ),
+            archived: true,
+        },
+    ),
+    "edited": MessageEdited(
+        MessageEdited {
+            message: WaMessage {
+                id: "false_11111111111@c.us_EDITACTION01",
+                timestamp: 1767225700,
+                from: Some(
+                    "11111111111@c.us",
+                ),
+                from_me: Some(
+                    false,
+                ),
+                source: None,
+                to: Some(
+                    "22222222222@c.us",
+                ),
+                participant: None,
+                author: None,
+                body: Some(
+                    "fixed typo",
+                ),
+                has_media: false,
+                media: None,
+                media_url: None,
+                ack: Some(
+                    Device,
+                ),
+                ack_name: Some(
+                    "DEVICE",
+                ),
+                location: None,
+                v_cards: None,
+                reply_to: None,
+                data: Object {},
+            },
+            edited_message_id: Some(
+                "ORIGINAL0001",
+            ),
+        },
+    ),
+    "group-join": GroupJoin(
+        GroupJoin {
+            timestamp: Some(
+                1767225900,
+            ),
+            group: GroupInfo {
+                id: "120363000000000001@g.us",
+                subject: Some(
+                    "Team",
+                ),
+                description: Some(
+                    "Our group",
+                ),
+                invite: Some(
+                    "https://chat.whatsapp.com/AAAA",
+                ),
+                members_can_add_new_member: Some(
+                    true,
+                ),
+                members_can_send_messages: Some(
+                    true,
+                ),
+                new_members_approval_required: Some(
+                    false,
+                ),
+                participants: Some(
+                    [
+                        GroupParticipant {
+                            id: "100000000000001@lid",
+                            pn: Some(
+                                "11111111111@c.us",
+                            ),
+                            role: Some(
+                                Superadmin,
+                            ),
+                        },
+                        GroupParticipant {
+                            id: "44444444444@c.us",
+                            pn: None,
+                            role: Some(
+                                Participant,
+                            ),
+                        },
+                    ],
+                ),
+            },
+            data: Object {},
+        },
+    ),
+    "group-leave": GroupLeave(
+        GroupLeave {
+            timestamp: Some(
+                1767225901,
+            ),
+            group: GroupRef {
+                id: "120363000000000001@g.us",
+            },
+            data: Object {},
+        },
+    ),
+    "group-participants": GroupParticipants(
+        GroupParticipantsEvent {
+            change: Promote,
+            timestamp: Some(
+                1767225903,
+            ),
+            group: GroupRef {
+                id: "120363000000000001@g.us",
+            },
+            participants: [
+                GroupParticipant {
+                    id: "100000000000044@lid",
+                    pn: Some(
+                        "44444444444@c.us",
+                    ),
+                    role: Some(
+                        Admin,
+                    ),
+                },
+            ],
+            data: Object {},
+        },
+    ),
+    "group-update": GroupUpdate(
+        GroupUpdate {
+            timestamp: Some(
+                1767225902,
+            ),
+            group: GroupInfo {
+                id: "120363000000000001@g.us",
+                subject: Some(
+                    "New name",
+                ),
+                description: None,
+                invite: None,
+                members_can_add_new_member: None,
+                members_can_send_messages: None,
+                new_members_approval_required: None,
+                participants: None,
+            },
+            data: Object {},
+        },
+    ),
+    "label-chat-added": LabelChatAdded(
+        LabelChatAssociation {
+            label_id: "1",
+            chat_id: "22222222222@c.us",
+            label: Some(
+                Label {
+                    id: "1",
+                    name: Some(
+                        "Lead",
+                    ),
+                    color: Some(
+                        3,
+                    ),
+                    color_hex: Some(
+                        "#ff9485",
+                    ),
+                    label_type: None,
+                    is_active: None,
+                },
+            ),
+        },
+    ),
+    "label-chat-deleted-label-null": LabelChatDeleted(
+        LabelChatAssociation {
+            label_id: "1",
+            chat_id: "22222222222@c.us",
+            label: None,
+        },
+    ),
+    "label-deleted": LabelDeleted(
+        Label {
+            id: "1",
+            name: Some(
+                "Lead",
+            ),
+            color: Some(
+                3,
+            ),
+            color_hex: Some(
+                "#ff9485",
+            ),
+            label_type: None,
+            is_active: None,
+        },
+    ),
+    "label-upsert": LabelUpsert(
+        Label {
+            id: "1",
+            name: Some(
+                "Lead",
+            ),
+            color: Some(
+                3,
+            ),
+            color_hex: Some(
+                "#ff9485",
+            ),
+            label_type: Some(
+                16,
+            ),
+            is_active: Some(
+                true,
+            ),
+        },
+    ),
+    "poll-vote": PollVote(
+        PollVotePayload {
+            vote: PollVote {
+                id: "false_22222222222@c.us_VOTE0001",
+                selected_options: [
+                    "Yes",
+                ],
+                timestamp: Some(
+                    Number(1692861427),
+                ),
+                to: Some(
+                    "11111111111@c.us",
+                ),
+                from: Some(
+                    "22222222222@c.us",
+                ),
+                from_me: Some(
+                    false,
+                ),
+                participant: None,
+            },
+            poll: PollRef {
+                id: "true_22222222222@c.us_POLL0001",
+                to: Some(
+                    "22222222222@c.us",
+                ),
+                from: Some(
+                    "11111111111@c.us",
+                ),
+                from_me: Some(
+                    true,
+                ),
+                participant: None,
+            },
+            data: Object {},
+        },
+    ),
+    "poll-vote-failed": PollVoteFailed(
+        PollVotePayload {
+            vote: PollVote {
+                id: "false_120363000000000001@g.us_VOTE0002",
+                selected_options: [],
+                timestamp: Some(
+                    Number(1692861427000),
+                ),
+                to: Some(
+                    "11111111111@c.us",
+                ),
+                from: Some(
+                    "120363000000000001@g.us",
+                ),
+                from_me: Some(
+                    false,
+                ),
+                participant: Some(
+                    "44444444444@c.us",
+                ),
+            },
+            poll: PollRef {
+                id: "true_120363000000000001@g.us_POLL0002",
+                to: Some(
+                    "120363000000000001@g.us",
+                ),
+                from: Some(
+                    "11111111111@c.us",
+                ),
+                from_me: Some(
+                    true,
+                ),
+                participant: None,
+            },
+            data: Object {},
+        },
+    ),
+    "presence": PresenceUpdate(
+        ChatPresences {
+            id: "111111111111111111@g.us",
+            presences: [
+                Presence {
+                    participant: "11111111111@c.us",
+                    last_known_presence: Some(
+                        Typing,
+                    ),
+                    last_seen: None,
+                },
+                Presence {
+                    participant: "22222222222@c.us",
+                    last_known_presence: Some(
+                        Offline,
+                    ),
+                    last_seen: Some(
+                        1767225000,
+                    ),
+                },
+            ],
+        },
+    ),
+    "revoked": MessageRevoked(
+        MessageRevoked {
+            after: Some(
+                WaMessage {
+                    id: "false_1231243123@c.us_BBBBREVOKE01_33333333333@lid",
+                    timestamp: 1767225800,
+                    from: Some(
+                        "1231243123@c.us",
+                    ),
+                    from_me: Some(
+                        false,
+                    ),
+                    source: None,
+                    to: None,
+                    participant: None,
+                    author: None,
+                    body: Some(
+                        "",
+                    ),
+                    has_media: false,
+                    media: None,
+                    media_url: None,
+                    ack: None,
+                    ack_name: None,
+                    location: None,
+                    v_cards: None,
+                    reply_to: None,
+                    data: Object {},
+                },
+            ),
+            before: None,
+            revoked_message_id: Some(
+                "AAAAREVOKED1",
+            ),
+            data: Object {},
+        },
+    ),
+    "revoked-old-form": MessageRevoked(
+        MessageRevoked {
+            after: Some(
+                WaMessage {
+                    id: "false_1231243123@c.us_BBBBREVOKE01",
+                    timestamp: 1767225800,
+                    from: None,
+                    from_me: None,
+                    source: None,
+                    to: None,
+                    participant: None,
+                    author: None,
+                    body: Some(
+                        "",
+                    ),
+                    has_media: false,
+                    media: None,
+                    media_url: None,
+                    ack: None,
+                    ack_name: None,
+                    location: None,
+                    v_cards: None,
+                    reply_to: None,
+                    data: Null,
+                },
+            ),
+            before: Some(
+                WaMessage {
+                    id: "false_1231243123@c.us_AAAAREVOKED1",
+                    timestamp: 1767225790,
+                    from: None,
+                    from_me: None,
+                    source: None,
+                    to: None,
+                    participant: None,
+                    author: None,
+                    body: Some(
+                        "oops",
+                    ),
+                    has_media: false,
+                    media: None,
+                    media_url: None,
+                    ack: None,
+                    ack_name: None,
+                    location: None,
+                    v_cards: None,
+                    reply_to: None,
+                    data: Null,
+                },
+            ),
+            revoked_message_id: None,
+            data: Null,
+        },
+    ),
+}
