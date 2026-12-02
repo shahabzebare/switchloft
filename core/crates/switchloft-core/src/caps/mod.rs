@@ -21,7 +21,7 @@
 mod learn;
 mod table;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 
 use serde_json::Value;
@@ -313,8 +313,10 @@ impl Action {
 ///
 /// Dropping a `load` or `learn` future (a timeout, a `select!`) is safe.
 /// The store may still land a save its caller stopped waiting for, as
-/// `Store::write` does, so the next `load` or `learn` that reaches the
-/// store for that server saves again, and its save lands after that one.
+/// `Store::write` does, and a read may not show it yet. So the registry
+/// keeps that save's set: the next `load` or `learn` that reaches the
+/// store for that server starts from it instead of a read, and saves
+/// again, after that one. A failed save is kept the same way.
 #[derive(Debug, Default)]
 pub struct Caps {
     /// The learned answers per server. `can` reads it. `load` and `learn`
@@ -324,11 +326,12 @@ pub struct Caps {
     /// Held by `load` and `learn` from before they change memory until
     /// their save is done, so memory and the store change in one order.
     ///
-    /// It holds the servers whose last save didn't finish: its caller
-    /// stopped waiting, or it failed. The store may still land that save
-    /// after the lock is free, so a read may not show what the store will
-    /// hold, and the next sync for the server saves anyway.
-    persist: tokio::sync::Mutex<HashSet<ServerId>>,
+    /// It holds, per server, the set of the last save that didn't
+    /// finish: its caller stopped waiting, or it failed. The store may
+    /// still land that save after the lock is free, so a read may not
+    /// show what the store will hold. The next sync for the server starts
+    /// from this set instead of a read, and saves even if nothing changed.
+    persist: tokio::sync::Mutex<HashMap<ServerId, LearnedSet>>,
 }
 
 /// One server's learned answers in memory.
@@ -477,16 +480,25 @@ impl Caps {
     ///
     /// Answers in memory win over stored ones: they are newer. A stored
     /// set with another engine or version is dropped, and an empty set
-    /// tagged with the current facts replaces it in the store. When an
-    /// earlier save for the server didn't finish (`unsaved`), the result
-    /// is saved even if the store already seems to hold it.
+    /// tagged with the current facts replaces it in the store.
+    ///
+    /// When an earlier save for the server didn't finish (`unsaved`), its
+    /// set stands for the stored one: it is what the store holds once that
+    /// save lands, or what it was meant to hold if the save failed. The
+    /// store isn't read, and the result is saved even if it is the same,
+    /// so that it lands last.
     async fn sync(
         &self,
         store: &impl LearnedStore,
         server: &ServerFacts,
-        unsaved: &mut HashSet<ServerId>,
+        unsaved: &mut HashMap<ServerId, LearnedSet>,
     ) -> Result<(), CapsError> {
-        let stored = store.load(server.id).await?;
+        let unfinished = unsaved.get(&server.id).cloned();
+        let forced = unfinished.is_some();
+        let stored = match unfinished {
+            Some(set) => Some(set),
+            None => store.load(server.id).await?,
+        };
         let to_save = {
             let mut slots = self.slots_mut();
             let mut set = stored
@@ -496,7 +508,7 @@ impl Caps {
             if let Some(slot) = slots.get(&server.id).filter(|slot| slot.set.is_for(server)) {
                 set.extend_from(&slot.set);
             }
-            let changed = unsaved.contains(&server.id)
+            let changed = forced
                 || match &stored {
                     Some(stored) => *stored != set,
                     None => !set.is_empty(),
@@ -521,16 +533,16 @@ impl Caps {
     }
 }
 
-/// Saves `set` for `server`, keeping the server in `unsaved` until the
-/// store confirms the save. If the caller stops waiting, or the save
-/// fails, it stays there, and the next sync saves again.
+/// Saves `set` for `server`, keeping a copy in `unsaved` until the store
+/// confirms the save. If the caller stops waiting, or the save fails, the
+/// copy stays there, and the next sync for the server starts from it.
 async fn save(
     store: &impl LearnedStore,
-    unsaved: &mut HashSet<ServerId>,
+    unsaved: &mut HashMap<ServerId, LearnedSet>,
     server: ServerId,
     set: LearnedSet,
 ) -> Result<(), CapsError> {
-    unsaved.insert(server);
+    unsaved.insert(server, set.clone());
     store.save(server, set).await?;
     unsaved.remove(&server);
     Ok(())
