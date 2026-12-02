@@ -508,6 +508,16 @@ pub(crate) fn network_kind(err: &reqwest::Error) -> NetworkKind {
 /// it. Copies that overlap an `x-api-key` marker are masked after the scrub
 /// instead, so the marker still finds its value.
 ///
+/// A key that holds marker text can still show in part. A copy that overlaps
+/// a marker and runs past it is masked only if it is still whole after the
+/// scrub. When scrub ends the value inside the copy, the rest stays
+/// readable: the key `key=alpha beta` in `x-api-key=alpha beta` gives
+/// `x-api-key=*** beta`. The text before the marker stays readable too: the
+/// key `zzz x-api-key=alpha` gives `zzz x-api-key=***`. Masking the part
+/// after the marker before the scrub doesn't fix this: the key `key=al` in
+/// `x-api-key=al-other-secret` would give `x-api-key***-other-secret`,
+/// because scrub would no longer find the value.
+///
 /// The work grows with the length of `text`, however many markers and
 /// copies it holds: it runs on whole error bodies, which have no size cap.
 pub(crate) fn redact(text: &str, key: Option<&str>) -> String {
