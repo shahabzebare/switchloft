@@ -924,4 +924,27 @@ mod tests {
             "***-api-key=***"
         );
     }
+
+    /// `redact` runs on a whole error body, which has no size cap, inline on
+    /// a Tokio worker. A server knows the key, so it can fill a 1 MiB body
+    /// with markers and copies of the key: the work must grow with the body,
+    /// not with copies times markers. Every second copy here overlaps a
+    /// marker, so both paths are taken all along the body.
+    #[test]
+    fn redact_stays_linear_with_many_markers_and_key_copies() {
+        const PAIRS: usize = 50_000;
+        let text = "abcx-api-key=s1 abcx ".repeat(PAIRS);
+        assert!(text.len() > 1 << 20, "{}", text.len());
+        let started = std::time::Instant::now();
+        let redacted = redact(&text, Some("abcx"));
+        let elapsed = started.elapsed();
+        assert_eq!(redacted, "***-api-key=*** *** ".repeat(PAIRS));
+        // Linear takes milliseconds in a debug build, the one tests use;
+        // copies times markers (about 4e9 checks) took ten seconds.
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "{elapsed:?} for {PAIRS} markers and {} copies",
+            2 * PAIRS
+        );
+    }
 }
