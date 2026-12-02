@@ -700,6 +700,74 @@ mod tests {
         support::fts_integrity_check(&conn);
     }
 
+    /// R2: a rebuild that stops after a chunk has committed leaves rows
+    /// normalized with the new options. Opening again with the old options
+    /// must redo it: if the old marker survived, the open would skip the
+    /// rebuild and those rows would stay unfindable with the old options.
+    #[tokio::test]
+    async fn an_interrupted_rebuild_is_redone_when_reopened_with_the_old_options() {
+        let dir = TempDir::new("rebuild-interrupted");
+        let total = REBUILD_CHUNK_ROWS + 1;
+        {
+            let (mut conn, key) = seeded(&dir);
+            conn.execute_batch("BEGIN").expect("begins");
+            let pks: Vec<MessagePk> = (0..total)
+                .map(|n| {
+                    let ts = i64::try_from(n).expect("fits");
+                    let message =
+                        support::message_with_body(&key, &chat(), &format!("M{n:05}"), ts, "مدرسة");
+                    store(&conn, &message, None)
+                })
+                .collect();
+            conn.execute_batch("COMMIT").expect("commits");
+            ensure_current(
+                &mut conn,
+                &IndexMarker::current(NormalizeOptions::default()),
+            )
+            .expect("stores the marker for folding off");
+
+            // Stops the rebuild in its second chunk, after the first has
+            // committed. A temporary trigger goes away with the connection,
+            // as a crash would leave things.
+            let last = pks.last().expect("has messages").get();
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER interrupt BEFORE UPDATE ON message_search \
+                 WHEN NEW.pk = {last} BEGIN SELECT RAISE(ABORT, 'interrupted'); END"
+            ))
+            .expect("plants the interruption");
+            let folding = NormalizeOptions {
+                fold_teh_marbuta: true,
+            };
+            ensure_current(&mut conn, &IndexMarker::current(folding))
+                .expect_err("the rebuild stops in its second chunk");
+            assert_eq!(
+                count(
+                    &conn,
+                    "SELECT count(*) FROM message_search WHERE body_norm = 'مدرسه'"
+                ),
+                i64::try_from(REBUILD_CHUNK_ROWS).expect("fits"),
+                "the first chunk committed with folding on"
+            );
+        }
+
+        let store = Store::open(dir.path())
+            .await
+            .expect("reopens with folding off");
+        let (found, folded) = store
+            .read(|conn| {
+                let folded: i64 = conn.inner.query_row(
+                    "SELECT count(*) FROM message_search WHERE body_norm = 'مدرسه'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok((support::search_pks(conn, "مدرسة").len(), folded))
+            })
+            .await
+            .expect("reads");
+        assert_eq!(folded, 0, "no row is left normalized with folding on");
+        assert_eq!(found, crate::repo::MAX_PAGE_LIMIT, "a full page of hits");
+    }
+
     /// R2, R3: messages stored before they had a search row (or by a caller
     /// that forgot to index them) get one from the rebuild.
     #[test]
