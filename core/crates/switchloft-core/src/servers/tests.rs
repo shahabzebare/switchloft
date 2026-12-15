@@ -89,6 +89,8 @@ struct TestSecrets {
     /// `put` stores the key, then reports an error anyway.
     fail_put_late: AtomicBool,
     fail_get: AtomicBool,
+    /// `get` panics for the entry with this name.
+    panic_get: Mutex<Option<String>>,
     fail_delete: AtomicBool,
     gate: Mutex<Option<Gate>>,
 }
@@ -171,6 +173,15 @@ impl SecretStore for TestSecrets {
     fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError> {
         if self.fail_get.load(Ordering::SeqCst) {
             return Err(SecretError::Locked);
+        }
+        let panics = self
+            .panic_get
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_deref()
+            == Some(key_ref.as_str());
+        if panics {
+            panic!("a bug in the keychain library");
         }
         self.inner.get(key_ref)
     }
@@ -2077,6 +2088,44 @@ async fn a_locked_keychain_is_not_a_missing_key() {
     app.secrets.fail_get.store(false, Ordering::SeqCst);
     app.servers.connect_all().await.expect("starts");
     app.expect_connected(server.id).await;
+}
+
+/// R8: a keychain read that panics stops nothing but its own server. That
+/// one says so, and connects once the keychain works again.
+#[tokio::test]
+async fn a_keychain_read_that_panics_does_not_stop_the_other_servers() {
+    let (one, two) = (mock().await, mock().await);
+    let mut app = App::start().await;
+    app.connected(&one).await;
+    app.connected(&two).await;
+    let mut app = app.restart();
+    let rows = app.rows().await;
+    let [broken, fine] = &rows[..] else {
+        panic!("two servers: {rows:?}");
+    };
+    let panic_get = |name: Option<String>| {
+        *app.secrets
+            .panic_get
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = name;
+    };
+    panic_get(broken.key_ref.clone());
+
+    let result = app.servers.connect_all().await;
+    assert_eq!(
+        app.servers.state(broken.id),
+        Some(ServerState::KeyUnavailable(SecretError::Keychain {
+            key_ref: KeyRef::for_server(&broken.id),
+            kind: KeychainErrorKind::Other,
+        })),
+        "{result:?}"
+    );
+    result.expect("the servers could be read");
+    panic_get(None);
+    app.expect_connected(fine.id).await;
+
+    app.servers.connect_all().await.expect("starts");
+    app.expect_connected(broken.id).await;
 }
 
 /// A key scope this build doesn't know is never widened to every session.
