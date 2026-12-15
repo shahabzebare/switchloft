@@ -10,6 +10,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use crate::{wire_leaf, wire_model};
+
 /// The WhatsApp engine a server or session runs. Unknown names from a newer
 /// WAHA decode to [`Engine::Unknown`].
 ///
@@ -252,6 +254,8 @@ pub struct WahaEnvironment {
     pub worker: Option<WorkerInfo>,
 }
 
+wire_model!(response WahaEnvironment { version, engine, tier, browser, platform, worker });
+
 impl WahaEnvironment {
     /// The parsed version.
     ///
@@ -272,6 +276,10 @@ pub struct WorkerInfo {
     /// The worker id.
     pub id: Option<String>,
 }
+
+wire_model!(response WorkerInfo { id });
+
+wire_leaf!(Engine, Tier);
 
 #[cfg(test)]
 mod tests {

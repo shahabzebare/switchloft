@@ -115,6 +115,8 @@ impl<'de> Deserialize<'de> for Ack {
     }
 }
 
+crate::wire_leaf!(Ack);
+
 #[cfg(test)]
 mod tests {
     use super::*;
