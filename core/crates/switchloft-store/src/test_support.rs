@@ -12,11 +12,12 @@ use waha_types::{ChatId, Engine, MessageId, ServerId, SessionKey, SessionStatus,
 use crate::conn::open_writer;
 use crate::migrations::MIGRATIONS;
 use crate::repo::chats::Chat;
-use crate::repo::messages::Message;
+use crate::repo::messages::{Message, MessagePk};
 use crate::repo::servers::{self, Server};
 use crate::repo::sessions::{self, Session};
 use crate::repo::settings;
-use crate::{STORE_FILE_NAME, StoreError, WriteConn};
+use crate::search::{self, SearchQuery};
+use crate::{ReadConn, STORE_FILE_NAME, StoreError, WriteConn};
 
 static FOLDERS: AtomicUsize = AtomicUsize::new(0);
 
@@ -163,6 +164,52 @@ pub(crate) fn message(session: &SessionKey, chat_id: &ChatId, bare: &str, ts: i6
     }
 }
 
+/// [`message`] with `body` as its text.
+pub(crate) fn message_with_body(
+    session: &SessionKey,
+    chat_id: &ChatId,
+    bare: &str,
+    ts: i64,
+    body: &str,
+) -> Message {
+    Message {
+        body: Some(body.to_owned()),
+        ..message(session, chat_id, bare, ts)
+    }
+}
+
+/// Stores the message and indexes its body and `sender`, as ingest will:
+/// both in the same write operation. Returns the message's row id.
+pub(crate) fn store_and_index(
+    conn: &WriteConn<'_>,
+    message: &Message,
+    sender: Option<&str>,
+) -> Result<MessagePk, StoreError> {
+    let pk = crate::repo::messages::upsert(conn, message)?;
+    search::index_message(conn, pk, message.body.as_deref(), sender)?;
+    Ok(pk)
+}
+
+/// The row ids `text` finds, newest first, in one page of up to 500.
+pub(crate) fn search_pks(conn: &ReadConn<'_>, text: &str) -> Vec<MessagePk> {
+    search::search(conn, &SearchQuery::new(text, crate::repo::MAX_PAGE_LIMIT))
+        .expect("searches")
+        .items
+        .into_iter()
+        .map(|hit| hit.pk)
+        .collect()
+}
+
+/// FTS5's own check that `messages_fts` matches `message_search`, its
+/// content table. Panics when it doesn't.
+pub(crate) fn fts_integrity_check(conn: &Connection) {
+    conn.execute(
+        "INSERT INTO messages_fts (messages_fts, rank) VALUES ('integrity-check', 1)",
+        [],
+    )
+    .expect("messages_fts matches message_search");
+}
+
 /// Stores `true` under `key` in `settings`.
 pub(crate) fn insert_setting(conn: &WriteConn<'_>, key: &str) -> Result<(), StoreError> {
     settings::set(conn, key, &serde_json::Value::Bool(true))
@@ -193,6 +240,23 @@ pub(crate) fn fill_every_child_table(conn: &Connection, server: ServerId) {
          INSERT INTO sync_state (server_id, session) VALUES ('{id}', 'default');"
     ))
     .expect("fills the child tables");
+    // Schema v2 (spec M1-11) adds message_search. The v1 schema tests use
+    // this helper too, so it is filled only when the table exists.
+    let has_search: bool = conn
+        .query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE name = 'message_search'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("reads the schema");
+    if has_search {
+        conn.execute(
+            "INSERT INTO message_search (pk, sender_name, body_norm, sender_norm) \
+             VALUES ((SELECT pk FROM messages WHERE server_id = ?1), 'Sara', 'body', 'sara')",
+            [&id],
+        )
+        .expect("fills message_search");
+    }
 }
 
 /// `EXPLAIN QUERY PLAN` for `sql`, one step per line.

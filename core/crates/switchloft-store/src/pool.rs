@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use rusqlite::Connection;
 use tokio::sync::Semaphore;
 
+use crate::search::NormalizeOptions;
 use crate::{ReadConn, StoreError};
 
 /// The read-only connections, and one permit per connection.
@@ -13,15 +14,18 @@ pub(crate) struct ReadPool {
     conns: Mutex<Vec<Connection>>,
     permits: Arc<Semaphore>,
     size: usize,
+    /// The store's search options, handed to every read.
+    search: NormalizeOptions,
 }
 
 impl ReadPool {
-    pub(crate) fn new(conns: Vec<Connection>) -> Self {
+    pub(crate) fn new(conns: Vec<Connection>, search: NormalizeOptions) -> Self {
         let size = conns.len();
         Self {
             conns: Mutex::new(conns),
             permits: Arc::new(Semaphore::new(size)),
             size,
+            search,
         }
     }
 
@@ -41,6 +45,7 @@ impl ReadPool {
             .await
             .map_err(|_| StoreError::TaskFailed)?;
         let pool = Arc::clone(self);
+        let search = self.search;
         let task = tokio::task::spawn_blocking(move || {
             // Dropped last: the connection goes back before the permit does.
             let _permit = permit;
@@ -48,7 +53,7 @@ impl ReadPool {
             let Some(conn) = pooled.conn.as_ref() else {
                 return Err(StoreError::TaskFailed);
             };
-            op(&ReadConn::new(conn))
+            op(&ReadConn::with_search(conn, search))
         });
         match task.await {
             Ok(result) => result,
@@ -160,9 +165,11 @@ mod tests {
         for count in [2, 3, 4] {
             let readers = ReaderCount::new(count).expect("in range");
             let dir = TempDir::new("reader-count-n");
-            let store = Store::open_with(dir.path(), StoreOptions { readers })
-                .await
-                .expect("opens");
+            let options = StoreOptions {
+                readers,
+                ..StoreOptions::default()
+            };
+            let store = Store::open_with(dir.path(), options).await.expect("opens");
             assert_eq!(store.reader_count(), usize::from(count));
         }
     }
@@ -171,6 +178,8 @@ mod tests {
     /// back rolled back, so later reads see new writes.
     #[tokio::test]
     async fn a_panicking_read_returns_its_connection_without_an_open_transaction() {
+        // Opening also stores the search index's marker in settings.
+        const OWN_KEYS: &str = "SELECT count(*) FROM settings WHERE key IN ('before', 'after')";
         let dir = TempDir::new("panicking-read");
         let store = Store::open(dir.path()).await.expect("opens");
         store
@@ -180,9 +189,7 @@ mod tests {
         let error = store
             .read(|conn| -> Result<(), StoreError> {
                 conn.inner.execute_batch("BEGIN")?;
-                let _: i64 = conn
-                    .inner
-                    .query_row("SELECT count(*) FROM settings", [], |row| row.get(0))?;
+                let _: i64 = conn.inner.query_row(OWN_KEYS, [], |row| row.get(0))?;
                 panic!("a read panics with its snapshot open");
             })
             .await
@@ -196,9 +203,7 @@ mod tests {
         for _ in 0..ReaderCount::MAX {
             let (autocommit, count) = store
                 .read(|conn| {
-                    let count: i64 =
-                        conn.inner
-                            .query_row("SELECT count(*) FROM settings", [], |row| row.get(0))?;
+                    let count: i64 = conn.inner.query_row(OWN_KEYS, [], |row| row.get(0))?;
                     Ok((conn.inner.is_autocommit(), count))
                 })
                 .await
