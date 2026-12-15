@@ -10,8 +10,8 @@ use waha_mock::{Duplicates, Engine, Failure, MockConfig, MockError, MockHandle, 
 use waha_types::{SessionStatusBody, StatusData};
 
 use crate::common::{
-    ENGINES, KEY, StatusFeed, call, get, keys, post_json, repo_root, start, start_engine,
-    start_with, text,
+    ENGINES, KEY, StatusFeed, call, get, keys, next_event, post_json, repo_root, start,
+    start_engine, start_with, text, ws,
 };
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -183,6 +183,30 @@ async fn an_option_sends_every_status_envelope_twice() {
             second["id"] = pair[0]["id"].clone();
             assert_eq!(pair[0], second, "{duplicates:?}: equal but for the id");
         }
+    }
+}
+
+/// Older servers repeated `session.status` alone (research sessions §10, item
+/// 12). It is repeated too when a test emits it.
+#[tokio::test]
+async fn only_status_envelopes_are_repeated() {
+    let mock = start_with(MockConfig {
+        duplicate_status: Duplicates::SameId,
+        ..MockConfig::default()
+    })
+    .await;
+    let query = format!("x-api-key={KEY}&session=*&events=*");
+    let mut socket = ws(&mock, &query).await;
+    for event in ["presence.update", "session.status", "presence.update"] {
+        mock.emit(SESSION, event, json!({})).expect("emit");
+    }
+    for event in [
+        "presence.update",
+        "session.status",
+        "session.status",
+        "presence.update",
+    ] {
+        assert_eq!(next_event(&mut socket).await["event"], event);
     }
 }
 

@@ -418,6 +418,11 @@ async fn deprecated_start_creates_or_updates_and_starts() {
     assert_eq!(feed.statuses(&mock).await, ["STARTING", "SCAN_QR_CODE"]);
     assert_eq!(session(&mock, STOPPED_SESSION).await["config"], before);
 
+    let body = json!({ "name": "old", "config": {} });
+    call(&mock, "POST", path, Some(&body)).await;
+    assert_eq!(session(&mock, "old").await["config"], json!({}));
+    assert!(feed.drain(&mock).await.is_empty(), "it already runs");
+
     let (status, _) = call(&mock, "POST", path, Some(&json!({}))).await;
     assert_eq!(status, 400, "the name is required");
 }

@@ -19,7 +19,7 @@ setup:
 codegen:
     @if [ -f app/flutter_rust_bridge.yaml ]; then cd app && flutter_rust_bridge_codegen generate; else echo "skipped: codegen config arrives with P0-05 (#6)"; fi
 
-# Run the mock WAHA server (defaults, or flags such as `just dev-mock --seed tenk`)
+# Run the mock WAHA server (defaults, or flags such as `--seed tenk` or `--scenario qr_expire`; see `--help`)
 dev-mock *ARGS:
     @if [ -f core/Cargo.toml ]; then cd core && cargo run -p waha-mock -- "$@"; else echo "skipped: waha-mock arrives with P0-03 (#4) and P0-07 (#8)"; fi
 
