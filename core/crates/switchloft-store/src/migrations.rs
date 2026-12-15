@@ -8,6 +8,7 @@ use rusqlite_migration::{M, Migrations};
 const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/001_init.sql")),
     M::up(include_str!("migrations/002_search.sql")),
+    M::up(include_str!("migrations/003_server_insecure_http.sql")),
 ];
 
 /// The migration set.
@@ -822,6 +823,14 @@ mod tests {
             );
         }
         assert_eq!(flag().expect("reads"), 1);
+    }
+
+    /// Schema v3 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v3_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v3");
+        let conn = migrated(&dir, 3);
+        insta::assert_snapshot!("schema_v3", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

@@ -11,6 +11,8 @@ const GET: &str = "SELECT value_json FROM settings WHERE key = ?1";
 const SET: &str = "INSERT INTO settings (key, value_json) VALUES (?1, ?2) \
      ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json";
 
+const DELETE: &str = "DELETE FROM settings WHERE key = ?1";
+
 /// The value stored under `key`, if any.
 ///
 /// # Errors
@@ -44,8 +46,9 @@ pub fn set(conn: &WriteConn<'_>, key: &str, value: &Value) -> Result<(), StoreEr
 /// # Errors
 ///
 /// Any SQLite error.
-pub fn delete(_conn: &WriteConn<'_>, _key: &str) -> Result<bool, StoreError> {
-    Ok(false)
+pub fn delete(conn: &WriteConn<'_>, key: &str) -> Result<bool, StoreError> {
+    let deleted = conn.inner.prepare_cached(DELETE)?.execute([key])?;
+    Ok(deleted > 0)
 }
 
 #[cfg(test)]
