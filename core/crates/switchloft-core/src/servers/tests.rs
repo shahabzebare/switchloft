@@ -1098,6 +1098,52 @@ async fn a_connect_failure_removes_the_committed_rows_and_the_key() {
     app.assert_nothing_stored("after the failure").await;
 }
 
+/// A `progress` callback that panics when it hears `at`.
+fn panics_at(at: (ProbeStep, StepState)) -> impl FnMut(ProbeStep, StepState) + Send + 'static {
+    move |step, state| {
+        if (step, state) == at {
+            panic!("a bug in the caller's callback");
+        }
+    }
+}
+
+/// R5: an add that returns an error leaves nothing behind, also when the
+/// error is a panic in the caller's `progress`, whenever that happens.
+#[tokio::test]
+async fn a_panic_in_the_progress_callback_leaves_nothing_behind() {
+    let mock = mock().await;
+    let app = App::start().await;
+    for step in ALL_STEPS.into_iter().rev() {
+        for state in [StepState::Done, StepState::Running] {
+            let what = format!("a panic at {step} {state:?}");
+            let add = app
+                .servers
+                .add(add_server(mock.base_url()), panics_at((step, state)));
+            let error = within(&what, add).await.expect_err("the callback panicked");
+            app.assert_nothing_stored(&what).await;
+            assert!(app.servers.inner.links.lock().await.is_empty(), "{what}");
+            assert!(app.servers.inner.states.map().is_empty(), "{what}");
+            assert!(
+                matches!(error, AddServerError::Local(ServersError::TaskFailed)),
+                "{what}: {error:?}"
+            );
+        }
+    }
+    // Nothing is in the way of the next try.
+    app.added(add_server(mock.base_url())).await;
+}
+
+/// What went wrong with the server says more than what went wrong with the
+/// report about it.
+#[tokio::test]
+async fn a_panic_while_a_failure_is_reported_keeps_the_failure() {
+    let app = App::start().await;
+    let progress = panics_at((ProbeStep::Ping, StepState::Failed));
+    let add = app.servers.add(add_server(&closed_port().await), progress);
+    let error = within("the add fails", add).await.expect_err("fails");
+    assert!(matches!(error, AddServerError::Unreachable(_)), "{error:?}");
+}
+
 /// A caller that stops waiting while the key is being saved must not leave a
 /// key without a server: the add finishes.
 #[tokio::test]
