@@ -664,6 +664,54 @@ mod tests {
         assert_eq!((chat.last_ts, chat.last_msg_pk), (50, Some(last)));
     }
 
+    /// Both chats end in the same second. A thread is read by `(ts, pk)`, so
+    /// its last message is the one with the higher row id, whichever chat it
+    /// was in.
+    #[test]
+    fn merge_points_at_the_last_message_shown_when_both_chats_end_together() {
+        for lid_is_stored_last in [true, false] {
+            let person = Person::new("merge-tie");
+            let mut ids = [&person.pn, &person.lid];
+            if !lid_is_stored_last {
+                ids.reverse();
+            }
+            for (id, bare) in ids.into_iter().zip(["AAAA", "BBBB"]) {
+                let last = person.store(id, bare, 50, "one");
+                person.store_chat(&Chat {
+                    last_msg_pk: Some(last),
+                    ..support::chat(&person.key, id, 50)
+                });
+            }
+            let chat = person.merge().expect("merged").chat;
+            let shown = person.thread(&person.pn).last().expect("two messages").pk;
+            assert_eq!(
+                (chat.last_ts, chat.last_msg_pk),
+                (50, Some(shown)),
+                "lid stored last: {lid_is_stored_last}"
+            );
+        }
+    }
+
+    /// The same, when the `@lid` chat ends with a copy that is dropped. Its
+    /// row id is the highest, but the message that was kept for it isn't the
+    /// last one of the thread.
+    #[test]
+    fn merge_compares_the_message_kept_for_a_dropped_last_one() {
+        let person = Person::new("merge-tie-copy");
+        person.store(&person.pn, "AAAA", 50, "one");
+        let shown = person.store(&person.pn, "BBBB", 50, "two");
+        let copy = person.store(&person.lid, "AAAA", 50, "one");
+        for (id, last) in [(&person.pn, shown), (&person.lid, copy)] {
+            person.store_chat(&Chat {
+                last_msg_pk: Some(last),
+                ..support::chat(&person.key, id, 50)
+            });
+        }
+        let chat = person.merge().expect("merged").chat;
+        assert_eq!(chat.last_msg_pk, Some(shown));
+        assert_eq!(person.thread(&person.pn).last().expect("two").pk, shown);
+    }
+
     #[test]
     fn merge_caps_unread_at_the_columns_range() {
         let person = Person::new("merge-overflow");
