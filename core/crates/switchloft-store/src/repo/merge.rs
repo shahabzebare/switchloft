@@ -276,6 +276,7 @@ fn fold_chats(survivor: Chat, other: Chat) -> Chat {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
     use rusqlite::{Connection, Params};
     use waha_types::{Ack, MessageId};
 
@@ -360,6 +361,70 @@ mod tests {
         fn run(&self, sql: &str, params: impl Params) {
             self.conn.execute(sql, params).expect("runs");
         }
+
+        /// Stores a reaction. A later call for the same message and sender
+        /// replaces it, as a newer reaction does.
+        fn react(&self, message: MessagePk, sender: &str, emoji: &str, ts: Option<i64>) {
+            self.run(
+                "INSERT OR REPLACE INTO reactions (message_pk, sender_id, emoji, ts) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![message.get(), sender, emoji, ts],
+            );
+        }
+
+        /// Stores a receipt, unless the participant has a higher ack.
+        fn receipt(&self, message: MessagePk, participant: &str, ack: i64, ts: i64) {
+            self.run(
+                "INSERT INTO receipts (message_pk, participant, ack, ts) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT DO UPDATE SET ack = excluded.ack, ts = excluded.ts \
+                 WHERE excluded.ack > receipts.ack",
+                rusqlite::params![message.get(), participant, ack, ts],
+            );
+        }
+
+        /// Every reaction: message, sender, emoji and time.
+        fn reactions(&self) -> Vec<(i64, String, String, Option<i64>)> {
+            self.conn
+                .prepare("SELECT message_pk, sender_id, emoji, ts FROM reactions ORDER BY 1, 2")
+                .expect("prepares")
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .expect("queries")
+                .collect::<Result<_, _>>()
+                .expect("reads")
+        }
+
+        /// Every receipt: message, participant, ack and time.
+        fn receipts(&self) -> Vec<(i64, String, i64, i64)> {
+            self.conn
+                .prepare("SELECT message_pk, participant, ack, ts FROM receipts ORDER BY 1, 2")
+                .expect("prepares")
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .expect("queries")
+                .collect::<Result<_, _>>()
+                .expect("reads")
+        }
+    }
+
+    fn reaction(
+        message: MessagePk,
+        sender: &str,
+        emoji: &str,
+        ts: Option<i64>,
+    ) -> (i64, String, String, Option<i64>) {
+        (message.get(), sender.to_owned(), emoji.to_owned(), ts)
+    }
+
+    fn receipt(
+        message: MessagePk,
+        participant: &str,
+        ack: i64,
+        ts: i64,
+    ) -> (i64, String, i64, i64) {
+        (message.get(), participant.to_owned(), ack, ts)
     }
 
     fn bare_ids(thread: &[messages::StoredMessage]) -> Vec<&str> {
@@ -473,9 +538,9 @@ mod tests {
         let person = Person::new("merge-reactions");
         person.store_chat(&support::chat(&person.key, &person.pn, 10));
         person.store_chat(&support::chat(&person.key, &person.lid, 10));
-        let kept = person.store(&person.pn, "AAAA", 10, "one").get();
-        let dropped = person.store(&person.lid, "AAAA", 10, "one").get();
-        let alone = person.store(&person.lid, "BBBB", 20, "two").get();
+        let kept = person.store(&person.pn, "AAAA", 10, "one");
+        let dropped = person.store(&person.lid, "AAAA", 10, "one");
+        let alone = person.store(&person.lid, "BBBB", 20, "two");
         let pn = person.pn.to_string();
         let lid = person.lid.to_string();
         for (message, sender, emoji, ts) in [
@@ -486,10 +551,7 @@ mod tests {
             (dropped, "third@c.us", "moves", None),
             (alone, "me@c.us", "untouched", Some(1)),
         ] {
-            person.run(
-                "INSERT INTO reactions (message_pk, sender_id, emoji, ts) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![message, sender, emoji, ts],
-            );
+            person.react(message, sender, emoji, ts);
         }
         for (message, participant, ack, ts) in [
             (kept, pn.as_str(), 2, 10),
@@ -498,28 +560,13 @@ mod tests {
             (dropped, "other@c.us", 3, 40),
             (dropped, "third@c.us", 2, 50),
         ] {
-            person.run(
-                "INSERT INTO receipts (message_pk, participant, ack, ts) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![message, participant, ack, ts],
-            );
+            person.receipt(message, participant, ack, ts);
         }
 
         person.merge().expect("merged");
 
-        let reactions: Vec<(i64, String, String, Option<i64>)> = person
-            .conn
-            .prepare("SELECT message_pk, sender_id, emoji, ts FROM reactions ORDER BY 1, 2")
-            .expect("prepares")
-            .query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })
-            .expect("queries")
-            .collect::<Result<_, _>>()
-            .expect("reads");
-        let reaction =
-            |pk, sender: &str, emoji: &str, ts| (pk, sender.to_owned(), emoji.to_owned(), ts);
         assert_eq!(
-            reactions,
+            person.reactions(),
             [
                 reaction(kept, &pn, "new", Some(200)),
                 reaction(kept, "me@c.us", "stays", Some(300)),
@@ -527,24 +574,248 @@ mod tests {
                 reaction(alone, "me@c.us", "untouched", Some(1)),
             ]
         );
-        let receipts: Vec<(i64, String, i64, i64)> = person
-            .conn
-            .prepare("SELECT message_pk, participant, ack, ts FROM receipts ORDER BY 1, 2")
-            .expect("prepares")
-            .query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })
-            .expect("queries")
-            .collect::<Result<_, _>>()
-            .expect("reads");
         assert_eq!(
-            receipts,
+            person.receipts(),
             [
-                (kept, pn, 3, 20),
-                (kept, "other@c.us".to_owned(), 4, 30),
-                (kept, "third@c.us".to_owned(), 2, 50),
+                receipt(kept, &pn, 3, 20),
+                receipt(kept, "other@c.us", 4, 30),
+                receipt(kept, "third@c.us", 2, 50),
             ]
         );
+    }
+
+    /// One person has one reaction and one receipt per message, whichever of
+    /// their ids the two copies have them under: the message that stays can
+    /// have them under the `@lid` too.
+    #[test]
+    fn merge_leaves_one_reaction_and_receipt_whichever_id_the_copies_used() {
+        for (kept_under_lid, dropped_under_lid) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            for kept_is_newer in [true, false] {
+                let person = Person::new("merge-one-reaction");
+                person.store_chat(&support::chat(&person.key, &person.pn, 10));
+                person.store_chat(&support::chat(&person.key, &person.lid, 10));
+                let kept = person.store(&person.pn, "AAAA", 10, "one");
+                let dropped = person.store(&person.lid, "AAAA", 10, "one");
+                let pn = person.pn.to_string();
+                for (message, under_lid, newer) in [
+                    (kept, kept_under_lid, kept_is_newer),
+                    (dropped, dropped_under_lid, !kept_is_newer),
+                ] {
+                    let sender = if under_lid { &person.lid } else { &person.pn }.to_string();
+                    let (emoji, ack, ts) = if newer {
+                        ("new", 3, 200)
+                    } else {
+                        ("old", 2, 100)
+                    };
+                    person.react(message, &sender, emoji, Some(ts));
+                    person.receipt(message, &sender, ack, ts);
+                }
+                person.merge().expect("merged");
+                let case = format!(
+                    "lid on kept: {kept_under_lid}, on dropped: {dropped_under_lid}, \
+                     kept is newer: {kept_is_newer}"
+                );
+                assert_eq!(
+                    person.reactions(),
+                    [reaction(kept, &pn, "new", Some(200))],
+                    "{case}"
+                );
+                assert_eq!(person.receipts(), [receipt(kept, &pn, 3, 200)], "{case}");
+            }
+        }
+    }
+
+    /// The person's later reactions and receipts come in under the phone id,
+    /// so what they left under the `@lid` is filed under it too, on every
+    /// message of the thread: else the next reaction would be a second one,
+    /// and a removal would leave the old one behind. With and without a
+    /// thread under the phone id, and in this session only.
+    #[test]
+    fn merge_files_every_reaction_and_receipt_of_the_lid_under_the_phone_id() {
+        for pn_has_a_row in [true, false] {
+            let person = Person::new("merge-refile");
+            let work = support::session_key(person.key.server, "work");
+            crate::repo::sessions::upsert(&person.write(), &support::session(work.clone()))
+                .expect("stores the session");
+            if pn_has_a_row {
+                person.store_chat(&support::chat(&person.key, &person.pn, 10));
+            }
+            person.store_chat(&support::chat(&person.key, &person.lid, 20));
+            let in_pn = person.store(&person.pn, "AAAA", 10, "one");
+            let moved = person.store(&person.lid, "BBBB", 20, "two");
+            let elsewhere = person.store_message(&support::message(&work, &person.lid, "BBBB", 20));
+            let pn = person.pn.to_string();
+            let lid = person.lid.to_string();
+            for (message, sender, emoji, ts) in [
+                (in_pn, pn.as_str(), "old", Some(100)),
+                (in_pn, lid.as_str(), "new", Some(200)),
+                (moved, pn.as_str(), "known time", Some(100)),
+                (moved, lid.as_str(), "unknown time", None),
+                (moved, "me@c.us", "untouched", Some(1)),
+                (elsewhere, lid.as_str(), "another inbox", Some(1)),
+            ] {
+                person.react(message, sender, emoji, ts);
+            }
+            for (message, participant, ack, ts) in [
+                (in_pn, pn.as_str(), 4, 10),
+                (in_pn, lid.as_str(), 3, 20),
+                (moved, lid.as_str(), 2, 30),
+                (moved, "me@c.us", 3, 40),
+                (elsewhere, lid.as_str(), 2, 50),
+            ] {
+                person.receipt(message, participant, ack, ts);
+            }
+
+            person.merge().expect("merged");
+
+            assert_eq!(
+                person.reactions(),
+                [
+                    reaction(in_pn, &pn, "new", Some(200)),
+                    reaction(moved, &pn, "known time", Some(100)),
+                    reaction(moved, "me@c.us", "untouched", Some(1)),
+                    reaction(elsewhere, &lid, "another inbox", Some(1)),
+                ],
+                "a row for the phone id: {pn_has_a_row}"
+            );
+            assert_eq!(
+                person.receipts(),
+                [
+                    receipt(in_pn, &pn, 4, 10),
+                    receipt(moved, &pn, 2, 30),
+                    receipt(moved, "me@c.us", 3, 40),
+                    receipt(elsewhere, &lid, 2, 50),
+                ],
+                "a row for the phone id: {pn_has_a_row}"
+            );
+        }
+    }
+
+    /// Nothing is filed under the `@lid` but a reaction and a receipt, on a
+    /// message of the phone id's thread: no chat merges, and they still get
+    /// the canonical id.
+    #[test]
+    fn merge_without_a_lid_thread_still_refiles_reactions_and_receipts() {
+        let person = Person::new("merge-refile-only");
+        person.store_chat(&support::chat(&person.key, &person.pn, 10));
+        let message = person.store(&person.pn, "AAAA", 10, "one");
+        let pn = person.pn.to_string();
+        person.react(message, &person.lid.to_string(), "new", Some(100));
+        person.receipt(message, &person.lid.to_string(), 3, 100);
+        assert_eq!(person.merge(), None);
+        assert_eq!(
+            person.reactions(),
+            [reaction(message, &pn, "new", Some(100))]
+        );
+        assert_eq!(person.receipts(), [receipt(message, &pn, 3, 100)]);
+    }
+
+    /// A reaction and a receipt come in for one message of the person's
+    /// thread. Until the pair is known they can come under either id.
+    #[derive(Debug, Clone)]
+    struct Mark {
+        message: usize,
+        /// For a message both threads have: whether the copy in the `@lid`
+        /// thread gets them.
+        on_the_lid_copy: bool,
+        by: Sender,
+        ack: i64,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Sender {
+        Lid,
+        Pn,
+        Me,
+    }
+
+    /// The bare id of each message, and whether it is in the thread of the
+    /// phone id and in the one of the `@lid`.
+    const THREADS: [(&str, bool, bool); 3] = [
+        ("AAAA", true, true),
+        ("BBBB", true, false),
+        ("CCCC", false, true),
+    ];
+
+    fn arb_mark() -> impl Strategy<Value = Mark> {
+        let by = proptest::sample::select(&[Sender::Lid, Sender::Pn, Sender::Me][..]);
+        (0..THREADS.len(), any::<bool>(), by, 1_i64..=4).prop_map(
+            |(message, on_the_lid_copy, by, ack)| Mark {
+                message,
+                on_the_lid_copy,
+                by,
+                ack,
+            },
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// AC3 for reactions and receipts: whenever the pair is learned, each
+        /// message ends with one reaction per person, their last one, and one
+        /// receipt with their highest ack.
+        #[test]
+        fn prop_one_reaction_and_receipt_per_person_whenever_the_pair_is_learned(
+            (marks, learned_after) in proptest::collection::vec(arb_mark(), 0..12)
+                .prop_flat_map(|marks| {
+                    let count = marks.len();
+                    (Just(marks), 0..=count)
+                }),
+        ) {
+            let person = Person::new("merge-prop-marks");
+            let (pn, lid) = (person.pn.to_string(), person.lid.to_string());
+            for id in [&person.pn, &person.lid] {
+                person.store_chat(&support::chat(&person.key, id, 10));
+            }
+            let stored = THREADS.map(|(bare, in_pn, in_lid)| {
+                let store = |id: &ChatId| person.store(id, bare, 10, "hello");
+                (in_pn.then(|| store(&person.pn)), in_lid.then(|| store(&person.lid)))
+            });
+            let mut reactions = BTreeMap::new();
+            let mut receipts = BTreeMap::new();
+            for (n, mark) in marks.iter().enumerate() {
+                if n == learned_after {
+                    person.merge().expect("merged");
+                }
+                let learned = n >= learned_after;
+                let (in_pn, in_lid) = stored[mark.message];
+                let left = in_pn.or(in_lid).expect("stored in a thread");
+                let copy = in_lid.filter(|_| mark.on_the_lid_copy && !learned);
+                let sender = match mark.by {
+                    Sender::Me => "me@c.us",
+                    Sender::Lid if !learned => &lid,
+                    Sender::Lid | Sender::Pn => &pn,
+                };
+                let (ts, emoji) = (i64::try_from(n).expect("small"), format!("emoji {n}"));
+                person.react(copy.unwrap_or(left), sender, &emoji, Some(ts));
+                person.receipt(copy.unwrap_or(left), sender, mark.ack, ts);
+
+                let canonical = if matches!(mark.by, Sender::Me) { "me@c.us" } else { &pn };
+                let of = (left.get(), canonical.to_owned());
+                reactions.insert(of.clone(), (emoji, Some(ts)));
+                let highest = receipts.entry(of).or_insert(mark.ack);
+                *highest = mark.ack.max(*highest);
+            }
+            if learned_after == marks.len() {
+                person.merge().expect("merged");
+            }
+
+            let stored: BTreeMap<_, _> = person
+                .reactions()
+                .into_iter()
+                .map(|(message, sender, emoji, ts)| ((message, sender), (emoji, ts)))
+                .collect();
+            prop_assert_eq!(stored, reactions);
+            let stored: BTreeMap<_, _> = person
+                .receipts()
+                .into_iter()
+                .map(|(message, participant, ack, _)| ((message, participant), ack))
+                .collect();
+            prop_assert_eq!(stored, receipts);
+        }
     }
 
     /// A dropped copy can know more than the message that stays: an ack, an
