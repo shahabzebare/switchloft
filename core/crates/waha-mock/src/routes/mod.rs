@@ -1,4 +1,4 @@
-//! The mock's HTTP and WebSocket routes (P0-07, R2; M3-02, R1 to R8).
+//! The mock's HTTP and WebSocket routes (P0-07, R2; M1-14; M3-02, R1 to R8).
 
 mod auth;
 mod chats;
@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Map, Value, json};
 
-pub(crate) use auth::{KEY_PARAM, has_valid_key, query_key};
+pub(crate) use auth::{KEY_PARAM, access, query_key};
 
 use crate::state::{Session, State};
 
@@ -31,6 +31,7 @@ pub(crate) fn router(state: Arc<State>) -> Router {
     let api = Router::new()
         .route("/server/version", get(server::version))
         .route("/sessions", get(sessions::list))
+        .route("/sessions/{session}", get(sessions::one))
         .route("/sendSeen", post(chats::send_seen))
         .route("/files/{*name}", get(media::file))
         .route("/contacts/all", get(people::contacts))
@@ -72,7 +73,10 @@ pub(crate) fn router(state: Arc<State>) -> Router {
         .route("/requests", get(control::requests))
         .route("/redirect/{*path}", get(control::redirect))
         .fallback(not_found)
-        .layer(from_fn_with_state(Arc::clone(&state), auth::require_key));
+        .layer(from_fn_with_state(
+            Arc::clone(&state),
+            auth::require_full_key,
+        ));
     // Layers run outermost last: the stderr log, then the request log (so it
     // sees faults and 401s), then faults.
     Router::new()

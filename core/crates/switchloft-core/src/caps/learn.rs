@@ -288,8 +288,8 @@ impl LearnedStore for MemoryLearnedStore {
 /// Keeps learned answers in the store's `settings` table, under
 /// `caps.learned.<server id>` (spec R7).
 ///
-/// Removing a server leaves its setting behind: the settings table has no
-/// link to servers.
+/// The settings table has no link to servers, so `Servers::remove` deletes
+/// a removed server's setting itself (spec M1-14, R7).
 #[derive(Debug, Clone)]
 pub struct SettingsLearnedStore {
     store: Store,
@@ -309,7 +309,7 @@ impl LearnedStore for SettingsLearnedStore {
         &self,
         server: ServerId,
     ) -> impl Future<Output = Result<Option<LearnedSet>, CapsError>> + Send {
-        let key = settings_key(server);
+        let key = learned_settings_key(server);
         async move { decode_stored(self.store.read(move |conn| settings::get(conn, &key)).await) }
     }
 
@@ -318,7 +318,7 @@ impl LearnedStore for SettingsLearnedStore {
         server: ServerId,
         set: LearnedSet,
     ) -> impl Future<Output = Result<(), CapsError>> + Send {
-        let key = settings_key(server);
+        let key = learned_settings_key(server);
         let value = set.to_json();
         let write = self
             .store
@@ -328,7 +328,7 @@ impl LearnedStore for SettingsLearnedStore {
 }
 
 /// The settings key for a server's learned answers.
-fn settings_key(server: ServerId) -> String {
+pub(crate) fn learned_settings_key(server: ServerId) -> String {
     format!("caps.learned.{server}")
 }
 

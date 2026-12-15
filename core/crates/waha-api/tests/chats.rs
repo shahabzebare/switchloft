@@ -402,8 +402,10 @@ async fn all_messages_gets_every_chats_messages_since_a_time() {
     );
 }
 
+/// The server's own default is to download media (research receiving §5.6),
+/// so the param is always sent (M1-06b, R1).
 #[tokio::test]
-async fn message_by_bare_id_looks_in_every_chat() {
+async fn message_by_bare_id_looks_in_every_chat_without_downloading_media() {
     let json = message_json(Value::Null);
     let (server, client) = answering_json(200, json.clone()).await;
     let message = client
@@ -412,10 +414,10 @@ async fn message_by_bare_id_looks_in_every_chat() {
         .expect("the message");
     assert_eq!(
         sent(&server).await,
-        (
-            "GET".to_owned(),
-            format!("/api/default/chats/all/messages/{BARE_ID}"),
-            None
+        request(
+            "GET",
+            &format!("/api/default/chats/all/messages/{BARE_ID}"),
+            "downloadMedia=false"
         )
     );
     assert_eq!(message, decoded(json));
@@ -502,6 +504,19 @@ async fn read_chat_with_nothing_to_mark_gives_no_ids() {
             .unwrap_or_else(|err| panic!("{body} decodes: {err}"));
         assert!(read.ids.is_empty(), "{body}");
     }
+}
+
+/// The receipts are already sent, so a missing body must not look like a
+/// failure (M1-06b, R6).
+#[tokio::test]
+async fn read_chat_with_an_empty_201_body_is_ok() {
+    let (server, client) = answering(ResponseTemplate::new(201)).await;
+    let read = client
+        .read_chat("default", &chat(CHAT), None, None)
+        .await
+        .expect("201 is a success");
+    assert!(read.ids.is_empty(), "{read:?}");
+    assert_eq!(received(&server).await.len(), 1);
 }
 
 // ---- R6: the merge rule -------------------------------------------------------

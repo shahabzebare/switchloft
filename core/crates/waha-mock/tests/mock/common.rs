@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-use waha_mock::{Engine, MockConfig, MockHandle, MockServer};
+use waha_mock::{Engine, MockConfig, MockHandle, MockServer, ScopedKey};
 
 /// The repository root: `core/crates/waha-mock` is three levels down.
 /// `ancestors` is lexical, so it also works for Windows `\\?\` paths.
@@ -26,6 +26,10 @@ pub fn repo_root() -> PathBuf {
 /// The default key of the mock.
 pub const KEY: &str = "dev-key";
 
+/// The second key of a mock from [`start_scoped`]. It starts with [`KEY`], so
+/// masking only the first key would leave its tail readable.
+pub const SCOPED_KEY: &str = "dev-key-scoped-5f2c";
+
 /// Upper bound for one wait in a test, so a bug fails the test instead of hanging it.
 pub const WAIT: Duration = Duration::from_secs(10);
 
@@ -37,6 +41,18 @@ pub async fn start() -> MockHandle {
 
 pub async fn start_with(config: MockConfig) -> MockHandle {
     MockServer::start(config).await.expect("the mock starts")
+}
+
+/// A mock where [`SCOPED_KEY`] reaches `session` only (spec M1-14).
+pub async fn start_scoped(session: &str) -> MockHandle {
+    start_with(MockConfig {
+        scoped_key: Some(ScopedKey {
+            key: SCOPED_KEY.to_owned(),
+            session: session.to_owned(),
+        }),
+        ..MockConfig::default()
+    })
+    .await
 }
 
 /// A mock pretending to run `engine`.

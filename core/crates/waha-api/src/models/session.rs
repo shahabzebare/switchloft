@@ -13,6 +13,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Number, Value};
 use waha_types::{MeInfo, SessionStatus};
 
+use super::null_as_default;
+
 /// Implements `Debug` as the type's name only, for types whose values are or
 /// can hold secrets.
 macro_rules! opaque_debug {
@@ -47,8 +49,9 @@ pub struct SessionInfo {
     /// An untyped object whose meaning WAHA doesn't document, as sent.
     #[serde(default)]
     pub presence: Value,
-    /// When the session last did something.
-    #[serde(default)]
+    /// When the session last did something. `null` gives the default, so that
+    /// one such session doesn't lose the whole list.
+    #[serde(default, deserialize_with = "null_as_default")]
     pub timestamps: SessionTimestamps,
     /// The session's config. Webhooks set through the server's environment
     /// aren't in it.

@@ -2609,6 +2609,7 @@ name = "switchloft-core"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "rusqlite",
  "serde_json",
  "switchloft-media",
  "switchloft-store",

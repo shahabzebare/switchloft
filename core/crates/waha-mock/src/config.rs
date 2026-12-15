@@ -116,14 +116,45 @@ impl FromStr for Seed {
     }
 }
 
+/// A second API key that reaches one session only (spec M1-14): WAHA's
+/// session-scoped key (research sessions §6.2).
+///
+/// **The answers model an assumption nobody has checked** (research sessions
+/// §10, item 14): the docs don't say what such a key gets from server-wide
+/// routes. The mock answers 403 to `GET /api/sessions`,
+/// `GET /api/server/version` and every request that names another session, in
+/// its path, query or body, and lets the key open `/ws` with
+/// `session=<its session>` only. It downloads every file under `/api/files/`,
+/// because the mock doesn't track whose file it is; WAHA's media key gets the
+/// files of its own session only (research engines-config §3.4). Control
+/// routes (`/_mock/…`) don't know the key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScopedKey {
+    /// The key clients send.
+    pub key: String,
+    /// The name of the one session it reaches.
+    pub session: String,
+}
+
+impl fmt::Debug for ScopedKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScopedKey")
+            .field("key", &"***")
+            .field("session", &self.session)
+            .finish()
+    }
+}
+
 /// Settings for [`crate::MockServer::start`].
 #[derive(Clone)]
 pub struct MockConfig {
     /// Where to listen. Defaults to `127.0.0.1:0`, a free port, so tests can
     /// run many mocks in parallel.
     pub addr: SocketAddr,
-    /// The only key `/api/*`, `/ws` and `/_mock/*` accept.
+    /// The key `/api/*`, `/ws` and `/_mock/*` accept. It reaches everything.
     pub api_key: String,
+    /// A second key that reaches one session only, if set.
+    pub scoped_key: Option<ScopedKey>,
     /// The engine to report.
     pub engine: Engine,
     /// The WAHA version to report, for example `2026.10.1`.
@@ -148,6 +179,7 @@ impl Default for MockConfig {
         Self {
             addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             api_key: DEFAULT_API_KEY.to_owned(),
+            scoped_key: None,
             engine: Engine::default(),
             version: DEFAULT_VERSION.to_owned(),
             id_seed: 0,
@@ -164,6 +196,7 @@ impl fmt::Debug for MockConfig {
         f.debug_struct("MockConfig")
             .field("addr", &self.addr)
             .field("api_key", &"***")
+            .field("scoped_key", &self.scoped_key)
             .field("engine", &self.engine)
             .field("version", &self.version)
             .field("id_seed", &self.id_seed)
@@ -206,6 +239,7 @@ mod tests {
         let config = MockConfig::default();
         assert_eq!(config.addr, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
         assert_eq!(config.api_key, "dev-key");
+        assert_eq!(config.scoped_key, None);
         assert_eq!(config.engine, Engine::Gows);
         assert_eq!(config.version, "2026.10.1");
         assert_eq!(config.files_lifetime, Duration::from_secs(180));
@@ -221,5 +255,19 @@ mod tests {
         let printed = format!("{config:?}");
         assert!(!printed.contains("s3cr3t"), "{printed}");
         assert!(printed.contains("***"));
+    }
+
+    #[test]
+    fn debug_hides_the_scoped_key_and_shows_its_session() {
+        let config = MockConfig {
+            scoped_key: Some(ScopedKey {
+                key: "s3cr3t".to_owned(),
+                session: "sales".to_owned(),
+            }),
+            ..MockConfig::default()
+        };
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("s3cr3t"), "{printed}");
+        assert!(printed.contains("sales"), "{printed}");
     }
 }

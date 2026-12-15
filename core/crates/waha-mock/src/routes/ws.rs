@@ -21,8 +21,8 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-use super::auth::{KEY_PARAM, unauthorized};
-use crate::state::{Frame, SocketHooks, State};
+use super::auth::{KEY_PARAM, forbidden, unauthorized};
+use crate::state::{Access, Frame, SocketHooks, State};
 
 /// The event that `events=*` leaves out (research chats §9, item 2).
 const ENGINE_EVENT: &str = "engine.event";
@@ -68,7 +68,8 @@ impl Subscription {
     }
 }
 
-/// Checks the key before upgrading: a bad key gets 401 and no socket.
+/// Checks the key before upgrading: a bad key gets 401 and no socket, and
+/// the scoped key gets 403 unless it asks for its own session (spec M1-14).
 pub(crate) async fn upgrade(
     Shared(state): Shared<Arc<State>>,
     Query(params): Query<Vec<(String, String)>>,
@@ -77,8 +78,13 @@ pub(crate) async fn upgrade(
     let key = params
         .iter()
         .find_map(|(name, value)| (name == KEY_PARAM).then_some(value));
-    if key != Some(&state.api_key) {
-        return unauthorized();
+    let subscription = Subscription::from_params(&params);
+    match key.and_then(|key| state.access(key)) {
+        None => return unauthorized(),
+        Some(Access::Session(own)) if subscription.session.as_deref() != Some(own) => {
+            return forbidden();
+        }
+        Some(Access::Full | Access::Session(_)) => {}
     }
     let upgrade = match upgrade {
         Ok(upgrade) => upgrade,
@@ -87,7 +93,6 @@ pub(crate) async fn upgrade(
     let Some((guard, stop)) = state.open_socket() else {
         return super::error(StatusCode::SERVICE_UNAVAILABLE, "Server is shutting down");
     };
-    let subscription = Subscription::from_params(&params);
     // Subscribe before answering, so no event emitted after the handshake is missed.
     let events = state.events.subscribe();
     let hooks = state.socket_hooks();

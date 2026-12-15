@@ -118,8 +118,8 @@ impl WahaClient {
     /// **NOWEB and GOWS only.** WEBJS and WPP know neither the `all` chat nor
     /// bare ids; use [`Self::message`] there.
     ///
-    /// It sends no `downloadMedia`, so the server's own setting decides
-    /// whether it downloads the message's media first.
+    /// The server doesn't download the message's media, whatever its own
+    /// setting. Use [`Self::message`] to get it.
     ///
     /// # Errors
     ///
@@ -130,7 +130,8 @@ impl WahaClient {
         session: &str,
         bare_id: &str,
     ) -> Result<WaMessage, ApiError> {
-        let query: Vec<Param> = self.merge_param().into_iter().collect();
+        let mut query = vec![download_media_param(false)];
+        query.extend(self.merge_param());
         let path = format!("{}/{}", messages_path(session, ALL_CHATS), segment(bare_id));
         self.get(scope(session), &path, &query).await
     }
@@ -149,6 +150,8 @@ impl WahaClient {
     /// silences the user's phone meanwhile (research receiving §9, item 19),
     /// so make it only when the user reads the chat.
     ///
+    /// A success without a body is `Ok` with no ids: the receipts are sent.
+    ///
     /// # Errors
     ///
     /// Any [`ApiError`]. The request is never retried.
@@ -163,8 +166,11 @@ impl WahaClient {
         query.extend(messages.map(|count| ("messages", count.to_string())));
         query.extend(days.map(|days| ("days", days.to_string())));
         let path = format!("{}/read", messages_path(session, &chat.to_string()));
-        self.send_query(scope(session), Method::POST, &path, &query)
-            .await
+        // The client reads an empty body as `null`.
+        let read: Option<ReadMessages> = self
+            .send_query(scope(session), Method::POST, &path, &query)
+            .await?;
+        Ok(read.unwrap_or_default())
     }
 
     /// A page of messages from `path`, one chat's or every chat's.

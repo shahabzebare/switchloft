@@ -120,14 +120,20 @@ impl fmt::Debug for Secret {
 }
 
 /// The name a server's API key is stored under: `waha-api-key/<server id>`
-/// (spec M1-12, R3). It goes into the `servers.key_ref` column instead of the
-/// key, so it is built from the server ID only, never from the key.
+/// (spec M1-12, R3), or `waha-api-key/<server id>/2` after the key was
+/// changed. It goes into the `servers.key_ref` column instead of the key, so
+/// it is built from the server ID only, never from the key.
+///
+/// A server has two names so that a new key can be stored next to the old
+/// one. `servers.key_ref` says which one is in use, and changes in the same
+/// write as the URL, so an app that quits or crashes in between never uses
+/// the URL with another server's key (#34).
 ///
 /// There is no parser: the stored `servers.key_ref` column (#30) is never
-/// read back into a `KeyRef`. Callers recompute it from the server ID with
-/// [`KeyRef::for_server`] every time. So the `waha-api-key/` prefix must
-/// never change: keys already in the keychain or the secrets file under the
-/// old name would be orphaned, and no code would find or delete them.
+/// read back into a `KeyRef`. Callers recompute both names from the server ID
+/// with [`KeyRef::all_for_server`] and compare. So the names must never
+/// change: keys already in the keychain or the secrets file under the old
+/// name would be orphaned, and no code would find or delete them.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct KeyRef(String);
 
@@ -136,7 +142,12 @@ impl KeyRef {
     /// keys are found only by recomputing their name (see [`KeyRef`]).
     pub(crate) const PREFIX: &'static str = "waha-api-key/";
 
-    /// The key reference for a server, `waha-api-key/<server_id>`.
+    /// What the second name of a server's key adds to the first. A server ID
+    /// has no `/`, so the name can't be another server's. Never change it
+    /// either.
+    const SECOND_SUFFIX: &'static str = "/2";
+
+    /// The key reference for a new server, `waha-api-key/<server_id>`.
     ///
     /// `server_id` is the server's ID (`ServerId` once #21 lands). A [`Secret`]
     /// cannot be passed here: it has no `Display`.
@@ -146,6 +157,16 @@ impl KeyRef {
     #[must_use]
     pub fn for_server(server_id: &impl fmt::Display) -> Self {
         Self(format!("{}{server_id}", Self::PREFIX))
+    }
+
+    /// Every name a server's key can be stored under: the one of
+    /// [`KeyRef::for_server`], then `waha-api-key/<server_id>/2`. Delete both
+    /// to delete a server's key for sure.
+    #[must_use]
+    pub fn all_for_server(server_id: &impl fmt::Display) -> [Self; 2] {
+        let first = Self::for_server(server_id);
+        let second = Self(format!("{first}{}", Self::SECOND_SUFFIX));
+        [first, second]
     }
 
     /// The key reference as a string, which is also the keychain account name.
@@ -453,6 +474,16 @@ mod tests {
             key_ref.to_string(),
             "waha-api-key/01JD2V6Q9ZKX3Y8B5N7M4P1R0T"
         );
+    }
+
+    /// Keys are found only by these names, so they never change. The second
+    /// one can't be another server's: an ID has no `/`.
+    #[test]
+    fn a_server_has_two_key_refs_the_first_is_for_server() {
+        let id = "01JD2V6Q9ZKX3Y8B5N7M4P1R0T";
+        let [first, second] = KeyRef::all_for_server(&id);
+        assert_eq!(first, KeyRef::for_server(&id));
+        assert_eq!(second.as_str(), "waha-api-key/01JD2V6Q9ZKX3Y8B5N7M4P1R0T/2");
     }
 
     #[test]

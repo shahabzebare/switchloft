@@ -8,7 +8,8 @@
 //! ([`MockHandle::requests`]) and event payload [`builders`]. For the
 //! WebSocket client (spec M1-09) it can cut every socket
 //! ([`MockHandle::drop_sockets`]) and stop answering pings
-//! ([`MockHandle::set_ignore_pings`]).
+//! ([`MockHandle::set_ignore_pings`]). For adding servers (spec M1-14) it
+//! takes a second key that reaches one session only ([`ScopedKey`]).
 //!
 //! ```no_run
 //! # async fn demo() -> std::io::Result<()> {
@@ -37,8 +38,8 @@ use std::time::Duration;
 
 pub use clock::CLOCK_START_MS;
 pub use config::{
-    DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, LogSink, MockConfig, Seed,
-    UnknownEngine, UnknownSeed,
+    DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, LogSink, MockConfig,
+    ScopedKey, Seed, UnknownEngine, UnknownSeed,
 };
 pub use fault::Fault;
 pub use foreign::ForeignOrigin;
@@ -209,8 +210,8 @@ impl MockHandle {
     /// `route_pattern`, in axum's syntax (`/api/{session}/chats/overview`,
     /// `/api/files/{*path}`), whatever the method (R8). Routes under
     /// `/_mock/` are never faulted, and a call to `/api/…` or `/ws` without
-    /// the right key gets its 401 without using the fault up. When several
-    /// faults match, the oldest applies.
+    /// a key the mock knows gets its 401 without using the fault up. When
+    /// several faults match, the oldest applies.
     ///
     /// # Errors
     ///

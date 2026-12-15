@@ -1,8 +1,10 @@
 //! Models of the chats and messages read endpoints (spec M1-05; research
 //! receiving §5.1 and §9).
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::Value;
+
+use super::null_as_default;
 
 /// `ChatSummary`: one row of the chats overview.
 ///
@@ -127,16 +129,11 @@ impl SortOrder {
 ///
 /// **Privacy:** message ids contain phone numbers. Never log it at `info` or
 /// above.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct ReadMessages {
     /// The ids of the messages that were marked as read, as sent. Empty when
     /// there was nothing to mark (also when the server sends `null`, which
-    /// is how Go writes an empty list).
-    #[serde(default, deserialize_with = "null_as_empty")]
+    /// is how Go writes an empty list), or when the server didn't say.
+    #[serde(default, deserialize_with = "null_as_default")]
     pub ids: Vec<String>,
-}
-
-/// A list where `null` means empty.
-fn null_as_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
-    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
 }

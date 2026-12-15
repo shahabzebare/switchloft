@@ -261,6 +261,17 @@ impl EditMessageRequest {
     }
 }
 
+/// Which messages [`WahaClient::send_seen`](crate::WahaClient::send_seen)
+/// marks as read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeenMessages<'a> {
+    /// The chat's unread messages, which WAHA picks itself, within limits its
+    /// docs leave unclear (research sending §11, item 13).
+    AllUnread,
+    /// Only these messages. With an empty list nothing is marked.
+    Only(&'a [MessageId]),
+}
+
 /// What WAHA answers to a media send. The body has no documented shape and is
 /// empty on some endpoints (research sending §3.1), so a success may carry no
 /// id: the `message.any` event then tells which message was sent.

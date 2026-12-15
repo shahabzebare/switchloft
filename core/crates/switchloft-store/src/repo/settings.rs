@@ -11,6 +11,8 @@ const GET: &str = "SELECT value_json FROM settings WHERE key = ?1";
 const SET: &str = "INSERT INTO settings (key, value_json) VALUES (?1, ?2) \
      ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json";
 
+const DELETE: &str = "DELETE FROM settings WHERE key = ?1";
+
 /// The value stored under `key`, if any.
 ///
 /// # Errors
@@ -37,6 +39,16 @@ pub fn set(conn: &WriteConn<'_>, key: &str, value: &Value) -> Result<(), StoreEr
         .prepare_cached(SET)?
         .execute(rusqlite::params![key, value.to_string()])?;
     Ok(())
+}
+
+/// Deletes the value stored under `key`. Returns whether there was one.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn delete(conn: &WriteConn<'_>, key: &str) -> Result<bool, StoreError> {
+    let deleted = conn.inner.prepare_cached(DELETE)?.execute([key])?;
+    Ok(deleted > 0)
 }
 
 #[cfg(test)]
@@ -97,6 +109,23 @@ mod tests {
             .query_row("SELECT count(*) FROM settings", [], |row| row.get(0))
             .expect("counts");
         assert_eq!(rows, 1);
+    }
+
+    /// Spec M1-14, R7: removing a server deletes its settings.
+    #[test]
+    fn setting_delete_removes_only_its_key_and_reports_whether_it_was_there() {
+        let dir = TempDir::new("setting-delete");
+        let conn = support::migrated_conn(&dir);
+        set(&WriteConn::new(&conn), "language", &json!("en")).expect("stores");
+        set(&WriteConn::new(&conn), "appearance.theme", &json!("dark")).expect("stores");
+
+        assert!(delete(&WriteConn::new(&conn), "language").expect("deletes"));
+        assert_eq!(get(&ReadConn::new(&conn), "language").expect("reads"), None);
+        assert_eq!(
+            get(&ReadConn::new(&conn), "appearance.theme").expect("reads"),
+            Some(json!("dark"))
+        );
+        assert!(!delete(&WriteConn::new(&conn), "language").expect("nothing to delete"));
     }
 
     #[test]
