@@ -150,6 +150,8 @@ impl WahaClient {
     /// silences the user's phone meanwhile (research receiving §9, item 19),
     /// so make it only when the user reads the chat.
     ///
+    /// A success without a body is `Ok` with no ids: the receipts are sent.
+    ///
     /// # Errors
     ///
     /// Any [`ApiError`]. The request is never retried.
@@ -164,8 +166,11 @@ impl WahaClient {
         query.extend(messages.map(|count| ("messages", count.to_string())));
         query.extend(days.map(|days| ("days", days.to_string())));
         let path = format!("{}/read", messages_path(session, &chat.to_string()));
-        self.send_query(scope(session), Method::POST, &path, &query)
-            .await
+        // The client reads an empty body as `null`.
+        let read: Option<ReadMessages> = self
+            .send_query(scope(session), Method::POST, &path, &query)
+            .await?;
+        Ok(read.unwrap_or_default())
     }
 
     /// A page of messages from `path`, one chat's or every chat's.

@@ -129,11 +129,11 @@ impl SortOrder {
 ///
 /// **Privacy:** message ids contain phone numbers. Never log it at `info` or
 /// above.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct ReadMessages {
     /// The ids of the messages that were marked as read, as sent. Empty when
     /// there was nothing to mark (also when the server sends `null`, which
-    /// is how Go writes an empty list).
+    /// is how Go writes an empty list), or when the server didn't say.
     #[serde(default, deserialize_with = "null_as_default")]
     pub ids: Vec<String>,
 }
