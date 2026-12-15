@@ -3,6 +3,11 @@
 //! Query params: `x-api-key` (lowercase), `session` (a name or `*`) and
 //! repeatable `events` (names or `*`; `*` leaves out `engine.event`). If
 //! `session` or `events` is missing, the mock treats it as `*`.
+//!
+//! Two test hooks (spec M1-09): [`crate::MockHandle::drop_sockets`] ends
+//! every socket task at once, so the connection closes with no close frame,
+//! and [`crate::MockHandle::set_ignore_pings`] stops the tasks from reading
+//! the socket, so a ping gets no pong while events are still sent.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -17,7 +22,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 
 use super::auth::{KEY_PARAM, unauthorized};
-use crate::state::{Frame, State};
+use crate::state::{Frame, SocketHooks, State};
 
 /// The event that `events=*` leaves out (research chats §9, item 2).
 const ENGINE_EVENT: &str = "engine.event";
@@ -85,8 +90,9 @@ pub(crate) async fn upgrade(
     let subscription = Subscription::from_params(&params);
     // Subscribe before answering, so no event emitted after the handshake is missed.
     let events = state.events.subscribe();
+    let hooks = state.socket_hooks();
     upgrade.on_upgrade(move |socket| async move {
-        forward(socket, events, stop, subscription).await;
+        forward(socket, events, stop, hooks, subscription).await;
         // Shutdown waits until every socket task has dropped its guard.
         drop(guard);
     })
@@ -99,19 +105,53 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Sends matching envelopes until either side goes away or the server stops.
 /// Reading the socket lets the WebSocket layer answer pings and close frames.
+///
+/// Branches are polled in order: the stop signal and the hooks come first,
+/// so a drop or an ignore-pings change that is ready always wins over a
+/// frame waiting to be read or sent.
 async fn forward(
     mut socket: WebSocket,
     mut events: broadcast::Receiver<Arc<Frame>>,
     mut stop: watch::Receiver<bool>,
+    hooks: SocketHooks,
     subscription: Subscription,
 ) {
+    let SocketHooks {
+        mut drops,
+        mut ignore_pings,
+    } = hooks;
+    let mut ignoring = *ignore_pings.borrow_and_update();
+    // A hook whose sender is gone (the mock is going away) is no longer polled.
+    let (mut drops_open, mut ignore_open) = (true, true);
     loop {
         tokio::select! {
+            biased;
             // The async block drops the watch `Ref` (not `Send`) right away.
             () = async { let _ = stop.wait_for(|stopping| *stopping).await; } => {
                 close_going_away(&mut socket).await;
                 return;
             }
+            // Dropping the socket without a close frame, like a network drop.
+            changed = drops.changed(), if drops_open => match changed {
+                Ok(()) => return,
+                Err(_) => drops_open = false,
+            },
+            changed = ignore_pings.changed(), if ignore_open => match changed {
+                Ok(()) => ignoring = *ignore_pings.borrow_and_update(),
+                Err(_) => ignore_open = false,
+            },
+            incoming = socket.recv(), if !ignoring => match incoming {
+                // The client is closing. Read once more right away: that read
+                // sends the reply and ends the stream. Going back to the
+                // loop could pick an event instead, whose send fails after a
+                // close and would drop the socket without a reply.
+                Some(Ok(Message::Close(_))) => {
+                    finish_close(&mut socket).await;
+                    return;
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => return,
+            },
             frame = events.recv() => match frame {
                 Ok(frame) => {
                     if subscription.matches(&frame.session, &frame.event) {
@@ -131,18 +171,6 @@ async fn forward(
                     close_going_away(&mut socket).await;
                     return;
                 }
-            },
-            incoming = socket.recv() => match incoming {
-                // The client is closing. Read once more right away: that read
-                // sends the reply and ends the stream. Going back to the
-                // loop could pick an event instead, whose send fails after a
-                // close and would drop the socket without a reply.
-                Some(Ok(Message::Close(_))) => {
-                    finish_close(&mut socket).await;
-                    return;
-                }
-                Some(Ok(_)) => {}
-                Some(Err(_)) | None => return,
             },
         }
     }

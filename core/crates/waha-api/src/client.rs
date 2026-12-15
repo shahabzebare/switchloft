@@ -144,6 +144,21 @@ pub enum Scope {
     Session(String),
 }
 
+/// How one request's response is read and logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResponseRule {
+    /// A 2xx is a result and anything else is an error, whose message is
+    /// logged at `debug`.
+    Usual,
+    /// A 503 whose body fits the model is a result too: `GET /health` answers
+    /// that way on an unhealthy server (spec M1-04, R1).
+    Accept503,
+    /// The body can hold secrets, or an error might repeat the ones in the
+    /// request, so nothing from it is logged, not even the message of an
+    /// error (spec M1-04, R10).
+    PrivateBody,
+}
+
 /// The REST client for one WAHA server. Cloning is cheap and shares the
 /// connection pool and rate limits.
 ///
@@ -246,7 +261,7 @@ impl WahaClient {
     }
 
     /// The version last recorded with [`WahaClient::set_server_version`].
-    pub(crate) fn server_version(&self) -> Option<WahaVersion> {
+    pub(crate) fn known_server_version(&self) -> Option<WahaVersion> {
         self.inner
             .server_version
             .read()
@@ -261,23 +276,41 @@ impl WahaClient {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<T, ApiError> {
-        self.execute(scope, Method::GET, path, query, None).await
+        self.get_with(scope, path, query, ResponseRule::Usual).await
+    }
+
+    /// [`Self::get`] for an endpoint whose response isn't the usual kind.
+    pub(crate) async fn get_with<T: DeserializeOwned>(
+        &self,
+        scope: Scope,
+        path: &str,
+        query: &[(&str, String)],
+        rule: ResponseRule,
+    ) -> Result<T, ApiError> {
+        self.execute(scope, Method::GET, path, query, None, rule)
+            .await
     }
 
     /// A request with an optional JSON body. Only a `GET` is ever retried.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by the endpoint modules in #24, #25 and #26"
-        )
-    )]
     pub(crate) async fn send<B: Serialize + ?Sized, T: DeserializeOwned>(
         &self,
         scope: Scope,
         method: Method,
         path: &str,
         body: Option<&B>,
+    ) -> Result<T, ApiError> {
+        self.send_with(scope, method, path, body, ResponseRule::Usual)
+            .await
+    }
+
+    /// [`Self::send`] for an endpoint whose response isn't the usual kind.
+    pub(crate) async fn send_with<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        scope: Scope,
+        method: Method,
+        path: &str,
+        body: Option<&B>,
+        rule: ResponseRule,
     ) -> Result<T, ApiError> {
         let body = match body {
             Some(body) => Some(
@@ -287,7 +320,7 @@ impl WahaClient {
             ),
             None => None,
         };
-        self.execute(scope, method, path, &[], body).await
+        self.execute(scope, method, path, &[], body, rule).await
     }
 
     /// A request with query params and no body, for an endpoint that takes
@@ -300,7 +333,8 @@ impl WahaClient {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<T, ApiError> {
-        self.execute(scope, method, path, query, None).await
+        self.execute(scope, method, path, query, None, ResponseRule::Usual)
+            .await
     }
 
     async fn execute<T: DeserializeOwned>(
@@ -310,6 +344,7 @@ impl WahaClient {
         path: &str,
         query: &[(&str, String)],
         body: Option<Vec<u8>>,
+        rule: ResponseRule,
     ) -> Result<T, ApiError> {
         let url = path::join(&self.inner.base_url, path, query).map_err(|err| {
             ApiError::InvalidRequest {
@@ -332,7 +367,7 @@ impl WahaClient {
             } else {
                 body.take()
             };
-            self.attempt(&scope, &method, path, &url, body)
+            self.attempt(&scope, &method, path, &url, body, rule)
         })
         .instrument(span)
         .await
@@ -373,6 +408,7 @@ impl WahaClient {
         path: &str,
         url: &Url,
         body: Option<Vec<u8>>,
+        rule: ResponseRule,
     ) -> Result<T, ApiError> {
         self.inner.limiters.acquire(scope).await;
         let request = self.build_request(method, path, url, body)?;
@@ -406,6 +442,11 @@ impl WahaClient {
                 message: Some(error::describe_json_error(&err)),
                 trace_id,
             })
+        } else if rule == ResponseRule::Accept503
+            && status == 503
+            && let Ok(body) = serde_json::from_slice(&bytes)
+        {
+            Ok(body)
         } else {
             Err(error::from_response(status, &bytes, trace_id, self.key()))
         };
@@ -419,7 +460,10 @@ impl WahaClient {
                 status,
                 error = ?err,
                 trace_id = err.trace_id().unwrap_or("none"),
-                server_message = err.message().unwrap_or(""),
+                server_message = match rule {
+                    ResponseRule::PrivateBody => "(not logged: it can hold secrets)",
+                    ResponseRule::Usual | ResponseRule::Accept503 => err.message().unwrap_or(""),
+                },
                 "WAHA request failed"
             ),
         }

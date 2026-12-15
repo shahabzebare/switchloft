@@ -181,7 +181,7 @@ impl WahaClient {
 
     /// `merge=true` for a server known to have the param (R6).
     fn merge_param(&self) -> Option<Param> {
-        self.server_version()
+        self.known_server_version()
             .filter(|version| *version >= WahaVersion::V2026_3_1)
             .map(|_| ("merge", true.to_string()))
     }

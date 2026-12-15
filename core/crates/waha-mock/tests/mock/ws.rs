@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -366,4 +366,70 @@ async fn requests_after_shutdown_are_refused() {
         .await
         .expect("shutdown finishes in time");
     assert!(client().get(ping).send().await.is_err());
+}
+
+/// Reads until the socket ends. Panics if a close frame arrives or the socket
+/// stays open past [`WAIT`].
+async fn ends_without_a_close_frame(socket: &mut crate::common::Ws) {
+    loop {
+        match tokio::time::timeout(WAIT, socket.next()).await {
+            Err(_) => panic!("the socket stayed open"),
+            Ok(None | Some(Err(_))) => return,
+            Ok(Some(Ok(Message::Close(frame)))) => panic!("expected no close frame, got {frame:?}"),
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
+/// AC4 of M1-09: the drop hook cuts every socket like a network drop.
+#[tokio::test]
+async fn drop_sockets_cuts_every_socket_without_a_close_frame() {
+    let mock = start().await;
+    let mut first = ws(&mock, "x-api-key=dev-key&session=*&events=*").await;
+    let mut second = ws(&mock, "x-api-key=dev-key&session=sales&events=*").await;
+    mock.drop_sockets();
+    ends_without_a_close_frame(&mut first).await;
+    ends_without_a_close_frame(&mut second).await;
+}
+
+#[tokio::test]
+async fn a_socket_can_reconnect_after_drop_sockets() {
+    let mock = start().await;
+    let mut old = ws(&mock, "x-api-key=dev-key&session=*&events=session.status").await;
+    mock.drop_sockets();
+    ends_without_a_close_frame(&mut old).await;
+    let mut fresh = ws(&mock, "x-api-key=dev-key&session=*&events=session.status").await;
+    mock.emit(SESSION, "session.status", status_payload())
+        .expect("emit");
+    assert_eq!(next_event(&mut fresh).await["event"], "session.status");
+}
+
+/// AC5 of M1-09: while pings are ignored the socket sends events but no
+/// pong; turning it off answers the ping that waited.
+///
+/// A socket that reads the ping sends its pong ahead of the next event it
+/// writes, so twenty events with no pong between them show the ping was
+/// never read (a socket that reads picks the client's frame long before).
+#[tokio::test]
+async fn ignoring_pings_sends_no_pong_until_turned_off() {
+    let mock = start().await;
+    mock.set_ignore_pings(true);
+    let mut socket = ws(&mock, "x-api-key=dev-key&session=*&events=session.status").await;
+    tokio::time::timeout(WAIT, socket.send(Message::Ping(b"anyone".to_vec().into())))
+        .await
+        .expect("ping sent in time")
+        .expect("ping sent");
+    for round in 0..20 {
+        mock.emit(SESSION, "session.status", status_payload())
+            .expect("emit");
+        match next_frame(&mut socket).await {
+            Message::Text(_) => {}
+            other => panic!("round {round}: expected the event and no pong, got {other:?}"),
+        }
+    }
+    mock.set_ignore_pings(false);
+    match next_frame(&mut socket).await {
+        Message::Pong(data) => assert_eq!(data.as_ref(), b"anyone"),
+        other => panic!("expected the pong, got {other:?}"),
+    }
 }
