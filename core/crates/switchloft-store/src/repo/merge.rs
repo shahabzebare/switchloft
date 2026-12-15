@@ -5,12 +5,12 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use rusqlite::OptionalExtension;
-use waha_types::{ChatId, SessionKey};
+use rusqlite::{OptionalExtension, Params};
+use waha_types::{Ack, ChatId, SessionKey};
 
 use crate::repo::chats::{self, Chat, StoredChat};
 use crate::repo::messages::{self, Message, MessagePk};
-use crate::repo::{ack_from_column, merge_ack};
+use crate::repo::{ack_from_column, corrupt, merge_ack};
 use crate::{StoreError, WriteConn, search};
 
 /// The messages of `?3` that `?4` has too, under the same bare id, each with
@@ -33,16 +33,47 @@ const MOVE_OUTBOX: &str = "UPDATE outbox SET chat_id = ?4 \
 const COPY_LABELS: &str = "INSERT OR IGNORE INTO chat_labels (chat_pk, label_pk) \
      SELECT ?2, label_pk FROM chat_labels WHERE chat_pk = ?1";
 
-/// Copies the reactions of message `?1` to `?2`, with the person's other id
-/// `?3` written as `?4`. One sender has one reaction per message: the newer
-/// one wins, and the one on `?2` when the times don't tell.
-const COPY_REACTIONS: &str = "INSERT INTO reactions (message_pk, sender_id, emoji, ts) \
-     SELECT ?2, CASE sender_id WHEN ?3 THEN ?4 ELSE sender_id END, emoji, ts \
-     FROM reactions WHERE message_pk = ?1 \
-     ON CONFLICT (message_pk, sender_id) DO UPDATE SET emoji = excluded.emoji, ts = excluded.ts \
-     WHERE excluded.ts > reactions.ts OR (reactions.ts IS NULL AND excluded.ts IS NOT NULL)";
+/// One sender has one reaction per message: the newer one wins, and the one
+/// already there when the times don't tell.
+macro_rules! newer_reaction_wins {
+    () => {
+        " ON CONFLICT (message_pk, sender_id) DO UPDATE SET emoji = excluded.emoji, \
+         ts = excluded.ts WHERE excluded.ts > reactions.ts \
+         OR (reactions.ts IS NULL AND excluded.ts IS NOT NULL)"
+    };
+}
 
-const RECEIPTS: &str = "SELECT participant, ack, ts FROM receipts WHERE message_pk = ?1";
+/// Copies the reactions of message `?1` to `?2`.
+const COPY_REACTIONS: &str = concat!(
+    "INSERT INTO reactions (message_pk, sender_id, emoji, ts) \
+     SELECT ?2, sender_id, emoji, ts FROM reactions WHERE message_pk = ?1",
+    newer_reaction_wins!()
+);
+
+/// Files what `?3` reacted in chat `?4` under `?4` as well, the same person.
+/// [`DELETE_REACTIONS`] then removes the rows of `?3`.
+const REFILE_REACTIONS: &str = concat!(
+    "INSERT INTO reactions (message_pk, sender_id, emoji, ts) \
+     SELECT other.message_pk, ?4, other.emoji, other.ts FROM messages \
+     JOIN reactions AS other ON other.message_pk = messages.pk AND other.sender_id = ?3 \
+     WHERE messages.server_id = ?1 AND messages.session = ?2 AND messages.chat_id = ?4",
+    newer_reaction_wins!()
+);
+
+const DELETE_REACTIONS: &str = "DELETE FROM reactions WHERE sender_id = ?3 AND message_pk IN \
+     (SELECT pk FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?4)";
+
+const RECEIPTS: &str =
+    "SELECT message_pk, participant, ack, ts FROM receipts WHERE message_pk = ?1";
+
+/// The receipts `?3` left in chat `?4`.
+const RECEIPTS_IN_CHAT: &str = "SELECT other.message_pk, other.participant, other.ack, other.ts \
+     FROM messages \
+     JOIN receipts AS other ON other.message_pk = messages.pk AND other.participant = ?3 \
+     WHERE messages.server_id = ?1 AND messages.session = ?2 AND messages.chat_id = ?4";
+
+const DELETE_RECEIPTS: &str = "DELETE FROM receipts WHERE participant = ?3 AND message_pk IN \
+     (SELECT pk FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?4)";
 
 const RECEIPT_ACK: &str = "SELECT ack FROM receipts WHERE message_pk = ?1 AND participant = ?2";
 
@@ -63,6 +94,9 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
 ///   dropped. What only the copy knew goes to the message that stays: its
 ///   reactions and receipts, a higher ack, a later edit, a revoke, and the
 ///   links to the optimistic send and the downloaded file.
+/// - **The person's reactions and receipts** under `from`, on every message
+///   of the thread, are filed under `into`, where their next ones go. Of two
+///   on one message, the newer reaction and the higher ack stay.
 /// - **Queued sends and label links** move.
 /// - **The chat row** keeps `into`'s row id. Unread counts and unread
 ///   mentions add up, and the newer last message wins. For the columns #66
@@ -122,8 +156,9 @@ pub fn merge_into(
     Ok(Some(merged))
 }
 
-/// Moves the messages of `from`, dropping the copies. Returns the row id that
-/// stayed for each one that was dropped.
+/// Moves the messages of `from`, dropping the copies, and files the person's
+/// reactions and receipts in the thread under `into`. Returns the row id that
+/// stayed for each message that was dropped.
 fn merge_messages(
     conn: &WriteConn<'_>,
     session: &SessionKey,
@@ -144,13 +179,19 @@ fn merge_messages(
         )?
         .collect::<Result<_, _>>()?;
     for (&dropped, &kept) in &kept_for {
-        absorb_message(conn, dropped, kept, from, into)?;
+        absorb_message(conn, dropped, kept)?;
     }
     move_chat(conn, MOVE_MESSAGES, session, from, into)?;
+    // Last, when every message of the thread is in `into`: the ones that
+    // stayed there can have rows under `from` too.
+    move_chat(conn, REFILE_REACTIONS, session, from, into)?;
+    move_chat(conn, DELETE_REACTIONS, session, from, into)?;
+    refile_receipts(conn, session, from, into)?;
     Ok(kept_for)
 }
 
-/// Runs a statement that refiles rows from one chat id to another.
+/// Runs a statement that refiles rows from one chat id (`?3`) to another
+/// (`?4`).
 fn move_chat(
     conn: &WriteConn<'_>,
     sql: &str,
@@ -173,8 +214,6 @@ fn absorb_message(
     conn: &WriteConn<'_>,
     dropped: MessagePk,
     kept: MessagePk,
-    from: &ChatId,
-    into: &ChatId,
 ) -> Result<(), StoreError> {
     let copy = messages::get_by_pk(conn, dropped)?.message;
     let message = fold_messages(messages::get_by_pk(conn, kept)?.message, copy);
@@ -182,50 +221,94 @@ fn absorb_message(
     search::index_merged(conn, kept, dropped, message.body.as_deref())?;
     conn.inner
         .prepare_cached(COPY_REACTIONS)?
-        .execute(rusqlite::params![
-            dropped.get(),
-            kept.get(),
-            from.to_string(),
-            into.to_string()
-        ])?;
-    copy_receipts(conn, dropped, kept, from, into)?;
+        .execute([dropped.get(), kept.get()])?;
+    for receipt in receipts(conn, RECEIPTS, [dropped.get()])? {
+        merge_receipt(
+            conn,
+            &Receipt {
+                message: kept,
+                ..receipt
+            },
+        )?;
+    }
     messages::delete(conn, dropped)
 }
 
-/// Copies the receipts of `dropped` to `kept`, with `from` written as
-/// `into`. A participant's ack never moves backwards.
-fn copy_receipts(
+/// Files the receipts of `from` in the chat `into` under `into`.
+fn refile_receipts(
     conn: &WriteConn<'_>,
-    dropped: MessagePk,
-    kept: MessagePk,
+    session: &SessionKey,
     from: &ChatId,
     into: &ChatId,
 ) -> Result<(), StoreError> {
-    let receipts: Vec<(String, i64, Option<i64>)> = conn
+    let into_text = into.to_string();
+    let params = rusqlite::params![
+        session.server.to_string(),
+        session.name,
+        from.to_string(),
+        into_text
+    ];
+    for receipt in receipts(conn, RECEIPTS_IN_CHAT, params)? {
+        merge_receipt(
+            conn,
+            &Receipt {
+                participant: into_text.clone(),
+                ..receipt
+            },
+        )?;
+    }
+    move_chat(conn, DELETE_RECEIPTS, session, from, into)
+}
+
+/// A row of `receipts`.
+struct Receipt {
+    message: MessagePk,
+    participant: String,
+    ack: Ack,
+    ts: Option<i64>,
+}
+
+/// The receipts a query finds.
+fn receipts(
+    conn: &WriteConn<'_>,
+    sql: &str,
+    params: impl Params,
+) -> Result<Vec<Receipt>, StoreError> {
+    let mut stmt = conn.inner.prepare_cached(sql)?;
+    let mut rows = stmt.query(params)?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        found.push(Receipt {
+            message: MessagePk::new(row.get(0)?),
+            participant: row.get(1)?,
+            ack: Ack::from_code(row.get(2)?).ok_or_else(|| corrupt("receipts", "ack"))?,
+            ts: row.get(3)?,
+        });
+    }
+    Ok(found)
+}
+
+/// Stores a receipt, unless the participant's ack for the message is as high
+/// already: it never moves backwards.
+fn merge_receipt(conn: &WriteConn<'_>, receipt: &Receipt) -> Result<(), StoreError> {
+    let message = receipt.message.get();
+    let stored: Option<i64> = conn
         .inner
-        .prepare_cached(RECEIPTS)?
-        .query_map([dropped.get()], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    let from = from.to_string();
-    for (participant, code, ts) in receipts {
-        let participant = if participant == from {
-            into.to_string()
-        } else {
-            participant
-        };
-        let stored: Option<i64> = conn
-            .inner
-            .prepare_cached(RECEIPT_ACK)?
-            .query_row(rusqlite::params![kept.get(), participant], |row| row.get(0))
-            .optional()?;
-        let stored = ack_from_column(stored, "receipts")?;
-        if merge_ack(stored, ack_from_column(Some(code), "receipts")?) != stored {
-            conn.inner
-                .prepare_cached(SET_RECEIPT)?
-                .execute(rusqlite::params![kept.get(), participant, code, ts])?;
-        }
+        .prepare_cached(RECEIPT_ACK)?
+        .query_row(rusqlite::params![message, receipt.participant], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let stored = ack_from_column(stored, "receipts")?;
+    if merge_ack(stored, Some(receipt.ack)) != stored {
+        conn.inner
+            .prepare_cached(SET_RECEIPT)?
+            .execute(rusqlite::params![
+                message,
+                receipt.participant,
+                receipt.ack.code(),
+                receipt.ts
+            ])?;
     }
     Ok(())
 }
@@ -277,8 +360,8 @@ fn fold_chats(survivor: Chat, other: Chat) -> Chat {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
-    use rusqlite::{Connection, Params};
-    use waha_types::{Ack, MessageId};
+    use rusqlite::Connection;
+    use waha_types::MessageId;
 
     use super::*;
     use crate::repo::chats::{self, Chat};
@@ -1185,6 +1268,8 @@ mod tests {
     fn merge_queries_use_their_indexes() {
         const CHAT: &str =
             "USING INDEX messages_by_chat_ts (server_id=? AND session=? AND chat_id=?)";
+        const IN_CHAT: &str =
+            "USING COVERING INDEX messages_by_chat_ts (server_id=? AND session=? AND chat_id=?)";
         let dir = TempDir::new("merge-plans");
         let conn = support::migrated_conn(&dir);
         for (sql, expected) in [
@@ -1200,6 +1285,34 @@ mod tests {
                 MOVE_OUTBOX,
                 "SEARCH outbox USING INDEX outbox_by_session (server_id=? AND session=?)"
                     .to_owned(),
+            ),
+            (
+                REFILE_REACTIONS,
+                format!(
+                    "SEARCH messages {IN_CHAT}\nSEARCH other USING INDEX \
+                     sqlite_autoindex_reactions_1 (message_pk=? AND sender_id=?)"
+                ),
+            ),
+            (
+                DELETE_REACTIONS,
+                format!(
+                    "SEARCH reactions USING COVERING INDEX sqlite_autoindex_reactions_1 \
+                     (message_pk=? AND sender_id=?)\nLIST SUBQUERY 1\nSEARCH messages {IN_CHAT}"
+                ),
+            ),
+            (
+                RECEIPTS_IN_CHAT,
+                format!(
+                    "SEARCH messages {IN_CHAT}\nSEARCH other USING INDEX \
+                     sqlite_autoindex_receipts_1 (message_pk=? AND participant=?)"
+                ),
+            ),
+            (
+                DELETE_RECEIPTS,
+                format!(
+                    "SEARCH receipts USING COVERING INDEX sqlite_autoindex_receipts_1 \
+                     (message_pk=? AND participant=?)\nLIST SUBQUERY 1\nSEARCH messages {IN_CHAT}"
+                ),
             ),
         ] {
             assert_eq!(support::query_plan(&conn, sql), expected);
