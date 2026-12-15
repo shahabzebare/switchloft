@@ -758,6 +758,25 @@ mod tests {
         assert_eq!((chat.last_ts, chat.last_msg_pk), (60, Some(shown)));
     }
 
+    /// A chat's `last_ts` can be ahead of its last message, for example after
+    /// the merge above. The message still counts at its own time, so a later
+    /// one of the other chat comes after it.
+    #[test]
+    fn merge_counts_a_last_message_at_its_own_time() {
+        let person = Person::new("merge-time-ahead");
+        let behind = person.store(&person.pn, "AAAA", 55, "one");
+        let shown = person.store(&person.lid, "BBBB", 58, "two");
+        for (id, ts, last) in [(&person.pn, 60, behind), (&person.lid, 58, shown)] {
+            person.store_chat(&Chat {
+                last_msg_pk: Some(last),
+                ..support::chat(&person.key, id, ts)
+            });
+        }
+        let chat = person.merge().expect("merged").chat;
+        assert_eq!(person.thread(&person.pn).last().expect("two").pk, shown);
+        assert_eq!((chat.last_ts, chat.last_msg_pk), (60, Some(shown)));
+    }
+
     /// R4: `last_ts` never goes down. A chat can know of a newer message
     /// than any that is stored, whichever of the two it is.
     #[test]
