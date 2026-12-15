@@ -10,7 +10,7 @@ use waha_types::{Ack, ChatId, SessionKey};
 
 use crate::repo::chats::{self, Chat, StoredChat};
 use crate::repo::messages::{self, Message, MessagePk};
-use crate::repo::{ack_from_column, corrupt, merge_ack};
+use crate::repo::{Direction, ack_from_column, corrupt, merge_ack};
 use crate::{StoreError, WriteConn, search};
 
 /// The messages of `?3` that `?4` has too, under the same bare id, each with
@@ -83,7 +83,8 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
 
 /// Moves everything filed under `from` to `into`, the canonical chat of the
 /// same person, and deletes the row of `from`. Returns the chat that is left,
-/// or `None` when there was no row for `from`, so no chat disappeared.
+/// or `None` when there was no row for `from`, so no chat disappeared. The
+/// row of `into` can have a new last message even then.
 ///
 /// Call it in the write operation that stores the pair
 /// ([`aliases::upsert`](crate::repo::aliases::upsert)), so both commit or
@@ -103,11 +104,11 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
 /// - **Queued sends and label links** move.
 /// - **The chat row** keeps `into`'s row id. Unread counts and unread
 ///   mentions add up, and the newer last message wins: in the same second,
-///   the one with the higher row id, as the thread shows them. For the
-///   columns #66 doesn't name, nothing the user set is lost: a name, avatar,
-///   draft or raw data missing from `into` comes from `from`, the chat is
-///   pinned when either was, archived only when both were, and muted until
-///   the later time.
+///   the one with the higher row id, as the thread shows them. Messages that
+///   were filed without a chat row count too. For the columns #66 doesn't
+///   name, nothing the user set is lost: a name, avatar, draft or raw data
+///   missing from `into` comes from `from`, the chat is pinned when either
+///   was, archived only when both were, and muted until the later time.
 /// - **Without a row for `into`**, the row of `from` becomes that chat and
 ///   keeps its row id.
 ///
@@ -128,28 +129,35 @@ pub fn merge_into(
     if from == into {
         return Ok(None);
     }
-    let kept_for = merge_messages(conn, session, from, into)?;
+    let (kept_for, moved) = merge_messages(conn, session, from, into)?;
     move_chat(conn, MOVE_OUTBOX, session, from, into)?;
 
-    let Some(other) = chats::get(conn, session, from)? else {
+    let other = chats::get(conn, session, from)?;
+    if other.is_none() && moved == 0 {
         return Ok(None);
-    };
+    }
     let survivor = chats::get(conn, session, into)?;
-    // In the order a thread is read: by `(ts, pk)`.
+    // In the order a thread is read: by `(ts, pk)`. The thread itself counts
+    // too, because messages can be filed under an id without a chat row.
+    let thread = messages::page(conn, session, into, None, Direction::Older, 1)?;
     let last = survivor
         .iter()
-        .chain([&other])
+        .chain(&other)
         .map(|stored| last_message(&stored.chat, &kept_for))
+        .chain(thread.items.iter().map(|m| (m.message.ts, Some(m.pk))))
         .max();
-    let mut merged = match survivor {
-        None => StoredChat {
+    let chat_is_gone = other.is_some();
+    let mut merged = match (survivor, other) {
+        (None, None) => return Ok(None),
+        (Some(survivor), None) => survivor,
+        (None, Some(other)) => StoredChat {
             pk: other.pk,
             chat: Chat {
                 chat_id: into.clone(),
                 ..other.chat
             },
         },
-        Some(survivor) => {
+        (Some(survivor), Some(other)) => {
             conn.inner
                 .prepare_cached(COPY_LABELS)?
                 .execute([other.pk.get(), survivor.pk.get()])?;
@@ -165,7 +173,7 @@ pub fn merge_into(
         merged.chat.last_msg_pk = last_msg_pk;
     }
     chats::replace(conn, &merged)?;
-    Ok(Some(merged))
+    Ok(chat_is_gone.then_some(merged))
 }
 
 /// The time and row id of the chat's last message. When that message is a
@@ -182,13 +190,13 @@ fn last_message(
 
 /// Moves the messages of `from`, dropping the copies, and files the person's
 /// reactions and receipts in the thread under `into`. Returns the row id that
-/// stayed for each message that was dropped.
+/// stayed for each message that was dropped, and how many messages moved.
 fn merge_messages(
     conn: &WriteConn<'_>,
     session: &SessionKey,
     from: &ChatId,
     into: &ChatId,
-) -> Result<BTreeMap<MessagePk, MessagePk>, StoreError> {
+) -> Result<(BTreeMap<MessagePk, MessagePk>, usize), StoreError> {
     let kept_for: BTreeMap<MessagePk, MessagePk> = conn
         .inner
         .prepare_cached(DUPLICATES)?
@@ -205,31 +213,31 @@ fn merge_messages(
     for (&dropped, &kept) in &kept_for {
         absorb_message(conn, dropped, kept)?;
     }
-    move_chat(conn, MOVE_MESSAGES, session, from, into)?;
+    let moved = move_chat(conn, MOVE_MESSAGES, session, from, into)?;
     // Last, when every message of the thread is in `into`: the ones that
     // stayed there can have rows under `from` too.
     move_chat(conn, REFILE_REACTIONS, session, from, into)?;
     move_chat(conn, DELETE_REACTIONS, session, from, into)?;
     refile_receipts(conn, session, from, into)?;
-    Ok(kept_for)
+    Ok((kept_for, moved))
 }
 
 /// Runs a statement that refiles rows from one chat id (`?3`) to another
-/// (`?4`).
+/// (`?4`). Returns how many rows it changed.
 fn move_chat(
     conn: &WriteConn<'_>,
     sql: &str,
     session: &SessionKey,
     from: &ChatId,
     into: &ChatId,
-) -> Result<(), StoreError> {
-    conn.inner.prepare_cached(sql)?.execute(rusqlite::params![
+) -> Result<usize, StoreError> {
+    let changed = conn.inner.prepare_cached(sql)?.execute(rusqlite::params![
         session.server.to_string(),
         session.name,
         from.to_string(),
         into.to_string()
     ])?;
-    Ok(())
+    Ok(changed)
 }
 
 /// Moves what only the copy `dropped` knew to the message `kept`, then
@@ -281,7 +289,8 @@ fn refile_receipts(
             },
         )?;
     }
-    move_chat(conn, DELETE_RECEIPTS, session, from, into)
+    move_chat(conn, DELETE_RECEIPTS, session, from, into)?;
+    Ok(())
 }
 
 /// A row of `receipts`.
