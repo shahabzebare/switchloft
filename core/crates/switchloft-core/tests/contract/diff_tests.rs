@@ -60,7 +60,7 @@ fn a_changed_schema_changes_everything_that_reaches_it() {
     });
     assert_eq!(report.changed(), ["POST /send", "sent"]);
     let summary = report.summary();
-    for text in ["1 → 2", "`POST /send`", "`sent`", "File", "size"] {
+    for text in ["`1` → `2`", "`POST /send`", "`sent`", "File", "size"] {
         assert!(summary.contains(text), "{text} isn't in {summary}");
     }
     assert!(!summary.contains("/ping"), "{summary}");
@@ -128,7 +128,7 @@ fn texts_and_examples_are_counted_but_are_not_a_change() {
     });
     assert!(report.changed().is_empty(), "{:?}", report.changed());
     let summary = report.summary();
-    assert!(summary.contains("3 more"), "{summary}");
+    assert!(summary.contains("3 differ only"), "{summary}");
     assert!(report.full().contains("Send it"), "{}", report.full());
 }
 
