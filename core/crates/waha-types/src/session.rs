@@ -218,6 +218,20 @@ impl StatusData {
         }
     }
 
+    /// The data as JSON, in the shape WAHA sends: [`StatusData::from_parts`]
+    /// with the same status gives an equal value back. `None` when there is
+    /// no data.
+    ///
+    /// What typing dropped (unknown keys, a malformed restriction next to a
+    /// good one) isn't in it.
+    ///
+    /// **Privacy:** it holds the passkey challenge and code in clear text.
+    /// Never log it.
+    #[must_use]
+    pub fn to_json(&self) -> Option<Value> {
+        None
+    }
+
     /// `{reachoutTimelock?, messageCapping?}`. Each key decodes on its own:
     ///
     /// - once one decodes, it is kept, and a malformed other one gives `None`;
@@ -844,6 +858,48 @@ mod tests {
         );
     }
 
+    /// Spec M1-15, R1 and R3: the core stores a status's data as JSON. It is
+    /// WAHA's own shape, so whoever reads it back types it with `from_parts`.
+    #[test]
+    fn status_data_json_has_the_shape_waha_sends() {
+        let timelock = json!({ "enforcementType": "RESTRICT_ALL_COMPANIONS", "isActive": true,
+                               "timeEnforcementEnds": 1_784_477_333 });
+        let capping = json!({ "cappingStatus": "FIRST_WARNING", "totalQuota": 1000, "usedQuota": 640,
+                              "cycleStart": 1_782_874_800, "cycleEnd": 1_785_553_199,
+                              "mvStatus": "NOT_ELIGIBLE", "oteStatus": "NOT_ELIGIBLE" });
+        let challenge = json!({
+            "challenge": "9WVUYm9AsQ", "timeout": 60000, "rpId": "web.whatsapp.com",
+            "allowCredentials": [{ "id": "AX8bTgH2", "type": "public-key",
+                                   "transports": ["internal", "hybrid"] }],
+            "userVerification": "required", "extensions": {}
+        });
+        let reason = json!({ "reason": { "event": "ConnectFailure", "Reason": 403,
+                                         "Message": "locked", "Raw": { "attrs": {} } } });
+        for (status, data) in [
+            (
+                SessionStatus::Working,
+                json!({ "reachoutTimelock": timelock }),
+            ),
+            (SessionStatus::Working, json!({ "messageCapping": capping })),
+            (
+                SessionStatus::Working,
+                json!({ "reachoutTimelock": timelock, "messageCapping": capping }),
+            ),
+            (SessionStatus::PasskeyRequired, challenge),
+            (
+                SessionStatus::PasskeyConfirmationRequired,
+                json!({ "code": "1234" }),
+            ),
+            (SessionStatus::Failed, reason),
+            (SessionStatus::Failed, json!({ "reason": null })),
+            (SessionStatus::ScanQrCode, json!({ "new": ["shape"] })),
+        ] {
+            let typed = StatusData::from_parts(&status, Some(data.clone()));
+            assert_eq!(typed.to_json(), Some(data), "{status:?}");
+        }
+        assert_eq!(StatusData::None.to_json(), None);
+    }
+
     /// Review finding: the derived `Debug` printed the passkey confirmation
     /// code and the WebAuthn challenge, so logging a status or its body
     /// would leak them. They print as `***`; the other fields still print.
@@ -1385,13 +1441,28 @@ mod tests {
         })
     }
 
+    fn arb_status() -> impl Strategy<Value = SessionStatus> {
+        prop_oneof![
+            proptest::sample::select(ALL_STATUSES.map(|(_, s)| s).to_vec()),
+            "[A-Z_]{1,12}".prop_map(|s| SessionStatus::from_wire(&s)),
+        ]
+    }
+
     proptest! {
+        /// What was typed once comes back the same from its JSON.
+        #[test]
+        fn prop_status_data_survives_its_json(
+            status in arb_status(),
+            data in proptest::option::of(arb_json()),
+        ) {
+            let typed = StatusData::from_parts(&status, data);
+            let again = StatusData::from_parts(&status, typed.to_json());
+            prop_assert_eq!(again, typed);
+        }
+
         #[test]
         fn prop_status_data_from_parts_is_total(
-            status in prop_oneof![
-                proptest::sample::select(ALL_STATUSES.map(|(_, s)| s).to_vec()),
-                "[A-Z_]{1,12}".prop_map(|s| SessionStatus::from_wire(&s)),
-            ],
+            status in arb_status(),
             data in proptest::option::of(arb_json()),
         ) {
             let typed = StatusData::from_parts(&status, data.clone());
