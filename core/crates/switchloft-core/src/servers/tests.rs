@@ -257,6 +257,28 @@ impl App {
         assert_eq!(self.signal(server).await, WsSignal::Connected { server });
     }
 
+    /// Sends an event from `closed`, and checks that only the events of
+    /// `open`, the mock behind `server`, arrive. They make several trips, so
+    /// the other one would have had every chance to show up.
+    async fn expect_silence(&mut self, closed: &MockHandle, open: &MockHandle, server: ServerId) {
+        closed
+            .emit(SESSION, "session.status", status_payload())
+            .expect("emit");
+        for _ in 0..5 {
+            let id = open
+                .emit(SESSION, "session.status", status_payload())
+                .expect("emit");
+            let item = within("an event arrives", self.outputs.recv())
+                .await
+                .expect("the channel is open");
+            assert!(
+                matches!(&item.output, WsOutput::Event(envelope)
+                    if item.server == server && envelope.id == id),
+                "{item:?}"
+            );
+        }
+    }
+
     /// A second connection to the database.
     fn sql(&self) -> rusqlite::Connection {
         let conn = rusqlite::Connection::open(self.dir.0.join(STORE_FILE_NAME)).expect("opens");
@@ -375,6 +397,10 @@ fn socket_sessions(mock: &MockHandle) -> Vec<String> {
         .filter(|(name, _)| name == "session")
         .map(|(_, value)| value)
         .collect()
+}
+
+fn status_payload() -> serde_json::Value {
+    json!({ "name": SESSION, "status": "WORKING", "statuses": [], "data": null })
 }
 
 fn now_s() -> i64 {
@@ -575,8 +601,8 @@ async fn the_key_is_never_written_to_the_database() {
         .await;
     app.expect_connected(server.id).await;
     let mut files = 0;
-    for entry in std::fs::read_dir(&app.dir.0).expect("lists the folder") {
-        let path = entry.expect("an entry").path();
+    for name in [STORE_FILE_NAME.to_owned(), format!("{STORE_FILE_NAME}-wal")] {
+        let path = app.dir.0.join(name);
         if file_holds(&path, server.base_url.as_bytes()) {
             files += 1;
         }
@@ -1177,6 +1203,7 @@ async fn a_new_url_is_probed_with_the_stored_key_and_reconnects_there() {
     assert_eq!(app.row(server.id).await.base_url, new.base_url());
     app.expect_connected(server.id).await;
     assert_eq!((requests(&old, "/ws"), requests(&new, "/ws")), (1, 1));
+    app.expect_silence(&old, &new, server.id).await;
     assert_eq!(app.secrets.key(server.id).as_deref(), Some(DEFAULT_API_KEY));
 }
 
@@ -1287,6 +1314,95 @@ async fn updating_an_unknown_server_or_one_without_a_key_says_so() {
         .expect_err("no key to try");
     assert!(matches!(error, UpdateServerError::KeyMissing), "{error:?}");
     assert_eq!(other.requests().len(), 0);
+}
+
+/// Without an answer to the version request, a known engine and version
+/// stay, unless the URL changed: that may be another server.
+#[test]
+fn a_change_without_a_version_keeps_the_known_one_only_for_the_same_url() {
+    let known = WahaEnvironment {
+        version: Some("2026.10.1".to_owned()),
+        engine: Engine::Gows,
+        tier: Tier::Core,
+        browser: None,
+        platform: None,
+        worker: None,
+    };
+    let base = |url: &str| BaseUrl::normalize(url).expect("a URL");
+    let row = new_row(
+        ServerId::new(),
+        Some("Office"),
+        &base("https://one.example.com"),
+        &KeyScope::Admin,
+        Some(&known),
+    );
+    let change = |url: &str| RowChange {
+        name: None,
+        base: base(url),
+        scope: KeyScope::Session("sales".to_owned()),
+        environment: None,
+    };
+    let same = change("https://one.example.com").apply_to(row.clone());
+    assert_eq!((same.engine, &same.version), (Engine::Gows, &row.version));
+    assert_eq!(same.name, "Office");
+    assert_eq!(same.key_scope.as_deref(), Some("session:sales"));
+    let moved = change("http://10.0.0.5").apply_to(row);
+    assert_eq!((moved.engine, moved.version), (Engine::Unknown, None));
+    assert!(moved.insecure_http);
+}
+
+/// R7 against R6: a server removed while its new URL and key are probed
+/// stays gone, and the key is not stored.
+#[tokio::test]
+async fn a_server_removed_during_its_update_stays_gone() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let server = app.connected(&mock).await;
+    // The new address: it holds the probe's connection until the server is
+    // gone, then passes it on to the mock.
+    let gate = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let new_url = format!("http://{}", gate.local_addr().expect("an address"));
+    let servers = app.servers.clone();
+    let update = tokio::spawn(async move {
+        servers
+            .update(
+                server.id,
+                ServerPatch {
+                    base_url: Some(new_url),
+                    api_key: Some(secret(DEFAULT_API_KEY)),
+                    ..ServerPatch::default()
+                },
+            )
+            .await
+    });
+    let (mut probe, _) = within("the probe starts", gate.accept())
+        .await
+        .expect("accepts");
+    within("the remove finishes", app.servers.remove(server.id))
+        .await
+        .expect("removes");
+    let mut upstream = tokio::net::TcpStream::connect(mock.addr())
+        .await
+        .expect("connects");
+    let update = within("the update finishes", async {
+        tokio::select! {
+            result = update => result.expect("no panic"),
+            _ = async {
+                let _ = tokio::io::copy_bidirectional(&mut probe, &mut upstream).await;
+                std::future::pending::<()>().await;
+            } => unreachable!("never ends"),
+        }
+    })
+    .await;
+    let error = update.expect_err("the server is gone");
+    assert!(
+        matches!(error, UpdateServerError::UnknownServer),
+        "{error:?}"
+    );
+    app.assert_nothing_stored("after the update").await;
+    assert_eq!(app.servers.state(server.id), None);
 }
 
 // ---- Removing ------------------------------------------------------------------
@@ -1407,21 +1523,7 @@ async fn a_removed_server_sends_nothing_more() {
     let doomed = app.connected(&doomed_mock).await;
     let kept = app.connected(&kept_mock).await;
     app.servers.remove(doomed.id).await.expect("removes");
-    let status = || json!({ "name": SESSION, "status": "WORKING", "statuses": [], "data": null });
-    doomed_mock
-        .emit(SESSION, "session.status", status())
-        .expect("emit");
-    let id = kept_mock
-        .emit(SESSION, "session.status", status())
-        .expect("emit");
-    let item = within("the other server's event", app.outputs.recv())
-        .await
-        .expect("the channel is open");
-    assert_eq!(item.server, kept.id);
-    assert!(
-        matches!(&item.output, WsOutput::Event(envelope) if envelope.id == id),
-        "{item:?}"
-    );
+    app.expect_silence(&doomed_mock, &kept_mock, kept.id).await;
     assert_eq!(requests(&doomed_mock, "/ws"), 1, "it didn't come back");
 }
 
@@ -1458,10 +1560,9 @@ async fn a_remove_does_not_wait_for_a_full_output_channel() {
         }
     })
     .await;
-    let status = || json!({ "name": SESSION, "status": "WORKING", "statuses": [], "data": null });
     within("the channel fills up", async {
         while app.outputs.len() < app.outputs.max_capacity() {
-            mock.emit(SESSION, "session.status", status())
+            mock.emit(SESSION, "session.status", status_payload())
                 .expect("emit");
             tokio::task::yield_now().await;
         }

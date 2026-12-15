@@ -97,6 +97,9 @@ pub enum AddServerError {
     ///
     /// A 404 at [`ProbeStep::Version`] comes from a WAHA older than
     /// 2024.9.1, which has no `/api/server/version`.
+    ///
+    /// Never log the source's `message()` or pass it over the bridge: it can
+    /// repeat phone numbers, and the secrets in a session's config.
     #[error("the server didn't accept the {step} request")]
     Api {
         /// The step that failed.

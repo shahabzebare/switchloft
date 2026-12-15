@@ -52,6 +52,8 @@ use url::BaseUrl;
 pub use probe::{AddServerError, ProbeStep, StepState};
 
 /// What the user filled in to add a server.
+///
+/// It has no `Debug`: a URL as typed can hold a password or a key.
 pub struct AddServer {
     /// The caller's id for this call. It names the call in the log; pass it
     /// on with the progress to match both up.
@@ -67,7 +69,8 @@ pub struct AddServer {
     pub session_name: Option<String>,
 }
 
-/// What to change about a server. A part that is `None` stays as it is.
+/// What to change about a server. A part that is `None` stays as it is. Like
+/// [`AddServer`], it has no `Debug`.
 #[derive(Default)]
 pub struct ServerPatch {
     /// The new name. A blank one resets it to the URL's host.
@@ -382,12 +385,14 @@ impl Servers {
             .map(|session| session_row(id, session))
             .collect();
         let inner = Arc::clone(&self.inner);
-        detached(async move {
+        let row = detached(async move {
             inner
                 .save_and_connect(row, sessions, &scope, api_key, progress)
                 .await
         })
-        .await?
+        .await??;
+        tracing::info!(server = %row.id, "server added");
+        Ok(row)
     }
 
     /// Changes a server's name, URL or key (R6), and returns its new row.
@@ -402,6 +407,16 @@ impl Servers {
     ///
     /// [`UpdateServerError`]. Nothing has changed then, not even the name.
     pub async fn update(
+        &self,
+        id: ServerId,
+        patch: ServerPatch,
+    ) -> Result<Server, UpdateServerError> {
+        self.probe_and_change(id, patch)
+            .instrument(tracing::info_span!("update_server", server = %id))
+            .await
+    }
+
+    async fn probe_and_change(
         &self,
         id: ServerId,
         patch: ServerPatch,
@@ -497,7 +512,8 @@ impl Servers {
     }
 
     /// The server's connection now. `None` for a server that nothing has
-    /// tried to connect in this run.
+    /// tried to connect in this run, and for one whose removal didn't
+    /// finish.
     pub fn state(&self, id: ServerId) -> Option<ServerState> {
         self.inner.states.map().get(&id).cloned()
     }
@@ -534,7 +550,6 @@ impl Inner {
                 }
             })
             .await?;
-        tracing::info!(server = %row.id, "server added");
         Ok(row)
     }
 
@@ -810,10 +825,14 @@ impl Inner {
 
 /// Runs `work` in a task of its own, so it finishes even if the caller stops
 /// waiting: a key stored without its server could never be found again.
+///
+/// The task is outside the caller's span. The sockets it starts run for as
+/// long as the app does, and their log lines must not name the call that
+/// happened to start them.
 async fn detached<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, ServersError> {
-    tokio::spawn(work.in_current_span())
+    tokio::spawn(work)
         .await
         .map_err(|_| ServersError::TaskFailed)
 }
