@@ -1,7 +1,12 @@
 //! The base URL a person types, normalized once at the boundary (spec M1-14,
 //! R1 and R9).
 
+use std::net::Ipv6Addr;
+
 use waha_api::Url;
+
+/// The hosts that stay on this machine, as `Url` spells them (R1).
+const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
 /// A server's base URL in its one normalized form: trimmed, with a scheme,
 /// and without a trailing `/`.
@@ -15,10 +20,28 @@ pub(super) struct BaseUrl {
 }
 
 impl BaseUrl {
-    /// Normalizes what the user typed.
+    /// Normalizes what the user typed. A missing scheme becomes `http` for a
+    /// loopback name and `https` for any other host. The error says why the
+    /// text isn't a URL, without repeating it.
     pub(super) fn normalize(input: &str) -> Result<Self, &'static str> {
-        let url = Url::parse(input).map_err(|_| "not a valid URL")?;
-        let text = url.to_string();
+        let input = input.trim();
+        if input.is_empty() {
+            return Err("the URL is empty");
+        }
+        let url = if input.contains("://") {
+            parse(input)?
+        } else {
+            let rest = with_ipv6_brackets(input);
+            // Parsed as http to find the host: as https, a typed port 443
+            // would be dropped as the default one.
+            let http = parse(&format!("http://{rest}"))?;
+            if is_loopback(&http) {
+                http
+            } else {
+                parse(&format!("https://{rest}"))?
+            }
+        };
+        let text = url.as_str().trim_end_matches('/').to_owned();
         Ok(Self { url, text })
     }
 
@@ -37,9 +60,30 @@ impl BaseUrl {
         self.url.host_str().unwrap_or_default()
     }
 
-    /// Whether requests cross the network in clear text.
+    /// Whether requests, the key included, cross the network in clear text:
+    /// plain `http` to anything but a loopback name (R9).
     pub(super) fn is_insecure_http(&self) -> bool {
-        false
+        self.url.scheme() == "http" && !is_loopback(&self.url)
+    }
+}
+
+fn parse(text: &str) -> Result<Url, &'static str> {
+    Url::parse(text).map_err(|_| "not a valid URL")
+}
+
+fn is_loopback(url: &Url) -> bool {
+    url.host_str()
+        .is_some_and(|host| LOOPBACK_HOSTS.contains(&host))
+}
+
+/// `::1/waha` as `[::1]/waha`: a URL needs the brackets, a person may leave
+/// them out. Anything else comes back as it is.
+fn with_ipv6_brackets(input: &str) -> String {
+    let (host, path) = input.split_at(input.find('/').unwrap_or(input.len()));
+    if host.parse::<Ipv6Addr>().is_ok() {
+        format!("[{host}]{path}")
+    } else {
+        input.to_owned()
     }
 }
 

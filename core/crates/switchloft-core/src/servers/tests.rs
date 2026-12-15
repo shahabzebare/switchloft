@@ -10,14 +10,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use proptest::prelude::*;
 use serde_json::json;
-use switchloft_store::repo::{servers, sessions, settings};
+use switchloft_store::repo::{servers, sessions};
 use switchloft_store::{STORE_FILE_NAME, Store};
 use switchloft_sys::secrets::{KeyRef, KeychainErrorKind, MemoryStore};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 use waha_mock::seed::{ME, ME_LID, SESSION, STOPPED_SESSION};
 use waha_mock::{DEFAULT_API_KEY, Fault, MockConfig, MockHandle, MockServer, ScopedKey};
-use waha_types::{Engine, SessionStatus, Tier};
+use waha_types::SessionStatus;
 use waha_ws::WsSignal;
 
 use super::*;

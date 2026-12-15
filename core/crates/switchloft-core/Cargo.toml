@@ -41,4 +41,5 @@ rusqlite.workspace = true
 # caps: property tests for the learned-set and session-config parsers.
 # servers: for the URL and key scope parsers.
 proptest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "test-util"] }
+# servers: `net` and `io-util` for a web server that isn't WAHA.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time", "test-util"] }

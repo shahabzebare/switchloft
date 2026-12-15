@@ -25,17 +25,29 @@ mod probe;
 mod tests;
 mod url;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use switchloft_store::repo::servers::Server;
+use switchloft_store::repo::servers::{self, Server};
+use switchloft_store::repo::sessions::{self, Session};
+use switchloft_store::repo::settings;
 use switchloft_store::{Store, StoreError};
-use switchloft_sys::secrets::{Secret, SecretError, SecretStore};
+use switchloft_sys::secrets::{KeyRef, Secret, SecretError, SecretStore};
 use tokio::sync::mpsc;
-use waha_api::ConfigError;
-use waha_types::ServerId;
-use waha_ws::{Backoff, DisconnectReason, WsError, WsOutput};
+use tokio::task::JoinSet;
+use tracing::Instrument;
+use waha_api::{ConfigError, SessionInfo};
+use waha_types::{ChatId, Engine, ServerId, SessionKey, Tier, WahaEnvironment};
+use waha_ws::{
+    ApiKey, Backoff, DisconnectReason, Scope, WsClient, WsConfig, WsError, WsHandle, WsOutput,
+    WsSignal,
+};
 
-use crate::caps::Caps;
+use crate::caps::{self, Caps};
+use probe::{Probed, Progress, Target};
+use url::BaseUrl;
 
 pub use probe::{AddServerError, ProbeStep, StepState};
 
@@ -75,18 +87,55 @@ pub enum KeyScope {
     Session(String),
 }
 
+/// How [`KeyScope`] is stored. Never change these: stored rows hold them.
+const ADMIN_SCOPE: &str = "admin";
+const SESSION_SCOPE_PREFIX: &str = "session:";
+
 impl KeyScope {
     /// The stored text.
     pub fn to_text(&self) -> String {
-        String::new()
+        match self {
+            Self::Admin => ADMIN_SCOPE.to_owned(),
+            Self::Session(name) => format!("{SESSION_SCOPE_PREFIX}{name}"),
+        }
     }
 
     /// The scope with this stored text, or `None` when this build doesn't
     /// know it.
-    pub fn parse(_text: &str) -> Option<Self> {
-        None
+    pub fn parse(text: &str) -> Option<Self> {
+        if text == ADMIN_SCOPE {
+            return Some(Self::Admin);
+        }
+        text.strip_prefix(SESSION_SCOPE_PREFIX)
+            .filter(|name| !name.is_empty())
+            .map(|name| Self::Session(name.to_owned()))
+    }
+
+    /// A stored row's scope.
+    fn of(row: &Server) -> Option<Self> {
+        row.key_scope.as_deref().and_then(Self::parse)
+    }
+
+    /// The session a scoped key reaches.
+    fn session_name(&self) -> Option<&str> {
+        match self {
+            Self::Admin => None,
+            Self::Session(name) => Some(name),
+        }
+    }
+
+    /// What the socket asks for.
+    fn socket_scope(&self) -> Scope {
+        match self {
+            Self::Admin => Scope::AllSessions,
+            Self::Session(name) => Scope::Session(name.clone()),
+        }
     }
 }
+
+/// `servers.tls_mode` for a server checked against the OS trust store, the
+/// only mode so far (R9). #142 adds a custom CA and pinning.
+const TLS_MODE_SYSTEM: &str = "system";
 
 /// One server's connection, for status dots and banners.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +207,12 @@ pub enum UpdateServerError {
     Rejected(#[from] AddServerError),
 }
 
+impl From<ServersError> for UpdateServerError {
+    fn from(error: ServersError) -> Self {
+        Self::Rejected(error.into())
+    }
+}
+
 /// The servers the user added, with their keys and sockets.
 ///
 /// Clones share everything. When the last one is dropped, every socket
@@ -172,12 +227,65 @@ struct Inner {
     secrets: Arc<dyn SecretStore>,
     caps: Arc<Caps>,
     outputs: mpsc::Sender<ServerOutput>,
+    /// Reconnect timing for every socket.
     backoff: Backoff,
+    states: Arc<States>,
+    /// The running sockets. Whoever adds, moves or removes a server, or
+    /// starts its socket, holds this lock while it does, so the row, the key
+    /// and the socket change together. Never held while a server is probed.
+    links: tokio::sync::Mutex<Links>,
+    /// Held by one [`Servers::update`] at a time from before its probe, so
+    /// the URL and key it stores are the ones it probed together.
+    updates: tokio::sync::Mutex<()>,
+}
+
+type Links = HashMap<ServerId, Link>;
+
+/// A socket that was started, with the channel it fills.
+type Socket = (WsHandle, mpsc::Receiver<WsOutput>);
+
+/// One server's running socket. Dropping it stops both parts.
+struct Link {
+    socket: WsHandle,
+    /// The one task that empties the socket's channel ([`pump`]).
+    pump: JoinSet<()>,
+}
+
+impl Link {
+    /// Stops the socket, and waits until nothing of it runs any more.
+    async fn stop(self) {
+        let Self { socket, mut pump } = self;
+        socket.shutdown().await;
+        // Aborted, not just joined: it may be waiting for room in a channel
+        // that nobody reads.
+        pump.shutdown().await;
+    }
+}
+
+/// Every server's [`ServerState`].
+#[derive(Default)]
+struct States(Mutex<HashMap<ServerId, ServerState>>);
+
+impl States {
+    /// A poisoned lock is recovered: every change is one map operation.
+    fn map(&self) -> MutexGuard<'_, HashMap<ServerId, ServerState>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, server: ServerId, state: ServerState) {
+        self.map().insert(server, state);
+    }
 }
 
 impl Servers {
     /// The servers in `store`, with their keys in `secrets`. Nothing
     /// connects before [`Servers::connect_all`].
+    ///
+    /// The second value is what every socket sends, in order per server.
+    /// Keep reading it: a full channel holds the sockets up. Once it is
+    /// dropped, the sockets stay connected and their events are lost.
+    ///
+    /// `caps` forgets a server when it is removed.
     pub fn new(
         store: Store,
         secrets: Arc<dyn SecretStore>,
@@ -186,7 +294,8 @@ impl Servers {
         Self::with_backoff(store, secrets, caps, Backoff::default())
     }
 
-    /// [`Servers::new`] with another reconnect timing, for tests.
+    /// [`Servers::new`] with another reconnect timing. Tests pass one the
+    /// socket client refuses, to make `Connect` fail.
     fn with_backoff(
         store: Store,
         secrets: Arc<dyn SecretStore>,
@@ -194,77 +303,662 @@ impl Servers {
         backoff: Backoff,
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
         let (outputs, receiver) = mpsc::channel(waha_ws::OUTPUT_CAPACITY);
-        let inner = Inner {
+        let inner = Arc::new(Inner {
             store,
             secrets,
             caps,
             outputs,
             backoff,
-        };
-        (
-            Self {
-                inner: Arc::new(inner),
-            },
-            receiver,
-        )
+            states: Arc::default(),
+            links: tokio::sync::Mutex::default(),
+            updates: tokio::sync::Mutex::default(),
+        });
+        (Self { inner }, receiver)
     }
 
-    /// Adds a server.
-    pub async fn add<P>(&self, _server: AddServer, _progress: P) -> Result<Server, AddServerError>
+    /// Adds a server: probes it, stores its key and row, and starts its
+    /// socket (R1). `progress` hears about every [`ProbeStep`], in order.
+    ///
+    /// It returns once the socket was started, not once it is open: see
+    /// [`Servers::state`]. A server whose key reaches one session only needs
+    /// [`AddServer::session_name`].
+    ///
+    /// Until the probe has passed, nothing is stored, and dropping the
+    /// future stops the call. From then on it runs to the end even if
+    /// nobody waits for it.
+    ///
+    /// # Errors
+    ///
+    /// [`AddServerError`]. Whatever was stored before the failure is removed
+    /// again (R5).
+    pub async fn add<P>(&self, server: AddServer, progress: P) -> Result<Server, AddServerError>
     where
         P: FnMut(ProbeStep, StepState) + Send + 'static,
     {
-        let _ = (&self.inner.secrets, &self.inner.caps, &self.inner.outputs);
-        let _ = (&self.inner.store, &self.inner.backoff);
-        Err(ServersError::TaskFailed.into())
+        let span = tracing::info_span!("add_server", request_id = %server.request_id);
+        self.probe_and_add(server, Progress(progress))
+            .instrument(span)
+            .await
     }
 
-    /// Changes a server.
+    async fn probe_and_add<P>(
+        &self,
+        server: AddServer,
+        mut progress: Progress<P>,
+    ) -> Result<Server, AddServerError>
+    where
+        P: FnMut(ProbeStep, StepState) + Send + 'static,
+    {
+        let AddServer {
+            request_id: _,
+            name,
+            base_url,
+            api_key,
+            session_name,
+        } = server;
+        let target = progress
+            .step(ProbeStep::Normalize, async {
+                let base = BaseUrl::normalize(&base_url).map_err(AddServerError::InvalidUrl)?;
+                Target::new(base, &api_key)
+            })
+            .await?;
+        let session_name = session_name.as_deref().and_then(not_blank);
+        let Probed {
+            environment,
+            scope,
+            sessions,
+        } = probe::run(&target, session_name, &mut progress).await?;
+
+        let id = ServerId::new();
+        let row = new_row(
+            id,
+            name.as_deref(),
+            &target.base,
+            &scope,
+            environment.as_ref(),
+        );
+        let sessions = sessions
+            .into_iter()
+            .map(|session| session_row(id, session))
+            .collect();
+        let inner = Arc::clone(&self.inner);
+        detached(async move {
+            inner
+                .save_and_connect(row, sessions, &scope, api_key, progress)
+                .await
+        })
+        .await?
+    }
+
+    /// Changes a server's name, URL or key (R6), and returns its new row.
+    ///
+    /// A new name alone is stored right away. A new URL or key is probed
+    /// first, like a new server, and only then replaces the old one; the
+    /// socket then starts over with it. A scoped key is checked against the
+    /// session the server already has. The cached sessions and chats stay:
+    /// the resync after the connect brings them up to date (#35).
+    ///
+    /// # Errors
+    ///
+    /// [`UpdateServerError`]. Nothing has changed then, not even the name.
     pub async fn update(
         &self,
-        _id: ServerId,
-        _patch: ServerPatch,
+        id: ServerId,
+        patch: ServerPatch,
     ) -> Result<Server, UpdateServerError> {
-        Err(UpdateServerError::UnknownServer)
+        let ServerPatch {
+            name,
+            base_url,
+            api_key,
+        } = patch;
+        let inner = &self.inner;
+        if base_url.is_none() && api_key.is_none() {
+            return inner.rename(id, name).await;
+        }
+        let _one_at_a_time = inner.updates.lock().await;
+        let current = inner
+            .store
+            .read(move |conn| servers::get(conn, id))
+            .await
+            .map_err(ServersError::from)?
+            .ok_or(UpdateServerError::UnknownServer)?;
+        let normalize = |url: &str| BaseUrl::normalize(url).map_err(AddServerError::InvalidUrl);
+        let moved_to = base_url
+            .map(|typed| normalize(&typed))
+            .transpose()?
+            .filter(|base| base.as_str() != current.base_url);
+        if moved_to.is_none() && api_key.is_none() {
+            return inner.rename(id, name).await;
+        }
+        let base = match moved_to {
+            Some(base) => base,
+            None => normalize(&current.base_url)?,
+        };
+        let is_new_key = api_key.is_some();
+        let key = match api_key {
+            Some(key) => key,
+            None => inner
+                .read_key(id)
+                .await?
+                .ok_or(UpdateServerError::KeyMissing)?,
+        };
+        let target = Target::new(base, &key)?;
+        let scope = KeyScope::of(&current);
+        let session_name = scope.as_ref().and_then(KeyScope::session_name);
+        let probed = probe::run(&target, session_name, &mut Progress(|_, _| {})).await?;
+
+        let change = RowChange {
+            name,
+            base: target.base,
+            scope: probed.scope,
+            environment: probed.environment,
+        };
+        let inner = Arc::clone(inner);
+        detached(async move { inner.change(id, change, key, is_new_key).await }).await?
     }
 
-    /// Removes a server.
-    pub async fn remove(&self, _id: ServerId) -> Result<(), ServersError> {
-        Err(ServersError::TaskFailed)
+    /// Removes a server: stops its socket, then deletes its key, what caps
+    /// learned about it, and its row, which takes everything cached for it
+    /// along (R7). Removing a server that isn't there does nothing.
+    ///
+    /// Once started it runs to the end, even if nobody waits for it.
+    ///
+    /// # Errors
+    ///
+    /// [`ServersError`] when the keychain or the database fails. The server
+    /// is then still listed, without a connection, and the call can be
+    /// tried again.
+    pub async fn remove(&self, id: ServerId) -> Result<(), ServersError> {
+        let inner = Arc::clone(&self.inner);
+        detached(async move { inner.remove(id).await }).await?
     }
 
-    /// Starts every server's socket.
+    /// Starts the socket of every server, with its stored key and without a
+    /// probe (R8). One that already has a socket reconnects at once.
+    ///
+    /// Call it at startup, and after the keychain was unlocked. It returns
+    /// once the sockets were started. A server whose key can't be read
+    /// doesn't stop the others: see [`ServerState::KeyMissing`] and
+    /// [`ServerState::KeyUnavailable`].
+    ///
+    /// # Errors
+    ///
+    /// [`ServersError`] when the servers can't be read from the database.
     pub async fn connect_all(&self) -> Result<(), ServersError> {
-        Err(ServersError::TaskFailed)
+        let inner = &self.inner;
+        let mut links = inner.links.lock().await;
+        for row in inner.store.read(servers::list).await? {
+            match links.get(&row.id) {
+                Some(link) => link.socket.reconnect_now(),
+                None => inner.connect(&mut links, &row).await?,
+            }
+        }
+        Ok(())
     }
 
-    /// The server's connection now.
-    pub fn state(&self, _id: ServerId) -> Option<ServerState> {
-        None
+    /// The server's connection now. `None` for a server that nothing has
+    /// tried to connect in this run.
+    pub fn state(&self, id: ServerId) -> Option<ServerState> {
+        self.inner.states.map().get(&id).cloned()
     }
 }
 
-/// The row of a new server.
+impl Inner {
+    /// `SaveKey` and `Connect` of a new server.
+    async fn save_and_connect<P>(
+        &self,
+        row: Server,
+        sessions: Vec<Session>,
+        scope: &KeyScope,
+        key: Secret,
+        mut progress: Progress<P>,
+    ) -> Result<Server, AddServerError>
+    where
+        P: FnMut(ProbeStep, StepState),
+    {
+        let mut links = self.links.lock().await;
+        let key = progress
+            .step(ProbeStep::SaveKey, self.save(&row, sessions, key))
+            .await?;
+        progress
+            .step(ProbeStep::Connect, async {
+                match self.open_socket(row.id, &row.base_url, scope, &key) {
+                    Ok(socket) => {
+                        self.link(&mut links, row.id, socket);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        self.undo_save(row.id).await;
+                        Err(error.into())
+                    }
+                }
+            })
+            .await?;
+        tracing::info!(server = %row.id, "server added");
+        Ok(row)
+    }
+
+    /// Stores a new server's key, then its row and sessions, and gives the
+    /// key back for the socket. After a failure nothing of it stays (R5).
+    async fn save(
+        &self,
+        row: &Server,
+        sessions: Vec<Session>,
+        key: Secret,
+    ) -> Result<Secret, AddServerError> {
+        self.check_not_taken(row.id, &row.base_url, row.key_scope.as_deref())
+            .await?;
+        let saved = self.save_key_and_rows(row.clone(), sessions, key).await;
+        if saved.is_err() {
+            self.undo_save(row.id).await;
+        }
+        Ok(saved?)
+    }
+
+    async fn save_key_and_rows(
+        &self,
+        row: Server,
+        sessions: Vec<Session>,
+        key: Secret,
+    ) -> Result<Secret, ServersError> {
+        let key = self.put_key(row.id, key).await?;
+        self.store
+            .write(move |conn| {
+                servers::insert(conn, &row)?;
+                for session in &sessions {
+                    sessions::upsert(conn, session)?;
+                }
+                Ok(())
+            })
+            .await?;
+        Ok(key)
+    }
+
+    /// Removes what a failed add may have stored (R5). It tries both parts
+    /// whatever failed: an error can come after the work was done.
+    async fn undo_save(&self, id: ServerId) {
+        if let Err(error) = self.delete_key(id).await {
+            tracing::warn!(server = %id, %error, "a failed add may have left its key behind");
+        }
+        let deleted = self
+            .store
+            .write(move |conn| servers::delete(conn, id))
+            .await;
+        if let Err(error) = deleted {
+            tracing::warn!(server = %id, %error, "a failed add may have left its row behind");
+        }
+    }
+
+    /// Fails with [`AddServerError::AlreadyAdded`] when a server other than
+    /// `id` has this URL and key scope (R2). The answer holds while `links`
+    /// is locked.
+    async fn check_not_taken(
+        &self,
+        id: ServerId,
+        base_url: &str,
+        key_scope: Option<&str>,
+    ) -> Result<(), AddServerError> {
+        let rows = self
+            .store
+            .read(servers::list)
+            .await
+            .map_err(ServersError::from)?;
+        let is_taken = rows.iter().any(|row| {
+            row.id != id && row.base_url == base_url && row.key_scope.as_deref() == key_scope
+        });
+        if is_taken {
+            return Err(AddServerError::AlreadyAdded);
+        }
+        Ok(())
+    }
+
+    /// Stores a new name, or nothing when it is `None`.
+    async fn rename(
+        &self,
+        id: ServerId,
+        name: Option<String>,
+    ) -> Result<Server, UpdateServerError> {
+        self.store
+            .write(move |conn| {
+                let Some(mut row) = servers::get(conn, id)? else {
+                    return Ok(None);
+                };
+                if let Some(name) = name {
+                    row.name = match (not_blank(&name), BaseUrl::normalize(&row.base_url)) {
+                        (Some(name), _) => name.to_owned(),
+                        (None, Ok(base)) => base.host().to_owned(),
+                        (None, Err(_)) => row.name,
+                    };
+                    servers::update(conn, &row)?;
+                }
+                Ok(Some(row))
+            })
+            .await
+            .map_err(ServersError::from)?
+            .ok_or(UpdateServerError::UnknownServer)
+    }
+
+    /// Stores a URL or key that passed the probe, and moves the socket over.
+    ///
+    /// The old socket and key stay until everything else has worked: the new
+    /// socket is started first, because that can fail, then the row is
+    /// written, then the key.
+    async fn change(
+        &self,
+        id: ServerId,
+        change: RowChange,
+        key: Secret,
+        is_new_key: bool,
+    ) -> Result<Server, UpdateServerError> {
+        let mut links = self.links.lock().await;
+        let base_url = change.base.as_str();
+        self.check_not_taken(id, base_url, Some(&change.scope.to_text()))
+            .await?;
+        let socket = self.open_socket(id, base_url, &change.scope, &key)?;
+        let (before, after) = self
+            .store
+            .write(move |conn| {
+                let Some(before) = servers::get(conn, id)? else {
+                    return Ok(None);
+                };
+                let after = change.apply_to(before.clone());
+                servers::update(conn, &after)?;
+                Ok(Some((before, after)))
+            })
+            .await
+            .map_err(ServersError::from)?
+            // Removed while it was probed.
+            .ok_or(UpdateServerError::UnknownServer)?;
+        if is_new_key && let Err(error) = self.put_key(id, key).await {
+            let restored = self
+                .store
+                .write(move |conn| servers::update(conn, &before))
+                .await;
+            if let Err(error) = restored {
+                tracing::warn!(server = %id, %error, "a failed update may have left its row behind");
+            }
+            return Err(error.into());
+        }
+        if let Some(old) = links.remove(&id) {
+            old.stop().await;
+        }
+        self.link(&mut links, id, socket);
+        tracing::info!(server = %id, "server changed");
+        Ok(after)
+    }
+
+    /// See [`Servers::remove`]. The row goes last: while it is there, the
+    /// user can try again, and whatever is left can still be found.
+    async fn remove(&self, id: ServerId) -> Result<(), ServersError> {
+        let mut links = self.links.lock().await;
+        if let Some(link) = links.remove(&id) {
+            link.stop().await;
+        }
+        self.states.map().remove(&id);
+        self.delete_key(id).await?;
+        self.caps.forget(id).await;
+        self.store
+            .write(move |conn| {
+                settings::delete(conn, &caps::learned_settings_key(id))?;
+                servers::delete(conn, id)
+            })
+            .await?;
+        tracing::info!(server = %id, "server removed");
+        Ok(())
+    }
+
+    /// Starts one stored server's socket, or sets the state that says why it
+    /// can't.
+    async fn connect(&self, links: &mut Links, row: &Server) -> Result<(), ServersError> {
+        let id = row.id;
+        let Some(scope) = KeyScope::of(row) else {
+            tracing::warn!(server = %id, "the stored key scope is unknown");
+            self.states.set(id, ServerState::Unusable);
+            return Ok(());
+        };
+        let key = match self.read_key(id).await {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                tracing::warn!(server = %id, "the keychain has no key for this server");
+                self.states.set(id, ServerState::KeyMissing);
+                return Ok(());
+            }
+            Err(ServersError::Secrets(error)) => {
+                tracing::warn!(server = %id, %error, "the key can't be read");
+                self.states.set(id, ServerState::KeyUnavailable(error));
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        match self.open_socket(id, &row.base_url, &scope, &key) {
+            Ok(socket) => self.link(links, id, socket),
+            Err(error) => {
+                tracing::warn!(server = %id, %error, "the socket can't be started");
+                self.states.set(id, ServerState::Unusable);
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts a socket. It dials in the background, and what it sends waits
+    /// in its channel until [`Inner::link`].
+    fn open_socket(
+        &self,
+        id: ServerId,
+        base_url: &str,
+        scope: &KeyScope,
+        key: &Secret,
+    ) -> Result<Socket, ServersError> {
+        let key = ApiKey::new(key.expose());
+        let mut config = WsConfig::new(id, base_url, key, scope.socket_scope());
+        config.backoff = self.backoff;
+        Ok(WsClient::spawn(config)?)
+    }
+
+    /// Makes `socket` the server's running one.
+    fn link(&self, links: &mut Links, id: ServerId, (socket, outputs): Socket) {
+        self.states.set(id, ServerState::Connecting);
+        let mut pump_task = JoinSet::new();
+        pump_task.spawn(pump(
+            id,
+            outputs,
+            self.store.clone(),
+            Arc::clone(&self.states),
+            self.outputs.clone(),
+        ));
+        links.insert(
+            id,
+            Link {
+                socket,
+                pump: pump_task,
+            },
+        );
+    }
+
+    /// Stores the server's key, and gives it back.
+    async fn put_key(&self, id: ServerId, key: Secret) -> Result<Secret, ServersError> {
+        self.with_secrets(move |secrets| {
+            secrets.put(&KeyRef::for_server(&id), &key)?;
+            Ok(key)
+        })
+        .await
+    }
+
+    async fn read_key(&self, id: ServerId) -> Result<Option<Secret>, ServersError> {
+        self.with_secrets(move |secrets| secrets.get(&KeyRef::for_server(&id)))
+            .await
+    }
+
+    async fn delete_key(&self, id: ServerId) -> Result<(), ServersError> {
+        self.with_secrets(move |secrets| secrets.delete(&KeyRef::for_server(&id)))
+            .await
+    }
+
+    /// Runs a keychain call on a blocking thread. It has no timeout: the OS
+    /// may be asking the user for access.
+    async fn with_secrets<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&dyn SecretStore) -> Result<T, SecretError> + Send + 'static,
+    ) -> Result<T, ServersError> {
+        let secrets = Arc::clone(&self.secrets);
+        let result = tokio::task::spawn_blocking(move || op(&*secrets))
+            .await
+            .map_err(|_| ServersError::TaskFailed)?;
+        Ok(result?)
+    }
+}
+
+/// Runs `work` in a task of its own, so it finishes even if the caller stops
+/// waiting: a key stored without its server could never be found again.
+async fn detached<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> Result<T, ServersError> {
+    tokio::spawn(work.in_current_span())
+        .await
+        .map_err(|_| ServersError::TaskFailed)
+}
+
+/// Empties one socket's channel: keeps the server's state and `last_seen_at`
+/// up to date, then passes every item on. So the consumer hears about a
+/// connect once both are stored.
+async fn pump(
+    server: ServerId,
+    mut socket: mpsc::Receiver<WsOutput>,
+    store: Store,
+    states: Arc<States>,
+    outputs: mpsc::Sender<ServerOutput>,
+) {
+    while let Some(output) = socket.recv().await {
+        if let WsOutput::Signal(signal) = &output {
+            match signal {
+                WsSignal::Connected { .. } | WsSignal::Reconnected { .. } => {
+                    states.set(server, ServerState::Connected);
+                    if let Err(error) = set_last_seen(&store, server).await {
+                        tracing::warn!(%server, %error, "last_seen_at was not updated");
+                    }
+                }
+                WsSignal::Disconnected { reason, .. } => {
+                    states.set(server, ServerState::Disconnected(reason.clone()));
+                }
+            }
+        }
+        // An error means nobody reads the outputs. The state still counts.
+        let _ = outputs.send(ServerOutput { server, output }).await;
+    }
+}
+
+/// Stores that the server was reached now.
+async fn set_last_seen(store: &Store, server: ServerId) -> Result<(), StoreError> {
+    // `None` only when the clock is before 1970: the old time then stays.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok());
+    store
+        .write(move |conn| {
+            let Some(mut row) = servers::get(conn, server)? else {
+                return Ok(());
+            };
+            row.last_seen_at = now.or(row.last_seen_at);
+            servers::update(conn, &row)
+        })
+        .await
+}
+
+/// `text` without the spaces around it, or `None` when nothing is left.
+fn not_blank(text: &str) -> Option<&str> {
+    Some(text.trim()).filter(|text| !text.is_empty())
+}
+
+/// A new URL or key for a stored server, after its probe (R6).
+struct RowChange {
+    name: Option<String>,
+    base: BaseUrl,
+    scope: KeyScope,
+    environment: Option<WahaEnvironment>,
+}
+
+impl RowChange {
+    /// `row` with the change made.
+    fn apply_to(&self, mut row: Server) -> Server {
+        if let Some(name) = &self.name {
+            row.name = not_blank(name).unwrap_or(self.base.host()).to_owned();
+        }
+        // Without an answer, what is known stays, unless the address
+        // changed: it may be another server.
+        if self.environment.is_some() || row.base_url != self.base.as_str() {
+            set_environment(&mut row, self.environment.as_ref());
+        }
+        row.base_url = self.base.as_str().to_owned();
+        row.insecure_http = self.base.is_insecure_http();
+        row.key_scope = Some(self.scope.to_text());
+        row
+    }
+}
+
+/// The row of a new server (R9).
 fn new_row(
     id: ServerId,
-    _name: Option<String>,
-    base: &url::BaseUrl,
-    _scope: &KeyScope,
-    _environment: Option<&waha_types::WahaEnvironment>,
+    name: Option<&str>,
+    base: &BaseUrl,
+    scope: &KeyScope,
+    environment: Option<&WahaEnvironment>,
 ) -> Server {
-    Server {
+    let mut row = Server {
         id,
-        name: String::new(),
+        name: name.and_then(not_blank).unwrap_or(base.host()).to_owned(),
         base_url: base.as_str().to_owned(),
-        engine: waha_types::Engine::Unknown,
+        engine: Engine::Unknown,
         version: None,
-        tier: waha_types::Tier::Unknown,
+        tier: Tier::Unknown,
         worker_id: None,
-        key_ref: None,
-        key_scope: None,
-        tls_mode: None,
+        key_ref: Some(KeyRef::for_server(&id).to_string()),
+        key_scope: Some(scope.to_text()),
+        tls_mode: Some(TLS_MODE_SYSTEM.to_owned()),
         insecure_http: base.is_insecure_http(),
         ssh_profile_id: None,
         last_seen_at: None,
+    };
+    set_environment(&mut row, environment);
+    row
+}
+
+/// Writes what the server says it runs. Without an answer, and for a version
+/// that isn't `YYYY.M.BUILD`, it stays unknown until the first envelope says
+/// more (R4, #35).
+fn set_environment(row: &mut Server, environment: Option<&WahaEnvironment>) {
+    row.engine = environment.map_or(Engine::Unknown, |found| found.engine);
+    row.version = environment.and_then(|found| found.waha_version().ok());
+    row.tier = environment.map_or(Tier::Unknown, |found| found.tier);
+    row.worker_id = environment
+        .and_then(|found| found.worker.as_ref())
+        .and_then(|worker| worker.id.clone());
+}
+
+/// A session's row. Its config can hold secrets (a proxy password, webhook
+/// keys), so neither it nor the row is ever logged.
+fn session_row(server: ServerId, info: SessionInfo) -> Session {
+    let chat_id = |id: &str| ChatId::parse(id).ok();
+    let me = info.me.as_ref();
+    let config = info.config.as_ref();
+    let metadata = config.and_then(|config| config.metadata.get());
+    Session {
+        key: SessionKey {
+            server,
+            name: info.name,
+        },
+        status: info.status,
+        status_data_json: None,
+        me_id: me.and_then(|me| chat_id(&me.id)),
+        me_lid: me.and_then(|me| me.lid.as_deref()).and_then(chat_id),
+        me_pushname: me.and_then(|me| me.push_name.clone()),
+        metadata_json: metadata.and_then(|metadata| serde_json::to_string(metadata).ok()),
+        config_json: config.and_then(|config| serde_json::to_string(config).ok()),
+        // No hash is defined yet: whoever first compares configs sets it.
+        config_hash: None,
+        color: None,
+        // WAHA doesn't document the unit of `timestamps.activity` (research
+        // sessions §10, item 10), and this column holds seconds.
+        last_activity_at: None,
     }
 }

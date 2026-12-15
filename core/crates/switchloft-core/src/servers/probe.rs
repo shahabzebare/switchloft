@@ -2,9 +2,10 @@
 //! failure means (spec M1-14, R1 to R4; Plan §6.2).
 
 use std::fmt;
+use std::future::Future;
 
 use switchloft_sys::secrets::Secret;
-use waha_api::{ApiError, ConfigError, NetworkKind, SessionInfo, WahaClient};
+use waha_api::{ApiError, ApiKey, ClientConfig, ConfigError, NetworkKind, SessionInfo, WahaClient};
 use waha_types::WahaEnvironment;
 
 use super::url::BaseUrl;
@@ -117,8 +118,15 @@ pub(super) struct Target {
 
 impl Target {
     /// Builds the client for `base` and `key`.
-    pub(super) fn new(_base: BaseUrl, _key: &Secret) -> Result<Self, AddServerError> {
-        Err(ServersError::TaskFailed.into())
+    pub(super) fn new(base: BaseUrl, key: &Secret) -> Result<Self, AddServerError> {
+        let mut config = ClientConfig::new(base.url().clone());
+        config.api_key = Some(ApiKey::new(key.expose()));
+        // Someone is watching the steps and can try again at once. With the
+        // default retries, a wrong address would take several times as long
+        // to say so.
+        config.retry.max_retries = 0;
+        let client = WahaClient::new(config).map_err(config_error)?;
+        Ok(Self { base, client })
     }
 }
 
@@ -133,33 +141,119 @@ pub(super) struct Probed {
 /// The caller's progress callback.
 pub(super) struct Progress<P>(pub(super) P);
 
+impl<P: FnMut(ProbeStep, StepState)> Progress<P> {
+    /// Runs one step and reports it.
+    pub(super) async fn step<T>(
+        &mut self,
+        step: ProbeStep,
+        work: impl Future<Output = Result<T, AddServerError>>,
+    ) -> Result<T, AddServerError> {
+        (self.0)(step, StepState::Running);
+        let result = work.await;
+        let state = match result {
+            Ok(_) => StepState::Done,
+            Err(_) => StepState::Failed,
+        };
+        (self.0)(step, state);
+        result
+    }
+}
+
 /// Runs `Ping`, `Version` and `Sessions`, and reports each one. Nothing is
 /// stored.
 pub(super) async fn run<P>(
     target: &Target,
-    _session_name: Option<&str>,
-    _progress: &mut Progress<P>,
+    session_name: Option<&str>,
+    progress: &mut Progress<P>,
 ) -> Result<Probed, AddServerError>
 where
-    P: FnMut(ProbeStep, StepState) + Send,
+    P: FnMut(ProbeStep, StepState),
 {
-    let _ = &target.client;
-    Err(ServersError::TaskFailed.into())
+    let client = &target.client;
+    progress
+        .step(ProbeStep::Ping, async {
+            client.ping().await.map_err(ping_error)
+        })
+        .await?;
+    let environment = progress
+        .step(ProbeStep::Version, version(client, session_name))
+        .await?;
+    let (scope, sessions) = progress
+        .step(ProbeStep::Sessions, sessions(client, session_name))
+        .await?;
+    Ok(Probed {
+        environment,
+        scope,
+        sessions,
+    })
 }
 
-/// What a failed `Ping` means.
+/// The server's version, or `None` when a scoped key may not ask (R4).
+async fn version(
+    client: &WahaClient,
+    session_name: Option<&str>,
+) -> Result<Option<WahaEnvironment>, AddServerError> {
+    match client.server_version().await {
+        Ok(environment) => Ok(Some(environment)),
+        Err(ApiError::Forbidden { .. }) if session_name.is_some() => Ok(None),
+        Err(ApiError::Forbidden { .. }) => Err(AddServerError::NeedsSessionName),
+        Err(error) => Err(api_error(ProbeStep::Version, error)),
+    }
+}
+
+/// What the key reaches: every session, or after a 403 the named one (R3).
+async fn sessions(
+    client: &WahaClient,
+    session_name: Option<&str>,
+) -> Result<(KeyScope, Vec<SessionInfo>), AddServerError> {
+    match client.list_sessions(false).await {
+        Ok(sessions) => return Ok((KeyScope::Admin, sessions)),
+        Err(ApiError::Forbidden { .. }) => {}
+        Err(error) => return Err(api_error(ProbeStep::Sessions, error)),
+    }
+    let name = session_name.ok_or(AddServerError::NeedsSessionName)?;
+    match client.get_session(name, false).await {
+        Ok(session) => Ok((KeyScope::Session(name.to_owned()), vec![session])),
+        Err(ApiError::Forbidden { .. } | ApiError::NotFound { .. }) => {
+            Err(AddServerError::ScopedSessionNotFound)
+        }
+        Err(error) => Err(api_error(ProbeStep::Sessions, error)),
+    }
+}
+
+/// What a failed `Ping` means. It sent no key, so a 401 comes from something
+/// in front of WAHA and says nothing about the key.
 fn ping_error(error: ApiError) -> AddServerError {
-    api_error(ProbeStep::Ping, error)
+    match error {
+        ApiError::NotFound { .. } | ApiError::Decode { .. } => AddServerError::NotWaha,
+        ApiError::Unauthorized { .. } => AddServerError::Api {
+            step: ProbeStep::Ping,
+            source: error,
+        },
+        error => api_error(ProbeStep::Ping, error),
+    }
 }
 
-/// What a failed request at a later step means.
+/// What a failed request that sent the key means.
 fn api_error(step: ProbeStep, source: ApiError) -> AddServerError {
-    AddServerError::Api { step, source }
+    match source {
+        ApiError::Network {
+            kind: NetworkKind::Tls,
+            ..
+        } => AddServerError::Tls,
+        ApiError::Network { kind, .. } => AddServerError::Unreachable(kind),
+        ApiError::Unauthorized { .. } => AddServerError::WrongKey,
+        source => AddServerError::Api { step, source },
+    }
 }
 
 /// Why the client for a URL and key couldn't be built.
 fn config_error(error: ConfigError) -> AddServerError {
-    ServersError::HttpClient(error).into()
+    match error {
+        ConfigError::BaseUrl(reason) => AddServerError::InvalidUrl(reason),
+        ConfigError::ApiKey => AddServerError::InvalidKey,
+        error @ ConfigError::Http(_) => ServersError::HttpClient(error).into(),
+    }
 }
 
 #[cfg(test)]
