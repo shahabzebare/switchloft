@@ -94,3 +94,137 @@ pub(super) fn learn(
     }
     Ok(outcomes)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use switchloft_store::Store;
+    use switchloft_store::repo::chats::Chat;
+    use switchloft_store::repo::servers::{self, Server};
+    use waha_types::{Engine, ServerId, SessionStatus, Tier};
+
+    use super::*;
+
+    /// A folder under the system temp folder, removed on drop. Removal
+    /// errors are ignored: on Windows the store can hold the files for a
+    /// moment after it is dropped.
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn id(text: &str) -> ChatId {
+        ChatId::parse(text).expect("a valid chat id")
+    }
+
+    /// The account, as the session row has it once `me` came in.
+    fn account(key: SessionKey) -> Session {
+        Session {
+            key,
+            status: SessionStatus::Working,
+            status_data_json: None,
+            me_id: Some(id("15550001111@c.us")),
+            me_lid: None,
+            me_pushname: None,
+            metadata_json: None,
+            config_json: None,
+            config_hash: None,
+            color: None,
+            last_activity_at: None,
+        }
+    }
+
+    /// The pairs are checked before the write waits for its turn, and what
+    /// they are checked against can change until then. Here the account is
+    /// stored in between, and the pair would pour a stranger's thread into
+    /// the chat with oneself. So the write checks again.
+    #[tokio::test]
+    async fn a_pair_that_became_wrong_before_the_write_is_not_learned() {
+        let session = SessionKey {
+            server: ServerId::new(),
+            name: "default".to_owned(),
+        };
+        let name = format!("switchloft-core-merge-{}", session.server);
+        let dir = TempDir(std::env::temp_dir().join(name));
+        std::fs::create_dir_all(&dir.0).expect("creates the temp folder");
+        let store = Store::open(&dir.0).await.expect("opens");
+        let stranger = id("100000000000077@lid");
+        let pairs = vec![(stranger.clone(), id("15550001111@c.us"))];
+
+        let (key, chat_id) = (session.clone(), stranger.clone());
+        store
+            .write(move |conn| {
+                servers::insert(
+                    conn,
+                    &Server {
+                        id: key.server,
+                        name: "Test".to_owned(),
+                        base_url: "http://localhost:3000".to_owned(),
+                        engine: Engine::Gows,
+                        version: None,
+                        tier: Tier::Core,
+                        worker_id: None,
+                        key_ref: None,
+                        key_scope: None,
+                        tls_mode: None,
+                        ssh_profile_id: None,
+                        last_seen_at: None,
+                    },
+                )?;
+                chats::upsert(
+                    conn,
+                    &Chat {
+                        session: key,
+                        chat_id,
+                        name: None,
+                        avatar_media: None,
+                        last_msg_pk: None,
+                        last_ts: 0,
+                        unread: 0,
+                        unread_mentions: 0,
+                        archived: false,
+                        pinned: false,
+                        muted_until: None,
+                        draft: None,
+                        raw_json: None,
+                    },
+                )
+            })
+            .await
+            .expect("stores the stranger's chat");
+
+        let key = session.clone();
+        let checked = store
+            .read(move |conn| news(conn, &key, &pairs, AliasSource::LidLookup))
+            .await
+            .expect("checks");
+        assert_eq!(checked.len(), 1, "nothing speaks against it yet");
+        let row = account(session.clone());
+        store
+            .write(move |conn| sessions::upsert(conn, &row))
+            .await
+            .expect("stores the account");
+        let key = session.clone();
+        let outcomes = store
+            .write(move |conn| learn(conn, &key, &checked, AliasSource::LidLookup))
+            .await
+            .expect("checks again");
+
+        assert_eq!(outcomes, []);
+        let (canonical, chat) = store
+            .read(move |conn| {
+                Ok((
+                    aliases::canonical(conn, &session, &stranger)?,
+                    chats::get(conn, &session, &stranger)?,
+                ))
+            })
+            .await
+            .expect("reads");
+        assert_eq!(canonical, id("100000000000077@lid"));
+        assert!(chat.is_some(), "the stranger keeps their chat");
+    }
+}

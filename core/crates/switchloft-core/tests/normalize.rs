@@ -525,6 +525,32 @@ async fn a_pair_that_merges_nothing_sends_no_events() {
     assert_eq!(app.sent(), []);
 }
 
+/// R5: ten callers learn one pair at once, as ten messages of one person
+/// would. One of them merges the threads, and the UI hears of it once.
+#[tokio::test]
+async fn callers_that_learn_one_pair_at_once_merge_once() {
+    let mut app = App::new().await;
+    app.deliver(PN, &["AAAA"]).await;
+    app.deliver(LID, &["BBBB"]).await;
+    let mut calls = JoinSet::new();
+    for _ in 0..10 {
+        let (normalizer, session) = (app.normalizer.clone(), app.session.clone());
+        calls.spawn(async move {
+            normalizer
+                .learn_alias(&session, id(LID), id(PN), AliasSource::Payload)
+                .await
+        });
+    }
+    let outcomes = calls.join_all().await;
+    let merges = outcomes
+        .into_iter()
+        .filter_map(|outcome| outcome.expect("learns"))
+        .count();
+    assert_eq!(merges, 1);
+    assert_eq!(app.sent().len(), 2, "one chat gone, one changed");
+    assert_eq!(app.chats().await[0].chat.unread, 2, "added up once");
+}
+
 /// A thread filed under the LID although the pair is known (say, by a caller
 /// that looked the id up before the pair was learned) is merged when the
 /// pair comes in again.
