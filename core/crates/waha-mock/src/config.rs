@@ -122,9 +122,12 @@ impl FromStr for Seed {
 /// **The answers model an assumption nobody has checked** (research sessions
 /// §10, item 14): the docs don't say what such a key gets from server-wide
 /// routes. The mock answers 403 to `GET /api/sessions`,
-/// `GET /api/server/version` and everything else that isn't under the key's
-/// own session, and lets the key open `/ws` with `session=<its session>`
-/// only. Control routes (`/_mock/…`) don't know it.
+/// `GET /api/server/version` and every request that names another session, in
+/// its path, query or body, and lets the key open `/ws` with
+/// `session=<its session>` only. It downloads every file under `/api/files/`,
+/// because the mock doesn't track whose file it is; WAHA's media key gets the
+/// files of its own session only (research engines-config §3.4). Control
+/// routes (`/_mock/…`) don't know the key.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ScopedKey {
     /// The key clients send.

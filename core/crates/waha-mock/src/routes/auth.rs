@@ -3,34 +3,45 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Query, Request, State as Shared};
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::body::{Body, Bytes};
+use axum::extract::{
+    FromRequest, FromRequestParts, Query, RawPathParams, Request, State as Shared,
+};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 
+use super::{Failure, json_object};
 use crate::state::{Access, State};
 
 /// The header WAHA reads the key from. Header names ignore case.
 const KEY_HEADER: &str = "x-api-key";
 /// The query param WAHA reads the key from. It must be lowercase.
 pub(crate) const KEY_PARAM: &str = "x-api-key";
+/// What every route calls the session: in its path, its query or its body.
+const SESSION_PARAM: &str = "session";
 
 /// Guards `/api/*`: a request needs a key, in the `X-Api-Key` header or the
-/// `x-api-key` query param, or it gets 401. The scoped key gets 403 on
-/// everything that isn't under its own session.
+/// `x-api-key` query param, or it gets 401. The scoped key gets 403 on the
+/// server-wide routes and for another session than its own.
 pub(crate) async fn require_key(
     Shared(state): Shared<Arc<State>>,
     request: Request,
     next: Next,
 ) -> Response {
-    match access(&state, &request) {
-        None => unauthorized(),
-        Some(Access::Session(own))
-            if path_session(request.uri().path()).as_deref() != Some(own) =>
-        {
-            forbidden()
-        }
-        Some(Access::Full | Access::Session(_)) => next.run(request).await,
+    let own = match access(&state, &request) {
+        None => return unauthorized(),
+        Some(Access::Full) => return next.run(request).await,
+        Some(Access::Session(own)) => own,
+    };
+    if is_server_wide(request.uri().path()) {
+        return forbidden();
+    }
+    match named_session(request).await {
+        Ok((Some(session), _)) if session != own => forbidden(),
+        // Without a session, the route answers as it does to any key.
+        Ok((_, request)) => next.run(request).await,
+        Err(failure) => failure.into_response(),
     }
 }
 
@@ -58,16 +69,38 @@ pub(crate) fn access<'s>(state: &'s State, request: &Request) -> Option<Access<'
         .find_map(|key| state.access(key))
 }
 
-/// The session a path under `/api` names, decoded: `/sessions/{name}/…` or
-/// `/{session}/…`. `None` for `/sessions` and other one-segment paths. The
-/// first segment of a server-wide route, such as `/server/version`, reads as
-/// a session too, which is never the scoped key's own.
-fn path_session(path: &str) -> Option<String> {
-    let mut segments = path.trim_start_matches('/').split('/');
-    let first = segments.next()?;
-    let second = segments.next()?;
-    let name = if first == "sessions" { second } else { first };
-    Some(crate::percent::decode(name))
+/// The routes under `/api` that are about the whole server. The guard sees
+/// the path without `/api`.
+fn is_server_wide(path: &str) -> bool {
+    matches!(path, "/sessions" | "/server/version")
+}
+
+/// The session a request is about, read where its route reads it: in the
+/// path, else in the query of a GET, else in the JSON body. Gives the request
+/// back, with its body still to read.
+async fn named_session(request: Request) -> Result<(Option<String>, Request), Failure> {
+    let (mut parts, body) = request.into_parts();
+    // An error means no route matched, or a segment isn't UTF-8.
+    let params = RawPathParams::from_request_parts(&mut parts, &()).await;
+    let in_path = params.ok().and_then(|params| {
+        params
+            .iter()
+            .find_map(|(name, value)| (name == SESSION_PARAM).then(|| value.to_owned()))
+    });
+    if in_path.is_some() {
+        return Ok((in_path, Request::from_parts(parts, body)));
+    }
+    if parts.method == Method::GET {
+        let in_query = query_param(&parts.uri, SESSION_PARAM);
+        return Ok((in_query, Request::from_parts(parts, body)));
+    }
+    let body = Bytes::from_request(Request::from_parts(parts.clone(), body), &())
+        .await
+        .map_err(|rejection| Failure::new(rejection.status(), rejection.body_text()))?;
+    let in_body = json_object(&body)
+        .ok()
+        .and_then(|body| Some(body.get(SESSION_PARAM)?.as_str()?.to_owned()));
+    Ok((in_body, Request::from_parts(parts, Body::from(body))))
 }
 
 pub(crate) fn unauthorized() -> Response {
@@ -84,10 +117,15 @@ fn header_key(headers: &HeaderMap) -> Option<&str> {
 
 /// The `x-api-key` query param, decoded. Only the lowercase name counts.
 pub(crate) fn query_key(uri: &Uri) -> Option<String> {
+    query_param(uri, KEY_PARAM)
+}
+
+/// The first query param called `wanted`, decoded.
+fn query_param(uri: &Uri, wanted: &str) -> Option<String> {
     let Query(pairs) = Query::<Vec<(String, String)>>::try_from_uri(uri).ok()?;
     pairs
         .into_iter()
-        .find_map(|(name, value)| (name == KEY_PARAM).then_some(value))
+        .find_map(|(name, value)| (name == wanted).then_some(value))
 }
 
 #[cfg(test)]
@@ -106,18 +144,5 @@ mod tests {
         );
         assert_eq!(query_key(&uri("/a?X-Api-Key=k")), None);
         assert_eq!(query_key(&uri("/a")), None);
-    }
-
-    /// The paths the guard sees: `/api` is already stripped.
-    #[test]
-    fn the_session_is_read_from_both_path_shapes() {
-        let session = |path: &str| path_session(path);
-        assert_eq!(session("/sessions/sales").as_deref(), Some("sales"));
-        assert_eq!(session("/sessions/sales/me").as_deref(), Some("sales"));
-        assert_eq!(session("/sales/chats/overview").as_deref(), Some("sales"));
-        assert_eq!(session("/sessions/my%20one").as_deref(), Some("my one"));
-        assert_eq!(session("/sessions"), None);
-        assert_eq!(session("/sendSeen"), None);
-        assert_eq!(session("/server/version").as_deref(), Some("server"));
     }
 }
