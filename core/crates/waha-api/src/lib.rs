@@ -16,14 +16,17 @@
 #![warn(missing_docs)]
 
 // Modules are private: every public item has one path, at the crate root.
+mod chats;
 mod client;
 mod error;
+mod models;
 mod path;
 mod ratelimit;
 mod retry;
 
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
 pub use error::{ApiError, ConfigError, NetworkKind};
+pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};
 pub use ratelimit::RateLimit;
 /// The URL type of [`ClientConfig::base_url`], re-exported from reqwest.
 pub use reqwest::Url;

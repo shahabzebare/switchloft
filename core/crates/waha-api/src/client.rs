@@ -304,6 +304,21 @@ impl WahaClient {
         self.execute(scope, method, path, &[], body).await
     }
 
+    /// A request with query params and no body. Stub: the query is dropped.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "called by chats.rs once it is implemented")
+    )]
+    pub(crate) async fn send_query<T: DeserializeOwned>(
+        &self,
+        scope: Scope,
+        method: Method,
+        path: &str,
+        _query: &[(&str, String)],
+    ) -> Result<T, ApiError> {
+        self.execute(scope, method, path, &[], None).await
+    }
+
     async fn execute<T: DeserializeOwned>(
         &self,
         scope: Scope,
