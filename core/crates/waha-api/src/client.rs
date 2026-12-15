@@ -323,6 +323,20 @@ impl WahaClient {
         self.execute(scope, method, path, &[], body, rule).await
     }
 
+    /// A request with query params and no body, for an endpoint that takes
+    /// its input in the query without being a `GET`. Only a `GET` is ever
+    /// retried.
+    pub(crate) async fn send_query<T: DeserializeOwned>(
+        &self,
+        scope: Scope,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T, ApiError> {
+        self.execute(scope, method, path, query, None, ResponseRule::Usual)
+            .await
+    }
+
     async fn execute<T: DeserializeOwned>(
         &self,
         scope: Scope,

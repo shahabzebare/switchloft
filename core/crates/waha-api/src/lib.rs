@@ -16,6 +16,7 @@
 #![warn(missing_docs)]
 
 // Modules are private: every public item has one path, at the crate root.
+mod chats;
 mod client;
 mod compat;
 mod error;
@@ -29,6 +30,7 @@ mod sessions;
 
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
 pub use error::{ApiError, ConfigError, NetworkKind};
+pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};
 pub use models::session::{
     App, ClientDeviceConfig, ConfigField, GowsConfig, GowsStorageConfig, IgnoreConfig, NowebConfig,
     NowebStoreConfig, ProxyConfig, SessionConfig, SessionCreateRequest, SessionDto, SessionInfo,
