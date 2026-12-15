@@ -96,8 +96,8 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
 ///   reactions and receipts, a higher ack, a later edit, a revoke, and every
 ///   value the message that stays doesn't have, such as the text of a
 ///   placeholder. Values it has stay as they are. A revoked message whose
-///   text is gone doesn't get it back: it takes no text, quote, `extra_json`
-///   or `raw_json` from the copy.
+///   text is gone doesn't get its content back: it takes no text, media,
+///   quote, `extra_json` or `raw_json` from the copy.
 /// - **The person's reactions and receipts** under `from`, on every message
 ///   of the thread, are filed under `into`, where their next ones go. Of two
 ///   on one message, the newer reaction and the higher ack stay.
@@ -352,9 +352,11 @@ fn merge_receipt(conn: &WriteConn<'_>, receipt: &Receipt) -> Result<(), StoreErr
 fn fold_messages(kept: Message, mut copy: Message) -> Message {
     if kept.revoked && is_blank(kept.body.as_deref()) {
         // Deleted for everyone, and the text is gone. No column that can
-        // hold it, or what it quoted, may bring it back.
+        // hold it, its media or what it quoted may bring that back.
         copy = Message {
             body: None,
+            has_media: false,
+            media_hash: None,
             quoted_msg_id: None,
             quoted_body: None,
             extra_json: None,
