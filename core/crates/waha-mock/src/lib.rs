@@ -29,6 +29,7 @@ mod log;
 mod percent;
 mod request_log;
 mod routes;
+mod scenarios;
 pub mod seed;
 mod state;
 
@@ -38,12 +39,13 @@ use std::time::Duration;
 
 pub use clock::CLOCK_START_MS;
 pub use config::{
-    DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, LogSink, MockConfig,
-    ScopedKey, Seed, UnknownEngine, UnknownSeed,
+    DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Duplicates, Engine, LogSink,
+    MockConfig, ScopedActions, ScopedKey, Seed, UnknownEngine, UnknownSeed,
 };
 pub use fault::Fault;
 pub use foreign::ForeignOrigin;
 pub use request_log::RequestRecord;
+pub use scenarios::{Failure, Scenario, UnknownScenario};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
@@ -62,6 +64,9 @@ pub enum MockError {
     /// count that isn't a multiple of its size.
     #[error("invalid fault: {0}")]
     InvalidFault(String),
+    /// A scenario this mock can't play.
+    #[error("invalid scenario: {0}")]
+    InvalidScenario(String),
 }
 
 /// Starts mock servers.
@@ -156,6 +161,29 @@ impl MockHandle {
     /// Moves the mock clock forward. Nothing else moves it (R5).
     pub fn advance_clock(&self, by: Duration) {
         self.state.advance_clock(by);
+    }
+
+    /// Plays `scenario` on a session, from the start, at once.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::UnknownSession`] if no session has this name.
+    pub fn start_scenario(&self, _session: &str, _scenario: Scenario) -> Result<(), MockError> {
+        Ok(())
+    }
+
+    /// Plays `scenario` the next time a session called `session` starts.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::InvalidScenario`] if this engine can't play it.
+    pub fn scenario_on_start(&self, _session: &str, _scenario: Scenario) -> Result<(), MockError> {
+        Ok(())
+    }
+
+    /// The sessions whose app data a logout purged, in order.
+    pub fn purged_apps(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Sends an event envelope to every subscribed socket and returns its id.

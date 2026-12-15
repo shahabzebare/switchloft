@@ -9,7 +9,8 @@ use waha_mock::seed::SESSION;
 use waha_mock::{Fault, MockConfig};
 
 use crate::common::{
-    KEY, client, eventually, get, get_with_key, keys, post_json, start, start_with, ws, ws_connect,
+    KEY, call, client, eventually, get, get_with_key, keys, post_json, post_raw, start, start_with,
+    ws, ws_connect,
 };
 
 fn pairs(query: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -249,4 +250,51 @@ async fn the_request_log_needs_the_key() {
     let mock = start().await;
     let (status, _) = get_with_key(&mock, "/_mock/requests", None).await;
     assert_eq!(status, 401);
+}
+
+/// Spec M2-01, R12: the JSON body too, with the key masked in it.
+#[tokio::test]
+async fn the_request_log_keeps_json_bodies() {
+    let mock = start().await;
+    let body = json!({ "config": { "metadata": { "a": 1 }, "note": format!("key {KEY}") } });
+    let masked = json!({ "config": { "metadata": { "a": 1 }, "note": "key ***" } });
+    let path = "/api/sessions/sales";
+    let (status, dto) = call(&mock, "PUT", path, Some(&body)).await;
+    assert_eq!(status, 200);
+    assert_eq!(dto["config"], body["config"], "the route still reads it");
+    get(&mock, path).await;
+    post_raw(&mock, "/api/sendSeen", Some("text/plain"), "not JSON").await;
+
+    let records = mock.requests();
+    let logged: Vec<_> = records
+        .iter()
+        .map(|r| (r.method.as_str(), r.path.as_str(), r.body.as_ref()))
+        .collect();
+    assert_eq!(
+        logged,
+        [
+            ("PUT", path, Some(&masked)),
+            ("GET", path, None),
+            ("POST", "/api/sendSeen", None),
+        ]
+    );
+    let (_, listed) = get(&mock, "/__mock/requests").await;
+    assert_eq!(listed[0]["body"], masked);
+    assert!(listed[1].get("body").is_none(), "only when there is one");
+}
+
+/// Talking to the mock itself isn't logged.
+#[tokio::test]
+async fn the_control_routes_are_not_logged() {
+    let mock = start().await;
+    for (route, body) in [
+        ("scenario", json!({ "scenario": "qr_expire" })),
+        ("advance", json!({ "ms": 1 })),
+        ("errors", json!({ "path": "/api/x", "status": 422 })),
+    ] {
+        let path = format!("/__mock/{route}");
+        let (status, _) = post_json(&mock, &path, Some(KEY), &body).await;
+        assert!(status.is_success(), "{path}: {status}");
+    }
+    assert!(mock.requests().is_empty(), "{:?}", mock.requests());
 }

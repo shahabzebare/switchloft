@@ -280,3 +280,73 @@ pub fn keys(object: &Value) -> Vec<&str> {
     keys.sort_unstable();
     keys
 }
+
+/// Any method with the default key and an optional JSON body.
+pub async fn call(
+    mock: &MockHandle,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (StatusCode, Value) {
+    call_with_key(mock, method, path, KEY, body).await
+}
+
+/// Any method with `key` and an optional JSON body.
+pub async fn call_with_key(
+    mock: &MockHandle,
+    method: &str,
+    path: &str,
+    key: &str,
+    body: Option<&Value>,
+) -> (StatusCode, Value) {
+    let method = method.parse().expect("an HTTP method");
+    let mut request = client()
+        .request(method, format!("{}{path}", mock.base_url()))
+        .header("X-Api-Key", key);
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    into_json(request.send().await.expect("the request completes")).await
+}
+
+/// A socket that collects `session.status` envelopes.
+pub struct StatusFeed(Ws);
+
+impl StatusFeed {
+    pub async fn open(mock: &MockHandle) -> Self {
+        // `engine.event` marks the end of what `drain` reads.
+        let query = format!("x-api-key={KEY}&session=*&events=session.status&events=engine.event");
+        Self(ws(mock, &query).await)
+    }
+
+    /// Every envelope sent since the last call, oldest first.
+    pub async fn drain(&mut self, mock: &MockHandle) -> Vec<Value> {
+        mock.emit(waha_mock::seed::SESSION, "engine.event", Value::Null)
+            .expect("the seeded session exists");
+        let mut envelopes = Vec::new();
+        loop {
+            let envelope = next_event(&mut self.0).await;
+            if envelope["event"] == "engine.event" {
+                return envelopes;
+            }
+            envelopes.push(envelope);
+        }
+    }
+
+    /// The status in every envelope sent since the last call.
+    pub async fn statuses(&mut self, mock: &MockHandle) -> Vec<String> {
+        self.drain(mock)
+            .await
+            .iter()
+            .map(|envelope| text(&envelope["payload"]["status"]))
+            .collect()
+    }
+}
+
+/// A JSON string's text.
+pub fn text(value: &Value) -> String {
+    value
+        .as_str()
+        .unwrap_or_else(|| panic!("{value} is not a string"))
+        .to_owned()
+}

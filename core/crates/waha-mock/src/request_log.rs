@@ -43,6 +43,8 @@ pub struct RequestRecord {
     pub path: String,
     /// The decoded query parameters, in order, with the key masked.
     pub query: Vec<(String, String)>,
+    /// The JSON body, if the request had one.
+    pub body: Option<Value>,
     /// Whether the request carried an `X-Api-Key` header or an `x-api-key`
     /// query param (any case), whatever its value.
     pub key_present: bool,
@@ -151,6 +153,7 @@ pub(crate) async fn record(
             method: request.method().to_string(),
             path,
             query,
+            body: None,
             key_present,
             status: None,
             started,
@@ -259,6 +262,7 @@ mod tests {
             method: "GET".to_owned(),
             path: "/api/sessions".to_owned(),
             query: Vec::new(),
+            body: None,
             key_present: true,
             status: Some(200),
             started: Duration::from_millis(started_ms),

@@ -24,6 +24,9 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sig
 ulid.workspace = true
 
 [dev-dependencies]
+# The real REST client reads every answer of the session and pairing routes
+# (spec M2-01, AC5). A dev-only edge: see tools/checks/check-deps.sh.
+waha-api.workspace = true
 futures-util.workspace = true
 insta.workspace = true
 reqwest.workspace = true

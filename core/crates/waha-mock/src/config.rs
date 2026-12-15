@@ -1,6 +1,7 @@
 //! How a mock server is set up: address, API key, engine and version (spec P0-07, R1 and R7),
 //! plus media file lifetime and host (spec M3-02, R2).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::str::FromStr;
@@ -145,6 +146,36 @@ impl fmt::Debug for ScopedKey {
     }
 }
 
+/// What the scoped key may do to its session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedActions {
+    /// Start, stop, restart, log out and pair the session.
+    pub control: bool,
+    /// Delete the session.
+    pub delete: bool,
+}
+
+impl Default for ScopedActions {
+    fn default() -> Self {
+        Self {
+            control: true,
+            delete: false,
+        }
+    }
+}
+
+/// Whether `session.status` envelopes are sent twice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Duplicates {
+    /// Once.
+    #[default]
+    Never,
+    /// Twice, with the same `id`.
+    SameId,
+    /// Twice, the second time with a new `id`.
+    NewId,
+}
+
 /// Settings for [`crate::MockServer::start`].
 #[derive(Clone)]
 pub struct MockConfig {
@@ -155,6 +186,8 @@ pub struct MockConfig {
     pub api_key: String,
     /// A second key that reaches one session only, if set.
     pub scoped_key: Option<ScopedKey>,
+    /// What the second key may do to its session.
+    pub scoped_actions: ScopedActions,
     /// The engine to report.
     pub engine: Engine,
     /// The WAHA version to report, for example `2026.10.1`.
@@ -172,6 +205,10 @@ pub struct MockConfig {
     /// address, for example `localhost:3000`, so clients must rewrite it. The
     /// files are still served by the mock itself.
     pub media_url_host: Option<String>,
+    /// What `GET /api/server/environment` answers.
+    pub server_env: BTreeMap<String, String>,
+    /// Whether `session.status` envelopes are sent twice.
+    pub duplicate_status: Duplicates,
 }
 
 impl Default for MockConfig {
@@ -180,6 +217,7 @@ impl Default for MockConfig {
             addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             api_key: DEFAULT_API_KEY.to_owned(),
             scoped_key: None,
+            scoped_actions: ScopedActions::default(),
             engine: Engine::default(),
             version: DEFAULT_VERSION.to_owned(),
             id_seed: 0,
@@ -187,6 +225,8 @@ impl Default for MockConfig {
             log: None,
             files_lifetime: DEFAULT_FILES_LIFETIME,
             media_url_host: None,
+            server_env: BTreeMap::new(),
+            duplicate_status: Duplicates::default(),
         }
     }
 }

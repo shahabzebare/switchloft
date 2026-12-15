@@ -77,6 +77,18 @@ impl Fault {
         self
     }
 
+    /// Applies to calls with this method only.
+    #[must_use]
+    pub fn method(self, _method: &str) -> Self {
+        self
+    }
+
+    /// Answers with this JSON instead of WAHA's error body.
+    #[must_use]
+    pub fn body(self, _body: serde_json::Value) -> Self {
+        self
+    }
+
     /// Checks the fault's own values; the route is checked separately.
     fn validate(&self) -> Result<(), String> {
         if self.times == 0 {
