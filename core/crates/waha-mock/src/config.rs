@@ -123,12 +123,13 @@ impl FromStr for Seed {
 /// **The answers model an assumption nobody has checked** (research sessions
 /// §10, item 14): the docs don't say what such a key gets from server-wide
 /// routes. The mock answers 403 to `GET /api/sessions`,
-/// `GET /api/server/version` and every request that names another session, in
+/// `GET /api/server/version`, `GET /api/server/environment` and every request that names another session, in
 /// its path, query or body, and lets the key open `/ws` with
 /// `session=<its session>` only. It downloads every file under `/api/files/`,
 /// because the mock doesn't track whose file it is; WAHA's media key gets the
 /// files of its own session only (research engines-config §3.4). Control
-/// routes (`/_mock/…`) don't know the key.
+/// routes (`/_mock/…`) don't know the key. [`MockConfig::scoped_actions`] says
+/// what it may do to its session.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ScopedKey {
     /// The key clients send.
@@ -146,12 +147,17 @@ impl fmt::Debug for ScopedKey {
     }
 }
 
-/// What the scoped key may do to its session.
+/// What the scoped key may do to its session (spec M2-01, R11). The defaults
+/// are WAHA's (research sessions §6.3). A call that isn't allowed gets 403, with
+/// a body shaped like WAHA's 401.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedActions {
-    /// Start, stop, restart, log out and pair the session.
+    /// Start, stop, restart, log out and pair the session: the
+    /// `/api/sessions/{session}/…` actions and `/api/{session}/auth/…`.
     pub control: bool,
-    /// Delete the session.
+    /// Delete the session. The deprecated routes that delete it
+    /// (`/api/sessions/logout`, and `/api/sessions/stop` with `logout: true`)
+    /// need this as well as `control`.
     pub delete: bool,
 }
 
@@ -164,7 +170,9 @@ impl Default for ScopedActions {
     }
 }
 
-/// Whether `session.status` envelopes are sent twice.
+/// Whether every `session.status` envelope is sent twice, as WAHA did before
+/// 2026.1.2 (research sessions §10, item 12). Whether the two had the same id
+/// isn't documented, so both can be had.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Duplicates {
     /// Once.
@@ -186,7 +194,7 @@ pub struct MockConfig {
     pub api_key: String,
     /// A second key that reaches one session only, if set.
     pub scoped_key: Option<ScopedKey>,
-    /// What the second key may do to its session.
+    /// What the second key may do to its session. No effect without one.
     pub scoped_actions: ScopedActions,
     /// The engine to report.
     pub engine: Engine,
@@ -205,9 +213,9 @@ pub struct MockConfig {
     /// address, for example `localhost:3000`, so clients must rewrite it. The
     /// files are still served by the mock itself.
     pub media_url_host: Option<String>,
-    /// What `GET /api/server/environment` answers.
+    /// What `GET /api/server/environment` answers. Empty by default.
     pub server_env: BTreeMap<String, String>,
-    /// Whether `session.status` envelopes are sent twice.
+    /// Whether every `session.status` envelope is sent twice. Not by default.
     pub duplicate_status: Duplicates,
 }
 
@@ -237,6 +245,7 @@ impl fmt::Debug for MockConfig {
             .field("addr", &self.addr)
             .field("api_key", &"***")
             .field("scoped_key", &self.scoped_key)
+            .field("scoped_actions", &self.scoped_actions)
             .field("engine", &self.engine)
             .field("version", &self.version)
             .field("id_seed", &self.id_seed)
@@ -244,6 +253,9 @@ impl fmt::Debug for MockConfig {
             .field("log", &self.log.is_some())
             .field("files_lifetime", &self.files_lifetime)
             .field("media_url_host", &self.media_url_host)
+            // Names only: a value can be a password, as on a real server.
+            .field("server_env", &self.server_env.keys())
+            .field("duplicate_status", &self.duplicate_status)
             .finish()
     }
 }
@@ -284,6 +296,22 @@ mod tests {
         assert_eq!(config.version, "2026.10.1");
         assert_eq!(config.files_lifetime, Duration::from_secs(180));
         assert_eq!(config.media_url_host, None);
+        // Research sessions §6.3: `control` is on and `delete` off.
+        let actions = config.scoped_actions;
+        assert_eq!((actions.control, actions.delete), (true, false));
+        assert!(config.server_env.is_empty());
+        assert_eq!(config.duplicate_status, Duplicates::Never);
+    }
+
+    #[test]
+    fn debug_hides_the_values_of_the_server_environment() {
+        let config = MockConfig {
+            server_env: [("WAHA_DASHBOARD_PASSWORD".to_owned(), "s3cr3t".to_owned())].into(),
+            ..MockConfig::default()
+        };
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("s3cr3t"), "{printed}");
+        assert!(printed.contains("WAHA_DASHBOARD_PASSWORD"), "{printed}");
     }
 
     #[test]

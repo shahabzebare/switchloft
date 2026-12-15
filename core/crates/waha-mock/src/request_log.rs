@@ -1,37 +1,43 @@
-//! The request log (spec M3-02, R7): one record per request, with the key
-//! masked everywhere and real-clock times for concurrency checks.
+//! The request log (spec M3-02, R7): one record per request, with its JSON
+//! body (spec M2-01, R12), the key masked everywhere and real-clock times for
+//! concurrency checks.
 //!
 //! The layer sits outside every other layer except the stderr logger, so a
 //! held or faulted call is logged with its real duration, and a 401 is logged
 //! too. A call whose client goes away before the answer (say, a timeout
 //! while a fault holds it) is logged without a status when the mock notices.
-//! Requests to `/_mock/emit`, `/_mock/fault` and `/_mock/requests` are the
-//! test talking to the mock and aren't logged.
+//! Requests to the control routes, except `/_mock/redirect`, are the test
+//! talking to the mock and aren't logged.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Query, Request, State as Shared};
-use axum::http::Uri;
+use axum::http::{Method, StatusCode, Uri};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use crate::log::{mask_keys, mask_path};
-use crate::routes::KEY_PARAM;
+use crate::routes::{Failure, KEY_PARAM};
 use crate::state::State;
 
 /// How many records the log keeps; older ones are dropped first.
 const CAPACITY: usize = 10_000;
 
-/// Control routes that aren't logged.
-const UNLOGGED: [&str; 3] = ["/_mock/emit", "/_mock/fault", "/_mock/requests"];
+/// Whether `path` is a control route that isn't logged: all but `redirect`,
+/// which stands in for a server.
+fn is_unlogged(path: &str) -> bool {
+    crate::routes::control_route(path).is_some_and(|route| !route.starts_with("redirect/"))
+}
 
 /// One request the mock received: answered, or abandoned by its client
 /// (`status` is then `None`). Key values are never stored: the
 /// `x-api-key` query value (any case) is `***`, any other copy of the key in
-/// the path or query is masked, and header values are not kept at all.
+/// the path, the query or the body is masked, and header values are not kept
+/// at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestRecord {
     /// `GET`, `POST`, …
@@ -43,7 +49,8 @@ pub struct RequestRecord {
     pub path: String,
     /// The decoded query parameters, in order, with the key masked.
     pub query: Vec<(String, String)>,
-    /// The JSON body, if the request had one.
+    /// The JSON body, with the key masked, or `None` if the request had no
+    /// body or one that isn't JSON. The body of a GET isn't looked at.
     pub body: Option<Value>,
     /// Whether the request carried an `X-Api-Key` header or an `x-api-key`
     /// query param (any case), whatever its value.
@@ -61,11 +68,11 @@ pub struct RequestRecord {
 
 impl RequestRecord {
     /// The record as `/_mock/requests` shows it: camelCase fields, the query
-    /// as `[name, value]` pairs, a null status for an abandoned call, and
-    /// times in microseconds.
+    /// as `[name, value]` pairs, `body` only if there is one, a null status
+    /// for an abandoned call, and times in microseconds.
     pub(crate) fn to_json(&self) -> Value {
         let micros = |at: Duration| u64::try_from(at.as_micros()).unwrap_or(u64::MAX);
-        json!({
+        let mut record = json!({
             "method": self.method,
             "path": self.path,
             "query": self.query,
@@ -73,7 +80,11 @@ impl RequestRecord {
             "status": self.status,
             "startedUs": micros(self.started),
             "endedUs": micros(self.ended),
-        })
+        });
+        if let Some(body) = &self.body {
+            record["body"] = body.clone();
+        }
+        record
     }
 
     /// Whether the raw path, or its decoded form, starts with `prefix`.
@@ -138,7 +149,7 @@ pub(crate) async fn record(
     request: Request,
     next: Next,
 ) -> Response {
-    if UNLOGGED.contains(&request.uri().path()) {
+    if is_unlogged(request.uri().path()) {
         return next.run(request).await;
     }
     let started = state.requests.since_origin();
@@ -160,11 +171,58 @@ pub(crate) async fn record(
             ended: started,
         }),
     };
-    // When the client goes away, hyper drops this future here, and
-    // `pending` logs the call without a status.
-    let response = next.run(request).await;
+    // When the client goes away, hyper drops this future in one of the awaits
+    // below, and `pending` logs the call without a status.
+    let response = match with_body_read(request).await {
+        Ok((request, body)) => {
+            if let Some(record) = &mut pending.record {
+                record.body = logged_body(&body, &state.keys);
+            }
+            next.run(request).await
+        }
+        Err(failure) => failure.into_response(),
+    };
     pending.finish(Some(response.status().as_u16()));
     response
+}
+
+/// Reads the body of a request that can have one and gives the request back,
+/// with its body still to read. A body that breaks off is a 400.
+async fn with_body_read(request: Request) -> Result<(Request, Bytes), Failure> {
+    if matches!(*request.method(), Method::GET | Method::HEAD) {
+        return Ok((request, Bytes::new()));
+    }
+    let (parts, body) = request.into_parts();
+    let body = to_bytes(body, usize::MAX)
+        .await
+        .map_err(|error| Failure::new(StatusCode::BAD_REQUEST, error.to_string()))?;
+    let request = Request::from_parts(parts, Body::from(body.clone()));
+    Ok((request, body))
+}
+
+/// A body as the log stores it: JSON with every key masked, or `None`.
+fn logged_body(body: &Bytes, keys: &[impl AsRef<str>]) -> Option<Value> {
+    let mut body = serde_json::from_slice(body).ok()?;
+    mask_json(&mut body, keys);
+    Some(body)
+}
+
+/// Masks every key in the strings of `value`, the names of its fields too.
+fn mask_json(value: &mut Value, keys: &[impl AsRef<str>]) {
+    match value {
+        Value::String(text) => *text = mask_keys(text, keys),
+        Value::Array(items) => items.iter_mut().for_each(|item| mask_json(item, keys)),
+        Value::Object(fields) => {
+            *fields = std::mem::take(fields)
+                .into_iter()
+                .map(|(name, mut value)| {
+                    mask_json(&mut value, keys);
+                    (mask_keys(&name, keys), value)
+                })
+                .collect();
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
 }
 
 /// A call not yet logged. Dropping it unfinished logs it without a status.
@@ -316,6 +374,19 @@ mod tests {
         let (path, query) = masked_target(&uri("/api/default/chats/1%40c.us/messages"), &["k"]);
         assert_eq!(path, "/api/default/chats/1%40c.us/messages");
         assert!(query.is_empty());
+    }
+
+    #[test]
+    fn a_logged_body_masks_the_key_at_any_depth() {
+        let body = json!({ "a": ["the-key", { "x-the-key": "1" }], "b": 7, "c": null });
+        assert_eq!(
+            logged_body(&Bytes::from(body.to_string()), &["the-key"]),
+            Some(json!({ "a": ["***", { "x-***": "1" }], "b": 7, "c": null }))
+        );
+        for other in ["", "not JSON"] {
+            let body = Bytes::from_static(other.as_bytes());
+            assert_eq!(logged_body(&body, &["the-key"]), None, "{other:?}");
+        }
     }
 
     #[test]

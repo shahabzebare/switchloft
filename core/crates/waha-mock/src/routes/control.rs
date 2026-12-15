@@ -1,10 +1,15 @@
 //! The mock's own control routes, for the binary and for tests over HTTP.
-//! None is a WAHA endpoint, and all need the key.
+//! None is a WAHA endpoint, and all need the key. Each answers under
+//! `/_mock/` and under `/__mock/`, the prefix spec M2-01 names.
 //!
 //! - `POST /_mock/emit`: the emit hook (P0-07, R6).
 //! - `POST /_mock/fault`: fault injection (M3-02, R8).
 //! - `GET /_mock/requests`: the request log (M3-02, R7).
 //! - `GET /_mock/redirect/{path}`: a 307 to the foreign origin (M3-02, R3).
+//! - `POST /__mock/scenario`: starts a scenario (M2-01, R13).
+//! - `POST /__mock/advance`: moves the clock (M2-01, R13).
+//! - `POST /__mock/errors`: an error rule (M2-01, R10 and R13), the part of
+//!   `fault` that answers with a status.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +25,7 @@ use serde_json::{Value, json};
 use super::KEY_PARAM;
 use crate::MockError;
 use crate::fault::Fault;
+use crate::scenarios::Scenario;
 use crate::state::State;
 
 #[derive(Deserialize)]
@@ -72,10 +78,90 @@ pub(crate) async fn fault(Shared(state): Shared<Arc<State>>, body: Bytes) -> Res
     if let Some(times) = request.times {
         fault = fault.times(times);
     }
-    match state.faults.add(&request.route, &fault) {
+    done(state.faults.add(&request.route, &fault))
+}
+
+/// `204`, or the error with the status that fits it.
+fn done(result: Result<(), MockError>) -> Response {
+    match result {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(MockError::UnknownSession(name)) => super::unknown_session(&name),
         Err(error) => unprocessable(&error.to_string()),
     }
+}
+
+/// `{method?, path, status, body?, count?}`: the next `count` calls (1 by
+/// default) to `path`, a route pattern, get `status` and `body`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ErrorRule {
+    method: Option<String>,
+    path: String,
+    status: u16,
+    body: Option<Value>,
+    count: Option<u32>,
+}
+
+/// Adds an error rule.
+pub(crate) async fn errors(Shared(state): Shared<Arc<State>>, body: Bytes) -> Response {
+    let rule: ErrorRule = match serde_json::from_slice(&body) {
+        Ok(rule) => rule,
+        Err(error) => return unprocessable(&format!("invalid error rule: {error}")),
+    };
+    let mut fault = Fault::status(rule.status).times(rule.count.unwrap_or(1));
+    if let Some(method) = rule.method {
+        fault = fault.method(&method);
+    }
+    if let Some(body) = rule.body {
+        fault = fault.body(body);
+    }
+    done(state.faults.add(&rule.path, &fault))
+}
+
+/// `{scenario, session?, onStart?}`. The session is the seeded one by
+/// default; with `onStart` the scenario waits for that session's next start.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScenarioRequest {
+    scenario: String,
+    session: Option<String>,
+    #[serde(default)]
+    on_start: bool,
+}
+
+/// Starts a scenario.
+pub(crate) async fn scenario(Shared(state): Shared<Arc<State>>, body: Bytes) -> Response {
+    let request: ScenarioRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => return unprocessable(&format!("invalid scenario: {error}")),
+    };
+    let scenario: Scenario = match request.scenario.parse() {
+        Ok(scenario) => scenario,
+        Err(error) => return unprocessable(&error.to_string()),
+    };
+    let session = request.session.as_deref().unwrap_or(crate::seed::SESSION);
+    done(if request.on_start {
+        state.scenario_on_start(session, scenario)
+    } else {
+        state.start_scenario(session, scenario)
+    })
+}
+
+/// `{ms}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdvanceRequest {
+    ms: u64,
+}
+
+/// Moves the clock and answers `{nowMs}`.
+pub(crate) async fn advance(Shared(state): Shared<Arc<State>>, body: Bytes) -> Response {
+    let request: AdvanceRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => return unprocessable(&format!("invalid advance: {error}")),
+    };
+    state.advance_clock(Duration::from_millis(request.ms));
+    Json(json!({ "nowMs": state.now_ms() })).into_response()
 }
 
 /// The request log as a JSON array, oldest first.

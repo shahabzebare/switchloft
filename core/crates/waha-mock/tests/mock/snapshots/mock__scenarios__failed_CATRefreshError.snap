@@ -1,0 +1,6 @@
+---
+source: crates/waha-mock/tests/mock/scenarios.rs
+expression: lines(&envelopes)
+---
+{"engine":"GOWS","environment":{"browser":null,"engine":"GOWS","platform":"linux/x86","tier":"CORE","version":"2026.10.1","worker":{"id":"waha-mock"}},"event":"session.status","id":"evt_01kdvdna000000000000000011","me":null,"metadata":{"switchloft.seed":"builtin"},"payload":{"data":null,"name":"default","status":"STARTING","statuses":[{"status":"WORKING","timestamp":1767225600000},{"status":"STARTING","timestamp":1767225600000}]},"session":"default","timestamp":1767225600000}
+{"engine":"GOWS","environment":{"browser":null,"engine":"GOWS","platform":"linux/x86","tier":"CORE","version":"2026.10.1","worker":{"id":"waha-mock"}},"event":"session.status","id":"evt_01kdvdna000000000000000012","me":null,"metadata":{"switchloft.seed":"builtin"},"payload":{"data":{"reason":{"event":"CATRefreshError"}},"name":"default","status":"FAILED","statuses":[{"status":"WORKING","timestamp":1767225600000},{"status":"STARTING","timestamp":1767225600000},{"status":"FAILED","timestamp":1767225600000}]},"session":"default","timestamp":1767225600000}

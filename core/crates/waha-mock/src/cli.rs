@@ -1,14 +1,16 @@
 //! The binary's flags: `--port`, `--api-key`, `--engine`, `--version` (P0-07, R7),
-//! `--seed` (P0-08, R10), `--files-lifetime` and `--media-url-host` (M3-02, R2).
+//! `--seed` (P0-08, R10), `--files-lifetime` and `--media-url-host` (M3-02, R2),
+//! and `--scenario` (M2-01, R13).
 
 use std::time::Duration;
 
-use waha_mock::{DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, Seed};
+use waha_mock::{DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, Scenario, Seed};
 
 pub(crate) const DEFAULT_PORT: u16 = 3000;
 
 pub(crate) const USAGE: &str = r#"Usage: waha-mock [--port N] [--api-key KEY] [--engine ENGINE] [--version V]
                  [--seed SEED] [--files-lifetime SECONDS] [--media-url-host HOST]
+                 [--scenario NAME]
 
 A mock WAHA server with a small built-in seed, for tests and UI work.
 
@@ -19,10 +21,15 @@ A mock WAHA server with a small built-in seed, for tests and UI work.
   --seed SEED              builtin (default): the small seed chats; tenk: also
                            the 10,000-message Arabic/English group chat
   --files-lifetime SECONDS how long a downloaded /api/files file lives on the
-                           mock clock (default 180; 0 = forever). The binary's
-                           clock never moves, so files don't expire here.
+                           mock clock (default 180; 0 = forever). The clock
+                           moves only through /__mock/advance.
   --media-url-host HOST    host[:port] for media.url instead of the mock's own,
                            such as localhost:3000, to test URL rewriting
+  --scenario NAME          start a scenario on the session "default": qr_expire,
+                           qr_success, phone_code, passkey (GOWS), restricted,
+                           or failed:REASON with LoggedOut, TemporaryBan,
+                           ClientOutdated, StreamReplaced, ConnectFailure,
+                           CATRefreshError or none
   -h, --help               show this help
 
 Send an event to open /ws sockets (the key is required):
@@ -34,6 +41,19 @@ Fail the next 2 calls to a route (or {"route":…,"delayMs":500} to slow one):
   curl -X POST localhost:3000/_mock/fault -H 'X-Api-Key: dev-key' \
     -H 'Content-Type: application/json' \
     -d '{"route":"/api/{session}/chats/overview","status":501,"times":2}'
+
+Move the clock, which a scenario waits for; nothing else moves it:
+  curl -X POST localhost:3000/__mock/advance -H 'X-Api-Key: dev-key' \
+    -d '{"ms":60000}'
+
+Start another scenario ("session" is optional; "onStart":true makes it wait
+until that session is started):
+  curl -X POST localhost:3000/__mock/scenario -H 'X-Api-Key: dev-key' \
+    -d '{"scenario":"qr_success","session":"default"}'
+
+Fail the next calls by method and route, with any body:
+  curl -X POST localhost:3000/__mock/errors -H 'X-Api-Key: dev-key' \
+    -d '{"method":"POST","path":"/api/sendText","status":463,"count":2}'
 
 See every request so far (keys masked): GET /_mock/requests
 Redirect to a second, "foreign" origin: GET /_mock/redirect/any/path.jpg
@@ -51,6 +71,7 @@ pub(crate) struct Options {
     pub(crate) seed: Seed,
     pub(crate) files_lifetime: Duration,
     pub(crate) media_url_host: Option<String>,
+    pub(crate) scenario: Option<Scenario>,
 }
 
 impl Default for Options {
@@ -63,6 +84,7 @@ impl Default for Options {
             seed: Seed::Builtin,
             files_lifetime: DEFAULT_FILES_LIFETIME,
             media_url_host: None,
+            scenario: None,
         }
     }
 }
@@ -78,6 +100,7 @@ impl std::fmt::Debug for Options {
             .field("seed", &self.seed)
             .field("files_lifetime", &self.files_lifetime)
             .field("media_url_host", &self.media_url_host)
+            .field("scenario", &self.scenario)
             .finish()
     }
 }
@@ -127,6 +150,10 @@ pub(crate) fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, 
             "--seed" => {
                 options.seed = value()?.parse().map_err(|e| format!("--seed: {e}"))?;
             }
+            "--scenario" => {
+                let scenario = value()?.parse().map_err(|e| format!("--scenario: {e}"))?;
+                options.scenario = Some(scenario);
+            }
             // Neither error repeats the value: it could be a mistyped key.
             "--files-lifetime" => {
                 let seconds: u64 = value()?
@@ -174,6 +201,7 @@ mod tests {
                 seed: Seed::Builtin,
                 files_lifetime: Duration::from_secs(180),
                 media_url_host: None,
+                scenario: None,
             }))
         );
     }
@@ -188,6 +216,7 @@ mod tests {
             seed: Seed::Builtin,
             files_lifetime: Duration::from_secs(180),
             media_url_host: None,
+            scenario: None,
         });
         let separate = [
             "--port",
@@ -318,6 +347,21 @@ mod tests {
             "/_mock/redirect",
         ] {
             assert!(USAGE.contains(text), "{text} is missing from USAGE");
+        }
+    }
+
+    #[test]
+    fn the_scenario_flag_takes_any_scenario_name() {
+        for scenario in Scenario::ALL {
+            let name = scenario.to_string();
+            assert_eq!(run(&["--scenario", &name]).scenario, Some(scenario));
+            // Spaces and line breaks apart, the usage text spells it out.
+            let spelled = name.trim_start_matches("failed:");
+            assert!(USAGE.contains(spelled), "{spelled} is missing from USAGE");
+        }
+        assert!(parse_args(&["--scenario", "qr"]).is_err());
+        for route in ["/__mock/scenario", "/__mock/advance", "/__mock/errors"] {
+            assert!(USAGE.contains(route), "{route} is missing from USAGE");
         }
     }
 
