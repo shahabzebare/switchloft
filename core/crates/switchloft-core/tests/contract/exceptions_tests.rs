@@ -124,6 +124,29 @@ fn an_exception_hides_its_finding_and_no_other() {
     assert!(!outcome.is_clean());
 }
 
+/// A finding can be copied into the file as the message spells it.
+#[test]
+fn a_finding_prints_its_check_as_the_file_spells_it() {
+    for check in [
+        "path",
+        "method",
+        "query",
+        "request-field",
+        "request-required",
+        "response-field",
+        "webhook",
+        "payload-field",
+        "envelope-field",
+    ] {
+        let toml = VALID.replacen("request-field", check, 1);
+        let finding = parsed(&toml)[0].finding.to_string();
+        assert_eq!(
+            finding,
+            format!("POST /api/sendVoice: {check} file.filename")
+        );
+    }
+}
+
 #[test]
 fn a_stale_exception_fails() {
     let outcome = apply(vec![voice()], parsed(VALID));

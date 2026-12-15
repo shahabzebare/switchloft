@@ -53,10 +53,26 @@ pub enum Check {
     EnvelopeField,
 }
 
+impl fmt::Display for Check {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Check::Path => "path",
+            Check::Method => "method",
+            Check::Query => "query",
+            Check::RequestField => "request-field",
+            Check::RequestRequired => "request-required",
+            Check::ResponseField => "response-field",
+            Check::Webhook => "webhook",
+            Check::PayloadField => "payload-field",
+            Check::EnvelopeField => "envelope-field",
+        })
+    }
+}
+
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (Subject::Endpoint(subject) | Subject::Event(subject)) = &self.subject;
-        write!(f, "{subject}: {:?} {}", self.check, self.field)
+        write!(f, "{subject}: {} {}", self.check, self.field)
     }
 }
 

@@ -5,7 +5,8 @@
 //! [`wire_model!`](crate::wire_model), which lists a struct's fields and
 //! can't go stale unnoticed:
 //!
-//! - a field that isn't listed doesn't compile;
+//! - a field that isn't listed doesn't compile (the error is "pattern requires
+//!   `..`");
 //! - whether a field is optional, and what is inside it, comes from its type;
 //! - for a response, [`Model::decoded`] has the names serde really reads, and
 //!   the contract test compares the two lists;
