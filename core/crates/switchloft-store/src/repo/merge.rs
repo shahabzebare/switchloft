@@ -315,21 +315,27 @@ fn merge_receipt(conn: &WriteConn<'_>, receipt: &Receipt) -> Result<(), StoreErr
 
 /// `kept` with what only its second copy knew.
 fn fold_messages(kept: Message, copy: Message) -> Message {
-    let copy_has_the_later_edit = copy.edited_at > kept.edited_at;
-    let (body, edited_at) = if copy_has_the_later_edit {
-        (copy.body, copy.edited_at)
+    // Deleted for everyone, and the text is gone: it must not come back.
+    let text_is_gone = kept.revoked && is_blank(kept.body.as_deref());
+    let body = if copy.edited_at > kept.edited_at && !text_is_gone {
+        copy.body
     } else {
-        (kept.body, kept.edited_at)
+        kept.body
     };
     Message {
         body,
-        edited_at,
+        edited_at: kept.edited_at.max(copy.edited_at),
         ack: merge_ack(kept.ack, copy.ack),
         revoked: kept.revoked || copy.revoked,
         temp_id: kept.temp_id.or(copy.temp_id),
         media_hash: kept.media_hash.or(copy.media_hash),
         ..kept
     }
+}
+
+/// Whether a text column holds no text: NULL, or an empty string.
+fn is_blank(text: Option<&str>) -> bool {
+    text.is_none_or(str::is_empty)
 }
 
 /// The surviving chat with `other` folded into it (see [`merge_into`]).
