@@ -118,8 +118,8 @@ impl WahaClient {
     /// **NOWEB and GOWS only.** WEBJS and WPP know neither the `all` chat nor
     /// bare ids; use [`Self::message`] there.
     ///
-    /// It sends no `downloadMedia`, so the server's own setting decides
-    /// whether it downloads the message's media first.
+    /// The server doesn't download the message's media, whatever its own
+    /// setting. Use [`Self::message`] to get it.
     ///
     /// # Errors
     ///
@@ -130,7 +130,8 @@ impl WahaClient {
         session: &str,
         bare_id: &str,
     ) -> Result<WaMessage, ApiError> {
-        let query: Vec<Param> = self.merge_param().into_iter().collect();
+        let mut query = vec![download_media_param(false)];
+        query.extend(self.merge_param());
         let path = format!("{}/{}", messages_path(session, ALL_CHATS), segment(bare_id));
         self.get(scope(session), &path, &query).await
     }
