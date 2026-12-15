@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use reqwest::{Method, Url};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tracing::Instrument;
 use waha_types::WahaVersion;
@@ -273,75 +272,9 @@ impl WahaClient {
             .clone()
     }
 
-    /// `GET path?query`, retried as the policy says. Query names can repeat.
-    pub(crate) async fn get<T: DeserializeOwned>(
-        &self,
-        scope: Scope,
-        path: &str,
-        query: &[(&str, String)],
-    ) -> Result<T, ApiError> {
-        self.get_with(scope, path, query, ResponseRule::Usual).await
-    }
-
-    /// [`Self::get`] for an endpoint whose response isn't the usual kind.
-    pub(crate) async fn get_with<T: DeserializeOwned>(
-        &self,
-        scope: Scope,
-        path: &str,
-        query: &[(&str, String)],
-        rule: ResponseRule,
-    ) -> Result<T, ApiError> {
-        self.execute(scope, Method::GET, path, query, None, rule)
-            .await
-    }
-
-    /// A request with an optional JSON body. Only a `GET` is ever retried.
-    pub(crate) async fn send<B: Serialize + ?Sized, T: DeserializeOwned>(
-        &self,
-        scope: Scope,
-        method: Method,
-        path: &str,
-        body: Option<&B>,
-    ) -> Result<T, ApiError> {
-        self.send_with(scope, method, path, body, ResponseRule::Usual)
-            .await
-    }
-
-    /// [`Self::send`] for an endpoint whose response isn't the usual kind.
-    pub(crate) async fn send_with<B: Serialize + ?Sized, T: DeserializeOwned>(
-        &self,
-        scope: Scope,
-        method: Method,
-        path: &str,
-        body: Option<&B>,
-        rule: ResponseRule,
-    ) -> Result<T, ApiError> {
-        let body = match body {
-            Some(body) => Some(
-                serde_json::to_vec(body).map_err(|_| ApiError::InvalidRequest {
-                    reason: "the request body could not be serialized to JSON",
-                })?,
-            ),
-            None => None,
-        };
-        self.execute(scope, method, path, &[], body, rule).await
-    }
-
-    /// A request with query params and no body, for an endpoint that takes
-    /// its input in the query without being a `GET`. Only a `GET` is ever
-    /// retried.
-    pub(crate) async fn send_query<T: DeserializeOwned>(
-        &self,
-        scope: Scope,
-        method: Method,
-        path: &str,
-        query: &[(&str, String)],
-    ) -> Result<T, ApiError> {
-        self.execute(scope, method, path, query, None, ResponseRule::Usual)
-            .await
-    }
-
-    async fn execute<T: DeserializeOwned>(
+    /// Sends one request, retried as the policy says. Endpoint functions
+    /// build it with [`WahaClient::call`].
+    pub(crate) async fn execute<T: DeserializeOwned>(
         &self,
         scope: Scope,
         method: Method,

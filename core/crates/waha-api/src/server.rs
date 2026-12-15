@@ -3,13 +3,24 @@
 
 use std::collections::BTreeMap;
 
+use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use waha_types::{WahaEnvironment, WorkerInfo};
+use waha_types::{WahaEnvironment, WorkerInfo, wire_leaf, wire_model};
 
 use crate::client::ResponseRule;
+use crate::endpoint::endpoints;
 use crate::models::session::opaque_debug;
-use crate::{ApiError, Scope, WahaClient};
+use crate::{ApiError, EndpointSpec, Scope, WahaClient};
+
+endpoints! {
+    PING = EndpointSpec::new(Method::GET, "/ping").response::<Ping>();
+    VERSION = EndpointSpec::new(Method::GET, "/api/server/version").response::<WahaEnvironment>();
+    STATUS = EndpointSpec::new(Method::GET, "/api/server/status").response::<ServerStatus>();
+    HEALTH = EndpointSpec::new(Method::GET, "/health").response::<HealthReport>();
+    // WAHA's document says only that it is an object.
+    ENVIRONMENT = EndpointSpec::new(Method::GET, "/api/server/environment").query(&["all"]);
+}
 
 /// The answer to `GET /ping`. Anything but `{"message": "pong"}` fails to
 /// decode.
@@ -19,11 +30,15 @@ struct Ping {
     _message: Pong,
 }
 
+wire_model!(response Ping { _message = "message" });
+
 #[derive(Deserialize)]
 enum Pong {
     #[serde(rename = "pong")]
     Pong,
 }
+
+wire_leaf!(Pong);
 
 /// How long the server has run, from `GET /api/server/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -36,6 +51,8 @@ pub struct ServerStatus {
     /// The worker that answered.
     pub worker: Option<WorkerInfo>,
 }
+
+wire_model!(response ServerStatus { start_timestamp, uptime, worker });
 
 /// The server's health, from `GET /health`.
 ///
@@ -55,6 +72,8 @@ pub struct HealthReport {
     /// proxy can send with its own 503.
     pub details: Map<String, Value>,
 }
+
+wire_model!(response HealthReport { status, info, error, details });
 
 /// The server's environment variables, from `GET /api/server/environment`.
 ///
@@ -78,7 +97,7 @@ impl WahaClient {
     /// [`ApiError::Decode`] when something else answers, and any other
     /// [`ApiError`] when the request fails.
     pub async fn ping(&self) -> Result<(), ApiError> {
-        let _pong: Ping = self.get(Scope::Server, "/ping", &[]).await?;
+        let _pong: Ping = self.call(&PING, Scope::Server, &[]).send().await?;
         Ok(())
     }
 
@@ -91,7 +110,7 @@ impl WahaClient {
     ///
     /// Any [`ApiError`]; [`ApiError::Unauthorized`] for a wrong key.
     pub async fn server_version(&self) -> Result<WahaEnvironment, ApiError> {
-        self.get(Scope::Server, "/api/server/version", &[]).await
+        self.call(&VERSION, Scope::Server, &[]).send().await
     }
 
     /// `GET /api/server/status`: the start time and uptime.
@@ -100,7 +119,7 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn server_status(&self) -> Result<ServerStatus, ApiError> {
-        self.get(Scope::Server, "/api/server/status", &[]).await
+        self.call(&STATUS, Scope::Server, &[]).send().await
     }
 
     /// `GET /health`: the server's health report. An unhealthy server answers
@@ -111,7 +130,9 @@ impl WahaClient {
     /// Any [`ApiError`]; [`ApiError::Server`] for a 503 without a report,
     /// such as one from a proxy.
     pub async fn health(&self) -> Result<HealthReport, ApiError> {
-        self.get_with(Scope::Server, "/health", &[], ResponseRule::Accept503)
+        self.call(&HEALTH, Scope::Server, &[])
+            .rule(ResponseRule::Accept503)
+            .send()
             .await
     }
 
@@ -125,12 +146,10 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn server_environment(&self, all: bool) -> Result<ServerEnvironment, ApiError> {
-        self.get_with(
-            Scope::Server,
-            "/api/server/environment",
-            &[("all", all.to_string())],
-            ResponseRule::PrivateBody,
-        )
-        .await
+        self.call(&ENVIRONMENT, Scope::Server, &[])
+            .query([("all", all.to_string())])
+            .rule(ResponseRule::PrivateBody)
+            .send()
+            .await
     }
 }

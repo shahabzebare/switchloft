@@ -7,9 +7,33 @@
 //! checks that.
 
 use reqwest::Method;
-use serde_json::json;
+use serde::Serialize;
+use waha_types::wire_model;
 
-use crate::{ApiError, WahaClient};
+use crate::client::ResponseRule;
+use crate::endpoint::endpoints;
+use crate::sessions::session_scope;
+use crate::{ApiError, EndpointSpec, WahaClient};
+
+endpoints! {
+    START = EndpointSpec::new(Method::POST, "/api/sessions/start").request::<StartBody<'_>>();
+    STOP = EndpointSpec::new(Method::POST, "/api/sessions/stop").request::<StopBody<'_>>();
+}
+
+#[derive(Serialize)]
+struct StartBody<'a> {
+    name: &'a str,
+}
+
+wire_model!(request StartBody<'_> { name });
+
+#[derive(Serialize)]
+struct StopBody<'a> {
+    name: &'a str,
+    logout: bool,
+}
+
+wire_model!(request StopBody<'_> { name, logout });
 
 impl WahaClient {
     /// `POST /api/sessions/start {name}`: starts a session on a server
@@ -20,8 +44,10 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn compat_start(&self, name: &str) -> Result<(), ApiError> {
-        let body = json!({ "name": name });
-        self.send_ignoring_body(name, Method::POST, "/api/sessions/start", Some(&body))
+        self.call(&START, session_scope(name), &[])
+            .body(&StartBody { name })
+            .rule(ResponseRule::PrivateBody)
+            .send_ignoring_body()
             .await
     }
 
@@ -35,8 +61,14 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn compat_stop(&self, name: &str) -> Result<(), ApiError> {
-        let body = json!({ "name": name, "logout": false });
-        self.send_ignoring_body(name, Method::POST, "/api/sessions/stop", Some(&body))
+        let body = StopBody {
+            name,
+            logout: false,
+        };
+        self.call(&STOP, session_scope(name), &[])
+            .body(&body)
+            .rule(ResponseRule::PrivateBody)
+            .send_ignoring_body()
             .await
     }
 }

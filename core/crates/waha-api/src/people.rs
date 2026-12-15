@@ -1,18 +1,49 @@
 //! The people and picture endpoints (spec M1-06, R6 and R7; research contacts
 //! §3 and §7).
 
-use serde::de::DeserializeOwned;
+use reqwest::Method;
 use serde_json::Value;
 use waha_types::{ChatId, GroupParticipant};
 
+use crate::endpoint::{Call, Param, endpoints};
 use crate::models::people::{
     ContactPicture, ContactsSortBy, LidCount, LidPair, NumberStatus, Picture,
 };
-use crate::path::segment;
-use crate::{ApiError, Scope, SortOrder, WahaClient};
+use crate::sessions::session_scope;
+use crate::{ApiError, EndpointSpec, SortOrder, WahaClient};
+
+// WAHA's document gives contacts, groups and contact pictures no schema.
+endpoints! {
+    CHECK_EXISTS = EndpointSpec::new(Method::GET, "/api/contacts/check-exists")
+        .query(&["phone", "session"])
+        .response::<NumberStatus>();
+    CONTACTS = EndpointSpec::new(Method::GET, "/api/contacts/all")
+        .query(&["session", "limit", "offset", "sortBy", "sortOrder"]);
+    LIDS = EndpointSpec::new(Method::GET, "/api/{session}/lids")
+        .query(&["limit", "offset"])
+        .response::<Vec<LidPair>>();
+    LIDS_COUNT = EndpointSpec::new(Method::GET, "/api/{session}/lids/count")
+        .response::<LidCount>();
+    LID = EndpointSpec::new(Method::GET, "/api/{session}/lids/{lid}").response::<LidPair>();
+    PN = EndpointSpec::new(Method::GET, "/api/{session}/lids/pn/{phoneNumber}")
+        .response::<LidPair>();
+    GROUPS = EndpointSpec::new(Method::GET, "/api/{session}/groups")
+        .query(&["exclude", "limit", "offset"]);
+    GROUP = EndpointSpec::new(Method::GET, "/api/{session}/groups/{id}");
+    PARTICIPANTS = EndpointSpec::new(Method::GET, "/api/{session}/groups/{id}/participants/v2")
+        .response::<Vec<GroupParticipant>>();
+    CHAT_PICTURE = EndpointSpec::new(Method::GET, "/api/{session}/chats/{chatId}/picture")
+        .query(&["refresh"])
+        .response::<Picture>();
+    CONTACT_PICTURE = EndpointSpec::new(Method::GET, "/api/contacts/profile-picture")
+        .query(&["contactId", "session", "refresh"]);
+    GROUP_PICTURE = EndpointSpec::new(Method::GET, "/api/{session}/groups/{id}/picture")
+        .query(&["refresh"])
+        .response::<Picture>();
+}
 
 /// The query of one page.
-fn page(limit: u32, offset: u32) -> [(&'static str, String); 2] {
+fn page(limit: u32, offset: u32) -> [Param; 2] {
     [("limit", limit.to_string()), ("offset", offset.to_string())]
 }
 
@@ -34,7 +65,9 @@ impl WahaClient {
     /// Any [`ApiError`].
     pub async fn check_exists(&self, session: &str, phone: &str) -> Result<NumberStatus, ApiError> {
         let query = [("phone", phone.to_owned()), ("session", session.to_owned())];
-        self.get_in_session(session, "/api/contacts/check-exists", &query)
+        self.call(&CHECK_EXISTS, session_scope(session), &[])
+            .query(query)
+            .send()
             .await
     }
 
@@ -59,7 +92,9 @@ impl WahaClient {
         query.extend(page(limit, offset));
         query.extend(sort_by.map(|by| ("sortBy", by.as_str().to_owned())));
         query.extend(sort_order.map(|order| ("sortOrder", order.as_str().to_owned())));
-        self.get_in_session(session, "/api/contacts/all", &query)
+        self.call(&CONTACTS, session_scope(session), &[])
+            .query(query)
+            .send()
             .await
     }
 
@@ -74,8 +109,9 @@ impl WahaClient {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<LidPair>, ApiError> {
-        let path = format!("/api/{}/lids", segment(session));
-        self.get_in_session(session, &path, &page(limit, offset))
+        self.call(&LIDS, session_scope(session), &[session])
+            .query(page(limit, offset))
+            .send()
             .await
     }
 
@@ -85,8 +121,8 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn lids_count(&self, session: &str) -> Result<u64, ApiError> {
-        let path = format!("/api/{}/lids/count", segment(session));
-        self.get_in_session(session, &path, &[])
+        self.call(&LIDS_COUNT, session_scope(session), &[session])
+            .send()
             .await
             .map(|LidCount { count }| count)
     }
@@ -98,8 +134,7 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn lid_to_pn(&self, session: &str, lid: &ChatId) -> Result<LidPair, ApiError> {
-        let path = format!("/api/{}/lids/{}", segment(session), lid.path_encoded());
-        self.get_in_session(session, &path, &[]).await
+        self.about(&LID, session, lid).send().await
     }
 
     /// The LID behind a phone id, a [`ChatId::Contact`]:
@@ -110,8 +145,7 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn pn_to_lid(&self, session: &str, pn: &ChatId) -> Result<LidPair, ApiError> {
-        let path = format!("/api/{}/lids/pn/{}", segment(session), pn.path_encoded());
-        self.get_in_session(session, &path, &[]).await
+        self.about(&PN, session, pn).send().await
     }
 
     /// One page of the session's groups, without their participants:
@@ -124,10 +158,11 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn groups(&self, session: &str, limit: u32, offset: u32) -> Result<Value, ApiError> {
-        let path = format!("/api/{}/groups", segment(session));
-        let mut query = vec![("exclude", "participants".to_owned())];
-        query.extend(page(limit, offset));
-        self.get_in_session(session, &path, &query).await
+        self.call(&GROUPS, session_scope(session), &[session])
+            .query([("exclude", "participants".to_owned())])
+            .query(page(limit, offset))
+            .send()
+            .await
     }
 
     /// One group: `GET /api/{s}/groups/{id}`. The answer is engine-specific,
@@ -137,8 +172,7 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn group(&self, session: &str, group: &ChatId) -> Result<Value, ApiError> {
-        let path = format!("/api/{}/groups/{}", segment(session), group.path_encoded());
-        self.get_in_session(session, &path, &[]).await
+        self.about(&GROUP, session, group).send().await
     }
 
     /// The members of a group, in the same shape on every engine:
@@ -152,12 +186,7 @@ impl WahaClient {
         session: &str,
         group: &ChatId,
     ) -> Result<Vec<GroupParticipant>, ApiError> {
-        let path = format!(
-            "/api/{}/groups/{}/participants/v2",
-            segment(session),
-            group.path_encoded()
-        );
-        self.get_in_session(session, &path, &[]).await
+        self.about(&PARTICIPANTS, session, group).send().await
     }
 
     /// The picture of a chat: `GET /api/{s}/chats/{chat}/picture`.
@@ -175,12 +204,9 @@ impl WahaClient {
         chat: &ChatId,
         refresh: bool,
     ) -> Result<Picture, ApiError> {
-        let path = format!(
-            "/api/{}/chats/{}/picture",
-            segment(session),
-            chat.path_encoded()
-        );
-        self.get_in_session(session, &path, &[("refresh", refresh.to_string())])
+        self.about(&CHAT_PICTURE, session, chat)
+            .query([("refresh", refresh.to_string())])
+            .send()
             .await
     }
 
@@ -205,7 +231,9 @@ impl WahaClient {
             ("session", session.to_owned()),
             ("refresh", refresh.to_string()),
         ];
-        self.get_in_session(session, "/api/contacts/profile-picture", &query)
+        self.call(&CONTACT_PICTURE, session_scope(session), &[])
+            .query(query)
+            .send()
             .await
     }
 
@@ -224,23 +252,15 @@ impl WahaClient {
         group: &ChatId,
         refresh: bool,
     ) -> Result<Picture, ApiError> {
-        let path = format!(
-            "/api/{}/groups/{}/picture",
-            segment(session),
-            group.path_encoded()
-        );
-        self.get_in_session(session, &path, &[("refresh", refresh.to_string())])
+        self.about(&GROUP_PICTURE, session, group)
+            .query([("refresh", refresh.to_string())])
+            .send()
             .await
     }
 
-    /// A `GET` in the session's rate-limit scope.
-    async fn get_in_session<T: DeserializeOwned>(
-        &self,
-        session: &str,
-        path: &str,
-        query: &[(&str, String)],
-    ) -> Result<T, ApiError> {
-        self.get(Scope::Session(session.to_owned()), path, query)
-            .await
+    /// A request about one chat, person or group of the session.
+    fn about(&self, endpoint: &'static EndpointSpec, session: &str, id: &ChatId) -> Call<'_> {
+        let values = [session, &id.to_string()];
+        self.call(endpoint, session_scope(session), &values)
     }
 }

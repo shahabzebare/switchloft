@@ -3,23 +3,60 @@
 
 use reqwest::Method;
 use serde::Serialize;
-use serde::de::{DeserializeOwned, IgnoredAny};
-use serde_json::json;
-use waha_types::{MeInfo, MessageCapping, ReachoutTimelock, WahaVersion};
+use serde::de::DeserializeOwned;
+use waha_types::{MeInfo, MessageCapping, ReachoutTimelock, WahaVersion, wire_model};
 
 use crate::client::ResponseRule;
+use crate::endpoint::{Call, endpoints};
 use crate::models::session::{SessionCreateRequest, SessionDto, SessionInfo, SessionUpdateRequest};
-use crate::path::segment;
-use crate::{ApiError, Scope, WahaClient};
+use crate::{ApiError, EndpointSpec, Scope, WahaClient};
+
+endpoints! {
+    LIST = EndpointSpec::new(Method::GET, "/api/sessions")
+        .query(&["all", "expand"])
+        .response::<Vec<SessionInfo>>();
+    GET = EndpointSpec::new(Method::GET, "/api/sessions/{session}")
+        .query(&["expand"])
+        .response::<SessionInfo>();
+    CREATE = EndpointSpec::new(Method::POST, "/api/sessions")
+        .request::<SessionCreateRequest>()
+        .response::<SessionDto>();
+    UPDATE = EndpointSpec::new(Method::PUT, "/api/sessions/{session}")
+        .request::<SessionUpdateRequest>()
+        .response::<SessionDto>();
+    DELETE = EndpointSpec::new(Method::DELETE, "/api/sessions/{session}");
+    START = EndpointSpec::new(Method::POST, "/api/sessions/{session}/start").response::<SessionDto>();
+    STOP = EndpointSpec::new(Method::POST, "/api/sessions/{session}/stop").response::<SessionDto>();
+    RESTART = EndpointSpec::new(Method::POST, "/api/sessions/{session}/restart")
+        .response::<SessionDto>();
+    LOGOUT = EndpointSpec::new(Method::POST, "/api/sessions/{session}/logout")
+        .request::<LogoutBody>()
+        .response::<SessionDto>();
+    ME = EndpointSpec::new(Method::GET, "/api/sessions/{session}/me").response::<MeInfo>();
+    TIMELOCK = EndpointSpec::new(Method::GET, "/api/sessions/{session}/timelock")
+        .response::<ReachoutTimelock>();
+    CAPPING = EndpointSpec::new(Method::GET, "/api/sessions/{session}/capping")
+        .response::<MessageCapping>();
+}
+
+/// The body of a logout that also deletes what the session's apps stored.
+#[derive(Serialize)]
+struct LogoutBody {
+    apps: LogoutApps,
+}
+
+wire_model!(request LogoutBody { apps });
+
+#[derive(Serialize)]
+struct LogoutApps {
+    purge: bool,
+}
+
+wire_model!(request LogoutApps { purge });
 
 /// The rate-limit scope of one session.
 pub(crate) fn session_scope(name: &str) -> Scope {
     Scope::Session(name.to_owned())
-}
-
-/// `/api/sessions/{name}`.
-fn session_path(name: &str) -> String {
-    format!("/api/sessions/{}", segment(name))
 }
 
 impl WahaClient {
@@ -39,13 +76,11 @@ impl WahaClient {
         if expand_apps {
             query.push(("expand", "apps".to_owned()));
         }
-        self.get_with(
-            Scope::Server,
-            "/api/sessions",
-            &query,
-            ResponseRule::PrivateBody,
-        )
-        .await
+        self.call(&LIST, Scope::Server, &[])
+            .query(query)
+            .rule(ResponseRule::PrivateBody)
+            .send()
+            .await
     }
 
     /// `GET /api/sessions/{name}`: one session. `expand_apps` adds its apps.
@@ -60,15 +95,11 @@ impl WahaClient {
         name: &str,
         expand_apps: bool,
     ) -> Result<SessionInfo, ApiError> {
-        let expand = [("expand", "apps".to_owned())];
-        let query = if expand_apps { &expand[..] } else { &[] };
-        self.get_with(
-            session_scope(name),
-            &session_path(name),
-            query,
-            ResponseRule::PrivateBody,
-        )
-        .await
+        self.call(&GET, session_scope(name), &[name])
+            .query(expand_apps.then(|| ("expand", "apps".to_owned())))
+            .rule(ResponseRule::PrivateBody)
+            .send()
+            .await
     }
 
     /// `POST /api/sessions`: creates a session, and starts it unless
@@ -88,14 +119,11 @@ impl WahaClient {
             Some(name) => session_scope(name),
             None => Scope::Server,
         };
-        self.send_with(
-            scope,
-            Method::POST,
-            "/api/sessions",
-            Some(request),
-            ResponseRule::PrivateBody,
-        )
-        .await
+        self.call(&CREATE, scope, &[])
+            .body(request)
+            .rule(ResponseRule::PrivateBody)
+            .send()
+            .await
     }
 
     /// `PUT /api/sessions/{name}`: replaces the session's **whole** config.
@@ -114,14 +142,11 @@ impl WahaClient {
         name: &str,
         request: &SessionUpdateRequest,
     ) -> Result<SessionDto, ApiError> {
-        self.send_with(
-            session_scope(name),
-            Method::PUT,
-            &session_path(name),
-            Some(request),
-            ResponseRule::PrivateBody,
-        )
-        .await
+        self.call(&UPDATE, session_scope(name), &[name])
+            .body(request)
+            .rule(ResponseRule::PrivateBody)
+            .send()
+            .await
     }
 
     /// `DELETE /api/sessions/{name}`: stops the session, logs it out and
@@ -132,8 +157,7 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn delete_session(&self, name: &str) -> Result<(), ApiError> {
-        self.send_ignoring_body::<()>(name, Method::DELETE, &session_path(name), None)
-            .await
+        self.session_call(&DELETE, name).send_ignoring_body().await
     }
 
     /// `POST /api/sessions/{name}/start`. Starting a started session does
@@ -143,7 +167,7 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn start(&self, name: &str) -> Result<SessionDto, ApiError> {
-        self.session_action(name, "start").await
+        self.session_call(&START, name).send().await
     }
 
     /// `POST /api/sessions/{name}/stop`. It keeps the login and the config.
@@ -153,7 +177,7 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn stop(&self, name: &str) -> Result<SessionDto, ApiError> {
-        self.session_action(name, "stop").await
+        self.session_call(&STOP, name).send().await
     }
 
     /// `POST /api/sessions/{name}/restart`: stops the session if it runs,
@@ -164,31 +188,14 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn restart(&self, name: &str) -> Result<SessionDto, ApiError> {
-        self.session_action(name, "restart").await
+        self.session_call(&RESTART, name).send().await
     }
 
-    /// A `POST` without a body to one of the session's own routes.
-    async fn session_action(&self, name: &str, action: &str) -> Result<SessionDto, ApiError> {
-        self.session_post::<()>(name, action, None).await
-    }
-
-    /// A `POST` to one of the session's own routes. It acts on the stored
+    /// A request to one of the session's own routes. It acts on the stored
     /// config, so an error might repeat the secrets in it.
-    async fn session_post<B: Serialize + ?Sized>(
-        &self,
-        name: &str,
-        action: &str,
-        body: Option<&B>,
-    ) -> Result<SessionDto, ApiError> {
-        let path = format!("{}/{action}", session_path(name));
-        self.send_with(
-            session_scope(name),
-            Method::POST,
-            &path,
-            body,
-            ResponseRule::PrivateBody,
-        )
-        .await
+    fn session_call(&self, endpoint: &'static EndpointSpec, name: &str) -> Call<'_> {
+        self.call(endpoint, session_scope(name), &[name])
+            .rule(ResponseRule::PrivateBody)
     }
 
     /// `POST /api/sessions/{name}/logout`: removes the login and keeps the
@@ -199,8 +206,12 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn logout(&self, name: &str, purge_apps: bool) -> Result<SessionDto, ApiError> {
-        let body = purge_apps.then(|| json!({ "apps": { "purge": true } }));
-        self.session_post(name, "logout", body.as_ref()).await
+        let mut call = self.session_call(&LOGOUT, name);
+        if purge_apps {
+            let apps = LogoutApps { purge: true };
+            call = call.body(&LogoutBody { apps });
+        }
+        call.send().await
     }
 
     /// `GET /api/sessions/{name}/me`: the logged-in account, or `None` when
@@ -210,8 +221,7 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn me(&self, name: &str) -> Result<Option<MeInfo>, ApiError> {
-        let path = format!("{}/me", session_path(name));
-        self.get(session_scope(name), &path, &[]).await
+        self.call(&ME, session_scope(name), &[name]).send().await
     }
 
     /// `GET /api/sessions/{session}/timelock`: the reach-out timelock, which
@@ -230,7 +240,7 @@ impl WahaClient {
     /// anything, when the server is known to be older than 2026.8.1.
     /// Otherwise any [`ApiError`].
     pub async fn timelock(&self, session: &str) -> Result<ReachoutTimelock, ApiError> {
-        self.restriction(session, "timelock").await
+        self.restriction(&TIMELOCK, session).await
     }
 
     /// `GET /api/sessions/{session}/capping`: the quota for messages to new
@@ -249,44 +259,16 @@ impl WahaClient {
     /// anything, when the server is known to be older than 2026.8.1.
     /// Otherwise any [`ApiError`].
     pub async fn capping(&self, session: &str) -> Result<MessageCapping, ApiError> {
-        self.restriction(session, "capping").await
+        self.restriction(&CAPPING, session).await
     }
 
-    /// A request for the session `name` whose 2xx means it worked, whatever
-    /// the body: WAHA documents none for these routes.
-    ///
-    /// They carry a passkey assertion or act on the session's config, so the
-    /// text of an error isn't logged.
-    pub(crate) async fn send_ignoring_body<B: Serialize + ?Sized>(
-        &self,
-        name: &str,
-        method: Method,
-        path: &str,
-        body: Option<&B>,
-    ) -> Result<(), ApiError> {
-        let result = self
-            .send_with::<B, IgnoredAny>(
-                session_scope(name),
-                method,
-                path,
-                body,
-                ResponseRule::PrivateBody,
-            )
-            .await;
-        match result {
-            // `Decode` only comes from a 2xx, here one that isn't JSON.
-            Ok(_) | Err(ApiError::Decode { .. }) => Ok(()),
-            Err(err) => Err(err),
-        }
-    }
-
-    /// `GET /api/sessions/{session}/{route}` for the two restriction routes,
-    /// which exist since 2026.8.1 (research sessions §7.4). It is sent once:
-    /// each request asks WhatsApp (research sessions §10, item 3).
+    /// A request to one of the two restriction routes, which exist since
+    /// 2026.8.1 (research sessions §7.4). It is sent once: each request asks
+    /// WhatsApp (research sessions §10, item 3).
     async fn restriction<T: DeserializeOwned>(
         &self,
+        endpoint: &'static EndpointSpec,
         session: &str,
-        route: &str,
     ) -> Result<T, ApiError> {
         if self
             .known_server_version()
@@ -297,8 +279,9 @@ impl WahaClient {
                 trace_id: None,
             });
         }
-        let path = format!("{}/{route}", session_path(session));
-        self.get_with(session_scope(session), &path, &[], ResponseRule::Once)
+        self.call(endpoint, session_scope(session), &[session])
+            .rule(ResponseRule::Once)
+            .send()
             .await
     }
 }

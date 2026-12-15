@@ -9,9 +9,10 @@
 //! session. Every failure is one [`ApiError`]. API keys print as `***`, and
 //! no error or log line from this crate contains one.
 //!
-//! The endpoint modules (#24, #25, #26) build on `WahaClient::get` and
-//! `WahaClient::send`, and escape every dynamic path segment so that `@`
-//! becomes `%40`.
+//! The endpoint modules (#24, #25, #26) declare each endpoint once, as an
+//! [`EndpointSpec`], and build every request from it. [`ENDPOINTS`] lists them
+//! all, and the contract test compares the list with WAHA's OpenAPI document.
+//! Every dynamic path segment is escaped, so that `@` becomes `%40`.
 
 #![warn(missing_docs)]
 

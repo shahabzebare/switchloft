@@ -5,12 +5,30 @@ use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use waha_types::PasskeyChallenge;
+use waha_types::{PasskeyChallenge, wire_leaf, wire_model};
 
+use crate::client::ResponseRule;
+use crate::endpoint::endpoints;
 use crate::models::session::opaque_debug;
-use crate::path::segment;
 use crate::sessions::session_scope;
-use crate::{ApiError, WahaClient};
+use crate::{ApiError, EndpointSpec, WahaClient};
+
+endpoints! {
+    QR = EndpointSpec::new(Method::GET, "/api/{session}/auth/qr")
+        .query(&["format"])
+        .response::<QrCode>();
+    // WAHA's document gives the answer no schema.
+    REQUEST_CODE = EndpointSpec::new(Method::POST, "/api/{session}/auth/request-code")
+        .request::<RequestCode<'_>>();
+    PASSKEY_CHALLENGE = EndpointSpec::new(Method::GET, "/api/{session}/auth/passkey/challenge")
+        .response::<PasskeyChallenge>();
+    // The browser's own JSON, sent as given.
+    PASSKEY = EndpointSpec::new(Method::POST, "/api/{session}/auth/passkey").request::<Value>();
+    PASSKEY_CONFIRMATION =
+        EndpointSpec::new(Method::GET, "/api/{session}/auth/passkey/confirmation")
+            .response::<PasskeyConfirmation>();
+    PASSKEY_CONFIRM = EndpointSpec::new(Method::POST, "/api/{session}/auth/passkey/confirm");
+}
 
 /// The session's current QR code, from `GET /api/{session}/auth/qr`.
 ///
@@ -20,6 +38,8 @@ pub struct QrCode {
     /// The text to draw as a QR code.
     pub value: String,
 }
+
+wire_model!(response QrCode { value });
 
 /// How WhatsApp delivers a code. Leave it out to pair a linked device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -31,6 +51,8 @@ pub enum CodeMethod {
     Voice,
 }
 
+wire_leaf!(CodeMethod);
+
 /// The body of `POST /api/{session}/auth/request-code`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +61,8 @@ struct RequestCode<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     method: Option<CodeMethod>,
 }
+
+wire_model!(request RequestCode<'_> { phone_number, method });
 
 /// The code to type on the phone, under "Link with phone number".
 ///
@@ -68,12 +92,9 @@ pub struct PasskeyConfirmation {
     pub code: String,
 }
 
-opaque_debug!(QrCode, PairingCode, PasskeyConfirmation);
+wire_model!(response PasskeyConfirmation { code });
 
-/// `/api/{session}/auth/{route}`.
-fn auth_path(session: &str, route: &str) -> String {
-    format!("/api/{}/auth/{route}", segment(session))
-}
+opaque_debug!(QrCode, PairingCode, PasskeyConfirmation);
 
 impl WahaClient {
     /// `GET /api/{session}/auth/qr?format=raw`: the current QR code as text.
@@ -84,12 +105,10 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn qr_raw(&self, session: &str) -> Result<QrCode, ApiError> {
-        self.get(
-            session_scope(session),
-            &auth_path(session, "qr"),
-            &[("format", "raw".to_owned())],
-        )
-        .await
+        self.call(&QR, session_scope(session), &[session])
+            .query([("format", "raw".to_owned())])
+            .send()
+            .await
     }
 
     /// `POST /api/{session}/auth/request-code`: a code for pairing by phone
@@ -112,11 +131,8 @@ impl WahaClient {
             phone_number,
             method,
         };
-        let path = auth_path(session, "request-code");
-        let result = self
-            .send(session_scope(session), Method::POST, &path, Some(&body))
-            .await;
-        match result {
+        let call = self.call(&REQUEST_CODE, session_scope(session), &[session]);
+        match call.body(&body).send().await {
             // A 2xx that isn't JSON: the request worked, but gave no code.
             Err(ApiError::Decode { .. }) => Ok(PairingCode { code: None }),
             result => result,
@@ -134,7 +150,7 @@ impl WahaClient {
         &self,
         session: &str,
     ) -> Result<Option<PasskeyChallenge>, ApiError> {
-        self.pending(session, "passkey/challenge").await
+        self.pending(&PASSKEY_CHALLENGE, session).await
     }
 
     /// `POST /api/{session}/auth/passkey`: the signed WebAuthn assertion.
@@ -145,8 +161,11 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn submit_passkey(&self, session: &str, assertion: Value) -> Result<(), ApiError> {
-        let path = auth_path(session, "passkey");
-        self.send_ignoring_body(session, Method::POST, &path, Some(&assertion))
+        // An error might repeat the assertion.
+        self.call(&PASSKEY, session_scope(session), &[session])
+            .body(&assertion)
+            .rule(ResponseRule::PrivateBody)
+            .send_ignoring_body()
             .await
     }
 
@@ -161,7 +180,7 @@ impl WahaClient {
         &self,
         session: &str,
     ) -> Result<Option<PasskeyConfirmation>, ApiError> {
-        self.pending(session, "passkey/confirmation").await
+        self.pending(&PASSKEY_CONFIRMATION, session).await
     }
 
     /// `POST /api/{session}/auth/passkey/confirm`: the user says that the
@@ -171,21 +190,20 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn confirm_passkey(&self, session: &str) -> Result<(), ApiError> {
-        let path = auth_path(session, "passkey/confirm");
-        self.send_ignoring_body::<()>(session, Method::POST, &path, None)
+        self.call(&PASSKEY_CONFIRM, session_scope(session), &[session])
+            .rule(ResponseRule::PrivateBody)
+            .send_ignoring_body()
             .await
     }
 
     /// A `GET` that WAHA answers with 422 when nothing is pending.
     async fn pending<T: DeserializeOwned>(
         &self,
+        endpoint: &'static EndpointSpec,
         session: &str,
-        route: &str,
     ) -> Result<Option<T>, ApiError> {
-        let result = self
-            .get(session_scope(session), &auth_path(session, route), &[])
-            .await;
-        match result {
+        let call = self.call(endpoint, session_scope(session), &[session]);
+        match call.send().await {
             Ok(pending) => Ok(Some(pending)),
             Err(ApiError::Rejected { status: 422, .. }) => Ok(None),
             Err(err) => Err(err),

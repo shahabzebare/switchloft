@@ -8,6 +8,7 @@
 //! `Debug` prints them. Never log them at `info` or above.
 
 use serde::Deserialize;
+use waha_types::wire_model;
 
 /// Whether a phone number is on WhatsApp.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -23,6 +24,8 @@ pub struct NumberStatus {
     pub pn: Option<String>,
 }
 
+wire_model!(response NumberStatus { number_exists, chat_id, pn });
+
 /// The hidden id and the phone id of one person. The one that isn't known is
 /// `None`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -33,6 +36,8 @@ pub struct LidPair {
     pub pn: Option<String>,
 }
 
+wire_model!(response LidPair { lid, pn });
+
 /// The picture of a chat or group.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Picture {
@@ -40,6 +45,8 @@ pub struct Picture {
     /// It can be on a foreign host, which must never get the API key.
     pub url: Option<String>,
 }
+
+wire_model!(response Picture { url });
 
 /// The picture of a contact.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -55,6 +62,8 @@ pub struct ContactPicture {
 pub(crate) struct LidCount {
     pub(crate) count: u64,
 }
+
+wire_model!(response LidCount { count });
 
 /// What [`WahaClient::contacts_all`](crate::WahaClient::contacts_all) sorts by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
