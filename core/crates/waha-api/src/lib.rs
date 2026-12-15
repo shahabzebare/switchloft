@@ -19,6 +19,7 @@
 mod chats;
 mod client;
 mod compat;
+mod endpoint;
 mod error;
 mod models;
 mod pairing;
@@ -32,6 +33,7 @@ mod server;
 mod sessions;
 
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
+pub use endpoint::{ENDPOINTS, EndpointSpec};
 pub use error::{ApiError, ConfigError, NetworkKind};
 pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};
 pub use models::people::{ContactPicture, ContactsSortBy, LidPair, NumberStatus, Picture};
@@ -48,6 +50,8 @@ pub use models::session::{
 pub use pairing::{CodeMethod, PairingCode, PasskeyConfirmation, QrCode};
 pub use presence::Presence;
 pub use ratelimit::RateLimit;
+/// The method type of [`EndpointSpec::method`], re-exported from reqwest.
+pub use reqwest::Method;
 /// The URL type of [`ClientConfig::base_url`], re-exported from reqwest.
 pub use reqwest::Url;
 pub use retry::RetryPolicy;
