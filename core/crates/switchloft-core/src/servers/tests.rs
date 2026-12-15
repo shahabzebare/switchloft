@@ -1144,11 +1144,41 @@ async fn a_panic_in_the_progress_callback_leaves_nothing_behind() {
     app.added(add_server(mock.base_url())).await;
 }
 
-/// What went wrong with the server says more than what went wrong with the
-/// report about it.
+/// What went wrong with the step says more than what went wrong with the
+/// report about it. What the step had stored goes away all the same (R5).
 #[tokio::test]
 async fn a_panic_while_a_failure_is_reported_keeps_the_failure() {
+    let mock = mock().await;
     let app = App::start().await;
+    app.sql()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON sessions WHEN new.name = 'sales'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .expect("adds the trigger");
+    let progress = panics_at((ProbeStep::SaveKey, StepState::Failed));
+    let add = app.servers.add(add_server(mock.base_url()), progress);
+    let error = within("the add fails", add).await.expect_err("fails");
+    assert!(
+        matches!(error, AddServerError::Local(ServersError::Store(_))),
+        "{error:?}"
+    );
+    app.assert_nothing_stored("after a panic at SaveKey").await;
+
+    let app = App::start_with(Backoff {
+        initial: Duration::ZERO,
+        ..Backoff::default()
+    })
+    .await;
+    let progress = panics_at((ProbeStep::Connect, StepState::Failed));
+    let add = app.servers.add(add_server(mock.base_url()), progress);
+    let error = within("the add fails", add).await.expect_err("fails");
+    assert!(
+        matches!(error, AddServerError::Local(ServersError::Socket(_))),
+        "{error:?}"
+    );
+    app.assert_nothing_stored("after a panic at Connect").await;
+
     let progress = panics_at((ProbeStep::Ping, StepState::Failed));
     let add = app.servers.add(add_server(&closed_port().await), progress);
     let error = within("the add fails", add).await.expect_err("fails");
@@ -1436,6 +1466,11 @@ async fn a_crash_during_a_change_never_pairs_a_url_with_another_ones_key() {
 async fn a_key_left_by_a_crash_goes_with_the_next_change_or_a_remove() {
     for at in HOLDS {
         let (_old, new, next, id) = quit_during_a_change(at).await;
+        let keys = match at {
+            Hold::BeforePut => 1,
+            Hold::AfterPut | Hold::BeforeDelete => 2,
+        };
+        assert_eq!(next.secrets.entries().len(), keys, "{at:?}: left behind");
         let removed = next.after_a_crash().await;
         next.servers
             .update(id, to_new_key(&new))
@@ -1683,6 +1718,11 @@ async fn an_update_after_a_dropped_one_is_probed_with_the_key_that_one_stored() 
             .added(add_server(second.base_url()))
             .await;
     }
+    assert_eq!(
+        requests(&second, "/ping"),
+        2,
+        "the next update waits before its probe"
+    );
     release.send(()).expect("the put still waits");
 
     let result = within("the next update finishes", next)
