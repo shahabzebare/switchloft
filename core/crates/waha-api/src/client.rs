@@ -144,7 +144,8 @@ pub enum Scope {
     Session(String),
 }
 
-/// How one request's response is read and logged.
+/// How one request's response is read and logged, and whether a failed `GET`
+/// is retried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResponseRule {
     /// A 2xx is a result and anything else is an error, whose message is
@@ -157,6 +158,9 @@ pub(crate) enum ResponseRule {
     /// request, so nothing from it is logged, not even the message of an
     /// error (spec M1-04, R10).
     PrivateBody,
+    /// As [`Self::Usual`], but even a `GET` is sent only once: for requests
+    /// that make WAHA ask WhatsApp each time (spec M1-06b, R2).
+    Once,
 }
 
 /// The REST client for one WAHA server. Cloning is cheap and shares the
@@ -351,6 +355,10 @@ impl WahaClient {
                 reason: err.reason(),
             }
         })?;
+        let mut policy = self.inner.retry;
+        if rule == ResponseRule::Once {
+            policy.max_retries = 0;
+        }
         let mut body = body;
         let repeatable = method == Method::GET;
         // Every line of this request, retries included, names its scope,
@@ -361,7 +369,7 @@ impl WahaClient {
             scope = ?self.loggable_scope(&scope),
             %method
         );
-        retry::run(&self.inner.retry, &method, || {
+        retry::run(&policy, &method, || {
             let body = if repeatable {
                 body.clone()
             } else {
@@ -462,7 +470,9 @@ impl WahaClient {
                 trace_id = err.trace_id().unwrap_or("none"),
                 server_message = match rule {
                     ResponseRule::PrivateBody => "(not logged: it can hold secrets)",
-                    ResponseRule::Usual | ResponseRule::Accept503 => err.message().unwrap_or(""),
+                    ResponseRule::Usual | ResponseRule::Accept503 | ResponseRule::Once => {
+                        err.message().unwrap_or("")
+                    }
                 },
                 "WAHA request failed"
             ),
