@@ -241,6 +241,8 @@ struct Delivery {
     bare: String,
     ts: i64,
     incoming: bool,
+    /// `false` for a placeholder: the text comes with another delivery.
+    with_text: bool,
 }
 
 impl Delivery {
@@ -250,16 +252,18 @@ impl Delivery {
             bare: bare.to_owned(),
             ts,
             incoming: true,
+            with_text: true,
         }
     }
 
-    fn body(&self) -> String {
-        format!("hello {}", self.bare)
+    fn body(&self) -> Option<String> {
+        self.with_text.then(|| format!("hello {}", self.bare))
     }
 }
 
 /// Files a message the way ingest (#67) will: the canonical chat and the
-/// duplicate check are read in the write operation that stores it.
+/// duplicate check are read in the write operation that stores it. A
+/// placeholder never wipes a text that is already there.
 fn ingest(
     conn: &WriteConn<'_>,
     session: &SessionKey,
@@ -271,19 +275,23 @@ fn ingest(
         .find(|stored| stored.message.chat_id == chat_id);
     let is_new = stored.is_none();
     let full_id = format!("{}_{}_{}", !delivery.incoming, delivery.chat, delivery.bare);
-    let body = delivery.body();
+    let (id, stored_body) = match stored {
+        Some(stored) => (stored.message.id, stored.message.body),
+        None => (
+            MessageId::parse(&full_id).expect("a valid message id"),
+            None,
+        ),
+    };
+    let body = delivery.body().or(stored_body);
     let message = Message {
         session: session.clone(),
         chat_id: chat_id.clone(),
-        id: match stored {
-            Some(stored) => stored.message.id,
-            None => MessageId::parse(&full_id).expect("a valid message id"),
-        },
+        id,
         temp_id: None,
         sender_id: Some(delivery.chat.clone()),
         ts: delivery.ts,
         kind: "text".to_owned(),
-        body: Some(body.clone()),
+        body: body.clone(),
         has_media: false,
         media_hash: None,
         quoted_msg_id: None,
@@ -296,7 +304,7 @@ fn ingest(
         raw_json: None,
     };
     let pk = messages::upsert(conn, &message)?;
-    search::index_message(conn, pk, Some(&body), None)?;
+    search::index_message(conn, pk, body.as_deref(), None)?;
 
     let mut chat = match chats::get(conn, session, &chat_id)? {
         Some(stored) => stored.chat,
@@ -659,13 +667,20 @@ enum Step {
     Learn { lid: String, pn: String },
 }
 
-/// One message of a person: which of their ids it is delivered under, and
-/// whether they wrote it.
+/// One message of a person, and whether they wrote it.
 #[derive(Debug, Clone)]
 struct Sent {
     incoming: bool,
-    /// `true` for the LID. More than one: WAHA delivers it again.
-    under_lid: Vec<bool>,
+    /// More than one: WAHA delivers it again.
+    copies: Vec<SentCopy>,
+}
+
+/// One delivery of a message: under which of the person's ids, and whether
+/// it has the text or is a placeholder.
+#[derive(Debug, Clone)]
+struct SentCopy {
+    under_lid: bool,
+    with_text: bool,
 }
 
 /// A person, and how often their pair is learned. With 0 they are only ever
@@ -677,14 +692,12 @@ struct Person {
 }
 
 fn arb_person() -> impl Strategy<Value = Person> {
-    let sent = (
-        any::<bool>(),
-        proptest::collection::vec(any::<bool>(), 1..3),
-    )
-        .prop_map(|(incoming, under_lid)| Sent {
-            incoming,
-            under_lid,
-        });
+    let copy = any::<(bool, bool)>().prop_map(|(under_lid, with_text)| SentCopy {
+        under_lid,
+        with_text,
+    });
+    let sent = (any::<bool>(), proptest::collection::vec(copy, 1..3))
+        .prop_map(|(incoming, copies)| Sent { incoming, copies });
     (proptest::collection::vec(sent, 0..5), 0_usize..3)
         .prop_map(|(sent, facts)| Person { sent, facts })
 }
@@ -698,8 +711,11 @@ struct Thread {
     /// `None` when a message came under both ids: R4 sums the two counts, so
     /// it counts twice when the pair is learned after both copies.
     unread: Option<u32>,
-    /// `(ts, bare id, body, incoming)`, oldest first.
-    messages: Vec<(i64, String, String, bool)>,
+    /// `(ts, bare id, body, incoming)`, oldest first. The body is there when
+    /// any delivery had it.
+    messages: Vec<(i64, String, Option<String>, bool)>,
+    /// How many of them search finds by their text.
+    found: usize,
 }
 
 /// The state a session must end in: a function of what happened, not of the
@@ -719,8 +735,8 @@ fn steps_of(people: &[Person]) -> Vec<Step> {
     for (n, person) in people.iter().enumerate() {
         let (lid, pn) = (person_lid(n), person_pn(n));
         for (m, sent) in person.sent.iter().enumerate() {
-            for under_lid in &sent.under_lid {
-                let chat = if *under_lid || person.facts == 0 {
+            for copy in &sent.copies {
+                let chat = if copy.under_lid || person.facts == 0 {
                     &lid
                 } else {
                     &pn
@@ -728,6 +744,7 @@ fn steps_of(people: &[Person]) -> Vec<Step> {
                 let ts = 1_000 + i64::try_from(m).expect("small");
                 steps.push(Step::Deliver(Delivery {
                     incoming: sent.incoming,
+                    with_text: copy.with_text,
                     ..Delivery::new(chat, &format!("P{n}M{m}"), ts)
                 }));
             }
@@ -754,7 +771,8 @@ fn expected_state(people: &[Person]) -> State {
             .enumerate()
             .map(|(m, (ts, sent))| {
                 let bare = format!("P{n}M{m}");
-                let body = format!("hello {bare}");
+                let has_text = sent.copies.iter().any(|copy| copy.with_text);
+                let body = has_text.then(|| format!("hello {bare}"));
                 (ts, bare, body, sent.incoming)
             })
             .collect();
@@ -770,6 +788,7 @@ fn expected_state(people: &[Person]) -> State {
                     let incoming = person.sent.iter().filter(|sent| sent.incoming);
                     u32::try_from(incoming.count()).expect("small")
                 }),
+                found: messages.iter().filter(|m| m.2.is_some()).count(),
                 messages,
             },
         );
@@ -780,10 +799,10 @@ fn expected_state(people: &[Person]) -> State {
 /// Whether no message of the person came under both ids.
 fn unread_is_exact(person: &Person) -> bool {
     person.facts == 0
-        || person
-            .sent
-            .iter()
-            .all(|sent| sent.under_lid.windows(2).all(|pair| pair[0] == pair[1]))
+        || person.sent.iter().all(|sent| {
+            let mut pairs = sent.copies.windows(2);
+            pairs.all(|pair| pair[0].under_lid == pair[1].under_lid)
+        })
 }
 
 /// What the store holds for the session.
@@ -811,6 +830,11 @@ async fn read_state(store: &Store, session: &SessionKey, people: &[Person]) -> S
                     .find(|m| Some(m.pk) == chat.last_msg_pk)
                     .map(|m| m.message.id.bare().to_owned());
                 let name = chat.chat_id.to_string();
+                let by_text = SearchQuery {
+                    session: Some(session.clone()),
+                    chat: Some(chat.chat_id.clone()),
+                    ..SearchQuery::new("hello", 500)
+                };
                 let thread = Thread {
                     last_ts: chat.last_ts,
                     last_message: last.unwrap_or_default(),
@@ -822,11 +846,12 @@ async fn read_state(store: &Store, session: &SessionKey, people: &[Person]) -> S
                             (
                                 m.message.ts,
                                 m.message.id.bare().to_owned(),
-                                m.message.body.unwrap_or_default(),
+                                m.message.body,
                                 !m.message.id.from_me(),
                             )
                         })
                         .collect(),
+                    found: search::search(conn, &by_text)?.items.len(),
                 };
                 state.insert(name, thread);
             }
@@ -843,8 +868,9 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
 
     /// AC3 (R1, R2, R4): messages under either id and pairs, in any order,
-    /// repeated or not. Every order ends in the same state: one chat row per
-    /// person, one message per bare id, filed under the canonical id.
+    /// repeated or not, with their text or as a placeholder. Every order ends
+    /// in the same state: one chat row per person, one message per bare id,
+    /// filed under the canonical id, with its text when any delivery had it.
     #[test]
     fn prop_any_order_of_messages_and_pairs_gives_one_thread_per_person(
         (people, orders) in proptest::collection::vec(arb_person(), 1..4).prop_flat_map(|people| {

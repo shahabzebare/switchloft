@@ -1007,6 +1007,162 @@ mod tests {
         );
     }
 
+    /// Whatever only one of the two copies knows is in the message that is
+    /// left, whichever of them stays: the copy is deleted, and a merge can't
+    /// be undone. Search finds the message by that text, unless it was
+    /// revoked.
+    #[test]
+    fn merge_loses_nothing_that_only_one_copy_knew() {
+        for (no_text, revoked) in [
+            (None, false),
+            (Some(String::new()), false),
+            (None, true),
+            (Some(String::new()), true),
+        ] {
+            let knows_nothing = |copy: &Message| Message {
+                sender_id: None,
+                body: no_text.clone(),
+                quoted_body: no_text.clone(),
+                ..copy.clone()
+            };
+            let knows_all = |copy: &Message| Message {
+                temp_id: Some("tmp-1".to_owned()),
+                body: Some("see you at nine".to_owned()),
+                has_media: true,
+                media_hash: Some("hash-1".to_owned()),
+                quoted_msg_id: Some("QUOTED".to_owned()),
+                quoted_body: Some("when?".to_owned()),
+                ack: Some(Ack::Read),
+                revoked,
+                source: Some("app".to_owned()),
+                extra_json: Some(r#"{"location":{}}"#.to_owned()),
+                raw_json: Some(r#"{"body":"see you at nine"}"#.to_owned()),
+                ..copy.clone()
+            };
+            let (in_pn, in_lid) = two_copies();
+            for (kept, copy) in [
+                (knows_nothing(&in_pn), knows_all(&in_lid)),
+                (knows_all(&in_pn), knows_nothing(&in_lid)),
+            ] {
+                let (person, left) = merge_copies(&kept, &copy);
+                assert_eq!(left, knows_all(&in_pn));
+                let found = support::search_pks(&ReadConn::new(&person.conn), "nine").len();
+                assert_eq!(found, usize::from(!revoked), "revoked: {revoked}");
+            }
+        }
+    }
+
+    /// Only what is missing is filled. Where the copies differ, the message
+    /// that stays keeps its own values.
+    #[test]
+    fn merge_replaces_nothing_the_kept_message_knows() {
+        let knows = |copy: Message, what: &str| Message {
+            temp_id: Some(what.to_owned()),
+            sender_id: Some(copy.chat_id.clone()),
+            kind: what.to_owned(),
+            body: Some(what.to_owned()),
+            media_hash: Some(what.to_owned()),
+            quoted_msg_id: Some(what.to_owned()),
+            quoted_body: Some(what.to_owned()),
+            edited_at: Some(15),
+            source: Some(what.to_owned()),
+            extra_json: Some(what.to_owned()),
+            raw_json: Some(what.to_owned()),
+            ..copy
+        };
+        let (in_pn, in_lid) = two_copies();
+        let kept = knows(in_pn, "kept");
+        let (person, left) = merge_copies(&kept, &knows(in_lid, "copy"));
+        assert_eq!(left, kept);
+        let read = ReadConn::new(&person.conn);
+        assert_eq!(support::search_pks(&read, "copy"), []);
+        assert_eq!(support::search_pks(&read, "kept").len(), 1);
+    }
+
+    /// A later edit wins with the text it brings, an empty one too. One that
+    /// came without a text says nothing about it, so the text stays.
+    #[test]
+    fn merge_keeps_the_text_when_the_later_edit_came_without_one() {
+        for (edited_text, expected) in [
+            (None, Some("first".to_owned())),
+            (Some(String::new()), Some(String::new())),
+            (Some("second".to_owned()), Some("second".to_owned())),
+        ] {
+            let first = |copy: &Message| Message {
+                body: Some("first".to_owned()),
+                ..copy.clone()
+            };
+            let edited = |copy: &Message| Message {
+                body: edited_text.clone(),
+                edited_at: Some(15),
+                ..copy.clone()
+            };
+            let (in_pn, in_lid) = two_copies();
+            for (kept, copy) in [
+                (first(&in_pn), edited(&in_lid)),
+                (edited(&in_pn), first(&in_lid)),
+            ] {
+                let (person, left) = merge_copies(&kept, &copy);
+                assert_eq!((&left.body, left.edited_at), (&expected, Some(15)));
+                let found = support::search_pks(&ReadConn::new(&person.conn), "first").len();
+                assert_eq!(found, usize::from(edited_text.is_none()));
+            }
+        }
+    }
+
+    /// What one copy of a message can know. Both copies tell of the same
+    /// message, so what both know is the same. Only the text can be older.
+    fn arb_copy() -> impl Strategy<Value = Message> {
+        let ack = proptest::sample::select(&[-1_i64, 0, 1, 2, 3, 4][..]);
+        (
+            any::<[bool; 10]>(),
+            proptest::sample::select(&[None, Some(""), Some("text")][..]),
+            proptest::option::of(1_i64..4),
+            proptest::option::of(ack),
+        )
+            .prop_map(|(knows, body, edited_at, ack)| {
+                let value = |n: usize| knows[n].then(|| format!("value {n}"));
+                Message {
+                    temp_id: value(0),
+                    media_hash: value(1),
+                    quoted_msg_id: value(2),
+                    quoted_body: value(3),
+                    source: value(4),
+                    extra_json: value(5),
+                    raw_json: value(6),
+                    has_media: knows[7],
+                    revoked: knows[8],
+                    sender_id: knows[9].then(|| support::chat_id(PN)),
+                    body: body.map(|text| match text {
+                        "" => String::new(),
+                        text => format!("{text} {edited_at:?}"),
+                    }),
+                    edited_at,
+                    ack: ack.and_then(Ack::from_code),
+                    ..two_copies().0
+                }
+            })
+    }
+
+    proptest! {
+        /// AC3 for what a message says: which of the two copies stays makes
+        /// no difference. The one exception is a revoked copy without its
+        /// text, which stays without.
+        #[test]
+        fn prop_two_copies_give_the_same_message_whichever_stays(
+            one in arb_copy(),
+            other in arb_copy(),
+        ) {
+            let text_is_gone = |m: &Message| m.revoked && is_blank(m.body.as_deref());
+            let merged = fold_messages(one.clone(), other.clone());
+            if text_is_gone(&one) {
+                prop_assert!(text_is_gone(&merged));
+            } else if !text_is_gone(&other) {
+                prop_assert_eq!(merged, fold_messages(other, one));
+            }
+        }
+    }
+
     /// The sender deleted the message for everyone, and its row has no text,
     /// stored as NULL or as an empty string. A copy that still has the text
     /// doesn't bring it back, also when the copy has a later edit: not as
