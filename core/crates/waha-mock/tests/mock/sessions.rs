@@ -1,4 +1,5 @@
-//! `GET /api/sessions` and the built-in sessions (R2, R7, AC1).
+//! `GET /api/sessions`, `GET /api/sessions/{name}` and the built-in sessions
+//! (R2, R7, AC1; spec M1-14, R3).
 
 use serde_json::Value;
 use waha_mock::seed::{ME, SESSION, STOPPED_SESSION};
@@ -59,4 +60,25 @@ async fn sessions_have_the_session_info_shape() {
         Value::Null,
         "a STOPPED session has no me"
     );
+}
+
+/// Spec M1-14, R3: one session by name is the same object as in the list,
+/// also when it is stopped.
+#[tokio::test]
+async fn one_session_comes_by_name_as_in_the_list() {
+    let mock = start().await;
+    let (_, sessions) = get(&mock, "/api/sessions?all=true").await;
+    for (index, name) in [SESSION, STOPPED_SESSION].into_iter().enumerate() {
+        let (status, session) = get(&mock, &format!("/api/sessions/{name}")).await;
+        assert_eq!(status, 200, "{name}");
+        assert_eq!(session, sessions[index], "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_session_name_gets_404() {
+    let mock = start().await;
+    let (status, body) = get(&mock, "/api/sessions/nobody").await;
+    assert_eq!(status, 404);
+    assert_eq!(body["message"], "Session \"nobody\" does not exist");
 }

@@ -37,8 +37,8 @@ use std::time::Duration;
 
 pub use clock::CLOCK_START_MS;
 pub use config::{
-    DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, LogSink, MockConfig, Seed,
-    UnknownEngine, UnknownSeed,
+    DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, LogSink, MockConfig,
+    ScopedKey, Seed, UnknownEngine, UnknownSeed,
 };
 pub use fault::Fault;
 pub use foreign::ForeignOrigin;
