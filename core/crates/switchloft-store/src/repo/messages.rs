@@ -136,6 +136,14 @@ const GET: &str = concat!(
     " FROM messages WHERE server_id = ?1 AND session = ?2 AND msg_id = ?3"
 );
 
+const GET_BY_PK: &str = concat!(
+    "SELECT ",
+    message_columns!(),
+    " FROM messages WHERE pk = ?1"
+);
+
+const DELETE: &str = "DELETE FROM messages WHERE pk = ?1";
+
 pub(crate) const BY_SHORT_ID: &str = concat!(
     "SELECT ",
     message_columns!(),
@@ -311,6 +319,26 @@ pub fn get(
         .optional()?
         .map(RawMessage::decode)
         .transpose()
+}
+
+/// The message with this row id.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when there is none.
+pub(crate) fn get_by_pk(conn: &ReadConn<'_>, pk: MessagePk) -> Result<StoredMessage, StoreError> {
+    conn.inner
+        .prepare_cached(GET_BY_PK)?
+        .query_row([pk.get()], RawMessage::from_row)
+        .optional()?
+        .ok_or(StoreError::NotFound)?
+        .decode()
+}
+
+/// Deletes the message, with its reactions, receipts and search row.
+pub(crate) fn delete(conn: &WriteConn<'_>, pk: MessagePk) -> Result<(), StoreError> {
+    conn.inner.prepare_cached(DELETE)?.execute([pk.get()])?;
+    Ok(())
 }
 
 /// Every message in the session with this bare id, oldest row first. Bare
