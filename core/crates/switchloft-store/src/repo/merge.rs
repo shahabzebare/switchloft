@@ -92,8 +92,11 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
 /// - **Messages** move and keep their full ids as WAHA sent them. One whose
 ///   bare id `into` already has is a second copy of that message and is
 ///   dropped. What only the copy knew goes to the message that stays: its
-///   reactions and receipts, a higher ack, a later edit, a revoke, and the
-///   links to the optimistic send and the downloaded file.
+///   reactions and receipts, a higher ack, a later edit, a revoke, and every
+///   value the message that stays doesn't have, such as the text of a
+///   placeholder. Values it has stay as they are. A revoked message whose
+///   text is gone doesn't get it back: it takes no text, quote, `extra_json`
+///   or `raw_json` from the copy.
 /// - **The person's reactions and receipts** under `from`, on every message
 ///   of the thread, are filed under `into`, where their next ones go. Of two
 ///   on one message, the newer reaction and the higher ack stay.
@@ -107,8 +110,9 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
 /// - **Without a row for `into`**, the row of `from` becomes that chat and
 ///   keeps its row id.
 ///
-/// The search index follows: moved messages are found in the new chat, and
-/// dropped copies not any more.
+/// The search index follows: moved messages are found in the new chat,
+/// dropped copies not any more, and a message that took its text from its
+/// copy by that text.
 ///
 /// # Errors
 ///
@@ -313,14 +317,26 @@ fn merge_receipt(conn: &WriteConn<'_>, receipt: &Receipt) -> Result<(), StoreErr
     Ok(())
 }
 
-/// `kept` with what only its second copy knew.
-fn fold_messages(kept: Message, copy: Message) -> Message {
-    // Deleted for everyone, and the text is gone: it must not come back.
-    let text_is_gone = kept.revoked && is_blank(kept.body.as_deref());
-    let body = if copy.edited_at > kept.edited_at && !text_is_gone {
-        copy.body
-    } else {
-        kept.body
+/// `kept` with what only its second copy knew (see [`merge_into`]). Unless
+/// both know a value and don't agree on it, the result is the same whichever
+/// of the two stays. The exception is a revoked message whose text is gone.
+fn fold_messages(kept: Message, mut copy: Message) -> Message {
+    if kept.revoked && is_blank(kept.body.as_deref()) {
+        // Deleted for everyone, and the text is gone. No column that can
+        // hold it, or what it quoted, may bring it back.
+        copy = Message {
+            body: None,
+            quoted_msg_id: None,
+            quoted_body: None,
+            extra_json: None,
+            raw_json: None,
+            ..copy
+        };
+    }
+    let body = match copy.edited_at.cmp(&kept.edited_at) {
+        Ordering::Greater => copy.body.or(kept.body),
+        Ordering::Equal => text_of_either(kept.body, copy.body),
+        Ordering::Less => kept.body.or(copy.body),
     };
     Message {
         body,
@@ -328,8 +344,24 @@ fn fold_messages(kept: Message, copy: Message) -> Message {
         ack: merge_ack(kept.ack, copy.ack),
         revoked: kept.revoked || copy.revoked,
         temp_id: kept.temp_id.or(copy.temp_id),
+        sender_id: kept.sender_id.or(copy.sender_id),
+        has_media: kept.has_media || copy.has_media,
         media_hash: kept.media_hash.or(copy.media_hash),
+        quoted_msg_id: kept.quoted_msg_id.or(copy.quoted_msg_id),
+        quoted_body: text_of_either(kept.quoted_body, copy.quoted_body),
+        source: kept.source.or(copy.source),
+        extra_json: kept.extra_json.or(copy.extra_json),
+        raw_json: kept.raw_json.or(copy.raw_json),
         ..kept
+    }
+}
+
+/// The text of `kept`, or the one of `copy` when `kept` has none.
+fn text_of_either(kept: Option<String>, copy: Option<String>) -> Option<String> {
+    if is_blank(kept.as_deref()) && !is_blank(copy.as_deref()) {
+        copy
+    } else {
+        kept.or(copy)
     }
 }
 
