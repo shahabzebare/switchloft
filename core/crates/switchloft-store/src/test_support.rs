@@ -121,6 +121,11 @@ pub(crate) fn chat_id(number: &str) -> ChatId {
     ChatId::parse(&format!("{number}@c.us")).expect("a valid chat id")
 }
 
+/// A chat id for someone known by their LID.
+pub(crate) fn lid(number: &str) -> ChatId {
+    ChatId::parse(&format!("{number}@lid")).expect("a valid chat id")
+}
+
 /// A chat with only the required columns set.
 pub(crate) fn chat(session: &SessionKey, chat_id: &ChatId, last_ts: i64) -> Chat {
     Chat {

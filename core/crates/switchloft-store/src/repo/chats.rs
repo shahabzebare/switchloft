@@ -8,6 +8,8 @@ use crate::repo::messages::MessagePk;
 use crate::repo::{Page, corrupt, fetch_limit, into_page, page_limit};
 use crate::{ReadConn, StoreError, WriteConn};
 
+pub use crate::repo::merge::merge_into;
+
 /// A chat's row id. It stays the same across upserts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ChatPk(i64);
