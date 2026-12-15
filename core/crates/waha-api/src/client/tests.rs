@@ -168,14 +168,14 @@ fn new_accepts_an_api_key_with_a_space_tab_or_non_ascii_text() {
 #[test]
 fn server_version_is_stored_and_cleared() {
     let client = client("https://h/");
-    assert_eq!(client.server_version(), None);
+    assert_eq!(client.known_server_version(), None);
     let version = WahaVersion::parse("2026.10.1").expect("version parses");
     client.set_server_version(Some(version.clone()));
-    assert_eq!(client.server_version(), Some(version.clone()));
+    assert_eq!(client.known_server_version(), Some(version.clone()));
     // Clones share it.
-    assert_eq!(client.clone().server_version(), Some(version));
+    assert_eq!(client.clone().known_server_version(), Some(version));
     client.set_server_version(None);
-    assert_eq!(client.server_version(), None);
+    assert_eq!(client.known_server_version(), None);
 }
 
 #[tokio::test]

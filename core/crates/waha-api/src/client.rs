@@ -253,7 +253,7 @@ impl WahaClient {
             reason = "called by the endpoint modules in #24, #25 and #26"
         )
     )]
-    pub(crate) fn server_version(&self) -> Option<WahaVersion> {
+    pub(crate) fn known_server_version(&self) -> Option<WahaVersion> {
         self.inner
             .server_version
             .read()
