@@ -127,6 +127,7 @@ fn server(id: ServerId) -> Server {
         key_ref: None,
         key_scope: None,
         tls_mode: None,
+        insecure_http: false,
         ssh_profile_id: None,
         last_seen_at: None,
     }

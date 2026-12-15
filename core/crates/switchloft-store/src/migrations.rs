@@ -15,7 +15,7 @@ pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRAT
 
 /// The latest schema version: `user_version` after every migration.
 #[cfg(test)]
-pub(crate) const SCHEMA_VERSION: i64 = 2;
+pub(crate) const SCHEMA_VERSION: i64 = 3;
 
 #[cfg(test)]
 mod tests {
@@ -264,7 +264,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 2);
+        assert_eq!(MIGRATION_LIST.len(), 3);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -789,6 +789,39 @@ mod tests {
                 "message_search_after_update"
             ]
         );
+    }
+
+    /// Spec M1-14, R9: schema v3 adds `servers.insecure_http`, a 0-or-1 flag.
+    /// A server stored before it counts as not insecure.
+    #[test]
+    fn migration_3_adds_an_insecure_http_flag_to_servers() {
+        let dir = TempDir::new("v3-flag");
+        let mut conn = migrated(&dir, 2);
+        insert_message(&conn, "A");
+        MIGRATIONS.to_version(&mut conn, 3).expect("migrates");
+        assert_eq!(
+            columns(&conn, "servers").last().map(String::as_str),
+            Some("insecure_http")
+        );
+        let flag = || {
+            conn.query_row("SELECT insecure_http FROM servers", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        };
+        assert_eq!(flag().expect("reads"), 0, "the server from schema v2");
+
+        let set =
+            |value: Option<i64>| conn.execute("UPDATE servers SET insecure_http = ?1", [value]);
+        assert_eq!(set(Some(1)).expect("in range"), 1);
+        for value in [Some(2), Some(-1), None] {
+            let error = set(value).expect_err("not a flag");
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation),
+                "{value:?}: {error}"
+            );
+        }
+        assert_eq!(flag().expect("reads"), 1);
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

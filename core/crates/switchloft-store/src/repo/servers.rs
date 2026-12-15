@@ -41,7 +41,7 @@ pub struct Server {
     pub id: ServerId,
     /// The name the user gave it.
     pub name: String,
-    /// The base URL, as the user entered it.
+    /// The base URL, as the servers module normalized it (spec M1-14, R1).
     pub base_url: String,
     /// The engine, `Unknown` until the server reports it.
     pub engine: Engine,
@@ -57,6 +57,9 @@ pub struct Server {
     pub key_scope: Option<String>,
     /// The TLS mode, encoded by the servers module (M1-14).
     pub tls_mode: Option<String>,
+    /// Whether the key and messages travel in clear text to another machine:
+    /// the URL is `http` and its host isn't a loopback name (spec M1-14, R9).
+    pub insecure_http: bool,
     /// The SSH tunnel profile, if any.
     pub ssh_profile_id: Option<String>,
     /// When the app last reached the server, in Unix seconds.
@@ -198,6 +201,7 @@ impl RawServer {
             key_ref: self.key_ref,
             key_scope: self.key_scope,
             tls_mode: self.tls_mode,
+            insecure_http: false,
             ssh_profile_id: self.ssh_profile_id,
             last_seen_at: self.last_seen_at,
         })
@@ -230,6 +234,7 @@ mod tests {
             key_ref: Some("switchloft:server:7".to_owned()),
             key_scope: Some("admin".to_owned()),
             tls_mode: Some("system".to_owned()),
+            insecure_http: true,
             ssh_profile_id: Some("ssh-1".to_owned()),
             last_seen_at: Some(1_767_139_200),
         }
