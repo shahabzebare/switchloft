@@ -3,7 +3,6 @@
 //! the two.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
 
 use rusqlite::{OptionalExtension, Params};
 use waha_types::{Ack, ChatId, SessionKey};
@@ -97,7 +96,7 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
 ///   value the message that stays doesn't have, such as the text of a
 ///   placeholder. Values it has stay as they are. That includes its `kind`,
 ///   its `ts` and its own `raw_json`, so a placeholder that takes the copy's
-///   text can keep the `kind` it was stored with. A revoked message whose
+///   text keeps the `kind` it was stored with. A revoked message whose
 ///   text is gone doesn't get its content back: it takes no text, media,
 ///   quote, `extra_json` or `raw_json` from the copy.
 /// - **The person's reactions and receipts** under `from`, on every message
@@ -105,12 +104,14 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
 ///   on one message, the newer reaction and the higher ack stay.
 /// - **Queued sends and label links** move.
 /// - **The chat row** keeps `into`'s row id. Unread counts and unread
-///   mentions add up, and the newer last message wins: in the same second,
-///   the one with the higher row id, as the thread shows them. Messages that
-///   were filed without a chat row count too. For the columns #66 doesn't
-///   name, nothing the user set is lost: a name, avatar, draft or raw data
-///   missing from `into` comes from `from`, the chat is pinned when either
-///   was, archived only when both were, and muted until the later time.
+///   mentions add up. The last message is the one the merged thread shows
+///   last, so messages that were filed without a chat row count too. It is
+///   unknown when a chat knows of a newer one that isn't stored. `last_ts`
+///   never goes down, so it can be later than the time of that message. For
+///   the columns #66 doesn't name, nothing the user set is lost: a name,
+///   avatar, draft or raw data missing from `into` comes from `from`, the
+///   chat is pinned when either was, archived only when both were, and muted
+///   until the later time.
 /// - **Without a row for `into`**, the row of `from` becomes that chat and
 ///   keeps its row id.
 ///
@@ -131,7 +132,7 @@ pub fn merge_into(
     if from == into {
         return Ok(None);
     }
-    let (dropped, moved) = merge_messages(conn, session, from, into)?;
+    let moved = merge_messages(conn, session, from, into)?;
     move_chat(conn, MOVE_OUTBOX, session, from, into)?;
 
     let other = chats::get(conn, session, from)?;
@@ -139,24 +140,22 @@ pub fn merge_into(
         return Ok(None);
     }
     let survivor = chats::get(conn, session, into)?;
-    // The thread itself counts too: messages can be filed under an id
-    // without a chat row.
+    // The last message is the one the thread shows last, by `(ts, pk)`. A
+    // chat row that names a message adds nothing to that. One that names none
+    // can know of a newer message that isn't stored.
     let thread = messages::page(conn, session, into, None, Direction::Older, 1)?;
-    let last: Vec<(i64, Option<MessagePk>)> = survivor
-        .iter()
-        .chain(&other)
-        .map(|stored| (stored.chat.last_ts, stored.chat.last_msg_pk))
-        .chain(thread.items.iter().map(|m| (m.message.ts, Some(m.pk))))
-        .collect();
-    let last_ts = last.iter().map(|(ts, _)| *ts).max();
-    // In the order the thread is read: by `(ts, pk)`. A copy that was just
-    // dropped is left out. The message kept for it is in the thread, at its
-    // own time.
-    let last_msg_pk = last
-        .into_iter()
-        .filter(|(_, pk)| pk.is_none_or(|pk| !dropped.contains(&pk)))
+    let newest = thread.items.first().map(|m| (m.message.ts, Some(m.pk)));
+    let rows = || survivor.iter().chain(&other).map(|stored| &stored.chat);
+    let last_msg_pk = rows()
+        .filter(|chat| chat.last_msg_pk.is_none())
+        .map(|chat| (chat.last_ts, None))
+        .chain(newest)
         .max()
         .and_then(|(_, pk)| pk);
+    let last_ts = rows()
+        .map(|chat| chat.last_ts)
+        .chain(newest.map(|(ts, _)| ts))
+        .max();
     let chat_is_gone = other.is_some();
     let mut merged = match (survivor, other) {
         (None, None) => return Ok(None),
@@ -186,14 +185,14 @@ pub fn merge_into(
 }
 
 /// Moves the messages of `from`, dropping the copies, and files the person's
-/// reactions and receipts in the thread under `into`. Returns the row ids of
-/// the copies it dropped, and how many messages moved.
+/// reactions and receipts in the thread under `into`. Returns how many
+/// messages moved.
 fn merge_messages(
     conn: &WriteConn<'_>,
     session: &SessionKey,
     from: &ChatId,
     into: &ChatId,
-) -> Result<(BTreeSet<MessagePk>, usize), StoreError> {
+) -> Result<usize, StoreError> {
     let duplicates: Vec<(MessagePk, MessagePk)> = conn
         .inner
         .prepare_cached(DUPLICATES)?
@@ -207,7 +206,7 @@ fn merge_messages(
             |row| Ok((MessagePk::new(row.get(0)?), MessagePk::new(row.get(1)?))),
         )?
         .collect::<Result<_, _>>()?;
-    for &(dropped, kept) in &duplicates {
+    for (dropped, kept) in duplicates {
         absorb_message(conn, dropped, kept)?;
     }
     let moved = move_chat(conn, MOVE_MESSAGES, session, from, into)?;
@@ -216,8 +215,7 @@ fn merge_messages(
     move_chat(conn, REFILE_REACTIONS, session, from, into)?;
     move_chat(conn, DELETE_REACTIONS, session, from, into)?;
     refile_receipts(conn, session, from, into)?;
-    let dropped = duplicates.into_iter().map(|(dropped, _)| dropped).collect();
-    Ok((dropped, moved))
+    Ok(moved)
 }
 
 /// Runs a statement that refiles rows from one chat id (`?3`) to another
