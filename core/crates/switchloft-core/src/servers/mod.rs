@@ -237,9 +237,11 @@ struct Inner {
     /// starts its socket, holds this lock while it does, so the row, the key
     /// and the socket change together. Never held while a server is probed.
     links: tokio::sync::Mutex<Links>,
-    /// Held by one [`Servers::update`] at a time from before its probe, so
-    /// the URL and key it stores are the ones it probed together.
-    updates: tokio::sync::Mutex<()>,
+    /// Held by one [`Servers::update`] at a time, from before its probe until
+    /// its change is stored, so the URL and key it stores are the ones it
+    /// probed together. In an `Arc` because the task that stores the change
+    /// takes the guard along: its caller may be gone by then.
+    updates: Arc<tokio::sync::Mutex<()>>,
 }
 
 type Links = HashMap<ServerId, Link>;
@@ -314,7 +316,7 @@ impl Servers {
             backoff,
             states: Arc::default(),
             links: tokio::sync::Mutex::default(),
-            updates: tokio::sync::Mutex::default(),
+            updates: Arc::default(),
         });
         (Self { inner }, receiver)
     }
@@ -404,6 +406,10 @@ impl Servers {
     /// session the server already has. The cached sessions and chats stay:
     /// the resync after the connect brings them up to date (#35).
     ///
+    /// Until the probe has passed, nothing changes, and dropping the future
+    /// stops the call. From then on it runs to the end even if nobody waits
+    /// for it, and the next change of a URL or key waits until it is done.
+    ///
     /// # Errors
     ///
     /// [`UpdateServerError`]. Nothing has changed then, not even the name.
@@ -431,7 +437,7 @@ impl Servers {
         if base_url.is_none() && api_key.is_none() {
             return inner.rename(id, name).await;
         }
-        let _one_at_a_time = inner.updates.lock().await;
+        let one_at_a_time = Arc::clone(&inner.updates).lock_owned().await;
         let current = inner
             .store
             .read(move |conn| servers::get(conn, id))
@@ -470,7 +476,11 @@ impl Servers {
             environment: probed.environment,
         };
         let inner = Arc::clone(inner);
-        detached(async move { inner.change(id, change, key, is_new_key).await }).await?
+        detached(async move {
+            let _one_at_a_time = one_at_a_time;
+            inner.change(id, change, key, is_new_key).await
+        })
+        .await?
     }
 
     /// Removes a server: stops its socket, then deletes its key, what caps
