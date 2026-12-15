@@ -219,7 +219,7 @@ impl WahaClient {
     ///
     /// **Not a passive read:** WAHA asks WhatsApp each time, and may send
     /// `session.status` again. Call it when the user asks or after a 463,
-    /// and never poll it.
+    /// and never poll it. A failed request isn't retried.
     ///
     /// WAHA documents it for WEBJS, NOWEB and GOWS. This checks only the
     /// version; the caller checks the engine.
@@ -238,7 +238,7 @@ impl WahaClient {
     ///
     /// **Not a passive read:** WAHA asks WhatsApp each time, and may send
     /// `session.status` again. Call it when the user asks or after a 475,
-    /// and never poll it.
+    /// and never poll it. A failed request isn't retried.
     ///
     /// WAHA doesn't document which engines have it. This checks only the
     /// version; the caller checks the engine.
@@ -281,7 +281,8 @@ impl WahaClient {
     }
 
     /// `GET /api/sessions/{session}/{route}` for the two restriction routes,
-    /// which exist since 2026.8.1 (research sessions §7.4).
+    /// which exist since 2026.8.1 (research sessions §7.4). It is sent once:
+    /// each request asks WhatsApp (research sessions §10, item 3).
     async fn restriction<T: DeserializeOwned>(
         &self,
         session: &str,
@@ -297,6 +298,7 @@ impl WahaClient {
             });
         }
         let path = format!("{}/{route}", session_path(session));
-        self.get(session_scope(session), &path, &[]).await
+        self.get_with(session_scope(session), &path, &[], ResponseRule::Once)
+            .await
     }
 }
