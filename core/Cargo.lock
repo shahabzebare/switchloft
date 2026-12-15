@@ -2609,6 +2609,7 @@ name = "switchloft-core"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "rusqlite",
  "serde_json",
  "switchloft-media",
  "switchloft-store",
@@ -2616,7 +2617,9 @@ dependencies = [
  "switchloft-voice",
  "thiserror",
  "tokio",
+ "tracing",
  "waha-api",
+ "waha-mock",
  "waha-types",
  "waha-ws",
 ]

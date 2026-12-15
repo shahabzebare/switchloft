@@ -27,7 +27,7 @@ pub(crate) async fn requests(
         return next.run(request).await;
     };
     let method = request.method().clone();
-    let target = redacted_target(request.uri(), &state.api_key);
+    let target = redacted_target(request.uri(), &state.keys);
     let response = next.run(request).await;
     sink(&format!(
         "{method} {target} -> {}",
@@ -36,18 +36,23 @@ pub(crate) async fn requests(
     response
 }
 
-/// Replaces every copy of `api_key` in `text` with `***`.
-pub(crate) fn mask_key(text: &str, api_key: &str) -> String {
-    if api_key.is_empty() {
-        text.to_owned()
-    } else {
-        text.replace(api_key, "***")
-    }
+/// Replaces every copy of each key in `text` with `***`, in the given order.
+pub(crate) fn mask_keys(text: &str, keys: &[impl AsRef<str>]) -> String {
+    keys.iter()
+        .map(AsRef::as_ref)
+        .filter(|key| !key.is_empty())
+        .fold(text.to_owned(), |text, key| text.replace(key, "***"))
 }
 
-/// The raw path with the key masked. A segment that holds the key, even
+/// The raw path with every key masked. A segment that holds a key, even
 /// percent-encoded (`dev%2Dkey`), becomes `***` as a whole.
-pub(crate) fn mask_path(path: &str, api_key: &str) -> String {
+pub(crate) fn mask_path(path: &str, keys: &[impl AsRef<str>]) -> String {
+    keys.iter().fold(path.to_owned(), |path, key| {
+        mask_key_in_path(&path, key.as_ref())
+    })
+}
+
+fn mask_key_in_path(path: &str, api_key: &str) -> String {
     if api_key.is_empty() {
         return path.to_owned();
     }
@@ -70,12 +75,12 @@ pub(crate) fn mask_path(path: &str, api_key: &str) -> String {
     }
 }
 
-/// The path and query, with the key masked. A query that can't be parsed is
+/// The path and query, with every key masked. A query that can't be parsed is
 /// left out entirely rather than risk printing a key.
-pub(crate) fn redacted_target(uri: &Uri, api_key: &str) -> String {
+pub(crate) fn redacted_target(uri: &Uri, keys: &[impl AsRef<str>]) -> String {
     // A key can hide anywhere, even in the path: mask every copy of it.
-    let mask = |text: &str| mask_key(text, api_key);
-    let path = mask_path(uri.path(), api_key);
+    let mask = |text: &str| mask_keys(text, keys);
+    let path = mask_path(uri.path(), keys);
     if uri.query().is_none_or(str::is_empty) {
         return path;
     }
@@ -102,7 +107,7 @@ mod tests {
     use super::*;
 
     fn target(text: &str) -> String {
-        redacted_target(&text.parse().expect("a URI"), "the-key")
+        redacted_target(&text.parse().expect("a URI"), &["the-key"])
     }
 
     #[test]
@@ -139,15 +144,19 @@ mod tests {
     #[test]
     fn mask_path_keeps_other_segments_raw() {
         assert_eq!(
-            mask_path("/api/default/chats/1%40c.us/messages", "k3y"),
+            mask_path("/api/default/chats/1%40c.us/messages", &["k3y"]),
             "/api/default/chats/1%40c.us/messages"
         );
-        assert_eq!(mask_path("/a/k3y", ""), "/a/k3y", "no key, nothing to mask");
+        assert_eq!(
+            mask_path("/a/k3y", &[""]),
+            "/a/k3y",
+            "no key, nothing to mask"
+        );
     }
 
     #[test]
     fn a_key_split_by_an_encoded_slash_is_masked() {
-        assert_eq!(mask_path("/x/a%2Fb/y", "a/b"), "/x/***/y");
+        assert_eq!(mask_path("/x/a%2Fb/y", &["a/b"]), "/x/***/y");
     }
 
     #[test]

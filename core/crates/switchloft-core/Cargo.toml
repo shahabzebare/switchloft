@@ -21,11 +21,25 @@ switchloft-sys.workspace = true
 # caps: reads session config_json (SessionFacts) and encodes learned
 # capabilities for the settings table.
 serde_json.workspace = true
-# caps: CapsError.
+# caps: CapsError. servers: its error types.
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "sync", "time"] }
+# servers: `rt` for the task behind each socket and for keychain calls, which
+# block.
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+# servers: a span per server, and what went wrong in the background.
+tracing.workspace = true
 
 [dev-dependencies]
+# servers: integration tests run against the mock (Plan §9). A dev-only edge:
+# see tools/checks/check-deps.sh.
+waha-mock = { path = "../waha-mock" }
+# servers: MemoryStore stands in for the OS keychain, which tests never touch.
+switchloft-sys = { workspace = true, features = ["test-util"] }
+# servers: a second connection to store.db, to make a write fail and to look
+# for rows that a removed server left behind.
+rusqlite.workspace = true
 # caps: property tests for the learned-set and session-config parsers.
+# servers: for the URL and key scope parsers.
 proptest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "test-util"] }
+# servers: `net` and `io-util` for a web server that isn't WAHA.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time", "test-util"] }

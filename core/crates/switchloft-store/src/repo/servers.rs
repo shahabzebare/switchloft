@@ -13,19 +13,19 @@ use crate::{ReadConn, StoreError, WriteConn};
 macro_rules! server_columns {
     () => {
         "id, name, base_url, engine, version, tier, worker_id, key_ref, key_scope, tls_mode, \
-         ssh_profile_id, last_seen_at"
+         ssh_profile_id, last_seen_at, insecure_http"
     };
 }
 
 const INSERT: &str = concat!(
     "INSERT INTO servers (",
     server_columns!(),
-    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
 );
 
 const UPDATE: &str = "UPDATE servers SET name = ?2, base_url = ?3, engine = ?4, version = ?5, \
      tier = ?6, worker_id = ?7, key_ref = ?8, key_scope = ?9, tls_mode = ?10, \
-     ssh_profile_id = ?11, last_seen_at = ?12 WHERE id = ?1";
+     ssh_profile_id = ?11, last_seen_at = ?12, insecure_http = ?13 WHERE id = ?1";
 
 const DELETE: &str = "DELETE FROM servers WHERE id = ?1";
 
@@ -41,7 +41,7 @@ pub struct Server {
     pub id: ServerId,
     /// The name the user gave it.
     pub name: String,
-    /// The base URL, as the user entered it.
+    /// The base URL, as the servers module normalized it (spec M1-14, R1).
     pub base_url: String,
     /// The engine, `Unknown` until the server reports it.
     pub engine: Engine,
@@ -57,6 +57,9 @@ pub struct Server {
     pub key_scope: Option<String>,
     /// The TLS mode, encoded by the servers module (M1-14).
     pub tls_mode: Option<String>,
+    /// Whether the key and messages travel in clear text to another machine:
+    /// the URL is `http` and its host isn't a loopback name (spec M1-14, R9).
+    pub insecure_http: bool,
     /// The SSH tunnel profile, if any.
     pub ssh_profile_id: Option<String>,
     /// When the app last reached the server, in Unix seconds.
@@ -129,7 +132,7 @@ pub fn list(conn: &ReadConn<'_>) -> Result<Vec<Server>, StoreError> {
     raw.into_iter().map(RawServer::decode).collect()
 }
 
-/// Runs `sql` with the server's columns as `?1` to `?12`. Returns the rows
+/// Runs `sql` with the server's columns as `?1` to `?13`. Returns the rows
 /// changed.
 fn write(conn: &WriteConn<'_>, sql: &str, server: &Server) -> Result<usize, StoreError> {
     let changed = conn.inner.prepare_cached(sql)?.execute(rusqlite::params![
@@ -145,6 +148,7 @@ fn write(conn: &WriteConn<'_>, sql: &str, server: &Server) -> Result<usize, Stor
         server.tls_mode,
         server.ssh_profile_id,
         server.last_seen_at,
+        server.insecure_http,
     ])?;
     Ok(changed)
 }
@@ -163,6 +167,7 @@ struct RawServer {
     tls_mode: Option<String>,
     ssh_profile_id: Option<String>,
     last_seen_at: Option<i64>,
+    insecure_http: bool,
 }
 
 impl RawServer {
@@ -180,6 +185,7 @@ impl RawServer {
             tls_mode: row.get(9)?,
             ssh_profile_id: row.get(10)?,
             last_seen_at: row.get(11)?,
+            insecure_http: row.get(12)?,
         })
     }
 
@@ -198,6 +204,7 @@ impl RawServer {
             key_ref: self.key_ref,
             key_scope: self.key_scope,
             tls_mode: self.tls_mode,
+            insecure_http: self.insecure_http,
             ssh_profile_id: self.ssh_profile_id,
             last_seen_at: self.last_seen_at,
         })
@@ -230,6 +237,7 @@ mod tests {
             key_ref: Some("switchloft:server:7".to_owned()),
             key_scope: Some("admin".to_owned()),
             tls_mode: Some("system".to_owned()),
+            insecure_http: true,
             ssh_profile_id: Some("ssh-1".to_owned()),
             last_seen_at: Some(1_767_139_200),
         }

@@ -225,7 +225,7 @@ Crate naming: `waha-*` crates model the WAHA protocol (`waha-types`, `waha-api`,
 
 | Table | Key columns |
 |---|---|
-| `servers` | id, name, base_url, engine, version, tier, worker_id, key_ref (keychain id), key_scope, tls_mode, ssh_profile_id, last_seen_at |
+| `servers` | id, name, base_url, engine, version, tier, worker_id, key_ref (keychain id), key_scope, tls_mode, ssh_profile_id, last_seen_at, insecure_http (schema v3, M1-14) |
 | `sessions` | server_id, name, status, status_data_json, me_id, me_lid, me_pushname, metadata_json, config_json, config_hash, color, last_activity_at |
 | `chats` | pk, server_id, session, chat_id (canonical), kind, name, avatar_media, last_msg_pk, last_ts, unread, unread_mentions, archived, pinned, muted_until, draft, raw_json |
 | `chat_aliases` | server_id, session, alias_id, chat_id: @lid ↔ @c.us merges |

@@ -4,9 +4,13 @@
 //!
 //! [`caps`] is the capability registry: it answers whether a server and
 //! session support an action (Plan §4.9, §7).
+//!
+//! [`servers`] adds, edits, removes and connects WAHA servers (Plan §4.9,
+//! §6.2).
 
 pub mod caps;
 pub mod demo;
+pub mod servers;
 
 /// The crate's package name, used by the workspace smoke tests.
 pub fn crate_name() -> &'static str {
