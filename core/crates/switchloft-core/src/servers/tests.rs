@@ -583,6 +583,34 @@ async fn a_given_name_is_trimmed_and_a_blank_one_is_the_host() {
     assert_eq!(other.added(blank).await.name, "127.0.0.1");
 }
 
+/// [`DEFAULT_API_KEY`] as it comes out of a clipboard.
+const PASTED_KEYS: [&str; 3] = [" dev-key ", "dev-key\n", "\tdev-key\r\n"];
+
+/// A header loses the spaces around its value, so a key with some passes the
+/// whole probe. The socket sends the key in its URL, where they would stay
+/// and get a 401 on every attempt.
+#[tokio::test]
+async fn a_key_pasted_with_space_around_it_connects_and_is_stored_without_it() {
+    for pasted in PASTED_KEYS {
+        let mock = mock().await;
+        let mut app = App::start().await;
+        let (result, _) = app
+            .add(AddServer {
+                api_key: secret(pasted),
+                ..add_server(mock.base_url())
+            })
+            .await;
+        let server = result.unwrap_or_else(|error| panic!("{pasted:?}: {error:?}"));
+        app.expect_connected(server.id).await;
+        assert_eq!(app.servers.state(server.id), Some(ServerState::Connected));
+        assert_eq!(
+            app.secrets.key(server.id).as_deref(),
+            Some(DEFAULT_API_KEY),
+            "{pasted:?}"
+        );
+    }
+}
+
 /// The key is in the keychain and nowhere else on disk.
 #[tokio::test]
 async fn the_key_is_never_written_to_the_database() {
@@ -723,7 +751,7 @@ async fn a_bad_url_or_key_fails_at_normalize() {
             "{error:?}"
         );
     }
-    for key in ["", "two\nlines"] {
+    for key in ["", " \n", "two\nlines"] {
         let server = AddServer {
             api_key: secret(key),
             ..add_server("http://localhost:3000")
@@ -1086,6 +1114,32 @@ async fn a_new_key_is_probed_then_replaces_the_stored_one_and_reconnects() {
     assert_eq!(app.secrets.entries().len(), 1);
     app.expect_connected(server.id).await;
     assert_eq!(socket_sessions(&mock), [STOPPED_SESSION, "*"]);
+}
+
+/// R6: a new key is tidied up like a first one.
+#[tokio::test]
+async fn a_new_key_pasted_with_space_around_it_connects_and_is_stored_without_it() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let server = app.connected(&mock).await;
+    for pasted in PASTED_KEYS {
+        app.servers
+            .update(
+                server.id,
+                ServerPatch {
+                    api_key: Some(secret(pasted)),
+                    ..ServerPatch::default()
+                },
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{pasted:?}: {error:?}"));
+        app.expect_connected(server.id).await;
+        assert_eq!(
+            app.secrets.key(server.id).as_deref(),
+            Some(DEFAULT_API_KEY),
+            "{pasted:?}"
+        );
+    }
 }
 
 /// R6: "replaces the stored key only on success".
