@@ -1,70 +1,252 @@
-//! The session and restriction endpoints (spec M1-04, R2 and R4). Stubs:
-//! nothing is sent.
+//! The session and restriction endpoints (spec M1-04, R2 and R4; research
+//! sessions §2.3 and §3.1).
 
-use waha_types::{MeInfo, MessageCapping, ReachoutTimelock};
+use reqwest::Method;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde_json::json;
+use waha_types::{MeInfo, MessageCapping, ReachoutTimelock, WahaVersion};
 
+use crate::client::ResponseRule;
 use crate::models::session::{SessionCreateRequest, SessionDto, SessionInfo, SessionUpdateRequest};
-use crate::server::STUB;
-use crate::{ApiError, WahaClient};
+use crate::path::segment;
+use crate::{ApiError, Scope, WahaClient};
 
-#[expect(missing_docs, reason = "stubs")]
+/// The rate-limit scope of one session.
+pub(crate) fn session_scope(name: &str) -> Scope {
+    Scope::Session(name.to_owned())
+}
+
+/// `/api/sessions/{name}`.
+fn session_path(name: &str) -> String {
+    format!("/api/sessions/{}", segment(name))
+}
+
 impl WahaClient {
-    pub async fn list_sessions(&self, _expand_apps: bool) -> Result<Vec<SessionInfo>, ApiError> {
-        Err(STUB)
+    /// `GET /api/sessions?all=true`: every session, also the stopped ones
+    /// that WAHA leaves out by default. `expand_apps` adds each session's
+    /// apps.
+    ///
+    /// The configs can hold secrets, such as proxy passwords and webhook HMAC
+    /// keys. The client never logs them, and [`ApiError::message`] can repeat
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn list_sessions(&self, expand_apps: bool) -> Result<Vec<SessionInfo>, ApiError> {
+        let mut query = vec![("all", "true".to_owned())];
+        if expand_apps {
+            query.push(("expand", "apps".to_owned()));
+        }
+        self.get_with(
+            Scope::Server,
+            "/api/sessions",
+            &query,
+            ResponseRule::PrivateBody,
+        )
+        .await
     }
 
+    /// `GET /api/sessions/{name}`: one session. `expand_apps` adds its apps.
+    ///
+    /// The config can hold secrets, as in [`WahaClient::list_sessions`].
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
     pub async fn get_session(
         &self,
-        _name: &str,
-        _expand_apps: bool,
+        name: &str,
+        expand_apps: bool,
     ) -> Result<SessionInfo, ApiError> {
-        Err(STUB)
+        let expand = [("expand", "apps".to_owned())];
+        let query = if expand_apps { &expand[..] } else { &[] };
+        self.get_with(
+            session_scope(name),
+            &session_path(name),
+            query,
+            ResponseRule::PrivateBody,
+        )
+        .await
     }
 
+    /// `POST /api/sessions`: creates a session, and starts it unless
+    /// `request.start` is `Some(false)`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
     pub async fn create_session(
         &self,
-        _request: &SessionCreateRequest,
+        request: &SessionCreateRequest,
     ) -> Result<SessionDto, ApiError> {
-        Err(STUB)
+        let scope = match &request.name {
+            Some(name) => session_scope(name),
+            None => Scope::Server,
+        };
+        self.send(scope, Method::POST, "/api/sessions", Some(request))
+            .await
     }
 
+    /// `PUT /api/sessions/{name}`: replaces the session's **whole** config.
+    /// WAHA doesn't merge, and it restarts a session that isn't stopped.
+    ///
+    /// The request is sent exactly as given. To change one setting, read the
+    /// session, edit its config and send all of it back.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
     pub async fn update_session(
         &self,
-        _name: &str,
-        _request: &SessionUpdateRequest,
+        name: &str,
+        request: &SessionUpdateRequest,
     ) -> Result<SessionDto, ApiError> {
-        Err(STUB)
+        self.send(
+            session_scope(name),
+            Method::PUT,
+            &session_path(name),
+            Some(request),
+        )
+        .await
     }
 
-    pub async fn delete_session(&self, _name: &str) -> Result<(), ApiError> {
-        Err(STUB)
+    /// `DELETE /api/sessions/{name}`: stops the session, logs it out and
+    /// removes its config and data. This can't be undone. WAHA documents it
+    /// as idempotent.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn delete_session(&self, name: &str) -> Result<(), ApiError> {
+        self.send::<(), IgnoredAny>(
+            session_scope(name),
+            Method::DELETE,
+            &session_path(name),
+            None,
+        )
+        .await?;
+        Ok(())
     }
 
-    pub async fn start(&self, _name: &str) -> Result<SessionDto, ApiError> {
-        Err(STUB)
+    /// `POST /api/sessions/{name}/start`. Starting a started session does
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn start(&self, name: &str) -> Result<SessionDto, ApiError> {
+        self.session_action(name, "start").await
     }
 
-    pub async fn stop(&self, _name: &str) -> Result<SessionDto, ApiError> {
-        Err(STUB)
+    /// `POST /api/sessions/{name}/stop`. It keeps the login and the config.
+    /// Stopping a stopped session does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn stop(&self, name: &str) -> Result<SessionDto, ApiError> {
+        self.session_action(name, "stop").await
     }
 
-    pub async fn restart(&self, _name: &str) -> Result<SessionDto, ApiError> {
-        Err(STUB)
+    /// `POST /api/sessions/{name}/restart`: stops the session if it runs,
+    /// then starts it. It never lifts a reach-out timelock or message
+    /// capping.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn restart(&self, name: &str) -> Result<SessionDto, ApiError> {
+        self.session_action(name, "restart").await
     }
 
-    pub async fn logout(&self, _name: &str, _purge_apps: bool) -> Result<SessionDto, ApiError> {
-        Err(STUB)
+    /// A `POST` without a body to one of the session's own routes.
+    async fn session_action(&self, name: &str, action: &str) -> Result<SessionDto, ApiError> {
+        let path = format!("{}/{action}", session_path(name));
+        self.send::<(), _>(session_scope(name), Method::POST, &path, None)
+            .await
     }
 
-    pub async fn me(&self, _name: &str) -> Result<Option<MeInfo>, ApiError> {
-        Err(STUB)
+    /// `POST /api/sessions/{name}/logout`: removes the login and keeps the
+    /// config. A running session starts again from scratch, so it asks for a
+    /// new QR code. `purge_apps` also deletes what the session's apps stored.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn logout(&self, name: &str, purge_apps: bool) -> Result<SessionDto, ApiError> {
+        let path = format!("{}/logout", session_path(name));
+        let body = purge_apps.then(|| json!({ "apps": { "purge": true } }));
+        self.send(session_scope(name), Method::POST, &path, body.as_ref())
+            .await
     }
 
-    pub async fn timelock(&self, _session: &str) -> Result<ReachoutTimelock, ApiError> {
-        Err(STUB)
+    /// `GET /api/sessions/{name}/me`: the logged-in account, or `None` when
+    /// the session is stopped or not logged in.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn me(&self, name: &str) -> Result<Option<MeInfo>, ApiError> {
+        let path = format!("{}/me", session_path(name));
+        self.get(session_scope(name), &path, &[]).await
     }
 
-    pub async fn capping(&self, _session: &str) -> Result<MessageCapping, ApiError> {
-        Err(STUB)
+    /// `GET /api/sessions/{session}/timelock`: the reach-out timelock, which
+    /// blocks messages to new contacts (error 463).
+    ///
+    /// **Not a passive read:** WAHA asks WhatsApp each time, and may send
+    /// `session.status` again. Call it when the user asks or after a 463,
+    /// and never poll it.
+    ///
+    /// WAHA documents it for WEBJS, NOWEB and GOWS. This checks only the
+    /// version; the caller checks the engine.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unsupported`] without a message, and without sending
+    /// anything, when the server is known to be older than 2026.8.1.
+    /// Otherwise any [`ApiError`].
+    pub async fn timelock(&self, session: &str) -> Result<ReachoutTimelock, ApiError> {
+        self.restriction(session, "timelock").await
+    }
+
+    /// `GET /api/sessions/{session}/capping`: the quota for messages to new
+    /// contacts (error 475 once it is used up).
+    ///
+    /// **Not a passive read:** WAHA asks WhatsApp each time, and may send
+    /// `session.status` again. Call it when the user asks or after a 475,
+    /// and never poll it.
+    ///
+    /// WAHA doesn't document which engines have it. This checks only the
+    /// version; the caller checks the engine.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unsupported`] without a message, and without sending
+    /// anything, when the server is known to be older than 2026.8.1.
+    /// Otherwise any [`ApiError`].
+    pub async fn capping(&self, session: &str) -> Result<MessageCapping, ApiError> {
+        self.restriction(session, "capping").await
+    }
+
+    /// `GET /api/sessions/{session}/{route}` for the two restriction routes,
+    /// which exist since 2026.8.1 (research sessions §7.4).
+    async fn restriction<T: DeserializeOwned>(
+        &self,
+        session: &str,
+        route: &str,
+    ) -> Result<T, ApiError> {
+        if self
+            .known_server_version()
+            .is_some_and(|version| version < WahaVersion::V2026_8_1)
+        {
+            return Err(ApiError::Unsupported {
+                message: None,
+                trace_id: None,
+            });
+        }
+        let path = format!("{}/{route}", session_path(session));
+        self.get(session_scope(session), &path, &[]).await
     }
 }

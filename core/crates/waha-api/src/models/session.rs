@@ -19,12 +19,12 @@ macro_rules! opaque_debug {
     ($($name:ident),+ $(,)?) => {
         $(impl std::fmt::Debug for $name {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                // Stub: the JSON, secrets included.
-                f.write_str(&serde_json::to_string(self).unwrap_or_default())
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
             }
         })+
     };
 }
+pub(crate) use opaque_debug;
 
 /// A session, from `GET /api/sessions` and `GET /api/sessions/{s}`.
 ///
@@ -71,8 +71,9 @@ pub struct SessionTimestamps {
 fn lenient_whole_number<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<i64>, D::Error> {
-    // Stub: strict.
-    Option::deserialize(deserializer)
+    let value = Value::deserialize(deserializer)?;
+    let rounded = || value.as_f64().map(|number| number.floor() as i64);
+    Ok(value.as_i64().or_else(rounded))
 }
 
 /// A session as the calls that change one return it: create, update, start,
@@ -159,16 +160,18 @@ impl<T: fmt::Debug> fmt::Debug for ConfigField<T> {
         match self {
             ConfigField::Missing => f.write_str("Missing"),
             ConfigField::Set(value) => f.debug_tuple("Set").field(value).finish(),
-            ConfigField::Raw(value) => write!(f, "Raw({value})"),
+            ConfigField::Raw(_) => f.write_str("Raw(..)"),
         }
     }
 }
 
 impl<'de, T: DeserializeOwned> Deserialize<'de> for ConfigField<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // Stub: every value is dropped.
-        Value::deserialize(deserializer)?;
-        Ok(ConfigField::Missing)
+        let value = Value::deserialize(deserializer)?;
+        Ok(match T::deserialize(&value) {
+            Ok(typed) => ConfigField::Set(typed),
+            Err(_) => ConfigField::Raw(value),
+        })
     }
 }
 
@@ -220,7 +223,7 @@ pub struct SessionConfig {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub webhooks: ConfigField<Vec<WebhookConfig>>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -238,7 +241,7 @@ pub struct ProxyConfig {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub password: ConfigField<String>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -261,7 +264,7 @@ pub struct IgnoreConfig {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub broadcast: ConfigField<bool>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -277,7 +280,7 @@ pub struct ClientDeviceConfig {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub browser_name: ConfigField<String>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -293,7 +296,7 @@ pub struct NowebConfig {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub store: ConfigField<NowebStoreConfig>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -311,7 +314,7 @@ pub struct NowebStoreConfig {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub full_sync: ConfigField<bool>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -323,7 +326,7 @@ pub struct GowsConfig {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub storage: ConfigField<GowsStorageConfig>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -351,7 +354,7 @@ pub struct GowsStorageConfig {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub message_secrets: ConfigField<bool>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -364,7 +367,7 @@ pub struct WebjsConfig {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub tags_events_on: ConfigField<bool>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -388,7 +391,7 @@ pub struct WebhookConfig {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub custom_headers: ConfigField<Vec<WebhookHeader>>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -400,7 +403,7 @@ pub struct WebhookHmac {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub key: ConfigField<String>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -418,7 +421,7 @@ pub struct WebhookRetries {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub attempts: ConfigField<Number>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -433,7 +436,7 @@ pub struct WebhookHeader {
     #[serde(skip_serializing_if = "ConfigField::is_missing")]
     pub value: ConfigField<String>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
@@ -454,7 +457,7 @@ pub struct App {
     #[serde(default, skip_serializing_if = "ConfigField::is_missing")]
     pub enabled: ConfigField<bool>,
     /// Keys this build doesn't know, as sent.
-    #[serde(skip)]
+    #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 

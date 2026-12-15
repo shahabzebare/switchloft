@@ -1,77 +1,202 @@
-//! The pairing endpoints (spec M1-04, R3). Stubs: nothing is sent.
+//! The pairing endpoints (spec M1-04, R3; research sessions §3.2 and §4.6 to
+//! §4.8).
 
+use reqwest::Method;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use waha_types::PasskeyChallenge;
 
-use crate::server::STUB;
+use crate::models::session::opaque_debug;
+use crate::path::segment;
+use crate::sessions::session_scope;
 use crate::{ApiError, WahaClient};
 
-/// The value to show as a QR code.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// The session's current QR code, from `GET /api/{session}/auth/qr`.
+///
+/// Whoever scans it links a device to the server, so `Debug` doesn't show it.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct QrCode {
-    /// The text to encode.
+    /// The text to draw as a QR code.
     pub value: String,
 }
 
-/// How WhatsApp sends the code.
+/// How WhatsApp delivers a code. Leave it out to pair a linked device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CodeMethod {
-    /// By SMS.
+    /// `sms`
     Sms,
-    /// By a voice call.
+    /// `voice`
     Voice,
 }
 
-/// The pairing code.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// The body of `POST /api/{session}/auth/request-code`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestCode<'a> {
+    phone_number: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<CodeMethod>,
+}
+
+/// The code to type on the phone, under "Link with phone number".
+///
+/// `Debug` doesn't show it.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "Value")]
 pub struct PairingCode {
-    /// The code, when the response had one.
+    /// The code, such as `ABCD-ABCD`. `None` when the response held none:
+    /// WAHA's spec declares no schema for it. Offer the QR code then.
     pub code: Option<String>,
 }
 
-/// The code to compare with the phone.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+impl From<Value> for PairingCode {
+    fn from(body: Value) -> Self {
+        Self {
+            code: body.get("code").and_then(Value::as_str).map(str::to_owned),
+        }
+    }
+}
+
+/// The code that the user compares with the one on the phone.
+///
+/// `Debug` doesn't show it.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct PasskeyConfirmation {
-    /// The code.
+    /// The code, such as `1234`.
     pub code: String,
 }
 
-#[expect(missing_docs, reason = "stubs")]
+opaque_debug!(QrCode, PairingCode, PasskeyConfirmation);
+
+/// `/api/{session}/auth/{route}`.
+fn auth_path(session: &str, route: &str) -> String {
+    format!("/api/{}/auth/{route}", segment(session))
+}
+
 impl WahaClient {
-    pub async fn qr_raw(&self, _session: &str) -> Result<QrCode, ApiError> {
-        Err(STUB)
+    /// `GET /api/{session}/auth/qr?format=raw`: the current QR code as text.
+    /// WAHA sends `session.status` again each time the code changes; read it
+    /// again then.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn qr_raw(&self, session: &str) -> Result<QrCode, ApiError> {
+        self.get(
+            session_scope(session),
+            &auth_path(session, "qr"),
+            &[("format", "raw".to_owned())],
+        )
+        .await
     }
 
+    /// `POST /api/{session}/auth/request-code`: a code for pairing by phone
+    /// number, instead of a QR code.
+    ///
+    /// `phone_number` is the international number in digits only, without a
+    /// `+`. It is sent as given. `method` is `None` to pair a linked device.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`]. A response without a code is not one: see
+    /// [`PairingCode::code`].
     pub async fn request_code(
         &self,
-        _session: &str,
-        _phone_number: &str,
-        _method: Option<CodeMethod>,
+        session: &str,
+        phone_number: &str,
+        method: Option<CodeMethod>,
     ) -> Result<PairingCode, ApiError> {
-        Err(STUB)
+        let body = RequestCode {
+            phone_number,
+            method,
+        };
+        self.send(
+            session_scope(session),
+            Method::POST,
+            &auth_path(session, "request-code"),
+            Some(&body),
+        )
+        .await
     }
 
+    /// `GET /api/{session}/auth/passkey/challenge`: the WebAuthn request to
+    /// sign while the session is `PASSKEY_REQUIRED`, or `None` when nothing
+    /// is pending. GOWS only.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`] other than a 422, which is `None`.
     pub async fn passkey_challenge(
         &self,
-        _session: &str,
+        session: &str,
     ) -> Result<Option<PasskeyChallenge>, ApiError> {
-        Err(STUB)
+        self.pending(session, "passkey/challenge").await
     }
 
-    pub async fn submit_passkey(&self, _session: &str, _assertion: Value) -> Result<(), ApiError> {
-        Err(STUB)
+    /// `POST /api/{session}/auth/passkey`: the signed WebAuthn assertion.
+    /// `assertion` is the browser's `credential.toJSON()`, sent as given.
+    /// GOWS only.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn submit_passkey(&self, session: &str, assertion: Value) -> Result<(), ApiError> {
+        self.send::<_, IgnoredAny>(
+            session_scope(session),
+            Method::POST,
+            &auth_path(session, "passkey"),
+            Some(&assertion),
+        )
+        .await?;
+        Ok(())
     }
 
+    /// `GET /api/{session}/auth/passkey/confirmation`: the code to compare
+    /// with the phone while the session is `PASSKEY_CONFIRMATION_REQUIRED`,
+    /// or `None` when nothing is pending. GOWS only.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`] other than a 422, which is `None`.
     pub async fn passkey_confirmation(
         &self,
-        _session: &str,
+        session: &str,
     ) -> Result<Option<PasskeyConfirmation>, ApiError> {
-        Err(STUB)
+        self.pending(session, "passkey/confirmation").await
     }
 
-    pub async fn confirm_passkey(&self, _session: &str) -> Result<(), ApiError> {
-        Err(STUB)
+    /// `POST /api/{session}/auth/passkey/confirm`: the user says that the
+    /// codes match. GOWS only.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn confirm_passkey(&self, session: &str) -> Result<(), ApiError> {
+        self.send::<(), IgnoredAny>(
+            session_scope(session),
+            Method::POST,
+            &auth_path(session, "passkey/confirm"),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// A `GET` that WAHA answers with 422 when nothing is pending.
+    async fn pending<T: DeserializeOwned>(
+        &self,
+        session: &str,
+        route: &str,
+    ) -> Result<Option<T>, ApiError> {
+        let result = self
+            .get(session_scope(session), &auth_path(session, route), &[])
+            .await;
+        match result {
+            Ok(pending) => Ok(Some(pending)),
+            Err(ApiError::Rejected { status: 422, .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 }
