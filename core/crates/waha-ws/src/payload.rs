@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Deserializer};
 use serde_json::{Number, Value};
-use waha_types::{Ack, GroupParticipant, WaMessage};
+use waha_types::{Ack, Field, GroupParticipant, Shape, WaMessage, WireType, wire_leaf, wire_model};
 
 /// `WAMessageAckBody`: the `message.ack` and `message.ack.group` payload
 /// (research §4.3). The group form arrives under either name, so both share
@@ -46,6 +46,10 @@ pub struct MessageAck {
     #[serde(rename = "_data", default)]
     pub data: Value,
 }
+
+wire_model!(response MessageAck {
+    id, from, to, participant, from_me, ack, ack_name, data = "_data",
+});
 
 /// `WAMessageReaction`: the `message.reaction` payload (research §4.4).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -77,6 +81,10 @@ pub struct MessageReaction {
     pub data: Value,
 }
 
+wire_model!(response MessageReaction {
+    id, from, from_me, participant, to, timestamp_ms = "timestamp", reaction, data = "_data",
+});
+
 impl MessageReaction {
     /// Whether this removes the reactor's reaction: WAHA sends an empty
     /// `text` for that.
@@ -97,6 +105,8 @@ pub struct Reaction {
     pub message_id: String,
 }
 
+wire_model!(response Reaction { text, message_id });
+
 /// `WAMessageEditedBody`: the `message.edited` payload (research §4.5).
 ///
 /// **Its `message.id` is the edit action's id**, not the edited message's
@@ -112,6 +122,17 @@ pub struct MessageEdited {
     /// `None` when missing.
     #[serde(rename = "editedMessageId", default)]
     pub edited_message_id: Option<String>,
+}
+
+impl WireType for MessageEdited {
+    fn shape() -> Shape {
+        // Doesn't compile when a field isn't listed.
+        let _ = |Self {
+                     message: _,
+                     edited_message_id: _,
+                 }| ();
+        WaMessage::shape().with(Field::new::<Option<String>>("editedMessageId"))
+    }
 }
 
 /// `WAMessageRevokedBody`: the `message.revoked` payload (research §4.6).
@@ -135,6 +156,8 @@ pub struct MessageRevoked {
     pub data: Value,
 }
 
+wire_model!(response MessageRevoked { after, before, revoked_message_id, data = "_data" });
+
 /// `WAHAChatPresences`: the `presence.update` payload (research §4.8).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +169,8 @@ pub struct ChatPresences {
     #[serde(default, deserialize_with = "crate::de::null_as_default")]
     pub presences: Vec<Presence>,
 }
+
+wire_model!(response ChatPresences { id, presences });
 
 /// One participant in [`ChatPresences`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -160,6 +185,8 @@ pub struct Presence {
     #[serde(default, deserialize_with = "crate::de::lenient_int")]
     pub last_seen: Option<i64>,
 }
+
+wire_model!(response Presence { participant, last_known_presence, last_seen });
 
 /// `lastKnownPresence`. An open set: unknown names keep their string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -221,12 +248,19 @@ pub struct GroupInfo {
     pub participants: Option<Vec<GroupParticipant>>,
 }
 
+wire_model!(response GroupInfo {
+    id, subject, description, invite, members_can_add_new_member, members_can_send_messages,
+    new_members_approval_required, participants,
+});
+
 /// `group: {id}` in `group.v2.leave` and `group.v2.participants`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct GroupRef {
     /// The group, `…@g.us`.
     pub id: String,
 }
+
+wire_model!(response GroupRef { id });
 
 /// `group.v2.join`: this account joined or was added to a group.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -241,6 +275,8 @@ pub struct GroupJoin {
     pub data: Value,
 }
 
+wire_model!(response GroupJoin { timestamp, group, data = "_data" });
+
 /// `group.v2.leave`: this account left or was removed from a group.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct GroupLeave {
@@ -254,6 +290,8 @@ pub struct GroupLeave {
     pub data: Value,
 }
 
+wire_model!(response GroupLeave { timestamp, group, data = "_data" });
+
 /// `group.v2.update`: the subject, description or settings changed.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct GroupUpdate {
@@ -266,6 +304,8 @@ pub struct GroupUpdate {
     #[serde(rename = "_data", default)]
     pub data: Value,
 }
+
+wire_model!(response GroupUpdate { timestamp, group, data = "_data" });
 
 /// `group.v2.participants`: members joined, left, or changed role. It can
 /// repeat a join or leave of this account's own id.
@@ -286,6 +326,10 @@ pub struct GroupParticipantsEvent {
     #[serde(rename = "_data", default)]
     pub data: Value,
 }
+
+wire_model!(response GroupParticipantsEvent {
+    change = "type", timestamp, group, participants, data = "_data",
+});
 
 /// `type` in [`GroupParticipantsEvent`]. Unknown names keep their string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -329,6 +373,8 @@ pub struct ChatArchive {
     pub archived: bool,
 }
 
+wire_model!(response ChatArchive { id, timestamp, archived });
+
 /// `Label`: the `label.upsert` and `label.deleted` payload, and `label` in
 /// [`LabelChatAssociation`] (research §4.11).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -353,6 +399,8 @@ pub struct Label {
     pub is_active: Option<bool>,
 }
 
+wire_model!(response Label { id, name, color, color_hex, label_type = "type", is_active });
+
 /// `LabelChatAssociation`: the `label.chat.added` and `label.chat.deleted`
 /// payload.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -367,6 +415,8 @@ pub struct LabelChatAssociation {
     #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub label: Option<Label>,
 }
+
+wire_model!(response LabelChatAssociation { label_id, chat_id, label });
 
 /// `CallData`: the `call.received`, `call.accepted` and `call.rejected`
 /// payload (research §4.9).
@@ -391,6 +441,8 @@ pub struct CallData {
     pub data: Value,
 }
 
+wire_model!(response CallData { id, from, timestamp, is_video, is_group, data = "_data" });
+
 /// `PollVotePayload`: the `poll.vote` and `poll.vote.failed` payload
 /// (research §4.11). On `poll.vote.failed` the vote couldn't be decrypted
 /// and `selected_options` is empty.
@@ -404,6 +456,8 @@ pub struct PollVotePayload {
     #[serde(rename = "_data", default)]
     pub data: Value,
 }
+
+wire_model!(response PollVotePayload { vote, poll, data = "_data" });
 
 /// `vote` in [`PollVotePayload`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -430,6 +484,10 @@ pub struct PollVote {
     pub participant: Option<String>,
 }
 
+wire_model!(response PollVote {
+    id, selected_options, timestamp, to, from, from_me, participant,
+});
+
 /// `poll` in [`PollVotePayload`]: the poll message.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -446,6 +504,10 @@ pub struct PollRef {
     /// The poll's author, in groups.
     pub participant: Option<String>,
 }
+
+wire_model!(response PollRef { id, to, from, from_me, participant });
+
+wire_leaf!(PresenceStatus, ParticipantsChange);
 
 #[cfg(test)]
 mod tests {

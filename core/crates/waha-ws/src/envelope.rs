@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
-use waha_types::{Engine, MeInfo, WahaEnvironment};
+use waha_types::{Engine, MeInfo, WahaEnvironment, wire_leaf, wire_model};
 
 use crate::event::{Event, PayloadError};
 
@@ -40,7 +40,12 @@ pub struct Envelope {
     pub payload: Event,
 }
 
-waha_types::wire_leaf!(Envelope);
+wire_model!(response Envelope as RawEnvelope {
+    id, timestamp, event, session, metadata, me, engine, environment, payload,
+});
+
+// The contract test compares the payload's own model, `EVENT_MODELS`.
+wire_leaf!(Event);
 
 /// Why a frame was dropped. Logged by category only: a serde error's text
 /// can quote message content.
