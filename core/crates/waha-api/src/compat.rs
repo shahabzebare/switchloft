@@ -7,10 +7,8 @@
 //! checks that.
 
 use reqwest::Method;
-use serde::de::IgnoredAny;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::sessions::session_scope;
 use crate::{ApiError, WahaClient};
 
 impl WahaClient {
@@ -22,7 +20,8 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn compat_start(&self, name: &str) -> Result<(), ApiError> {
-        self.compat_post(name, "/api/sessions/start", &json!({ "name": name }))
+        let body = json!({ "name": name });
+        self.send_ignoring_body(name, Method::POST, "/api/sessions/start", Some(&body))
             .await
     }
 
@@ -37,13 +36,7 @@ impl WahaClient {
     /// Any [`ApiError`].
     pub async fn compat_stop(&self, name: &str) -> Result<(), ApiError> {
         let body = json!({ "name": name, "logout": false });
-        self.compat_post(name, "/api/sessions/stop", &body).await
-    }
-
-    /// The response isn't documented for these routes, so it is ignored.
-    async fn compat_post(&self, name: &str, path: &str, body: &Value) -> Result<(), ApiError> {
-        self.send::<_, IgnoredAny>(session_scope(name), Method::POST, path, Some(body))
-            .await?;
-        Ok(())
+        self.send_ignoring_body(name, Method::POST, "/api/sessions/stop", Some(&body))
+            .await
     }
 }

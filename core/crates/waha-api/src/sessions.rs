@@ -2,6 +2,7 @@
 //! sessions §2.3 and §3.1).
 
 use reqwest::Method;
+use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::json;
 use waha_types::{MeInfo, MessageCapping, ReachoutTimelock, WahaVersion};
@@ -119,14 +120,8 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn delete_session(&self, name: &str) -> Result<(), ApiError> {
-        self.send::<(), IgnoredAny>(
-            session_scope(name),
-            Method::DELETE,
-            &session_path(name),
-            None,
-        )
-        .await?;
-        Ok(())
+        self.send_ignoring_body::<()>(name, Method::DELETE, &session_path(name), None)
+            .await
     }
 
     /// `POST /api/sessions/{name}/start`. Starting a started session does
@@ -228,6 +223,25 @@ impl WahaClient {
     /// Otherwise any [`ApiError`].
     pub async fn capping(&self, session: &str) -> Result<MessageCapping, ApiError> {
         self.restriction(session, "capping").await
+    }
+
+    /// A request for the session `name` whose 2xx means it worked, whatever
+    /// the body: WAHA documents none for these routes.
+    pub(crate) async fn send_ignoring_body<B: Serialize + ?Sized>(
+        &self,
+        name: &str,
+        method: Method,
+        path: &str,
+        body: Option<&B>,
+    ) -> Result<(), ApiError> {
+        let result = self
+            .send::<B, IgnoredAny>(session_scope(name), method, path, body)
+            .await;
+        match result {
+            // `Decode` only comes from a 2xx, here one that isn't JSON.
+            Ok(_) | Err(ApiError::Decode { .. }) => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     /// `GET /api/sessions/{session}/{route}` for the two restriction routes,

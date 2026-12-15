@@ -2,7 +2,7 @@
 //! §4.8).
 
 use reqwest::Method;
-use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use waha_types::PasskeyChallenge;
@@ -112,13 +112,15 @@ impl WahaClient {
             phone_number,
             method,
         };
-        self.send(
-            session_scope(session),
-            Method::POST,
-            &auth_path(session, "request-code"),
-            Some(&body),
-        )
-        .await
+        let path = auth_path(session, "request-code");
+        let result = self
+            .send(session_scope(session), Method::POST, &path, Some(&body))
+            .await;
+        match result {
+            // A 2xx that isn't JSON: the request worked, but gave no code.
+            Err(ApiError::Decode { .. }) => Ok(PairingCode { code: None }),
+            result => result,
+        }
     }
 
     /// `GET /api/{session}/auth/passkey/challenge`: the WebAuthn request to
@@ -143,14 +145,9 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn submit_passkey(&self, session: &str, assertion: Value) -> Result<(), ApiError> {
-        self.send::<_, IgnoredAny>(
-            session_scope(session),
-            Method::POST,
-            &auth_path(session, "passkey"),
-            Some(&assertion),
-        )
-        .await?;
-        Ok(())
+        let path = auth_path(session, "passkey");
+        self.send_ignoring_body(session, Method::POST, &path, Some(&assertion))
+            .await
     }
 
     /// `GET /api/{session}/auth/passkey/confirmation`: the code to compare
@@ -174,14 +171,9 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn confirm_passkey(&self, session: &str) -> Result<(), ApiError> {
-        self.send::<(), IgnoredAny>(
-            session_scope(session),
-            Method::POST,
-            &auth_path(session, "passkey/confirm"),
-            None,
-        )
-        .await?;
-        Ok(())
+        let path = auth_path(session, "passkey/confirm");
+        self.send_ignoring_body::<()>(session, Method::POST, &path, None)
+            .await
     }
 
     /// A `GET` that WAHA answers with 422 when nothing is pending.
