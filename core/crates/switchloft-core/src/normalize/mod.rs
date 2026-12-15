@@ -188,6 +188,10 @@ impl Normalizer {
     /// and after a `null` the server isn't asked about it again for 24 h
     /// (R7). Failures aren't remembered.
     ///
+    /// The caller must check `can(ChatsApi)` for the session first
+    /// ([`Action::ChatsApi`](crate::caps::Action::ChatsApi)), because this
+    /// doesn't: NOWEB knows LIDs only with its store switched on.
+    ///
     /// # Errors
     ///
     /// [`NormalizeError::Api`] when the server didn't answer: the canonical
@@ -238,6 +242,10 @@ impl Normalizer {
     /// one that brings nothing new: a server that ignores `offset` would
     /// never send a short one. Each page is stored, and its threads merged,
     /// in one write transaction.
+    ///
+    /// The caller must check `can(ChatsApi)` for the session first
+    /// ([`Action::ChatsApi`](crate::caps::Action::ChatsApi)), because this
+    /// doesn't: NOWEB knows LIDs only with its store switched on.
     ///
     /// # Errors
     ///
