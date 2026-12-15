@@ -35,6 +35,7 @@ Desktop build tools for your OS:
 | `just lint` | Runs clippy (warnings as errors) and `flutter analyze`, then `just check-secrets` |
 | `just run` | Runs the desktop app in debug mode |
 | `just check-secrets` | Fails if the bridge crate mentions `Secret`, `SecretStore` or `expose(`: secrets never cross the bridge |
+| `just contract-diff <old.json> <new.json>` | Shows what changed between two WAHA OpenAPI documents for the endpoints and events we use. See `tools/openapi/README.md` |
 
 ## CI and required checks
 
@@ -84,6 +85,8 @@ GitHub keeps at most 10 GB of caches per repo, evicts the least recently used en
 - `main` held 7.4 GB. The Flutter SDK entries are the largest: Linux 1.67 GB, Windows 1.87 GB and macOS 2.12 GB.
 - Each open pull request held 0.7–1.1 GB, mostly rust-cache entries for Linux and Windows.
 - The `cargokit-` cache adds one entry per OS on `main` and none for pull requests, about 0.4 GB in all (table above). Eviction removes the least recently used entries to stay at the limit.
+
+**Nightly contract:** [`nightly-contract.yml`](.github/workflows/nightly-contract.yml) compares the WAHA OpenAPI document that the contract test is pinned to with the newest one WAHA publishes. It fails when an endpoint or event we use changed, and its job summary says which. It isn't a required check. The contract test itself is part of `just test-rust`. See [`tools/openapi/README.md`](tools/openapi/README.md).
 
 **Spike builds:** for downloadable Windows and Linux builds of a branch, open *Actions → Spike builds → Run workflow* and enter the branch, tag or commit. Each build is uploaded as `switchloft-spike-<os>-<commit>` and kept for 14 days. Spike tasks add their files to its "Spike data" step.
 
