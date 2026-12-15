@@ -21,9 +21,12 @@ switchloft-sys.workspace = true
 # caps: reads session config_json (SessionFacts) and encodes learned
 # capabilities for the settings table.
 serde_json.workspace = true
-# caps: CapsError.
+# caps: CapsError. normalize: NormalizeError.
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "sync", "time"] }
+# normalize: `rt` for the tasks that outlive a caller who stops waiting.
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+# normalize: a span that names the server of a request.
+tracing.workspace = true
 
 [dev-dependencies]
 # normalize: integration tests run against the mock (Plan §9). A dev-only

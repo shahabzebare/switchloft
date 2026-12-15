@@ -2616,6 +2616,7 @@ dependencies = [
  "switchloft-voice",
  "thiserror",
  "tokio",
+ "tracing",
  "waha-api",
  "waha-mock",
  "waha-types",
