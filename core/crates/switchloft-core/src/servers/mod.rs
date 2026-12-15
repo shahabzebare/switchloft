@@ -37,7 +37,7 @@ use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::repo::settings;
 use switchloft_store::{Store, StoreError};
-use switchloft_sys::secrets::{KeyRef, Secret, SecretError, SecretStore};
+use switchloft_sys::secrets::{KeyRef, KeychainErrorKind, Secret, SecretError, SecretStore};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tracing::Instrument;
@@ -463,7 +463,8 @@ impl Servers {
             Some(key) => trimmed_key(&key),
             None => inner
                 .read_key(&current)
-                .await?
+                .await
+                .map_err(ServersError::from)?
                 .ok_or(UpdateServerError::KeyMissing)?,
         };
         let target = Target::new(base, &key)?;
@@ -518,7 +519,7 @@ impl Servers {
         for row in inner.store.read(servers::list).await? {
             match links.get(&row.id) {
                 Some(link) => link.socket.reconnect_now(),
-                None => inner.connect(&mut links, &row).await?,
+                None => inner.connect(&mut links, &row).await,
             }
         }
         Ok(())
@@ -778,27 +779,26 @@ impl Inner {
     }
 
     /// Starts one stored server's socket, or sets the state that says why it
-    /// can't.
-    async fn connect(&self, links: &mut Links, row: &Server) -> Result<(), ServersError> {
+    /// can't. It has no error to return: one server never stops the others.
+    async fn connect(&self, links: &mut Links, row: &Server) {
         let id = row.id;
         let Some(scope) = KeyScope::of(row) else {
             tracing::warn!(server = %id, "the stored key scope is unknown");
             self.states.set(id, ServerState::Unusable);
-            return Ok(());
+            return;
         };
         let key = match self.read_key(row).await {
             Ok(Some(key)) => key,
             Ok(None) => {
                 tracing::warn!(server = %id, "the keychain has no key for this server");
                 self.states.set(id, ServerState::KeyMissing);
-                return Ok(());
+                return;
             }
-            Err(ServersError::Secrets(error)) => {
+            Err(error) => {
                 tracing::warn!(server = %id, %error, "the key can't be read");
                 self.states.set(id, ServerState::KeyUnavailable(error));
-                return Ok(());
+                return;
             }
-            Err(error) => return Err(error),
         };
         match self.open_socket(id, &row.base_url, &scope, &key) {
             Ok(socket) => self.link(links, id, socket),
@@ -807,7 +807,6 @@ impl Inner {
                 self.states.set(id, ServerState::Unusable);
             }
         }
-        Ok(())
     }
 
     /// Starts a socket. It dials in the background, and what it sends waits
@@ -855,41 +854,44 @@ impl Inner {
 
     /// Stores a key, and gives it back.
     async fn put_key(&self, key_ref: KeyRef, key: Secret) -> Result<Secret, ServersError> {
-        self.with_secrets(move |secrets| {
-            secrets.put(&key_ref, &key)?;
+        let stored = self.with_secrets(key_ref, move |secrets, key_ref| {
+            secrets.put(key_ref, &key)?;
             Ok(key)
-        })
-        .await
+        });
+        Ok(stored.await?)
     }
 
     /// The key for the row's URL. `None` when the row names no key this build
     /// knows, too: another one could belong to another URL.
-    async fn read_key(&self, row: &Server) -> Result<Option<Secret>, ServersError> {
-        match used_key_ref(row) {
-            Some(key_ref) => {
-                self.with_secrets(move |secrets| secrets.get(&key_ref))
-                    .await
-            }
-            None => Ok(None),
-        }
+    async fn read_key(&self, row: &Server) -> Result<Option<Secret>, SecretError> {
+        let Some(key_ref) = used_key_ref(row) else {
+            return Ok(None);
+        };
+        self.with_secrets(key_ref, |secrets, key_ref| secrets.get(key_ref))
+            .await
     }
 
     async fn delete_key(&self, key_ref: KeyRef) -> Result<(), ServersError> {
-        self.with_secrets(move |secrets| secrets.delete(&key_ref))
-            .await
+        let deleted = self.with_secrets(key_ref, |secrets, key_ref| secrets.delete(key_ref));
+        Ok(deleted.await?)
     }
 
-    /// Runs a keychain call on a blocking thread. It has no timeout: the OS
-    /// may be asking the user for access.
+    /// Runs a keychain call for one entry on a blocking thread. It has no
+    /// timeout: the OS may be asking the user for access. A panic in the call
+    /// is an error of that entry like any other.
     async fn with_secrets<T: Send + 'static>(
         &self,
-        op: impl FnOnce(&dyn SecretStore) -> Result<T, SecretError> + Send + 'static,
-    ) -> Result<T, ServersError> {
+        key_ref: KeyRef,
+        op: impl FnOnce(&dyn SecretStore, &KeyRef) -> Result<T, SecretError> + Send + 'static,
+    ) -> Result<T, SecretError> {
         let secrets = Arc::clone(&self.secrets);
-        let result = tokio::task::spawn_blocking(move || op(&*secrets))
+        let entry = key_ref.clone();
+        tokio::task::spawn_blocking(move || op(&*secrets, &entry))
             .await
-            .map_err(|_| ServersError::TaskFailed)?;
-        Ok(result?)
+            .unwrap_or(Err(SecretError::Keychain {
+                key_ref,
+                kind: KeychainErrorKind::Other,
+            }))
     }
 }
 
