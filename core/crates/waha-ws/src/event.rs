@@ -2,7 +2,7 @@
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use waha_types::{SessionStatusBody, WaMessage};
+use waha_types::{SessionStatusBody, Shape, WaMessage};
 
 use crate::payload::{
     CallData, ChatArchive, ChatPresences, GroupJoin, GroupLeave, GroupParticipantsEvent,
@@ -77,6 +77,19 @@ pub enum Event {
         payload: Value,
     },
 }
+
+/// A typed event and the fields of its payload, for the contract test (spec
+/// M1-07).
+#[derive(Debug, Clone, Copy)]
+pub struct EventModel {
+    /// The event's wire name, for example `message.any`.
+    pub event: &'static str,
+    /// The payload's model.
+    pub payload: fn() -> Shape,
+}
+
+/// Every typed event, in the order of [`crate::DEFAULT_EVENTS`].
+pub static EVENT_MODELS: &[EventModel] = &[];
 
 /// Why a payload isn't typed.
 pub(crate) enum PayloadError {
@@ -160,6 +173,7 @@ mod tests {
     use super::*;
     use crate::config::DEFAULT_EVENTS;
     use serde_json::json;
+    use waha_types::Model;
 
     /// The smallest payload each event accepts.
     fn minimal(name: &str) -> Value {
@@ -198,6 +212,43 @@ mod tests {
             assert!(!matches!(event, Event::Unknown { .. }), "{name}");
             assert_eq!(event.name(), name);
         }
+    }
+
+    fn payload_model(name: &str) -> Model {
+        let model = EVENT_MODELS.iter().find(|model| model.event == name);
+        let model = model.unwrap_or_else(|| panic!("{name} has no model"));
+        match (model.payload)() {
+            Shape::Object(model) => model,
+            other => panic!("{name}: expected an object, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_default_event_has_a_payload_model() {
+        let names: Vec<&str> = EVENT_MODELS.iter().map(|model| model.event).collect();
+        assert_eq!(names, DEFAULT_EVENTS);
+        // The model is the one that the name decodes to.
+        for (name, model) in [
+            ("session.status", "SessionStatusBody"),
+            ("message.any", "WaMessage"),
+            ("message.ack.group", "MessageAck"),
+            ("presence.update", "ChatPresences"),
+            ("poll.vote.failed", "PollVotePayload"),
+        ] {
+            assert_eq!(payload_model(name).name, model, "{name}");
+        }
+    }
+
+    /// `MessageEdited` flattens a message, so serde can't list its names.
+    #[test]
+    fn the_edited_message_model_has_the_message_and_the_edited_id() {
+        let names = |model: Model| -> Vec<String> {
+            let fields = model.fields.into_iter();
+            fields.map(|field| field.name).collect()
+        };
+        let mut expected = names(payload_model("message.any"));
+        expected.push("editedMessageId".to_owned());
+        assert_eq!(names(payload_model("message.edited")), expected);
     }
 
     #[test]
