@@ -17,17 +17,30 @@
 
 // Modules are private: every public item has one path, at the crate root.
 mod client;
+mod compat;
 mod error;
+mod models;
+mod pairing;
 mod path;
 mod ratelimit;
 mod retry;
+mod server;
+mod sessions;
 
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
 pub use error::{ApiError, ConfigError, NetworkKind};
+pub use models::session::{
+    App, ClientDeviceConfig, ConfigField, GowsConfig, GowsStorageConfig, IgnoreConfig, NowebConfig,
+    NowebStoreConfig, ProxyConfig, SessionConfig, SessionCreateRequest, SessionDto, SessionInfo,
+    SessionTimestamps, SessionUpdateRequest, WebhookConfig, WebhookHeader, WebhookHmac,
+    WebhookRetries, WebjsConfig,
+};
+pub use pairing::{CodeMethod, PairingCode, PasskeyConfirmation, QrCode};
 pub use ratelimit::RateLimit;
 /// The URL type of [`ClientConfig::base_url`], re-exported from reqwest.
 pub use reqwest::Url;
 pub use retry::RetryPolicy;
+pub use server::{HealthReport, ServerEnvironment, ServerStatus};
 
 /// The crate's package name, used by the workspace smoke tests.
 pub fn crate_name() -> &'static str {
