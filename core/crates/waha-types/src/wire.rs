@@ -14,7 +14,9 @@
 
 use std::collections::BTreeMap;
 
-use serde::de::DeserializeOwned;
+use serde::de::value::Error;
+use serde::de::{DeserializeOwned, Error as _, Visitor};
+use serde::{Deserializer, forward_to_deserialize_any};
 use serde_json::{Map, Number, Value};
 
 /// A type that is, or is part of, a JSON body.
@@ -113,13 +115,57 @@ impl Shape {
 /// decode as a plain struct.
 #[doc(hidden)]
 pub fn decoded_fields<T: DeserializeOwned>() -> Option<&'static [&'static str]> {
-    None
+    let mut fields = None;
+    // Always an error: there is nothing to decode, only names to note.
+    let _ = T::deserialize(NameProbe(&mut fields));
+    fields
+}
+
+/// A deserializer without data. A derived `Deserialize` passes its field
+/// names to `deserialize_struct`, and this one keeps them.
+struct NameProbe<'a>(&'a mut Option<&'static [&'static str]>);
+
+impl NameProbe<'_> {
+    fn no_data<T>() -> Result<T, Error> {
+        Err(Error::custom("the probe has no data"))
+    }
+}
+
+impl<'de> Deserializer<'de> for NameProbe<'_> {
+    type Error = Error;
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        fields: &'static [&'static str],
+        _visitor: V,
+    ) -> Result<V::Value, Error> {
+        *self.0 = Some(fields);
+        Self::no_data()
+    }
+
+    fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Error> {
+        Self::no_data()
+    }
+
+    forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map enum identifier ignored_any
+    }
 }
 
 /// The field's name as `#[serde(rename_all = "camelCase")]` writes it.
 #[doc(hidden)]
 pub fn camel_case(field: &str) -> String {
-    field.to_owned()
+    let mut words = field.split('_');
+    let mut name = words.next().unwrap_or_default().to_owned();
+    for word in words {
+        let mut letters = word.chars();
+        name.extend(letters.next().map(|first| first.to_ascii_uppercase()));
+        name.push_str(letters.as_str());
+    }
+    name
 }
 
 /// Implements [`WireType`] for a model by listing its fields.
