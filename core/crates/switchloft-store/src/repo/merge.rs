@@ -102,11 +102,12 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
 ///   on one message, the newer reaction and the higher ack stay.
 /// - **Queued sends and label links** move.
 /// - **The chat row** keeps `into`'s row id. Unread counts and unread
-///   mentions add up, and the newer last message wins. For the columns #66
-///   doesn't name, nothing the user set is lost: a name, avatar, draft or
-///   raw data missing from `into` comes from `from`, the chat is pinned when
-///   either was, archived only when both were, and muted until the later
-///   time.
+///   mentions add up, and the newer last message wins: in the same second,
+///   the one with the higher row id, as the thread shows them. For the
+///   columns #66 doesn't name, nothing the user set is lost: a name, avatar,
+///   draft or raw data missing from `into` comes from `from`, the chat is
+///   pinned when either was, archived only when both were, and muted until
+///   the later time.
 /// - **Without a row for `into`**, the row of `from` becomes that chat and
 ///   keeps its row id.
 ///
@@ -133,7 +134,14 @@ pub fn merge_into(
     let Some(other) = chats::get(conn, session, from)? else {
         return Ok(None);
     };
-    let mut merged = match chats::get(conn, session, into)? {
+    let survivor = chats::get(conn, session, into)?;
+    // In the order a thread is read: by `(ts, pk)`.
+    let last = survivor
+        .iter()
+        .chain([&other])
+        .map(|stored| last_message(&stored.chat, &kept_for))
+        .max();
+    let mut merged = match survivor {
         None => StoredChat {
             pk: other.pk,
             chat: Chat {
@@ -152,12 +160,24 @@ pub fn merge_into(
             }
         }
     };
-    if let Some(last) = &mut merged.chat.last_msg_pk {
-        // The last message can be a copy that was just dropped.
-        *last = kept_for.get(last).copied().unwrap_or(*last);
+    if let Some((last_ts, last_msg_pk)) = last {
+        merged.chat.last_ts = last_ts;
+        merged.chat.last_msg_pk = last_msg_pk;
     }
     chats::replace(conn, &merged)?;
     Ok(Some(merged))
+}
+
+/// The time and row id of the chat's last message. When that message is a
+/// copy that was just dropped, it is the one kept for it.
+fn last_message(
+    chat: &Chat,
+    kept_for: &BTreeMap<MessagePk, MessagePk>,
+) -> (i64, Option<MessagePk>) {
+    let pk = chat
+        .last_msg_pk
+        .map(|pk| kept_for.get(&pk).copied().unwrap_or(pk));
+    (chat.last_ts, pk)
 }
 
 /// Moves the messages of `from`, dropping the copies, and files the person's
@@ -370,16 +390,10 @@ fn is_blank(text: Option<&str>) -> bool {
     text.is_none_or(str::is_empty)
 }
 
-/// The surviving chat with `other` folded into it (see [`merge_into`]).
+/// The surviving chat with `other` folded into it, all but the last message
+/// (see [`merge_into`]).
 fn fold_chats(survivor: Chat, other: Chat) -> Chat {
-    let last_msg_pk = match other.last_ts.cmp(&survivor.last_ts) {
-        Ordering::Greater => other.last_msg_pk,
-        Ordering::Equal => survivor.last_msg_pk.or(other.last_msg_pk),
-        Ordering::Less => survivor.last_msg_pk,
-    };
     Chat {
-        last_msg_pk,
-        last_ts: survivor.last_ts.max(other.last_ts),
         unread: survivor.unread.saturating_add(other.unread),
         unread_mentions: survivor
             .unread_mentions
