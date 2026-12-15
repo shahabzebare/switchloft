@@ -1289,10 +1289,25 @@ mod tests {
             })
     }
 
+    /// The message without its content: what a revoke can have deleted.
+    fn without_content(message: Message) -> Message {
+        Message {
+            body: None,
+            has_media: false,
+            media_hash: None,
+            quoted_msg_id: None,
+            quoted_body: None,
+            extra_json: None,
+            raw_json: None,
+            ..message
+        }
+    }
+
     proptest! {
         /// AC3 for what a message says: which of the two copies stays makes
-        /// no difference. The one exception is a revoked copy without its
-        /// text, which stays without.
+        /// no difference. The one exception is the content of a revoked copy
+        /// whose text is gone. When that copy stays, it keeps what content it
+        /// has and gets no more.
         #[test]
         fn prop_two_copies_give_the_same_message_whichever_stays(
             one in arb_copy(),
@@ -1300,10 +1315,20 @@ mod tests {
         ) {
             let text_is_gone = |m: &Message| m.revoked && is_blank(m.body.as_deref());
             let merged = fold_messages(one.clone(), other.clone());
+            let swapped = fold_messages(other.clone(), one.clone());
             if text_is_gone(&one) {
-                prop_assert!(text_is_gone(&merged));
+                let only_the_rest_changed = Message {
+                    edited_at: merged.edited_at,
+                    ack: merged.ack,
+                    temp_id: merged.temp_id.clone(),
+                    sender_id: merged.sender_id.clone(),
+                    source: merged.source.clone(),
+                    ..one
+                };
+                prop_assert_eq!(&merged, &only_the_rest_changed);
+                prop_assert_eq!(without_content(merged), without_content(swapped));
             } else if !text_is_gone(&other) {
-                prop_assert_eq!(merged, fold_messages(other, one));
+                prop_assert_eq!(merged, swapped);
             }
         }
     }
@@ -1311,9 +1336,10 @@ mod tests {
     /// The sender deleted the message for everyone, and its row has no text,
     /// stored as NULL or as an empty string. A copy that still has the text
     /// doesn't bring it back, also when the copy has a later edit: not as
-    /// text, quote or payload, and not in search.
+    /// text, quote or payload, and not in search. Nor does its photo or voice
+    /// note come back.
     #[test]
-    fn merge_never_gives_a_revoked_message_its_text_back() {
+    fn merge_never_gives_a_revoked_message_its_content_back() {
         for no_text in [None, Some(String::new())] {
             for edited_at in [None, Some(15)] {
                 let (kept, copy) = two_copies();
@@ -1324,6 +1350,8 @@ mod tests {
                 };
                 let copy = Message {
                     body: Some("the secret plan".to_owned()),
+                    has_media: true,
+                    media_hash: Some("secret-photo".to_owned()),
                     quoted_msg_id: Some("QUOTED".to_owned()),
                     quoted_body: Some("which secret".to_owned()),
                     extra_json: Some(r#"{"poll":"secret"}"#.to_owned()),
