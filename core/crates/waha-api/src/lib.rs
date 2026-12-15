@@ -36,8 +36,8 @@ pub use error::{ApiError, ConfigError, NetworkKind};
 pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};
 pub use models::people::{ContactPicture, ContactsSortBy, LidPair, NumberStatus, Picture};
 pub use models::send::{
-    EditMessageRequest, FileInput, FileSource, Mention, NewMessageId, SendFileRequest, SendResult,
-    SendTextRequest, SendVideoRequest, SendVoiceRequest, VideoFile,
+    EditMessageRequest, FileInput, FileSource, Mention, NewMessageId, SeenMessages,
+    SendFileRequest, SendResult, SendTextRequest, SendVideoRequest, SendVoiceRequest, VideoFile,
 };
 pub use models::session::{
     App, ClientDeviceConfig, ConfigField, GowsConfig, GowsStorageConfig, IgnoreConfig, NowebConfig,

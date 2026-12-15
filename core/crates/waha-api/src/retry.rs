@@ -9,7 +9,9 @@ use reqwest::Method;
 use crate::ApiError;
 
 /// How a failed `GET` is retried. `POST`, `PUT`, `PATCH` and `DELETE` are
-/// never retried by this client.
+/// never retried by this client, and neither are the `GET`s of
+/// [`WahaClient::timelock`](crate::WahaClient::timelock) and
+/// [`WahaClient::capping`](crate::WahaClient::capping).
 ///
 /// Delays grow by a factor of 2 from `min_delay`, each with up to 100% random
 /// jitter added: with the defaults, about 0.5–1 s, 1–2 s, then 2–4 s.

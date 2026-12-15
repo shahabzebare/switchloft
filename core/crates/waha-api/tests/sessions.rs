@@ -139,6 +139,33 @@ async fn list_sessions_always_asks_for_all_and_can_expand_apps() {
     }
 }
 
+/// M1-06b, R3: one odd session must not lose the others.
+#[tokio::test]
+async fn list_sessions_keeps_every_session_when_one_has_null_timestamps() {
+    let body = json!([
+        session_info(),
+        { "name": "odd", "status": "WORKING", "timestamps": null },
+        { "name": "last", "status": "STOPPED", "timestamps": { "activity": 5 } }
+    ]);
+    let server = server_with(reply(200, &body)).await;
+    let sessions = client(&server)
+        .list_sessions(false)
+        .await
+        .expect("every session decodes");
+    let activity: Vec<_> = sessions
+        .iter()
+        .map(|session| (session.name.as_str(), session.timestamps.activity))
+        .collect();
+    assert_eq!(
+        activity,
+        [
+            ("default", Some(1_700_000_000_000)),
+            ("odd", None),
+            ("last", Some(5))
+        ]
+    );
+}
+
 #[tokio::test]
 async fn get_session_returns_one_session_and_can_expand_apps() {
     for (expand_apps, query) in [(false, None), (true, Some("expand=apps"))] {
@@ -377,6 +404,38 @@ async fn timelock_and_capping_send_nothing_to_a_server_before_2026_8_1() {
         }
     }
     assert!(received(&server).await.is_empty(), "nothing was sent");
+}
+
+/// Statuses for which every other `GET` is retried. The two restriction
+/// requests aren't: each one asks WhatsApp (M1-06b, R2).
+const RETRIED_STATUSES: [u16; 2] = [503, 429];
+
+#[tokio::test]
+async fn timelock_is_sent_once_when_it_fails() {
+    for status in RETRIED_STATUSES {
+        for version in allowed_versions() {
+            let server = server_with(reply(status, &json!({ "message": "busy" }))).await;
+            let client = client(&server);
+            client.set_server_version(version);
+            let err = client.timelock(ODD_NAME).await.expect_err("refused");
+            assert_eq!(err.status(), Some(status), "{err:?}");
+            assert_only_request(&server, request("GET", &odd_path("/timelock"))).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn capping_is_sent_once_when_it_fails() {
+    for status in RETRIED_STATUSES {
+        for version in allowed_versions() {
+            let server = server_with(reply(status, &json!({ "message": "busy" }))).await;
+            let client = client(&server);
+            client.set_server_version(version);
+            let err = client.capping(ODD_NAME).await.expect_err("refused");
+            assert_eq!(err.status(), Some(status), "{err:?}");
+            assert_only_request(&server, request("GET", &odd_path("/capping"))).await;
+        }
+    }
 }
 
 // ---- R9: the session's rate-limit scope -------------------------------------

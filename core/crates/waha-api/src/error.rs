@@ -182,7 +182,19 @@ impl ApiError {
 
     /// The server's message (scrubbed), when the response had one.
     ///
-    /// **Privacy:** it can hold phone numbers; don't log it at `info` or above.
+    /// **Secrets and privacy:** the text comes from the server. Scrubbing
+    /// takes out only the API key, so it can still repeat other secrets, such
+    /// as a proxy password, and personal data, such as phone numbers. Never
+    /// log it above `debug`.
+    ///
+    /// Never pass it over the bridge for a call that uses
+    /// `ResponseRule::PrivateBody`, which this client itself doesn't log at
+    /// any level. Those are the calls that read, send or act on a session's
+    /// config (such as [`list_sessions`](crate::WahaClient::list_sessions) and
+    /// [`start`](crate::WahaClient::start)),
+    /// [`server_environment`](crate::WahaClient::server_environment),
+    /// [`submit_passkey`](crate::WahaClient::submit_passkey) and
+    /// [`confirm_passkey`](crate::WahaClient::confirm_passkey).
     pub fn message(&self) -> Option<&str> {
         self.response_fields()
             .and_then(|(message, _)| message.as_deref())

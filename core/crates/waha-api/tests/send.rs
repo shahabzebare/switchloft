@@ -6,8 +6,8 @@ mod support;
 use serde_json::{Value, json};
 use support::{Sent, Server, chat};
 use waha_api::{
-    ApiError, EditMessageRequest, FileInput, FileSource, Mention, SendFileRequest, SendResult,
-    SendTextRequest, SendVideoRequest, SendVoiceRequest, VideoFile,
+    ApiError, EditMessageRequest, FileInput, FileSource, Mention, SeenMessages, SendFileRequest,
+    SendResult, SendTextRequest, SendVideoRequest, SendVoiceRequest, VideoFile,
 };
 use waha_types::{Ack, MessageId, WahaVersion};
 use wiremock::ResponseTemplate;
@@ -417,7 +417,7 @@ async fn send_seen_posts_message_ids_and_participant_only_when_given() {
     let server = Server::answering(created(json!({}))).await;
     server
         .client
-        .send_seen("default", &chat("111@c.us"), &[], None)
+        .send_seen("default", &chat("111@c.us"), SeenMessages::AllUnread, None)
         .await
         .expect("the chat is seen");
     server
@@ -425,10 +425,10 @@ async fn send_seen_posts_message_ids_and_participant_only_when_given() {
         .send_seen(
             "default",
             &chat("111@g.us"),
-            &[
+            SeenMessages::Only(&[
                 message_id("false_111@g.us_AAAA_333@c.us"),
                 message_id("false_111@g.us_BBBB_333@c.us"),
-            ],
+            ]),
             Some(&chat("333@c.us")),
         )
         .await
@@ -456,6 +456,26 @@ async fn send_seen_posts_message_ids_and_participant_only_when_given() {
             ),
         ]
     );
+}
+
+/// WAHA reads a request without ids as "every unread message", so a list that
+/// a caller filtered down to nothing must not become one (M1-06b, R5).
+#[tokio::test]
+async fn send_seen_with_an_empty_list_sends_nothing() {
+    let server = Server::answering(created(json!({}))).await;
+    for participant in [None, Some(&chat("333@c.us"))] {
+        server
+            .client
+            .send_seen(
+                "default",
+                &chat("111@g.us"),
+                SeenMessages::Only(&[]),
+                participant,
+            )
+            .await
+            .expect("there is nothing to mark");
+    }
+    assert_eq!(server.requests().await, []);
 }
 
 #[tokio::test]
@@ -509,7 +529,12 @@ async fn message_ids_in_bodies_never_hold_s_whatsapp_net() {
         .await
         .expect("the reaction is set");
     client
-        .send_seen("default", &chat("1@g.us"), std::slice::from_ref(&raw), None)
+        .send_seen(
+            "default",
+            &chat("1@g.us"),
+            SeenMessages::Only(std::slice::from_ref(&raw)),
+            None,
+        )
         .await
         .expect("the message is seen");
     let reply = SendTextRequest {
