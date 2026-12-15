@@ -30,6 +30,7 @@ mod aliases;
 mod lookups;
 mod merge;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -233,8 +234,10 @@ impl Normalizer {
     }
 
     /// Learns every pair the server knows for this session:
-    /// `GET /api/{session}/lids`, page by page until a short page (R3). Each
-    /// page is stored, and its threads merged, in one write transaction.
+    /// `GET /api/{session}/lids`, page by page until a short page (R3), or
+    /// one that brings nothing new: a server that ignores `offset` would
+    /// never send a short one. Each page is stored, and its threads merged,
+    /// in one write transaction.
     ///
     /// # Errors
     ///
@@ -249,14 +252,22 @@ impl Normalizer {
         let span = request_span(session);
         async {
             let mut offset = 0;
+            // Every row so far, also those that are no pair: a full page of
+            // them isn't the end.
+            let mut seen = HashSet::new();
             loop {
-                let page = client.lids(&session.name, LID_PAGE, offset).await?;
+                let mut page = client.lids(&session.name, LID_PAGE, offset).await?;
+                let is_last = page.len() < LID_PAGE as usize;
+                page.retain(|row| seen.insert((row.lid.clone(), row.pn.clone())));
+                if page.is_empty() {
+                    return Ok(());
+                }
                 let pairs = page
                     .iter()
-                    .filter_map(|pair| lid_pair(pair.lid.as_deref()?, pair.pn.as_deref()?))
+                    .filter_map(|row| lid_pair(row.lid.as_deref()?, row.pn.as_deref()?))
                     .collect();
                 self.learn(session, pairs, AliasSource::LidList).await?;
-                if page.len() < LID_PAGE as usize {
+                if is_last {
                     return Ok(());
                 }
                 offset += LID_PAGE;
