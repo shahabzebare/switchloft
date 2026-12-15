@@ -7,8 +7,11 @@
 //! [`Servers::connect_all`] starts every socket again, without a probe.
 //!
 //! **The key.** It arrives once, as a [`Secret`], and is stored in the
-//! keychain only, under a name made from the server's id. The database row,
-//! the errors and the log lines never hold it.
+//! keychain only, under one of two names made from the server's id. The
+//! database row, the errors and the log lines never hold it. The row says
+//! which name holds the key for its URL, so a new URL and key take effect in
+//! one write, and a crash never pairs a key with another server's URL
+//! (`Inner::change`).
 //!
 //! **Key scope.** An admin key reaches every session, and its socket asks for
 //! `session=*`. A key that gets 403 on `GET /api/sessions` is taken for a
@@ -439,10 +442,8 @@ impl Servers {
         }
         let one_at_a_time = Arc::clone(&inner.updates).lock_owned().await;
         let current = inner
-            .store
-            .read(move |conn| servers::get(conn, id))
-            .await
-            .map_err(ServersError::from)?
+            .row(id)
+            .await?
             .ok_or(UpdateServerError::UnknownServer)?;
         let normalize = |url: &str| BaseUrl::normalize(url).map_err(AddServerError::InvalidUrl);
         let moved_to = base_url
@@ -460,7 +461,7 @@ impl Servers {
         let key = match api_key {
             Some(key) => trimmed_key(&key),
             None => inner
-                .read_key(id)
+                .read_key(&current)
                 .await?
                 .ok_or(UpdateServerError::KeyMissing)?,
         };
@@ -587,7 +588,7 @@ impl Inner {
         sessions: Vec<Session>,
         key: Secret,
     ) -> Result<Secret, ServersError> {
-        let key = self.put_key(row.id, key).await?;
+        let key = self.put_key(KeyRef::for_server(&row.id), key).await?;
         self.store
             .write(move |conn| {
                 servers::insert(conn, &row)?;
@@ -603,7 +604,7 @@ impl Inner {
     /// Removes what a failed add may have stored (R5). It tries both parts
     /// whatever failed: an error can come after the work was done.
     async fn undo_save(&self, id: ServerId) {
-        if let Err(error) = self.delete_key(id).await {
+        if let Err(error) = self.delete_key(KeyRef::for_server(&id)).await {
             tracing::warn!(server = %id, %error, "a failed add may have left its key behind");
         }
         let deleted = self
@@ -638,6 +639,11 @@ impl Inner {
         Ok(())
     }
 
+    /// The server's row, if it is still there.
+    async fn row(&self, id: ServerId) -> Result<Option<Server>, ServersError> {
+        Ok(self.store.read(move |conn| servers::get(conn, id)).await?)
+    }
+
     /// Stores a new name, or nothing when it is `None`.
     async fn rename(
         &self,
@@ -666,9 +672,22 @@ impl Inner {
 
     /// Stores a URL or key that passed the probe, and moves the socket over.
     ///
-    /// The old socket and key stay until everything else has worked: the new
-    /// socket is started first, because that can fail, then the row is
-    /// written, then the key.
+    /// The row names the keychain entry that holds the key for its URL, so
+    /// writing the row switches both at once:
+    ///
+    /// 1. A new key is stored under the name the row doesn't use.
+    /// 2. The row gets the new URL, the new key's name and the rest, in one
+    ///    write.
+    /// 3. The key that the row doesn't name is deleted: the old one, or the
+    ///    new one when a step failed.
+    ///
+    /// So if the app quits at any point, the next start finds the old URL
+    /// with the old key or the new URL with the new key. It can also leave
+    /// one key that no row names; the next change of the key replaces it,
+    /// and a remove deletes it.
+    ///
+    /// The new socket is started before all this, because that can fail too.
+    /// The old one runs until the change is stored.
     async fn change(
         &self,
         id: ServerId,
@@ -681,36 +700,68 @@ impl Inner {
         self.check_not_taken(id, base_url, Some(&change.scope.to_text()))
             .await?;
         let socket = self.open_socket(id, base_url, &change.scope, &key)?;
-        let (before, after) = self
-            .store
+        let stored = self
+            .store_change(id, change, is_new_key.then_some(key))
+            .await;
+        if stored.is_ok() {
+            if let Some(old) = links.remove(&id) {
+                old.stop().await;
+            }
+            self.link(&mut links, id, socket);
+            tracing::info!(server = %id, "server changed");
+        }
+        if is_new_key {
+            self.delete_unused_key(id).await;
+        }
+        stored
+    }
+
+    /// Steps 1 and 2 of [`Inner::change`].
+    async fn store_change(
+        &self,
+        id: ServerId,
+        change: RowChange,
+        new_key: Option<Secret>,
+    ) -> Result<Server, UpdateServerError> {
+        let mut new_ref = None;
+        if let Some(key) = new_key {
+            let current = self
+                .row(id)
+                .await?
+                .ok_or(UpdateServerError::UnknownServer)?;
+            let key_ref = unused_key_ref(&current);
+            self.put_key(key_ref.clone(), key).await?;
+            new_ref = Some(key_ref.to_string());
+        }
+        self.store
             .write(move |conn| {
-                let Some(before) = servers::get(conn, id)? else {
+                let Some(row) = servers::get(conn, id)? else {
                     return Ok(None);
                 };
-                let after = change.apply_to(before.clone());
-                servers::update(conn, &after)?;
-                Ok(Some((before, after)))
+                let mut row = change.apply_to(row);
+                row.key_ref = new_ref.or(row.key_ref);
+                servers::update(conn, &row)?;
+                Ok(Some(row))
             })
             .await
             .map_err(ServersError::from)?
             // Removed while it was probed.
-            .ok_or(UpdateServerError::UnknownServer)?;
-        if is_new_key && let Err(error) = self.put_key(id, key).await {
-            let restored = self
-                .store
-                .write(move |conn| servers::update(conn, &before))
-                .await;
-            if let Err(error) = restored {
-                tracing::warn!(server = %id, %error, "a failed update may have left its row behind");
-            }
-            return Err(error.into());
+            .ok_or(UpdateServerError::UnknownServer)
+    }
+
+    /// Deletes the key that the server's row doesn't name, if there is one.
+    /// It goes by the row as it is, so the key in use stays whatever failed
+    /// before.
+    async fn delete_unused_key(&self, id: ServerId) {
+        let deleted = match self.row(id).await {
+            Ok(Some(row)) => self.delete_key(unused_key_ref(&row)).await,
+            // A remove deletes both.
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = deleted {
+            tracing::warn!(server = %id, %error, "an unused key may be left in the keychain");
         }
-        if let Some(old) = links.remove(&id) {
-            old.stop().await;
-        }
-        self.link(&mut links, id, socket);
-        tracing::info!(server = %id, "server changed");
-        Ok(after)
     }
 
     /// See [`Servers::remove`]. The row goes last: while it is there, the
@@ -721,7 +772,10 @@ impl Inner {
             link.stop().await;
         }
         self.states.map().remove(&id);
-        self.delete_key(id).await?;
+        // A crash during a change can have left a second one.
+        for key_ref in KeyRef::all_for_server(&id) {
+            self.delete_key(key_ref).await?;
+        }
         self.caps.forget(id).await;
         self.store
             .write(move |conn| {
@@ -742,7 +796,7 @@ impl Inner {
             self.states.set(id, ServerState::Unusable);
             return Ok(());
         };
-        let key = match self.read_key(id).await {
+        let key = match self.read_key(row).await {
             Ok(Some(key)) => key,
             Ok(None) => {
                 tracing::warn!(server = %id, "the keychain has no key for this server");
@@ -801,22 +855,29 @@ impl Inner {
         );
     }
 
-    /// Stores the server's key, and gives it back.
-    async fn put_key(&self, id: ServerId, key: Secret) -> Result<Secret, ServersError> {
+    /// Stores a key, and gives it back.
+    async fn put_key(&self, key_ref: KeyRef, key: Secret) -> Result<Secret, ServersError> {
         self.with_secrets(move |secrets| {
-            secrets.put(&KeyRef::for_server(&id), &key)?;
+            secrets.put(&key_ref, &key)?;
             Ok(key)
         })
         .await
     }
 
-    async fn read_key(&self, id: ServerId) -> Result<Option<Secret>, ServersError> {
-        self.with_secrets(move |secrets| secrets.get(&KeyRef::for_server(&id)))
-            .await
+    /// The key for the row's URL. `None` when the row names no key this build
+    /// knows, too: another one could belong to another URL.
+    async fn read_key(&self, row: &Server) -> Result<Option<Secret>, ServersError> {
+        match used_key_ref(row) {
+            Some(key_ref) => {
+                self.with_secrets(move |secrets| secrets.get(&key_ref))
+                    .await
+            }
+            None => Ok(None),
+        }
     }
 
-    async fn delete_key(&self, id: ServerId) -> Result<(), ServersError> {
-        self.with_secrets(move |secrets| secrets.delete(&KeyRef::for_server(&id)))
+    async fn delete_key(&self, key_ref: KeyRef) -> Result<(), ServersError> {
+        self.with_secrets(move |secrets| secrets.delete(&key_ref))
             .await
     }
 
@@ -905,6 +966,24 @@ fn not_blank(text: &str) -> Option<&str> {
 /// socket's URL keeps them, and WAHA would answer 401 there.
 fn trimmed_key(typed: &Secret) -> Secret {
     Secret::new(typed.expose().trim().to_owned())
+}
+
+/// The name of the key that belongs to the row's URL, or `None` when the row
+/// names none this build knows.
+fn used_key_ref(row: &Server) -> Option<KeyRef> {
+    KeyRef::all_for_server(&row.id)
+        .into_iter()
+        .find(|key_ref| row.key_ref.as_deref() == Some(key_ref.as_str()))
+}
+
+/// The name to store a new key under: one the row doesn't use.
+fn unused_key_ref(row: &Server) -> KeyRef {
+    let [first, second] = KeyRef::all_for_server(&row.id);
+    if row.key_ref.as_deref() == Some(first.as_str()) {
+        second
+    } else {
+        first
+    }
 }
 
 /// A new URL or key for a stored server, after its probe (R6).
