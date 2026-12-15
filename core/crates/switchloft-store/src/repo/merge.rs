@@ -95,7 +95,9 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
 ///   dropped. What only the copy knew goes to the message that stays: its
 ///   reactions and receipts, a higher ack, a later edit, a revoke, and every
 ///   value the message that stays doesn't have, such as the text of a
-///   placeholder. Values it has stay as they are. A revoked message whose
+///   placeholder. Values it has stay as they are. That includes its `kind`,
+///   its `ts` and its own `raw_json`, so a placeholder that takes the copy's
+///   text can keep the `kind` it was stored with. A revoked message whose
 ///   text is gone doesn't get its content back: it takes no text, media,
 ///   quote, `extra_json` or `raw_json` from the copy.
 /// - **The person's reactions and receipts** under `from`, on every message
