@@ -12,3 +12,24 @@ workspace = true
 
 [dependencies]
 waha-types.workspace = true
+futures-util.workspace = true
+# Only for its level cap (see the workspace entry): tungstenite's trace lines
+# hold the raw handshake request.
+log.workspace = true
+rustls = { workspace = true, features = ["tls12", "aws_lc_rs"] }
+rustls-platform-verifier.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
+tracing.workspace = true
+
+[dev-dependencies]
+# Integration tests run against the mock (Plan §9). A dev-only edge: see
+# tools/checks/check-deps.sh.
+waha-mock = { path = "../waha-mock" }
+insta.workspace = true
+proptest.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+tracing-subscriber.workspace = true

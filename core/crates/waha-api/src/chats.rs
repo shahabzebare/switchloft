@@ -1,0 +1,226 @@
+//! The chats and messages read endpoints (spec M1-05; Plan §4.3, "Chats";
+//! research receiving §5.1).
+//!
+//! From server version 2026.3.1 on, every `GET` here sends `merge=true`, so
+//! a person's `@lid` and `@c.us` chats come back as one (R6). Older servers
+//! don't have the param, so it is left out for them and while the version
+//! isn't known.
+//!
+//! On NOWEB these return nothing unless the session's store is enabled.
+
+use reqwest::Method;
+use waha_types::{ChatId, MessageId, WaMessage, WahaVersion};
+
+use crate::models::chat::{ChatSummary, MessagesQuery, ReadMessages};
+use crate::path::segment;
+use crate::{ApiError, Scope, WahaClient};
+
+/// The chat id that stands for every chat of the session.
+const ALL_CHATS: &str = "all";
+
+/// A query param. Names can repeat.
+type Param = (&'static str, String);
+
+impl WahaClient {
+    /// One page of the session's chats, sorted by the time of their last
+    /// message: `GET /api/{session}/chats/overview`.
+    ///
+    /// `ids` keeps only those chats; an empty list keeps every chat. They all
+    /// go in the URL, so keep the list short: for more than about 400 ids
+    /// WAHA has a `POST` form, which is not in the MVP endpoint set.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn chats_overview(
+        &self,
+        session: &str,
+        limit: u32,
+        offset: u32,
+        ids: &[ChatId],
+    ) -> Result<Vec<ChatSummary>, ApiError> {
+        let mut query = vec![("limit", limit.to_string()), ("offset", offset.to_string())];
+        query.extend(ids.iter().map(|id| ("ids", id.to_string())));
+        query.extend(self.merge_param());
+        let path = format!("/api/{}/chats/overview", segment(session));
+        self.get(scope(session), &path, &query).await
+    }
+
+    /// Messages of one chat: `GET /api/{session}/chats/{chat}/messages`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn chat_messages(
+        &self,
+        session: &str,
+        chat: &ChatId,
+        query: &MessagesQuery,
+    ) -> Result<Vec<WaMessage>, ApiError> {
+        let path = messages_path(session, &chat.to_string());
+        self.history(session, &path, query).await
+    }
+
+    /// One message by its full id, with its latest ack:
+    /// `GET /api/{session}/chats/{chat}/messages/{id}`.
+    ///
+    /// With `download_media`, the server downloads the message's media before
+    /// it answers. That is also how to get a new link once the old one has
+    /// expired.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`], such as `NotFound` when there is no such message.
+    pub async fn message(
+        &self,
+        session: &str,
+        chat: &ChatId,
+        id: &MessageId,
+        download_media: bool,
+    ) -> Result<WaMessage, ApiError> {
+        let mut query = vec![download_media_param(download_media)];
+        query.extend(self.merge_param());
+        // The canonical form, so an `@s.whatsapp.net` id is never sent.
+        let id = segment(&id.canonical_string());
+        let path = format!("{}/{id}", messages_path(session, &chat.to_string()));
+        self.get(scope(session), &path, &query).await
+    }
+
+    /// Messages of every chat sent at or after `timestamp_gte` (Unix
+    /// seconds, inclusive), without media:
+    /// `GET /api/{session}/chats/all/messages`.
+    ///
+    /// **NOWEB and GOWS only.** WEBJS and WPP don't have the `all` chat.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`].
+    pub async fn all_messages(
+        &self,
+        session: &str,
+        timestamp_gte: i64,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<WaMessage>, ApiError> {
+        let query = MessagesQuery {
+            offset: Some(offset),
+            timestamp_gte: Some(timestamp_gte),
+            ..MessagesQuery::new(limit)
+        };
+        let path = messages_path(session, ALL_CHATS);
+        self.history(session, &path, &query).await
+    }
+
+    /// One message by its bare id (`3EB0…`), in whatever chat it is:
+    /// `GET /api/{session}/chats/all/messages/{id}`. Edits, revokes and
+    /// `replyTo` name their message by this id.
+    ///
+    /// **NOWEB and GOWS only.** WEBJS and WPP know neither the `all` chat nor
+    /// bare ids; use [`Self::message`] there.
+    ///
+    /// It sends no `downloadMedia`, so the server's own setting decides
+    /// whether it downloads the message's media first.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`]. `InvalidRequest`, with nothing sent, when `bare_id`
+    /// is empty, `.` or `..`.
+    pub async fn message_by_bare_id(
+        &self,
+        session: &str,
+        bare_id: &str,
+    ) -> Result<WaMessage, ApiError> {
+        let query: Vec<Param> = self.merge_param().into_iter().collect();
+        let path = format!("{}/{}", messages_path(session, ALL_CHATS), segment(bare_id));
+        self.get(scope(session), &path, &query).await
+    }
+
+    /// Marks the chat's unread messages as read, which sends read receipts:
+    /// `POST /api/{session}/chats/{chat}/messages/read`.
+    ///
+    /// `messages` is how many messages to look at, newest first, and `days`
+    /// how far back. With `None` the server uses its own defaults: 30
+    /// messages (100 in a group) and 7 days.
+    ///
+    /// Both go in the query, as the OpenAPI spec says. WAHA's docs show a
+    /// JSON body instead (research receiving §9, item 13).
+    ///
+    /// The call reaches WhatsApp, which marks the account online for 90 s and
+    /// silences the user's phone meanwhile (research receiving §9, item 19),
+    /// so make it only when the user reads the chat.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`]. The request is never retried.
+    pub async fn read_chat(
+        &self,
+        session: &str,
+        chat: &ChatId,
+        messages: Option<u32>,
+        days: Option<u32>,
+    ) -> Result<ReadMessages, ApiError> {
+        let mut query: Vec<Param> = Vec::new();
+        query.extend(messages.map(|count| ("messages", count.to_string())));
+        query.extend(days.map(|days| ("days", days.to_string())));
+        let path = format!("{}/read", messages_path(session, &chat.to_string()));
+        self.send_query(scope(session), Method::POST, &path, &query)
+            .await
+    }
+
+    /// A page of messages from `path`, one chat's or every chat's.
+    async fn history(
+        &self,
+        session: &str,
+        path: &str,
+        query: &MessagesQuery,
+    ) -> Result<Vec<WaMessage>, ApiError> {
+        let mut params = history_params(query);
+        params.extend(self.merge_param());
+        self.get(scope(session), path, &params).await
+    }
+
+    /// `merge=true` for a server known to have the param (R6).
+    fn merge_param(&self) -> Option<Param> {
+        self.known_server_version()
+            .filter(|version| *version >= WahaVersion::V2026_3_1)
+            .map(|_| ("merge", true.to_string()))
+    }
+}
+
+/// The session's own rate-limit bucket.
+fn scope(session: &str) -> Scope {
+    Scope::Session(session.to_owned())
+}
+
+/// `/api/{session}/chats/{chat}/messages`, with both segments escaped (R7).
+fn messages_path(session: &str, chat: &str) -> String {
+    format!("/api/{}/chats/{}/messages", segment(session), segment(chat))
+}
+
+fn download_media_param(download_media: bool) -> Param {
+    ("downloadMedia", download_media.to_string())
+}
+
+/// The params of a history request, without `merge`.
+fn history_params(query: &MessagesQuery) -> Vec<Param> {
+    let mut params = vec![("limit", query.limit.to_string())];
+    params.extend(query.offset.map(|offset| ("offset", offset.to_string())));
+    params.extend(query.sort_by.map(|by| ("sortBy", by.as_str().to_owned())));
+    params.extend(
+        query
+            .sort_order
+            .map(|order| ("sortOrder", order.as_str().to_owned())),
+    );
+    params.extend(
+        query
+            .timestamp_lte
+            .map(|at| ("filter.timestamp.lte", at.to_string())),
+    );
+    params.extend(
+        query
+            .timestamp_gte
+            .map(|at| ("filter.timestamp.gte", at.to_string())),
+    );
+    params.push(download_media_param(query.download_media));
+    params
+}

@@ -168,14 +168,14 @@ fn new_accepts_an_api_key_with_a_space_tab_or_non_ascii_text() {
 #[test]
 fn server_version_is_stored_and_cleared() {
     let client = client("https://h/");
-    assert_eq!(client.server_version(), None);
+    assert_eq!(client.known_server_version(), None);
     let version = WahaVersion::parse("2026.10.1").expect("version parses");
     client.set_server_version(Some(version.clone()));
-    assert_eq!(client.server_version(), Some(version.clone()));
+    assert_eq!(client.known_server_version(), Some(version.clone()));
     // Clones share it.
-    assert_eq!(client.clone().server_version(), Some(version));
+    assert_eq!(client.clone().known_server_version(), Some(version));
     client.set_server_version(None);
-    assert_eq!(client.server_version(), None);
+    assert_eq!(client.known_server_version(), None);
 }
 
 #[tokio::test]
@@ -1082,6 +1082,73 @@ async fn requests_draw_from_their_own_scope_bucket() {
     assert_eq!(limiters.grants(&Scope::Server), 2);
     assert_eq!(limiters.grants(&a), 5);
     assert_eq!(limiters.grants(&b), 1);
+}
+
+// ---- M1-05: requests with a query and no body --------------------------------
+
+/// M1-05, R5: `POST …/messages/read` takes its input as query params. Like
+/// any `POST`, such a request is sent once.
+#[tokio::test]
+async fn send_query_puts_the_params_in_the_url_and_sends_no_body() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let query = [("messages", "30".to_owned()), ("days", "7".to_owned())];
+    let result: Result<Value, ApiError> = client(&server.uri())
+        .send_query(session(), Method::POST, "/api/default/read", &query)
+        .await;
+    assert!(
+        matches!(result, Err(ApiError::Server { status: 503, .. })),
+        "{result:?}"
+    );
+    let requests = received(&server).await;
+    assert_eq!(requests.len(), 1, "a POST is never retried");
+    assert_eq!(requests[0].method, Method::POST);
+    assert_eq!(requests[0].url.path(), "/api/default/read");
+    assert_eq!(requests[0].url.query(), Some("messages=30&days=7"));
+    assert!(requests[0].body.is_empty());
+    assert!(!requests[0].headers.contains_key("content-type"));
+    assert_eq!(
+        requests[0]
+            .headers
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok()),
+        Some(KEY)
+    );
+}
+
+/// M1-05: every chats and messages request waits for its session's bucket,
+/// never for the server-wide one.
+#[tokio::test]
+async fn chats_endpoints_draw_from_their_session_bucket() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&server)
+        .await;
+    let client = client(&server.uri());
+    let chat = ChatId::parse("1@c.us").expect("chat id parses");
+    let id = waha_types::MessageId::parse("true_1@c.us_A").expect("message id parses");
+    let query = crate::MessagesQuery::new(10);
+    let results = [
+        client.chats_overview("a", 20, 0, &[]).await.map(drop),
+        client.chat_messages("a", &chat, &query).await.map(drop),
+        client.message("a", &chat, &id, false).await.map(drop),
+        client.all_messages("a", 0, 10, 0).await.map(drop),
+        client.message_by_bare_id("a", "A").await.map(drop),
+        client.read_chat("a", &chat, None, None).await.map(drop),
+    ];
+    for result in results {
+        assert!(
+            matches!(result, Err(ApiError::Rejected { status: 400, .. })),
+            "{result:?}"
+        );
+    }
+    let limiters = &client.inner.limiters;
+    assert_eq!(limiters.grants(&Scope::Session("a".to_owned())), 6);
+    assert_eq!(limiters.grants(&Scope::Server), 0);
 }
 
 // ---- R9 (AC6): the key never shows ------------------------------------------

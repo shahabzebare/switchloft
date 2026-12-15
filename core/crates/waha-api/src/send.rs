@@ -274,7 +274,7 @@ impl WahaClient {
     /// other [`ApiError`] when the request fails.
     pub async fn new_message_id(&self, session: &str) -> Result<NewMessageId, ApiError> {
         if self
-            .server_version()
+            .known_server_version()
             .is_some_and(|version| version < WahaVersion::V2026_4_3)
         {
             return Err(ApiError::Unsupported {

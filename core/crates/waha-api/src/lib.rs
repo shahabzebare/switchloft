@@ -16,30 +16,42 @@
 #![warn(missing_docs)]
 
 // Modules are private: every public item has one path, at the crate root.
+mod chats;
 mod client;
+mod compat;
 mod error;
 mod models;
+mod pairing;
 mod path;
 mod people;
 mod presence;
 mod ratelimit;
 mod retry;
 mod send;
+mod server;
+mod sessions;
 
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
 pub use error::{ApiError, ConfigError, NetworkKind};
-pub use models::people::{
-    ContactPicture, ContactsSortBy, LidPair, NumberStatus, Picture, SortOrder,
-};
+pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};
+pub use models::people::{ContactPicture, ContactsSortBy, LidPair, NumberStatus, Picture};
 pub use models::send::{
     EditMessageRequest, FileInput, FileSource, Mention, NewMessageId, SendFileRequest, SendResult,
     SendTextRequest, SendVideoRequest, SendVoiceRequest, VideoFile,
 };
+pub use models::session::{
+    App, ClientDeviceConfig, ConfigField, GowsConfig, GowsStorageConfig, IgnoreConfig, NowebConfig,
+    NowebStoreConfig, ProxyConfig, SessionConfig, SessionCreateRequest, SessionDto, SessionInfo,
+    SessionTimestamps, SessionUpdateRequest, WebhookConfig, WebhookHeader, WebhookHmac,
+    WebhookRetries, WebjsConfig,
+};
+pub use pairing::{CodeMethod, PairingCode, PasskeyConfirmation, QrCode};
 pub use presence::Presence;
 pub use ratelimit::RateLimit;
 /// The URL type of [`ClientConfig::base_url`], re-exported from reqwest.
 pub use reqwest::Url;
 pub use retry::RetryPolicy;
+pub use server::{HealthReport, ServerEnvironment, ServerStatus};
 
 /// The crate's package name, used by the workspace smoke tests.
 pub fn crate_name() -> &'static str {

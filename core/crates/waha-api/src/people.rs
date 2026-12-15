@@ -6,10 +6,10 @@ use serde_json::Value;
 use waha_types::{ChatId, GroupParticipant};
 
 use crate::models::people::{
-    ContactPicture, ContactsSortBy, LidCount, LidPair, NumberStatus, Picture, SortOrder,
+    ContactPicture, ContactsSortBy, LidCount, LidPair, NumberStatus, Picture,
 };
 use crate::path::segment;
-use crate::{ApiError, Scope, WahaClient};
+use crate::{ApiError, Scope, SortOrder, WahaClient};
 
 /// The query of one page.
 fn page(limit: u32, offset: u32) -> [(&'static str, String); 2] {

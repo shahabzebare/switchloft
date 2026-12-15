@@ -74,22 +74,3 @@ impl ContactsSortBy {
         }
     }
 }
-
-/// A sort direction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SortOrder {
-    /// `asc`
-    Asc,
-    /// `desc`
-    Desc,
-}
-
-impl SortOrder {
-    /// The query value.
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            SortOrder::Asc => "asc",
-            SortOrder::Desc => "desc",
-        }
-    }
-}

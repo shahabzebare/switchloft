@@ -61,7 +61,9 @@ pub enum ApiError {
         /// The trace id from the `traceparent` response header.
         trace_id: Option<String>,
     },
-    /// 501: this server or engine doesn't implement the request.
+    /// 501: this server or engine doesn't implement the request. Also
+    /// returned without sending anything, and then without a message or
+    /// trace id, when the server's known version is too old for it.
     #[error("not supported by this server or engine (501)")]
     Unsupported {
         /// The server's message, scrubbed. Engines name the missing method
