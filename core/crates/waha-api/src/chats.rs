@@ -187,6 +187,12 @@ impl WahaClient {
     }
 }
 
+/// The `merge` param for a server of this version.
+pub fn merge_param(version: &WahaVersion) -> Option<bool> {
+    let _ = version;
+    None
+}
+
 /// The session's own rate-limit bucket.
 fn scope(session: &str) -> Scope {
     Scope::Session(session.to_owned())

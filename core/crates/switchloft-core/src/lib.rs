@@ -4,9 +4,14 @@
 //!
 //! [`caps`] is the capability registry: it answers whether a server and
 //! session support an action (Plan §4.9, §7).
+//!
+//! [`normalize`] keeps one thread per person when WAHA names them by two ids
+//! (Plan §4.9), and [`events`] is what the core tells the UI.
 
 pub mod caps;
 pub mod demo;
+pub mod events;
+pub mod normalize;
 
 /// The crate's package name, used by the workspace smoke tests.
 pub fn crate_name() -> &'static str {
