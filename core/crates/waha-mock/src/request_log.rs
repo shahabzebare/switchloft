@@ -18,7 +18,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use serde_json::{Value, json};
 
-use crate::log::{mask_key, mask_path};
+use crate::log::{mask_keys, mask_path};
 use crate::routes::KEY_PARAM;
 use crate::state::State;
 
@@ -140,7 +140,7 @@ pub(crate) async fn record(
         return next.run(request).await;
     }
     let started = state.requests.since_origin();
-    let (path, query) = masked_target(request.uri(), &state.api_key);
+    let (path, query) = masked_target(request.uri(), &state.keys);
     let key_present = request.headers().contains_key(KEY_PARAM)
         || query_names(request.uri())
             .iter()
@@ -203,19 +203,23 @@ fn query_names(uri: &Uri) -> Vec<String> {
         .collect()
 }
 
-/// The path and query of `uri` as the log stores them. A query that can't
-/// be parsed is stored as empty rather than risk keeping a key.
-pub(crate) fn masked_target(uri: &Uri, api_key: &str) -> (String, Vec<(String, String)>) {
-    let path = mask_path(uri.path(), api_key);
+/// The path and query of `uri` as the log stores them, with every key masked.
+/// A query that can't be parsed is stored as empty rather than risk keeping
+/// a key.
+pub(crate) fn masked_target(
+    uri: &Uri,
+    keys: &[impl AsRef<str>],
+) -> (String, Vec<(String, String)>) {
+    let path = mask_path(uri.path(), keys);
     let query = decoded_query(uri)
         .into_iter()
         .map(|(name, value)| {
             let value = if name.eq_ignore_ascii_case(KEY_PARAM) {
                 "***".to_owned()
             } else {
-                mask_key(&value, api_key)
+                mask_keys(&value, keys)
             };
-            (mask_key(&name, api_key), value)
+            (mask_keys(&name, keys), value)
         })
         .collect();
     (path, query)
@@ -287,7 +291,7 @@ mod tests {
     fn recorded_query_masks_the_key_everywhere() {
         let (path, query) = masked_target(
             &uri("/api/the%2Dkey/x?X-API-KEY=wrong&apiKey=the-key&next=the%2Dkey&limit=5&a+b=c+d"),
-            "the-key",
+            &["the-key"],
         );
         assert_eq!(path, "/api/***/x");
         assert_eq!(
@@ -305,7 +309,7 @@ mod tests {
 
     #[test]
     fn the_raw_path_is_kept() {
-        let (path, query) = masked_target(&uri("/api/default/chats/1%40c.us/messages"), "k");
+        let (path, query) = masked_target(&uri("/api/default/chats/1%40c.us/messages"), &["k"]);
         assert_eq!(path, "/api/default/chats/1%40c.us/messages");
         assert!(query.is_empty());
     }

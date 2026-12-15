@@ -18,7 +18,7 @@ use tokio::sync::{OnceCell, broadcast, mpsc, watch};
 
 use crate::MockError;
 use crate::clock::Clock;
-use crate::config::{Engine, LogSink, MockConfig};
+use crate::config::{Engine, LogSink, MockConfig, ScopedKey};
 use crate::fault::FaultTable;
 use crate::foreign::ForeignOrigin;
 use crate::request_log::RequestLog;
@@ -210,8 +210,21 @@ pub(crate) fn message_timestamp(message: &Value) -> i64 {
         .unwrap_or(0)
 }
 
+/// What a key reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access<'s> {
+    /// Everything: [`MockConfig::api_key`].
+    Full,
+    /// The named session only: [`MockConfig::scoped_key`].
+    Session(&'s str),
+}
+
 pub(crate) struct State {
-    pub(crate) api_key: String,
+    api_key: String,
+    scoped_key: Option<ScopedKey>,
+    /// Every key, longest first: what the logs mask. A key that holds
+    /// another one must be masked first, or its tail would stay readable.
+    pub(crate) keys: Vec<String>,
     pub(crate) engine: Engine,
     pub(crate) version: String,
     pub(crate) base_url: String,
@@ -279,9 +292,14 @@ impl State {
             Some(host) => format!("http://{host}"),
             None => base_url.clone(),
         };
+        let mut keys = vec![config.api_key.clone()];
+        keys.extend(config.scoped_key.iter().map(|scoped| scoped.key.clone()));
+        keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
         let lifetime_ms = i64::try_from(config.files_lifetime.as_millis()).unwrap_or(i64::MAX);
         let state = Self {
             api_key: config.api_key.clone(),
+            scoped_key: config.scoped_key.clone(),
+            keys,
             engine: config.engine,
             version: config.version.clone(),
             base_url,
@@ -302,6 +320,17 @@ impl State {
             ignore_pings: watch::Sender::new(false),
         };
         (state, sockets_done)
+    }
+
+    /// What `key` reaches, or `None` for a key the mock doesn't know.
+    pub(crate) fn access(&self, key: &str) -> Option<Access<'_>> {
+        if key == self.api_key {
+            return Some(Access::Full);
+        }
+        self.scoped_key
+            .as_ref()
+            .filter(|scoped| scoped.key == key)
+            .map(|scoped| Access::Session(&scoped.session))
     }
 
     /// What a new socket task (or the foreign origin) needs: a guard that
