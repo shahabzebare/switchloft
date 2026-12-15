@@ -98,6 +98,7 @@ async fn request_code_without_a_code_in_the_body_is_not_an_error() {
         reply(201, &json!({})),
         reply(201, &json!({ "code": null })),
         reply(201, &json!(["ABCD-ABCD"])),
+        ResponseTemplate::new(201).set_body_string("sent"),
     ] {
         let server = server_with(response).await;
         let pairing = client(&server)
@@ -143,6 +144,7 @@ async fn submit_passkey_posts_the_assertion_as_given() {
     for response in [
         ResponseTemplate::new(201),
         reply(201, &json!({ "ok": true })),
+        ResponseTemplate::new(201).set_body_string("OK"),
     ] {
         let server = server_with(response).await;
         client(&server)
@@ -186,6 +188,7 @@ async fn confirm_passkey_posts_without_a_body() {
     for response in [
         ResponseTemplate::new(201),
         reply(201, &json!({ "ok": true })),
+        ResponseTemplate::new(201).set_body_string("OK"),
     ] {
         let server = server_with(response).await;
         client(&server)

@@ -215,10 +215,11 @@ async fn update_session_puts_exactly_what_is_given() {
 }
 
 #[tokio::test]
-async fn delete_session_accepts_an_empty_body_or_any_json() {
+async fn delete_session_accepts_any_body() {
     for response in [
         ResponseTemplate::new(200),
         reply(200, &json!({ "success": true })),
+        ResponseTemplate::new(200).set_body_string("OK"),
     ] {
         let server = server_with(response).await;
         client(&server)
@@ -455,39 +456,68 @@ async fn session_reads_never_log_a_secret_from_the_body() {
 
 // ---- R7 and R8 (AC5): compat and deprecated routes --------------------------
 
+/// Research doesn't say what the old routes answer.
+fn undocumented_answers() -> [ResponseTemplate; 3] {
+    [
+        ResponseTemplate::new(201),
+        reply(201, &session_dto("STARTING")),
+        ResponseTemplate::new(201).set_body_string("OK"),
+    ]
+}
+
 #[tokio::test]
 async fn compat_start_posts_the_name_to_the_old_route() {
-    let server = server_with(reply(201, &session_dto("STARTING"))).await;
-    client(&server)
-        .compat_start(ODD_NAME)
-        .await
-        .expect("started");
-    assert_only_request(
-        &server,
-        Expected {
-            body: Some(json!({ "name": ODD_NAME })),
-            ..request("POST", "/api/sessions/start")
-        },
-    )
-    .await;
+    for response in undocumented_answers() {
+        let server = server_with(response).await;
+        client(&server)
+            .compat_start(ODD_NAME)
+            .await
+            .expect("started");
+        assert_only_request(
+            &server,
+            Expected {
+                body: Some(json!({ "name": ODD_NAME })),
+                ..request("POST", "/api/sessions/start")
+            },
+        )
+        .await;
+    }
 }
 
 /// `logout` is always sent as `false`: `true` would delete the session.
 #[tokio::test]
 async fn compat_stop_posts_the_name_without_logging_out() {
-    let server = server_with(ResponseTemplate::new(201)).await;
-    client(&server)
-        .compat_stop(ODD_NAME)
-        .await
-        .expect("stopped");
-    assert_only_request(
-        &server,
-        Expected {
-            body: Some(json!({ "name": ODD_NAME, "logout": false })),
-            ..request("POST", "/api/sessions/stop")
-        },
-    )
-    .await;
+    for response in undocumented_answers() {
+        let server = server_with(response).await;
+        client(&server)
+            .compat_stop(ODD_NAME)
+            .await
+            .expect("stopped");
+        assert_only_request(
+            &server,
+            Expected {
+                body: Some(json!({ "name": ODD_NAME, "logout": false })),
+                ..request("POST", "/api/sessions/stop")
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn calls_that_ignore_the_body_still_return_errors() {
+    let server = server_with(reply(404, &json!({ "message": "no such route" }))).await;
+    let client = client(&server);
+    for result in [
+        client.delete_session("a").await,
+        client.compat_start("a").await,
+        client.compat_stop("a").await,
+    ] {
+        assert!(
+            matches!(result, Err(ApiError::NotFound { .. })),
+            "{result:?}"
+        );
+    }
 }
 
 /// Every `.rs` file under `dir`, with its text.
