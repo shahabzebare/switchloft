@@ -30,6 +30,7 @@ mod ids;
 mod message;
 mod server;
 mod session;
+mod wire;
 
 pub use ack::Ack;
 pub use ids::{ChatId, IdError, MessageId, ServerId, SessionKey, UserPart};
@@ -39,6 +40,9 @@ pub use session::{
     CappingStatus, FailedEvent, FailedReason, MeInfo, MessageCapping, PasskeyChallenge,
     PasskeyCredential, ReachoutTimelock, SessionStatus, SessionStatusBody, StatusData, StatusEntry,
 };
+pub use wire::{Field, Model, Shape, WireType};
+#[doc(hidden)]
+pub use wire::{camel_case, decoded_fields};
 
 pub mod redact;
 
