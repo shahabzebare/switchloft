@@ -427,18 +427,35 @@ async fn session_reads_never_log_a_secret_from_the_body() {
 
     let mut unfit = session_info();
     unfit["status"] = json!(5);
+    let unfit_list = server_with(reply(200, &json!([unfit]))).await;
+    let unfit_one = server_with(reply(200, &unfit)).await;
+    let mut failures = vec![
+        client(&unfit_list)
+            .list_sessions(true)
+            .await
+            .expect_err("unfit"),
+        client(&unfit_one)
+            .get_session("a", true)
+            .await
+            .expect_err("unfit"),
+    ];
+    // An error's JSON message, and the excerpt of any other error body.
     let message = json!({ "message": format!("cannot map {}", config()) });
-    let mut failures = Vec::new();
-    for (status, body) in [(200, unfit), (500, session_info()), (500, message)] {
-        let list = server_with(reply(status, &json!([body]))).await;
-        failures.push(client(&list).list_sessions(true).await.expect_err("fails"));
-        let one = server_with(reply(status, &body)).await;
-        failures.push(
-            client(&one)
-                .get_session("a", true)
-                .await
-                .expect_err("fails"),
-        );
+    let excerpt = json!([config()["proxy"]]);
+    for body in [message, excerpt] {
+        let server = server_with(reply(500, &body)).await;
+        let client = client(&server);
+        for err in [
+            client.list_sessions(true).await.expect_err("500"),
+            client.get_session("a", true).await.expect_err("500"),
+        ] {
+            assert!(
+                err.message()
+                    .is_some_and(|text| text.contains(CONFIG_SECRETS[0])),
+                "the caller still gets the message"
+            );
+            failures.push(err);
+        }
     }
 
     let output = format!("{} {sessions:?} {session:?} {failures:?}", logs.text());
