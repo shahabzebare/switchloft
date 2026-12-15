@@ -27,6 +27,7 @@ use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 use serde_json::Value;
 use waha_types::{Engine, ServerId, Tier, WahaVersion};
 
+pub(crate) use learn::learned_settings_key;
 pub use learn::{
     CapsError, Learned, LearnedSet, LearnedStore, MemoryLearnedStore, SettingsLearnedStore,
 };
