@@ -41,5 +41,7 @@ rusqlite.workspace = true
 # caps: property tests for the learned-set and session-config parsers.
 # servers: for the URL and key scope parsers.
 proptest.workspace = true
+# The contract test (spec M1-07): the pinned document's hash.
+sha2.workspace = true
 # servers: `net` and `io-util` for a web server that isn't WAHA.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time", "test-util"] }
