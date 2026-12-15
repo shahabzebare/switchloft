@@ -8,6 +8,9 @@ use waha_ws::EventModel;
 use crate::check::{Check, Finding, Subject, check_endpoint, check_event};
 use crate::document::Document;
 
+/// How an endpoint names its request or response model.
+type ShapeOf = fn() -> Shape;
+
 /// An object with these fields. A name that ends in `?` isn't required.
 fn object(fields: &[&str]) -> Shape {
     fields_of(fields.iter().map(|&name| (name, Shape::Leaf)).collect())
@@ -153,7 +156,7 @@ fn a_fake_query_param_fails() {
 /// Also when the field is sent only sometimes, and inside another field.
 #[test]
 fn an_extra_request_field_fails() {
-    let cases: [(fn() -> Shape, &str); 3] = [
+    let cases: [(ShapeOf, &str); 3] = [
         (|| object(&["name", "colour"]), "colour"),
         (|| object(&["name", "colour?"]), "colour"),
         (
@@ -177,7 +180,7 @@ fn an_extra_request_field_fails() {
 /// when the request's JSON is untyped or there is no body at all.
 #[test]
 fn a_missing_required_request_field_fails() {
-    let cases: [(Option<fn() -> Shape>, &str); 5] = [
+    let cases: [(Option<ShapeOf>, &str); 5] = [
         (Some(|| object(&["note"])), "name"),
         (Some(|| object(&["name?"])), "name"),
         (
@@ -203,7 +206,7 @@ fn a_missing_required_request_field_fails() {
 /// when the document has that field.
 #[test]
 fn a_response_field_that_the_schema_lacks_fails() {
-    let cases: [(fn() -> Shape, &[&str]); 4] = [
+    let cases: [(ShapeOf, &[&str]); 4] = [
         (|| object(&["name", "colour"]), &["colour"]),
         (|| object(&["name", "colour?"]), &[]),
         (
