@@ -510,6 +510,35 @@ mod tests {
         (message.get(), participant.to_owned(), ack, ts)
     }
 
+    /// One message without any text, as the thread of the phone id (`PN`)
+    /// and the one of the `@lid` have it. The sender is the same in both.
+    fn two_copies() -> (Message, Message) {
+        let key = support::session_key(support::server_id(1), "default");
+        let copy_in = |chat: &ChatId| Message {
+            body: None,
+            sender_id: Some(support::chat_id(PN)),
+            ..support::message(&key, chat, "AAAA", 10)
+        };
+        (copy_in(&support::chat_id(PN)), copy_in(&support::lid(LID)))
+    }
+
+    /// Merges two threads that hold `kept` and `copy`, indexed as ingest
+    /// does, and returns the one message that is left.
+    fn merge_copies(kept: &Message, copy: &Message) -> (Person, Message) {
+        let person = Person::new("merge-copies");
+        person.store_chat(&support::chat(&person.key, &person.pn, 10));
+        person.store_chat(&support::chat(&person.key, &person.lid, 10));
+        let pk = person.store_message(kept);
+        person.store_message(copy);
+        person.merge().expect("merged");
+        let mut thread = person.thread(&person.pn);
+        assert_eq!(thread.len(), 1);
+        let left = thread.remove(0);
+        assert_eq!(left.pk, pk);
+        support::fts_integrity_check(&person.conn);
+        (person, left.message)
+    }
+
     fn bare_ids(thread: &[messages::StoredMessage]) -> Vec<&str> {
         thread.iter().map(|m| m.message.id.bare()).collect()
     }
@@ -970,6 +999,73 @@ mod tests {
             person.thread(&person.pn),
             [messages::StoredMessage { pk, message: kept }]
         );
+    }
+
+    /// The sender deleted the message for everyone, and its row has no text,
+    /// stored as NULL or as an empty string. A copy that still has the text
+    /// doesn't bring it back, also when the copy has a later edit: not as
+    /// text, quote or payload, and not in search.
+    #[test]
+    fn merge_never_gives_a_revoked_message_its_text_back() {
+        for no_text in [None, Some(String::new())] {
+            for edited_at in [None, Some(15)] {
+                let (kept, copy) = two_copies();
+                let kept = Message {
+                    body: no_text.clone(),
+                    revoked: true,
+                    ..kept
+                };
+                let copy = Message {
+                    body: Some("the secret plan".to_owned()),
+                    quoted_msg_id: Some("QUOTED".to_owned()),
+                    quoted_body: Some("which secret".to_owned()),
+                    extra_json: Some(r#"{"poll":"secret"}"#.to_owned()),
+                    raw_json: Some(r#"{"body":"the secret plan"}"#.to_owned()),
+                    edited_at,
+                    ..copy
+                };
+                let (person, left) = merge_copies(&kept, &copy);
+                assert_eq!(left, Message { edited_at, ..kept });
+                assert_eq!(
+                    support::search_pks(&ReadConn::new(&person.conn), "secret"),
+                    []
+                );
+                assert_eq!(
+                    person.count("SELECT count(*) FROM message_search WHERE body_norm <> ''"),
+                    0,
+                    "its text isn't in the index either"
+                );
+            }
+        }
+    }
+
+    /// The other way round: the copy was revoked, and the message that stays
+    /// has its text. As with any revoke, the row keeps the text and only the
+    /// flag hides it.
+    #[test]
+    fn merge_hides_a_message_that_only_the_copy_knows_is_revoked() {
+        for no_text in [None, Some(String::new())] {
+            let (kept, copy) = two_copies();
+            let kept = Message {
+                body: Some("the secret plan".to_owned()),
+                ..kept
+            };
+            let copy = Message {
+                body: no_text,
+                revoked: true,
+                ..copy
+            };
+            let (person, left) = merge_copies(&kept, &copy);
+            assert_eq!(
+                left,
+                Message {
+                    revoked: true,
+                    ..kept
+                }
+            );
+            let read = ReadConn::new(&person.conn);
+            assert_eq!(support::search_pks(&read, "secret"), []);
+        }
     }
 
     /// R4: queued sends and label links move to the survivor. A label both
