@@ -4,22 +4,18 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
-use waha_mock::seed::{SESSION, STOPPED_SESSION};
+use waha_mock::seed::{ENGLISH_CHAT, SESSION, STOPPED_SESSION};
 use waha_mock::{Fault, MockConfig, ScopedKey};
 
 use crate::common::{
-    KEY, SCOPED_KEY, get, get_with_key, next_event, post_json, start_scoped, start_with, ws,
-    ws_connect,
+    KEY, SCOPED_KEY, encoded, get, get_bytes, get_with_key, next_event, post_json, post_raw,
+    start_scoped, start_with, ws, ws_connect,
 };
 
 #[tokio::test]
 async fn a_scoped_key_gets_403_on_server_wide_routes() {
     let mock = start_scoped(SESSION).await;
-    for path in [
-        "/api/sessions?all=true",
-        "/api/server/version",
-        "/api/no/such/route",
-    ] {
+    for path in ["/api/sessions?all=true", "/api/server/version"] {
         let (status, body) = get_with_key(&mock, path, Some(SCOPED_KEY)).await;
         assert_eq!(status, 403, "{path}");
         assert_eq!(
@@ -62,6 +58,74 @@ async fn a_scoped_key_reaches_its_session_under_an_encoded_name() {
     let mock = start_scoped(SESSION).await;
     let (status, _) = get_with_key(&mock, "/api/sessions/%64efault", Some(SCOPED_KEY)).await;
     assert_eq!(status, 200);
+}
+
+/// A session key reads contacts and sends by default (research sessions
+/// §6.3). Those routes name the session in the query or the body.
+#[tokio::test]
+async fn a_scoped_key_reaches_its_session_named_in_the_query_or_the_body() {
+    let mock = start_scoped(SESSION).await;
+    let contact = encoded(ENGLISH_CHAT);
+    for (session, expected) in [(SESSION, 200), (STOPPED_SESSION, 403), ("nobody", 403)] {
+        for path in [
+            format!("/api/contacts/all?session={session}"),
+            format!("/api/contacts/check-exists?phone=22222222222&session={session}"),
+            format!("/api/contacts/profile-picture?contactId={contact}&session={session}"),
+        ] {
+            let (status, body) = get_with_key(&mock, &path, Some(SCOPED_KEY)).await;
+            assert_eq!(status, expected, "{path}: {body}");
+        }
+    }
+    for (session, expected) in [(SESSION, 201), (STOPPED_SESSION, 403), ("nobody", 403)] {
+        let body = json!({ "session": session, "chatId": ENGLISH_CHAT });
+        let (status, answer) = post_json(&mock, "/api/sendSeen", Some(SCOPED_KEY), &body).await;
+        assert_eq!(status, expected, "{body}: {answer}");
+    }
+}
+
+/// A session's key downloads media (research engines-config §3.4).
+#[tokio::test]
+async fn a_scoped_key_downloads_media() {
+    let mock = start_scoped(SESSION).await;
+    let path = format!(
+        "/api/{SESSION}/chats/{}/messages?limit=100&downloadMedia=true",
+        encoded(ENGLISH_CHAT)
+    );
+    let (_, messages) = get_with_key(&mock, &path, Some(SCOPED_KEY)).await;
+    let url = messages
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find_map(|message| message["media"]["url"].as_str())
+        .expect("a message with media");
+    assert_eq!(get_bytes(url, Some(SCOPED_KEY)).await.status, 200, "{url}");
+}
+
+/// A request about no session at all is not about a foreign one: the key
+/// makes no difference to the answer.
+#[tokio::test]
+async fn a_scoped_key_gets_the_usual_error_where_no_session_is_named() {
+    let mock = start_scoped(SESSION).await;
+    for (path, expected) in [
+        ("/api/contacts/all", 400),
+        ("/api/files/nope.jpg", 404),
+        ("/api/no/such/route", 404),
+    ] {
+        let first = get(&mock, path).await;
+        assert_eq!(first.0, expected, "{path}");
+        assert_eq!(
+            get_with_key(&mock, path, Some(SCOPED_KEY)).await,
+            first,
+            "{path}"
+        );
+    }
+    let no_session = json!({ "chatId": ENGLISH_CHAT });
+    for body in [no_session, json!({ "session": 7 }), json!([SESSION])] {
+        let first = post_raw(&mock, "/api/sendSeen", None, &body.to_string()).await;
+        assert_eq!(first.0, 400, "{body}");
+        let scoped = post_json(&mock, "/api/sendSeen", Some(SCOPED_KEY), &body).await;
+        assert_eq!(scoped, first, "{body}");
+    }
 }
 
 #[tokio::test]
