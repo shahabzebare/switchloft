@@ -726,6 +726,48 @@ mod tests {
         assert_eq!(person.thread(&person.pn).last().expect("two").pk, shown);
     }
 
+    /// Messages can be filed under an id that has no chat row. After the
+    /// merge they are in the thread, so they count for its last message,
+    /// whichever of the two ids has no row.
+    #[test]
+    fn merge_counts_messages_without_a_chat_row_for_the_last_message() {
+        for lid_has_the_row in [false, true] {
+            for ts in [5, 10, 20] {
+                let person = Person::new("merge-last-no-row");
+                let (with_row, without_row) = if lid_has_the_row {
+                    (&person.lid, &person.pn)
+                } else {
+                    (&person.pn, &person.lid)
+                };
+                let known = person.store(with_row, "AAAA", 10, "one");
+                let chat = Chat {
+                    last_msg_pk: Some(known),
+                    unread: 2,
+                    ..support::chat(&person.key, with_row, 10)
+                };
+                person.store_chat(&chat);
+                person.store(without_row, "BBBB", ts, "two");
+
+                let gone = person.merge();
+
+                let stored = person.chat(&person.pn).expect("one chat");
+                let thread = person.thread(&person.pn);
+                let shown = thread.last().expect("two messages");
+                assert_eq!(
+                    stored.chat,
+                    Chat {
+                        chat_id: person.pn.clone(),
+                        last_ts: shown.message.ts,
+                        last_msg_pk: Some(shown.pk),
+                        ..chat
+                    },
+                    "lid has the row: {lid_has_the_row}, the other message at {ts}"
+                );
+                assert_eq!(gone, lid_has_the_row.then_some(stored));
+            }
+        }
+    }
+
     #[test]
     fn merge_caps_unread_at_the_columns_range() {
         let person = Person::new("merge-overflow");
