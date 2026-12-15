@@ -26,6 +26,9 @@ use crate::caps::{Action, Capability, Learned, ServerFacts, SettingsLearnedStore
 /// The mock's second key, which reaches one session only.
 const SCOPED_KEY: &str = "scoped-key-77f1";
 
+/// The key of [`mock_with_new_key`], which the other mocks refuse.
+const NEW_KEY: &str = "new-key-3c9e";
+
 /// Upper bound for one wait, so a bug fails the test instead of hanging it.
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -82,6 +85,15 @@ impl TestSecrets {
             key_ref: key_ref.clone(),
             kind: KeychainErrorKind::AccessDenied,
         }
+    }
+
+    /// Makes the next `put` wait. The first value hears when it is reached,
+    /// the second lets it go on.
+    fn hold_next_put(&self) -> (mpsc::UnboundedReceiver<()>, std_mpsc::Sender<()>) {
+        let (entered, reached) = mpsc::unbounded_channel();
+        let (release, released) = std_mpsc::channel();
+        *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = Some((entered, released));
+        (reached, release)
     }
 
     fn entries(&self) -> Vec<String> {
@@ -359,6 +371,16 @@ async fn mock() -> MockHandle {
         .expect("the mock starts")
 }
 
+/// A mock that knows [`NEW_KEY`] only.
+async fn mock_with_new_key() -> MockHandle {
+    MockServer::start(MockConfig {
+        api_key: NEW_KEY.to_owned(),
+        ..MockConfig::default()
+    })
+    .await
+    .expect("the mock starts")
+}
+
 /// A mock whose [`SCOPED_KEY`] reaches [`STOPPED_SESSION`] only.
 async fn scoped_mock() -> MockHandle {
     MockServer::start(MockConfig {
@@ -370,6 +392,22 @@ async fn scoped_mock() -> MockHandle {
     })
     .await
     .expect("the mock starts")
+}
+
+/// Runs `call` until `reached` hears that it waits for the keychain, then
+/// drops it, like a caller that stops waiting (a timeout, a closed window).
+async fn drop_once_held<T>(
+    call: impl Future<Output = T>,
+    reached: &mut mpsc::UnboundedReceiver<()>,
+) {
+    let mut call = Box::pin(call);
+    within("the keychain is asked", async {
+        tokio::select! {
+            _ = &mut call => panic!("the call waits for the keychain"),
+            held = reached.recv() => held.expect("the keychain call starts"),
+        }
+    })
+    .await;
 }
 
 /// How many requests the mock got for exactly `path`.
@@ -1001,28 +1039,15 @@ async fn a_connect_failure_removes_the_committed_rows_and_the_key() {
     app.assert_nothing_stored("after the failure").await;
 }
 
-/// A caller that stops waiting (a timeout, a closed window) while the key is
-/// being saved must not leave a key without a server: the add finishes.
+/// A caller that stops waiting while the key is being saved must not leave a
+/// key without a server: the add finishes.
 #[tokio::test]
 async fn an_add_dropped_while_saving_still_finishes() {
     let mock = mock().await;
     let mut app = App::start().await;
-    let (entered, mut waiting) = mpsc::unbounded_channel();
-    let (release, released) = std_mpsc::channel();
-    *app.secrets
-        .gate
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some((entered, released));
-    let servers = app.servers.clone();
-    let mut add = Box::pin(servers.add(add_server(mock.base_url()), |_, _| {}));
-    within("the keychain is asked", async {
-        tokio::select! {
-            _ = &mut add => panic!("the add waits for the keychain"),
-            entered = waiting.recv() => entered.expect("the put starts"),
-        }
-    })
-    .await;
-    drop(add);
+    let (mut reached, release) = app.secrets.hold_next_put();
+    let add = app.servers.add(add_server(mock.base_url()), |_, _| {});
+    drop_once_held(add, &mut reached).await;
     release.send(()).expect("the put still waits");
 
     let output = within("the socket opens", app.outputs.recv())
@@ -1403,6 +1428,65 @@ fn a_change_without_a_version_keeps_the_known_one_only_for_the_same_url() {
     let moved = change("http://10.0.0.5").apply_to(row);
     assert_eq!((moved.engine, moved.version), (Engine::Unknown, None));
     assert!(moved.insecure_http);
+}
+
+/// R6: a caller that stops waiting while its change is stored doesn't let
+/// the next update in early. That one is probed with the key the first one
+/// stores, so a URL is never stored with a key it wasn't tried with.
+#[tokio::test]
+async fn an_update_after_a_dropped_one_is_probed_with_the_key_that_one_stored() {
+    let (old, first, second) = (mock().await, mock_with_new_key().await, mock().await);
+    let mut app = App::start().await;
+    let server = app.connected(&old).await;
+    let (mut reached, release) = app.secrets.hold_next_put();
+    let update = app.servers.update(
+        server.id,
+        ServerPatch {
+            base_url: Some(first.base_url().to_owned()),
+            api_key: Some(secret(NEW_KEY)),
+            ..ServerPatch::default()
+        },
+    );
+    drop_once_held(update, &mut reached).await;
+
+    // `second` knows the old key only.
+    let (servers, url) = (app.servers.clone(), second.base_url().to_owned());
+    let next = tokio::spawn(async move {
+        let patch = ServerPatch {
+            base_url: Some(url),
+            ..ServerPatch::default()
+        };
+        servers.update(server.id, patch).await
+    });
+    // Two whole probes of the same address: if the next update didn't wait,
+    // it would be done with its own by then.
+    for _ in 0..2 {
+        App::start()
+            .await
+            .added(add_server(second.base_url()))
+            .await;
+    }
+    release.send(()).expect("the put still waits");
+
+    let result = within("the next update finishes", next)
+        .await
+        .expect("no panic");
+    assert_eq!(
+        (
+            app.row(server.id).await.base_url.as_str(),
+            app.secrets.key(server.id).as_deref()
+        ),
+        (first.base_url(), Some(NEW_KEY)),
+        "the URL and key that were probed together"
+    );
+    assert!(
+        matches!(
+            result,
+            Err(UpdateServerError::Rejected(AddServerError::WrongKey))
+        ),
+        "{result:?}"
+    );
+    app.expect_connected(server.id).await;
 }
 
 /// R7 against R6: a server removed while its new URL and key are probed
