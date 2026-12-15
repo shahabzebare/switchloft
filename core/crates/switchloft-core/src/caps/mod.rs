@@ -509,6 +509,9 @@ impl Caps {
         }
     }
 
+    /// Drops everything learned about a server the user removed.
+    pub async fn forget(&self, _server: ServerId) {}
+
     /// The answer learned for `action` on `server`, if its set's tag
     /// matches the server's facts.
     fn learned_answer(&self, server: &ServerFacts, action: Action) -> Option<Learned> {
@@ -1444,6 +1447,76 @@ mod tests {
         assert_eq!(caps.can(&gows, None, Action::Forward), LEARNED_NO);
         let reloaded = loaded(&store.inner, &gows).await;
         assert_eq!(reloaded.can(&gows, None, Action::Forward), LEARNED_NO);
+    }
+
+    // ---- Spec M1-14, R7: a removed server ----------------------------------
+
+    /// Forgetting a server drops its learned answers and nobody else's.
+    #[tokio::test]
+    async fn forget_drops_the_learned_answers_of_that_server_only() {
+        let store = MemoryLearnedStore::new();
+        let caps = Caps::new();
+        let removed = facts(1, Engine::Webjs, Some("2026.10.1"));
+        let kept = facts(2, Engine::Webjs, Some("2026.10.1"));
+        for server in [&removed, &kept] {
+            caps.learn(&store, server, Action::PinMessage, Learned::Unsupported)
+                .await
+                .expect("learns");
+        }
+        caps.forget(removed.id).await;
+        assert_eq!(caps.can(&removed, None, Action::PinMessage), YES);
+        assert_eq!(caps.can(&kept, None, Action::PinMessage), LEARNED_NO);
+        assert!(
+            !caps.slots_mut().contains_key(&removed.id),
+            "no entry is left"
+        );
+    }
+
+    /// An action's answer can arrive after its server was removed. Learning
+    /// or loading it then would bring the setting back, with no server left
+    /// to delete it with.
+    #[tokio::test]
+    async fn nothing_is_learned_loaded_or_saved_for_a_forgotten_server() {
+        let store = MemoryLearnedStore::new();
+        let caps = Caps::new();
+        let gows = gows();
+        caps.forget(gows.id).await;
+
+        caps.learn(&store, &gows, Action::CreateChannel, Learned::Unsupported)
+            .await
+            .expect("does nothing");
+        assert_eq!(caps.can(&gows, None, Action::CreateChannel), YES);
+        assert_eq!(store.load(gows.id).await.expect("reads"), None);
+
+        let mut stored = LearnedSet::new(&gows);
+        stored.insert(Action::CreateChannel, Learned::Unsupported);
+        store.save(gows.id, stored).await.expect("saves");
+        caps.load(&store, &gows).await.expect("does nothing");
+        assert_eq!(caps.can(&gows, None, Action::CreateChannel), YES);
+    }
+
+    /// `forget` waits for a save in progress, so a caller that deletes the
+    /// stored set after it deletes what that save wrote too.
+    #[tokio::test]
+    async fn forget_waits_for_a_save_in_progress() {
+        let (open, gate) = oneshot::channel();
+        let store = GatedSaves {
+            inner: MemoryLearnedStore::new(),
+            gate: Mutex::new(Some(gate)),
+        };
+        let gows = gows();
+        let caps = loaded(&store, &gows).await;
+        let mut learn = pin!(caps.learn(&store, &gows, Action::Forward, Learned::Unsupported));
+        assert!(poll_once(&mut learn).await.is_pending(), "its save waits");
+        let mut forget = pin!(caps.forget(gows.id));
+        assert!(
+            poll_once(&mut forget).await.is_pending(),
+            "waits for the save"
+        );
+        let _ = open.send(());
+        learn.await.expect("learns");
+        forget.await;
+        assert_eq!(caps.can(&gows, None, Action::Forward), UNKNOWN);
     }
 
     /// A failed save returns the error and keeps the answer in memory; the
