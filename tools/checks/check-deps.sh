@@ -19,13 +19,15 @@ allowed() {
   esac
 }
 
-# Edges allowed only as dev-dependencies. waha-ws integration tests run
-# against the mock (Plan §9; spec M1-09, AC4 and AC5); waha-ws itself never
-# links it, so a normal waha-ws -> waha-mock edge still fails.
+# Edges allowed only as dev-dependencies: integration tests run against the
+# mock (Plan §9). waha-ws needs it for spec M1-09 (AC4 and AC5), and
+# switchloft-core for spec M3-03 (AC4 and AC5: the merge param and the LID
+# lookups, read from the mock's request log). Neither crate links the mock
+# itself, so a normal edge to waha-mock still fails.
 allowed_dev() {
   case "$1" in
-    waha-ws) echo "waha-mock" ;;
-    *)       echo "" ;;
+    waha-ws|switchloft-core) echo "waha-mock" ;;
+    *)                       echo "" ;;
   esac
 }
 

@@ -26,6 +26,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
+# normalize: integration tests run against the mock (Plan §9). A dev-only
+# edge: see tools/checks/check-deps.sh.
+waha-mock = { path = "../waha-mock" }
 # caps: property tests for the learned-set and session-config parsers.
 proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "test-util"] }

@@ -2617,6 +2617,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "waha-api",
+ "waha-mock",
  "waha-types",
  "waha-ws",
 ]
