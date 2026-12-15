@@ -43,6 +43,15 @@ fn challenge() -> Value {
     })
 }
 
+/// The browser's `credential.toJSON()` (research sessions §4.8).
+fn assertion() -> Value {
+    json!({
+        "id": "AX8bTgH2", "rawId": "AX8bTgH2", "type": "public-key",
+        "response": { "clientDataJSON": "eyJ0eXBl", "authenticatorData": "SZYN5YgO",
+                      "signature": "MEUCIQD", "userHandle": "MTIzNDU2" }
+    })
+}
+
 #[tokio::test]
 async fn qr_raw_returns_the_text_to_encode() {
     let server = server_with(reply(200, &json!({ "value": "2@AbCdEf,GhIj==,KlMn" }))).await;
@@ -135,12 +144,6 @@ async fn passkey_challenge_returns_the_options_or_none_on_422() {
 /// The body is the browser's `credential.toJSON()`, passed on as it is.
 #[tokio::test]
 async fn submit_passkey_posts_the_assertion_as_given() {
-    // Research sessions §4.8.
-    let assertion = json!({
-        "id": "AX8bTgH2", "rawId": "AX8bTgH2", "type": "public-key",
-        "response": { "clientDataJSON": "eyJ0eXBl", "authenticatorData": "SZYN5YgO",
-                      "signature": "MEUCIQD", "userHandle": "MTIzNDU2" }
-    });
     for response in [
         ResponseTemplate::new(201),
         reply(201, &json!({ "ok": true })),
@@ -148,13 +151,13 @@ async fn submit_passkey_posts_the_assertion_as_given() {
     ] {
         let server = server_with(response).await;
         client(&server)
-            .submit_passkey(ODD_NAME, assertion.clone())
+            .submit_passkey(ODD_NAME, assertion())
             .await
             .expect("accepted");
         assert_only_request(
             &server,
             Expected {
-                body: Some(assertion.clone()),
+                body: Some(assertion()),
                 ..request("POST", &odd_path("/passkey"))
             },
         )
@@ -239,6 +242,34 @@ async fn pairing_secrets_never_show_in_debug_output_or_logs() {
         assert!(!output.contains(secret), "{secret} in {output}");
     }
     assert_eq!(output.matches("WAHA request done").count(), 3, "{output}");
+}
+
+/// Whoever holds a signed assertion can answer the challenge with it, so an
+/// error that quotes it isn't logged either.
+#[tokio::test]
+async fn submit_passkey_never_logs_the_assertion_from_an_error() {
+    const SIGNED: [&str; 5] = ["AX8bTgH2", "eyJ0eXBl", "SZYN5YgO", "MEUCIQD", "MTIzNDU2"];
+    let message = json!({ "message": format!("cannot verify {}", assertion()) });
+    let excerpt = json!([assertion()]);
+    let logs = LogCapture::start();
+    for status in [400, 500] {
+        for body in [&message, &excerpt] {
+            let server = server_with(reply(status, body)).await;
+            let err = client(&server)
+                .submit_passkey("default", assertion())
+                .await
+                .expect_err("refused");
+            let text = err.message().expect("the caller still gets the message");
+            for value in SIGNED {
+                assert!(text.contains(value), "{value} in {text}");
+            }
+        }
+    }
+    let output = logs.text();
+    for value in SIGNED {
+        assert!(!output.contains(value), "{value} in {output}");
+    }
+    assert_eq!(output.matches("WAHA request failed").count(), 4, "{output}");
 }
 
 /// R9. The paths are checked in each function's own test above.

@@ -57,6 +57,25 @@ fn config() -> Value {
 /// The secrets in [`config`].
 const CONFIG_SECRETS: [&str; 3] = ["pr0xy-p4ss", "hm4c-k3y", "h3ader-v4lue"];
 
+/// Error bodies that repeat every secret in [`config`]: in the JSON
+/// `message`, and in the excerpt that the client keeps of any other body.
+fn errors_quoting_the_config() -> [Value; 2] {
+    let config = config();
+    let webhook = &config["webhooks"][0];
+    [
+        json!({ "message": format!("cannot map {config}") }),
+        json!([config["proxy"], webhook["hmac"], webhook["customHeaders"]]),
+    ]
+}
+
+/// The caller still gets the whole message: only the logs leave it out.
+fn assert_quotes_the_config(err: &ApiError) {
+    let message = err.message().expect("a message");
+    for secret in CONFIG_SECRETS {
+        assert!(message.contains(secret), "{secret} in {message}");
+    }
+}
+
 /// Research sessions §4.1.
 fn session_info() -> Value {
     json!({
@@ -439,21 +458,14 @@ async fn session_reads_never_log_a_secret_from_the_body() {
             .await
             .expect_err("unfit"),
     ];
-    // An error's JSON message, and the excerpt of any other error body.
-    let message = json!({ "message": format!("cannot map {}", config()) });
-    let excerpt = json!([config()["proxy"]]);
-    for body in [message, excerpt] {
+    for body in errors_quoting_the_config() {
         let server = server_with(reply(500, &body)).await;
         let client = client(&server);
         for err in [
             client.list_sessions(true).await.expect_err("500"),
             client.get_session("a", true).await.expect_err("500"),
         ] {
-            assert!(
-                err.message()
-                    .is_some_and(|text| text.contains(CONFIG_SECRETS[0])),
-                "the caller still gets the message"
-            );
+            assert_quotes_the_config(&err);
             failures.push(err);
         }
     }
@@ -467,6 +479,57 @@ async fn session_reads_never_log_a_secret_from_the_body() {
     assert_eq!(
         output.matches("WAHA request failed").count(),
         2 + 2 * 2 * 4,
+        "{output}"
+    );
+}
+
+/// The other calls send a config or act on the stored one, so an error can
+/// quote it too.
+#[tokio::test]
+async fn session_writes_never_log_a_secret_from_an_error() {
+    let config: SessionConfig = serde_json::from_value(config()).expect("config decodes");
+    let create = SessionCreateRequest {
+        name: Some("a".to_owned()),
+        config: Some(config.clone()),
+        ..SessionCreateRequest::default()
+    };
+    let update = SessionUpdateRequest {
+        config: Some(config),
+        apps: None,
+    };
+    let logs = LogCapture::start();
+    let mut failures = Vec::new();
+    for status in [400, 500] {
+        for body in errors_quoting_the_config() {
+            let server = server_with(reply(status, &body)).await;
+            let client = client(&server);
+            failures.extend([
+                client.create_session(&create).await.expect_err("create"),
+                client.update_session("a", &update).await.expect_err("PUT"),
+                client.delete_session("a").await.expect_err("delete"),
+                client.start("a").await.expect_err("start"),
+                client.stop("a").await.expect_err("stop"),
+                client.restart("a").await.expect_err("restart"),
+                client.logout("a", true).await.expect_err("logout"),
+                client.compat_start("a").await.expect_err("old start"),
+                client.compat_stop("a").await.expect_err("old stop"),
+            ]);
+        }
+    }
+    failures.iter().for_each(assert_quotes_the_config);
+
+    let output = format!("{} {failures:?}", logs.text());
+    for secret in CONFIG_SECRETS.into_iter().chain([KEY]) {
+        let leaks: Vec<&str> = output
+            .lines()
+            .filter(|line| line.contains(secret))
+            .collect();
+        assert!(leaks.is_empty(), "{secret} in {leaks:#?}");
+    }
+    // Every call was logged, so the check above means something.
+    assert_eq!(
+        output.matches("WAHA request failed").count(),
+        failures.len(),
         "{output}"
     );
 }
