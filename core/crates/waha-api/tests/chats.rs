@@ -57,7 +57,8 @@ async fn received(server: &MockServer) -> Vec<Request> {
 }
 
 /// The one request the server got, as `(method, path, query)`. The path and
-/// query are as they went over the wire, still percent-encoded.
+/// query are as they went over the wire, still percent-encoded, but with the
+/// params in name order (see [`by_name`]).
 async fn sent(server: &MockServer) -> (String, String, Option<String>) {
     let requests = received(server).await;
     assert_eq!(requests.len(), 1, "one request: {requests:?}");
@@ -65,13 +66,21 @@ async fn sent(server: &MockServer) -> (String, String, Option<String>) {
     (
         request.method.to_string(),
         request.url.path().to_owned(),
-        request.url.query().map(str::to_owned),
+        request.url.query().map(by_name),
     )
 }
 
 /// What [`sent`] gives for a request with a query.
 fn request(method: &str, path: &str, query: &str) -> (String, String, Option<String>) {
-    (method.to_owned(), path.to_owned(), Some(query.to_owned()))
+    (method.to_owned(), path.to_owned(), Some(by_name(query)))
+}
+
+/// The query with its params in name order: the order of different params
+/// means nothing, but params with the same name keep theirs.
+fn by_name(query: &str) -> String {
+    let mut params: Vec<&str> = query.split('&').collect();
+    params.sort_by_key(|param| param.split('=').next());
+    params.join("&")
 }
 
 fn chat(id: &str) -> ChatId {
@@ -280,10 +289,13 @@ async fn chat_messages_spells_the_other_sort_values_like_the_api() {
         .chat_messages("default", &chat(CHAT), &query)
         .await
         .expect("an empty page");
-    let (_, _, query) = sent(&server).await;
     assert_eq!(
-        query.as_deref(),
-        Some("limit=10&sortBy=timestamp&sortOrder=asc&downloadMedia=false")
+        sent(&server).await,
+        request(
+            "GET",
+            "/api/default/chats/11111111111%40c.us/messages",
+            "limit=10&sortBy=timestamp&sortOrder=asc&downloadMedia=false"
+        )
     );
 }
 
@@ -458,7 +470,7 @@ async fn read_chat_posts_the_counts_as_query_params() {
         assert_eq!(read.ids, [FULL_ID]);
         assert_eq!(
             sent(&server).await,
-            ("POST".to_owned(), path.to_owned(), query.map(str::to_owned))
+            ("POST".to_owned(), path.to_owned(), query.map(by_name))
         );
         // The pinned spec has no body here (research receiving §9, item 13).
         assert!(received(&server).await[0].body.is_empty());

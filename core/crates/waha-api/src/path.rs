@@ -57,13 +57,6 @@ fn is_escaped(relative: &str) -> bool {
 }
 
 /// Percent-encodes one dynamic path segment, such as a session name or chat id.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "called by the endpoint modules in #24, #25 and #26"
-    )
-)]
 pub(crate) fn segment(text: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(text.len());

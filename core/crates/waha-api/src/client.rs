@@ -246,13 +246,6 @@ impl WahaClient {
     }
 
     /// The version last recorded with [`WahaClient::set_server_version`].
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by the endpoint modules in #24, #25 and #26"
-        )
-    )]
     pub(crate) fn server_version(&self) -> Option<WahaVersion> {
         self.inner
             .server_version
@@ -262,13 +255,6 @@ impl WahaClient {
     }
 
     /// `GET path?query`, retried as the policy says. Query names can repeat.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by the endpoint modules in #24, #25 and #26"
-        )
-    )]
     pub(crate) async fn get<T: DeserializeOwned>(
         &self,
         scope: Scope,
@@ -304,19 +290,17 @@ impl WahaClient {
         self.execute(scope, method, path, &[], body).await
     }
 
-    /// A request with query params and no body. Stub: the query is dropped.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called by chats.rs once it is implemented")
-    )]
+    /// A request with query params and no body, for an endpoint that takes
+    /// its input in the query without being a `GET`. Only a `GET` is ever
+    /// retried.
     pub(crate) async fn send_query<T: DeserializeOwned>(
         &self,
         scope: Scope,
         method: Method,
         path: &str,
-        _query: &[(&str, String)],
+        query: &[(&str, String)],
     ) -> Result<T, ApiError> {
-        self.execute(scope, method, path, &[], None).await
+        self.execute(scope, method, path, query, None).await
     }
 
     async fn execute<T: DeserializeOwned>(
