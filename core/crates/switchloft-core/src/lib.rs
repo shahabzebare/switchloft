@@ -1,7 +1,11 @@
 //! `switchloft-core`: Orchestration: servers, sessions, sync, outbox, capabilities and policies. Has no UI dependency.
 //!
 //! Part of Switchloft, the desktop client for WAHA. See `docs/IMPLEMENTATION_PLAN.md` §3 and §4.
+//!
+//! [`caps`] is the capability registry: it answers whether a server and
+//! session support an action (Plan §4.9, §7).
 
+pub mod caps;
 pub mod demo;
 
 /// The crate's package name, used by the workspace smoke tests.
