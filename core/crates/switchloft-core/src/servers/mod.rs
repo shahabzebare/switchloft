@@ -62,7 +62,7 @@ pub struct AddServer {
     pub name: Option<String>,
     /// The URL as typed.
     pub base_url: String,
-    /// The API key.
+    /// The API key, as typed or pasted: the spaces around it are dropped.
     pub api_key: Secret,
     /// The one session a scoped key reaches. Only used when the server says
     /// 403 to the list of sessions; a blank name counts as none.
@@ -77,7 +77,7 @@ pub struct ServerPatch {
     pub name: Option<String>,
     /// The new URL, as typed.
     pub base_url: Option<String>,
-    /// The new API key.
+    /// The new API key, as typed or pasted, like [`AddServer::api_key`].
     pub api_key: Option<Secret>,
 }
 
@@ -359,6 +359,7 @@ impl Servers {
             api_key,
             session_name,
         } = server;
+        let api_key = trimmed_key(&api_key);
         let target = progress
             .step(ProbeStep::Normalize, async {
                 let base = BaseUrl::normalize(&base_url).map_err(AddServerError::InvalidUrl)?;
@@ -451,7 +452,7 @@ impl Servers {
         };
         let is_new_key = api_key.is_some();
         let key = match api_key {
-            Some(key) => key,
+            Some(key) => trimmed_key(&key),
             None => inner
                 .read_key(id)
                 .await?
@@ -887,6 +888,13 @@ async fn set_last_seen(store: &Store, server: ServerId) -> Result<(), StoreError
 /// `text` without the spaces around it, or `None` when nothing is left.
 fn not_blank(text: &str) -> Option<&str> {
     Some(text.trim()).filter(|text| !text.is_empty())
+}
+
+/// A typed key without the spaces and line breaks around it. The probe alone
+/// wouldn't notice them, because a header value loses them on the way; the
+/// socket's URL keeps them, and WAHA would answer 401 there.
+fn trimmed_key(typed: &Secret) -> Secret {
+    Secret::new(typed.expose().trim().to_owned())
 }
 
 /// A new URL or key for a stored server, after its probe (R6).
