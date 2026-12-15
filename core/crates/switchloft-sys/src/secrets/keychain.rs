@@ -51,7 +51,7 @@ impl KeychainStore {
     }
 
     /// The keychain entry for `key_ref`: service `app.switchloft.Switchloft`,
-    /// account `waha-api-key/<server id>`.
+    /// account `key_ref`.
     fn entry(&self, key_ref: &KeyRef, op: &'static str) -> Result<Entry, SecretError> {
         Entry::new_in_store(&self.store, SERVICE, key_ref.as_str())
             .map_err(|err| failure(key_ref, op, err))

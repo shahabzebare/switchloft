@@ -126,8 +126,8 @@ impl fmt::Debug for Secret {
 ///
 /// A server has two names so that a new key can be stored next to the old
 /// one. `servers.key_ref` says which one is in use, and changes in the same
-/// write as the URL: the app can quit at any point, and the URL is never
-/// used with another server's key (#34).
+/// write as the URL, so an app that quits or crashes in between never uses
+/// the URL with another server's key (#34).
 ///
 /// There is no parser: the stored `servers.key_ref` column (#30) is never
 /// read back into a `KeyRef`. Callers recompute both names from the server ID

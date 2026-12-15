@@ -10,8 +10,8 @@
 //! keychain only, under one of two names made from the server's id. The
 //! database row, the errors and the log lines never hold it. The row says
 //! which name holds the key for its URL, so a new URL and key take effect in
-//! one write, and a crash never pairs a key with another server's URL
-//! (`Inner::change`).
+//! one write, and an app that quits or crashes never pairs a key with another
+//! server's URL (`Inner::change`).
 //!
 //! **Key scope.** An admin key reaches every session, and its socket asks for
 //! `session=*`. A key that gets 403 on `GET /api/sessions` is taken for a
@@ -675,10 +675,15 @@ impl Inner {
     /// 3. The key that the row doesn't name is deleted: the old one, or the
     ///    new one when a step failed.
     ///
-    /// So if the app quits at any point, the next start finds the old URL
-    /// with the old key or the new URL with the new key. It can also leave
-    /// one key that no row names; the next change of the key replaces it,
-    /// and a remove deletes it.
+    /// So if the app quits or crashes at any point, the next start finds the
+    /// old URL with the old key or the new URL with the new key. It can also
+    /// leave one key that no row names; the next change of the key replaces
+    /// it, and a remove deletes it.
+    ///
+    /// A power cut is different: with `synchronous=NORMAL`, SQLite can lose
+    /// the last commits. Losing one change leaves the old URL without a key
+    /// ([`ServerState::KeyMissing`]). Only losing two changes of the key in a
+    /// row could pair the old URL with the newest key.
     ///
     /// The new socket is started before all this, because that can fail too.
     /// The old one runs until the change is stored.
@@ -888,10 +893,16 @@ impl Inner {
         let entry = key_ref.clone();
         tokio::task::spawn_blocking(move || op(&*secrets, &entry))
             .await
-            .unwrap_or(Err(SecretError::Keychain {
-                key_ref,
-                kind: KeychainErrorKind::Other,
-            }))
+            .unwrap_or_else(|error| {
+                if error.is_panic() {
+                    // Without what it said: that could hold the key.
+                    tracing::error!(%key_ref, "a keychain call panicked");
+                }
+                Err(SecretError::Keychain {
+                    key_ref,
+                    kind: KeychainErrorKind::Other,
+                })
+            })
     }
 }
 
