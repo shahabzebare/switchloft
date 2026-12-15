@@ -20,7 +20,7 @@ use switchloft_store::{Store, StoreError, WriteConn};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use waha_api::{ApiKey, ClientConfig, MessagesQuery, RetryPolicy, Url, WahaClient};
-use waha_mock::seed::{ENGLISH_CHAT, GROUP_CHAT, LID_CHAT, ME, ME_LID, SESSION};
+use waha_mock::seed::{ENGLISH_CHAT, GROUP_CHAT, LID_CHAT, ME, ME_LID, SESSION, STOPPED_SESSION};
 use waha_mock::{DEFAULT_API_KEY, Fault, MockConfig, MockHandle, MockServer, RequestRecord};
 use waha_types::{ChatId, Engine, MessageId, ServerId, SessionKey, SessionStatus, Tier};
 
@@ -1047,6 +1047,65 @@ async fn sync_lids_pages_until_a_short_page_and_learns_every_pair() {
         assert_eq!(app.chat_ids().await, [pair(96).1]);
         assert_eq!(app.sent().len(), 2, "one merge");
     }
+}
+
+/// Reads the pairs of a mock session that has only these, and returns the
+/// offsets that were asked for.
+async fn sync_offsets(app: &App, pairs: Vec<(String, String)>) -> Vec<String> {
+    let mock = mock("2026.10.1").await;
+    mock.add_lid_pairs(STOPPED_SESSION, pairs).expect("adds");
+    let session = SessionKey {
+        name: STOPPED_SESSION.to_owned(),
+        ..app.session.clone()
+    };
+    app.normalizer
+        .sync_lids(&client(&mock), &session)
+        .await
+        .expect("syncs");
+    let mut requests = mock.requests();
+    requests.retain(|request| request.path == format!("/api/{STOPPED_SESSION}/lids"));
+    requests
+        .iter()
+        .flat_map(|request| param(request, "offset"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// R3: a server that ignores `offset` gives the same full page every time,
+/// and there is never a short one. The sync ends at the first page that
+/// brings nothing new.
+#[tokio::test]
+async fn sync_lids_stops_at_a_page_that_brings_nothing_new() {
+    let app = App::new().await;
+    let pages: Vec<(String, String)> = (0..20 * 100)
+        .map(|row| {
+            let n = row % 100;
+            (
+                format!("2000000000{n:05}@lid"),
+                format!("155510{n:05}@c.us"),
+            )
+        })
+        .collect();
+    let offsets = within("the sync ends", sync_offsets(&app, pages)).await;
+    assert_eq!(offsets, ["0", "100"]);
+}
+
+/// R3: a full page without one usable pair is no reason to stop. The next
+/// page can have one.
+#[tokio::test]
+async fn sync_lids_reads_on_after_a_page_without_usable_pairs() {
+    let app = App::new().await;
+    let mut pairs: Vec<(String, String)> = (0..100)
+        .map(|n| (format!("2000000000{n:05}@lid"), String::new()))
+        .collect();
+    pairs.push((LID.to_owned(), PN.to_owned()));
+    assert_eq!(sync_offsets(&app, pairs).await, ["0", "100"]);
+    let session = SessionKey {
+        name: STOPPED_SESSION.to_owned(),
+        ..app.session.clone()
+    };
+    let canonical = app.normalizer.canonical(&session, &id(LID)).await;
+    assert_eq!(canonical.expect("looks up"), id(PN));
 }
 
 /// R3, R7: ten lookups of one LID at once send one request. All of them get
