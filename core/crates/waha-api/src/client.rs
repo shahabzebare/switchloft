@@ -1,0 +1,515 @@
+//! The client for one WAHA server: base URL, API key, timeouts, retries and
+//! rate limits (spec M1-03, R1–R3 and R9).
+
+use std::fmt;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
+
+use reqwest::header::{CONTENT_TYPE, HeaderValue};
+use reqwest::{Method, Url};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use tracing::Instrument;
+use waha_types::WahaVersion;
+use waha_types::redact::REDACTED;
+
+use crate::error::{self, ApiError, ConfigError};
+use crate::path;
+use crate::ratelimit::{Limiters, RateLimit};
+use crate::retry::{self, RetryPolicy};
+
+/// The header WAHA reads the API key from.
+const API_KEY_HEADER: &str = "x-api-key";
+
+/// The response header that carries the W3C trace context.
+const TRACEPARENT: &str = "traceparent";
+
+/// The one request sent without the key (R3).
+const PING_PATH: &str = "/ping";
+
+/// A WAHA API key. It is sent only in the `X-Api-Key` header, and
+/// [`Debug`](fmt::Debug) and [`Display`](fmt::Display) print `***`.
+pub struct ApiKey(String);
+
+impl ApiKey {
+    /// Wraps a key, such as one read from the OS keychain.
+    pub fn new(key: impl Into<String>) -> Self {
+        Self(key.into())
+    }
+
+    /// The key itself, for the request header and for masking echoes of it.
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(REDACTED)
+    }
+}
+
+impl fmt::Display for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(REDACTED)
+    }
+}
+
+/// Request timeouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// Time to open the connection, including TLS (default 10 s).
+    pub connect: Duration,
+    /// Time for the whole request, from connecting to the end of the
+    /// response body (default 30 s).
+    pub request: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(10),
+            request: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Everything [`WahaClient::new`] needs for one server.
+///
+/// `Debug` prints the base URL without credentials, scrubbed, and the key as
+/// `***`.
+pub struct ClientConfig {
+    /// The server's base URL, `http` or `https`, with an optional subpath
+    /// (`https://host/waha`). No credentials, query or fragment.
+    pub base_url: Url,
+    /// The API key, or `None` for a server without auth.
+    pub api_key: Option<ApiKey>,
+    /// Connect and request timeouts.
+    pub timeouts: Timeouts,
+    /// How `GET`s are retried.
+    pub retry: RetryPolicy,
+    /// The rate limit for each session's requests.
+    pub session_rate: RateLimit,
+    /// The rate limit for server-wide requests.
+    pub server_rate: RateLimit,
+}
+
+impl ClientConfig {
+    /// A config for `base_url` with no key and the default policies.
+    pub fn new(base_url: Url) -> Self {
+        Self {
+            base_url,
+            api_key: None,
+            timeouts: Timeouts::default(),
+            retry: RetryPolicy::default(),
+            session_rate: RateLimit::default(),
+            server_rate: RateLimit::default(),
+        }
+    }
+}
+
+impl fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let key = self.api_key.as_ref().map(ApiKey::expose);
+        f.debug_struct("ClientConfig")
+            .field(
+                "base_url",
+                &format_args!("{}", loggable_url(&self.base_url, key)),
+            )
+            .field("api_key", &self.api_key)
+            .field("timeouts", &self.timeouts)
+            .field("retry", &self.retry)
+            .field("session_rate", &self.session_rate)
+            .field("server_rate", &self.server_rate)
+            .finish()
+    }
+}
+
+/// A URL for logs and `Debug`: no user name or password, then scrubbed and
+/// without any copy of `key`.
+fn loggable_url(url: &Url, key: Option<&str>) -> String {
+    let mut url = url.clone();
+    // Both fail only for URLs that can't have credentials anyway.
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    error::redact(url.as_str(), key)
+}
+
+/// Which rate-limit bucket a request draws from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// A server-wide request, such as `/api/server/version` or `/api/sessions`.
+    Server,
+    /// A request for one session, by its name.
+    Session(String),
+}
+
+/// The REST client for one WAHA server. Cloning is cheap and shares the
+/// connection pool and rate limits.
+///
+/// Its log lines (`debug` and `trace` only) sit in a `waha_request` span
+/// with the request's [`Scope`] and method. The client doesn't know which
+/// server it serves, so the core calls it inside a span that names the
+/// server.
+///
+/// # Examples
+///
+/// ```
+/// use waha_api::{ApiKey, ClientConfig, Url, WahaClient};
+///
+/// let mut config = ClientConfig::new(Url::parse("https://waha.example.com/waha")?);
+/// // In the app the key comes from the OS keychain, inside the core.
+/// config.api_key = Some(ApiKey::new("key-from-the-keychain"));
+/// let client = WahaClient::new(config)?;
+/// assert_eq!(format!("{client:?}"), "WahaClient { .. }");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone)]
+pub struct WahaClient {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    http: reqwest::Client,
+    base_url: Url,
+    api_key: Option<ApiKey>,
+    /// The key as a sensitive header value, checked once in `new`.
+    key_header: Option<HeaderValue>,
+    retry: RetryPolicy,
+    limiters: Limiters,
+    server_version: RwLock<Option<WahaVersion>>,
+}
+
+impl fmt::Debug for WahaClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WahaClient").finish_non_exhaustive()
+    }
+}
+
+impl WahaClient {
+    /// Builds the client: reqwest with rustls and the OS trust store, the
+    /// configured timeouts, and no redirects (a redirect could carry the key
+    /// to another host).
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] when the base URL or key can't be used, or the HTTP
+    /// client can't be built.
+    pub fn new(config: ClientConfig) -> Result<Self, ConfigError> {
+        Self::build(config, reqwest::Client::builder())
+    }
+
+    /// [`WahaClient::new`] with test-only changes to the reqwest builder,
+    /// such as a DNS resolver.
+    #[cfg(test)]
+    pub(crate) fn with_builder(
+        config: ClientConfig,
+        change: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) -> Result<Self, ConfigError> {
+        Self::build(config, change(reqwest::Client::builder()))
+    }
+
+    fn build(config: ClientConfig, builder: reqwest::ClientBuilder) -> Result<Self, ConfigError> {
+        check_base_url(&config.base_url)?;
+        let key_header = config.api_key.as_ref().map(key_header).transpose()?;
+        let http = builder
+            .tls_backend_rustls()
+            .connect_timeout(config.timeouts.connect)
+            .timeout(config.timeouts.request)
+            // reqwest drops only `Authorization`, `Cookie` and
+            // `Proxy-Authorization` on a redirect to another host, so
+            // following one could send `X-Api-Key` there (Plan §8).
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|err| ConfigError::Http(error::redact(&err.to_string(), None)))?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                http,
+                base_url: config.base_url,
+                api_key: config.api_key,
+                key_header,
+                retry: config.retry,
+                limiters: Limiters::new(config.server_rate, config.session_rate),
+                server_version: RwLock::new(None),
+            }),
+        })
+    }
+
+    /// Records the server's version, for the version rules in endpoint
+    /// modules, or forgets it with `None`.
+    pub fn set_server_version(&self, version: Option<WahaVersion>) {
+        *self
+            .inner
+            .server_version
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = version;
+    }
+
+    /// The version last recorded with [`WahaClient::set_server_version`].
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "called by the endpoint modules in #24, #25 and #26"
+        )
+    )]
+    pub(crate) fn server_version(&self) -> Option<WahaVersion> {
+        self.inner
+            .server_version
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// `GET path?query`, retried as the policy says. Query names can repeat.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "called by the endpoint modules in #24, #25 and #26"
+        )
+    )]
+    pub(crate) async fn get<T: DeserializeOwned>(
+        &self,
+        scope: Scope,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T, ApiError> {
+        self.execute(scope, Method::GET, path, query, None).await
+    }
+
+    /// A request with an optional JSON body. Only a `GET` is ever retried.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "called by the endpoint modules in #24, #25 and #26"
+        )
+    )]
+    pub(crate) async fn send<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        scope: Scope,
+        method: Method,
+        path: &str,
+        body: Option<&B>,
+    ) -> Result<T, ApiError> {
+        let body = match body {
+            Some(body) => Some(
+                serde_json::to_vec(body).map_err(|_| ApiError::InvalidRequest {
+                    reason: "the request body could not be serialized to JSON",
+                })?,
+            ),
+            None => None,
+        };
+        self.execute(scope, method, path, &[], body).await
+    }
+
+    async fn execute<T: DeserializeOwned>(
+        &self,
+        scope: Scope,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Vec<u8>>,
+    ) -> Result<T, ApiError> {
+        let url = path::join(&self.inner.base_url, path, query).map_err(|err| {
+            ApiError::InvalidRequest {
+                reason: err.reason(),
+            }
+        })?;
+        let mut body = body;
+        let repeatable = method == Method::GET;
+        // Every line of this request, retries included, names its scope,
+        // redacted like the path. The rate limit still uses the real name.
+        // The macro builds the redacted scope only when the span is enabled.
+        let span = tracing::debug_span!(
+            "waha_request",
+            scope = ?self.loggable_scope(&scope),
+            %method
+        );
+        retry::run(&self.inner.retry, &method, || {
+            let body = if repeatable {
+                body.clone()
+            } else {
+                body.take()
+            };
+            self.attempt(&scope, &method, path, &url, body)
+        })
+        .instrument(span)
+        .await
+    }
+
+    /// The request for one attempt: the key goes in a sensitive header,
+    /// except on `GET /ping` (R3).
+    fn build_request(
+        &self,
+        method: &Method,
+        path: &str,
+        url: &Url,
+        body: Option<Vec<u8>>,
+    ) -> Result<reqwest::Request, ApiError> {
+        let mut request = self.inner.http.request(method.clone(), url.clone());
+        let is_ping = *method == Method::GET && path == PING_PATH;
+        if let Some(key) = &self.inner.key_header
+            && !is_ping
+        {
+            request = request.header(API_KEY_HEADER, key.clone());
+        }
+        if let Some(body) = body {
+            request = request
+                .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
+                .body(body);
+        }
+        request.build().map_err(|_| ApiError::InvalidRequest {
+            reason: "the request could not be built",
+        })
+    }
+
+    /// One attempt: wait for the scope's rate limit, send, read the whole
+    /// body, then decode it or map the error.
+    async fn attempt<T: DeserializeOwned>(
+        &self,
+        scope: &Scope,
+        method: &Method,
+        path: &str,
+        url: &Url,
+        body: Option<Vec<u8>>,
+    ) -> Result<T, ApiError> {
+        self.inner.limiters.acquire(scope).await;
+        let request = self.build_request(method, path, url, body)?;
+        let response = match self.inner.http.execute(request).await {
+            Ok(response) => response,
+            Err(err) => return Err(self.network_error(method, path, &err, None)),
+        };
+        let status = response.status().as_u16();
+        // A header that echoes the key (a 32-hex key fits the trace id
+        // field), in any letter case, gives no trace id.
+        let trace_id = response
+            .headers()
+            .get(TRACEPARENT)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| error::trace_id_without_key(value, self.key()));
+        let bytes = match response.bytes().await {
+            Ok(bytes) => bytes,
+            // The headers came, so their trace id is kept (R5).
+            Err(err) => return Err(self.network_error(method, path, &err, trace_id)),
+        };
+        let result = if (200..300).contains(&status) {
+            // Many WAHA endpoints answer with no body: read it as `null`, so
+            // `()`, `Option<T>` and `Value` decode.
+            let json: &[u8] = if bytes.trim_ascii().is_empty() {
+                b"null"
+            } else {
+                &bytes
+            };
+            serde_json::from_slice(json).map_err(|err| ApiError::Decode {
+                status,
+                message: Some(error::describe_json_error(&err)),
+                trace_id,
+            })
+        } else {
+            Err(error::from_response(status, &bytes, trace_id, self.key()))
+        };
+        match &result {
+            Ok(_) => {
+                tracing::trace!(%method, path = %self.loggable(path), status, "WAHA request done")
+            }
+            Err(err) => tracing::debug!(
+                %method,
+                path = %self.loggable(path),
+                status,
+                error = ?err,
+                trace_id = err.trace_id().unwrap_or("none"),
+                server_message = err.message().unwrap_or(""),
+                "WAHA request failed"
+            ),
+        }
+        result
+    }
+
+    /// Maps a failed send or body read to `Network`, and logs it.
+    /// `trace_id` is the response's, when the headers came before the failure.
+    fn network_error(
+        &self,
+        method: &Method,
+        path: &str,
+        err: &reqwest::Error,
+        trace_id: Option<String>,
+    ) -> ApiError {
+        let kind = error::network_kind(err);
+        tracing::debug!(
+            %method,
+            path = %self.loggable(path),
+            ?kind,
+            trace_id = trace_id.as_deref().unwrap_or("none"),
+            error = %self.loggable(&error_chain(err)),
+            "WAHA request failed without a whole response"
+        );
+        ApiError::Network { kind, trace_id }
+    }
+
+    /// The configured key, for masking echoes of it.
+    fn key(&self) -> Option<&str> {
+        self.inner.api_key.as_ref().map(ApiKey::expose)
+    }
+
+    /// `text` scrubbed and without any copy of the key, except where the key
+    /// itself holds `x-api-key` text (see `error::redact`).
+    fn loggable(&self, text: &str) -> String {
+        error::redact(text, self.key())
+    }
+
+    /// `scope` with its session name redacted like [`Self::loggable`].
+    fn loggable_scope(&self, scope: &Scope) -> Scope {
+        match scope {
+            Scope::Server => Scope::Server,
+            Scope::Session(name) => Scope::Session(self.loggable(name)),
+        }
+    }
+}
+
+/// Checks that the base URL is `http` or `https` with no credentials, query
+/// or fragment. The error never repeats the URL.
+fn check_base_url(url: &Url) -> Result<(), ConfigError> {
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err(ConfigError::BaseUrl("the scheme must be http or https"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(ConfigError::BaseUrl(
+            "the URL must not hold a user name or password",
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(ConfigError::BaseUrl(
+            "the URL must not have a query or fragment",
+        ));
+    }
+    Ok(())
+}
+
+/// The key as a sensitive header value. It must not be empty or hold a
+/// control character other than tab (such as a newline, NUL or DEL).
+/// Spaces, tabs and non-ASCII text are sent as they are, as UTF-8 bytes.
+fn key_header(key: &ApiKey) -> Result<HeaderValue, ConfigError> {
+    if key.expose().is_empty() {
+        return Err(ConfigError::ApiKey);
+    }
+    let mut value = HeaderValue::from_str(key.expose()).map_err(|_| ConfigError::ApiKey)?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+/// An error and its sources, joined with `: `, for a debug log line.
+fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = err.to_string();
+    let mut source = err.source();
+    while let Some(err) = source {
+        text.push_str(": ");
+        text.push_str(&err.to_string());
+        source = err.source();
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests;

@@ -181,6 +181,11 @@ pub(crate) const PAGE_NEWER_AFTER: &str = concat!(
 /// response still links a message whose `message.any` came first. Clear
 /// them with [`set_temp_id`] and [`set_media_hash`].
 ///
+/// To keep the message searchable, call
+/// [`search::index_message`](crate::search::index_message) in the same write
+/// operation, with the returned row id and the same `body`. Once `revoked`
+/// is set, [`search::search`](crate::search::search) no longer finds it.
+///
 /// # Errors
 ///
 /// A foreign key violation when the server doesn't exist,
