@@ -39,21 +39,35 @@ for crate in $internal; do
     esac
   done
 done
-# External crates a crate must never depend on, directly or transitively.
-# switchloft-core stays free of Flutter and FRB (Plan §2, principle 8; spec P0-05, R10).
+# External crates a crate must never depend on, directly or transitively, on
+# any target, tests included. Names match exactly, so `openssl-probe` (pure
+# Rust; rustls-native-certs uses it to find CA files on Linux) is not `openssl`.
+# - switchloft-core stays free of Flutter and FRB (Plan §2, principle 8; spec P0-05, R10).
+# - waha-api uses rustls only, never native-tls or OpenSSL (Plan §4.1 and §8; spec M1-03, R1 and AC7).
 forbidden_external() {
   case "$1" in
     switchloft-core) echo "flutter_rust_bridge" ;;
+    waha-api)        echo "native-tls openssl openssl-sys hyper-tls tokio-native-tls" ;;
     *)               echo "" ;;
   esac
 }
+forbidden_reason() {
+  case "$1" in
+    switchloft-core) echo "Plan §2, principle 8" ;;
+    waha-api)        echo "rustls only, Plan §4.1 and §8" ;;
+    *)               echo "Plan §2" ;;
+  esac
+}
 for crate in $internal; do
-  for ext in $(forbidden_external "$crate"); do
-    if ! full=$(cargo tree -p "$crate" -e normal,build --prefix none --quiet 2>&1); then
-      echo "FAIL  cargo tree -p $crate failed: $full"; failed=1; continue
-    fi
-    if printf '%s\n' "$full" | cut -d' ' -f1 | grep -qx "$ext"; then
-      echo "FAIL  $crate depends on $ext (Plan §2, principle 8)"; failed=1
+  ext_list=$(forbidden_external "$crate")
+  [ -n "$ext_list" ] || continue
+  if ! full=$(cargo tree -p "$crate" -e normal,build,dev --target all --prefix none --quiet 2>&1); then
+    echo "FAIL  cargo tree -p $crate failed: $full"; failed=1; continue
+  fi
+  names=$(printf '%s\n' "$full" | cut -d' ' -f1 | sort -u)
+  for ext in $ext_list; do
+    if printf '%s\n' "$names" | grep -qx "$ext"; then
+      echo "FAIL  $crate depends on $ext ($(forbidden_reason "$crate"))"; failed=1
     fi
   done
 done
