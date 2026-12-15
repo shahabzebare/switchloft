@@ -1,21 +1,277 @@
-//! Merging two chats of one person (spec M3-03, R4).
+//! Merging two chats of one person (spec M3-03, R4): WAHA reported the
+//! person under their `@lid` and under their phone id, and now a pair links
+//! the two.
 
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use rusqlite::OptionalExtension;
 use waha_types::{ChatId, SessionKey};
 
-use crate::repo::chats::StoredChat;
-use crate::{StoreError, WriteConn};
+use crate::repo::chats::{self, Chat, StoredChat};
+use crate::repo::messages::{self, Message, MessagePk};
+use crate::repo::{ack_from_column, merge_ack};
+use crate::{StoreError, WriteConn, search};
+
+/// The messages of `?3` that `?4` has too, under the same bare id, each with
+/// the one that stays. The `+` keeps SQLite off the chat index for `kept`:
+/// it would read the whole surviving thread for every message.
+const DUPLICATES: &str = "SELECT dropped.pk, min(kept.pk) FROM messages AS dropped \
+     JOIN messages AS kept ON kept.server_id = dropped.server_id \
+     AND kept.session = dropped.session AND kept.short_id = dropped.short_id \
+     AND +kept.chat_id = ?4 \
+     WHERE dropped.server_id = ?1 AND dropped.session = ?2 AND dropped.chat_id = ?3 \
+     GROUP BY dropped.pk";
+
+const MOVE_MESSAGES: &str = "UPDATE messages SET chat_id = ?4 \
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3";
+
+const MOVE_OUTBOX: &str = "UPDATE outbox SET chat_id = ?4 \
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3";
+
+/// Copies the label links of chat row `?1` to `?2`.
+const COPY_LABELS: &str = "INSERT OR IGNORE INTO chat_labels (chat_pk, label_pk) \
+     SELECT ?2, label_pk FROM chat_labels WHERE chat_pk = ?1";
+
+/// Copies the reactions of message `?1` to `?2`, with the person's other id
+/// `?3` written as `?4`. One sender has one reaction per message: the newer
+/// one wins, and the one on `?2` when the times don't tell.
+const COPY_REACTIONS: &str = "INSERT INTO reactions (message_pk, sender_id, emoji, ts) \
+     SELECT ?2, CASE sender_id WHEN ?3 THEN ?4 ELSE sender_id END, emoji, ts \
+     FROM reactions WHERE message_pk = ?1 \
+     ON CONFLICT (message_pk, sender_id) DO UPDATE SET emoji = excluded.emoji, ts = excluded.ts \
+     WHERE excluded.ts > reactions.ts OR (reactions.ts IS NULL AND excluded.ts IS NOT NULL)";
+
+const RECEIPTS: &str = "SELECT participant, ack, ts FROM receipts WHERE message_pk = ?1";
+
+const RECEIPT_ACK: &str = "SELECT ack FROM receipts WHERE message_pk = ?1 AND participant = ?2";
+
+const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, ts) \
+     VALUES (?1, ?2, ?3, ?4) \
+     ON CONFLICT (message_pk, participant) DO UPDATE SET ack = excluded.ack, ts = excluded.ts";
 
 /// Moves everything filed under `from` to `into`, the canonical chat of the
 /// same person, and deletes the row of `from`. Returns the chat that is left,
-/// or `None` when there was no row for `from`.
+/// or `None` when there was no row for `from`, so no chat disappeared.
+///
+/// Call it in the write operation that stores the pair
+/// ([`aliases::upsert`](crate::repo::aliases::upsert)), so both commit or
+/// neither does.
+///
+/// - **Messages** move and keep their full ids as WAHA sent them. One whose
+///   bare id `into` already has is a second copy of that message and is
+///   dropped. What only the copy knew goes to the message that stays: its
+///   reactions and receipts, a higher ack, a later edit, a revoke, and the
+///   links to the optimistic send and the downloaded file.
+/// - **Queued sends and label links** move.
+/// - **The chat row** keeps `into`'s row id. Unread counts and unread
+///   mentions add up, and the newer last message wins. For the columns #66
+///   doesn't name, nothing the user set is lost: a name, avatar, draft or
+///   raw data missing from `into` comes from `from`, the chat is pinned when
+///   either was, archived only when both were, and muted until the later
+///   time.
+/// - **Without a row for `into`**, the row of `from` becomes that chat and
+///   keeps its row id.
+///
+/// The search index follows: moved messages are found in the new chat, and
+/// dropped copies not any more.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
 pub fn merge_into(
     conn: &WriteConn<'_>,
     session: &SessionKey,
     from: &ChatId,
     into: &ChatId,
 ) -> Result<Option<StoredChat>, StoreError> {
-    let _ = (conn, session, from, into);
-    Ok(None)
+    if from == into {
+        return Ok(None);
+    }
+    let kept_for = merge_messages(conn, session, from, into)?;
+    move_chat(conn, MOVE_OUTBOX, session, from, into)?;
+
+    let Some(other) = chats::get(conn, session, from)? else {
+        return Ok(None);
+    };
+    let mut merged = match chats::get(conn, session, into)? {
+        None => StoredChat {
+            pk: other.pk,
+            chat: Chat {
+                chat_id: into.clone(),
+                ..other.chat
+            },
+        },
+        Some(survivor) => {
+            conn.inner
+                .prepare_cached(COPY_LABELS)?
+                .execute([other.pk.get(), survivor.pk.get()])?;
+            chats::delete(conn, other.pk)?;
+            StoredChat {
+                pk: survivor.pk,
+                chat: fold_chats(survivor.chat, other.chat),
+            }
+        }
+    };
+    if let Some(last) = &mut merged.chat.last_msg_pk {
+        // The last message can be a copy that was just dropped.
+        *last = kept_for.get(last).copied().unwrap_or(*last);
+    }
+    chats::replace(conn, &merged)?;
+    Ok(Some(merged))
+}
+
+/// Moves the messages of `from`, dropping the copies. Returns the row id that
+/// stayed for each one that was dropped.
+fn merge_messages(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    from: &ChatId,
+    into: &ChatId,
+) -> Result<BTreeMap<MessagePk, MessagePk>, StoreError> {
+    let kept_for: BTreeMap<MessagePk, MessagePk> = conn
+        .inner
+        .prepare_cached(DUPLICATES)?
+        .query_map(
+            rusqlite::params![
+                session.server.to_string(),
+                session.name,
+                from.to_string(),
+                into.to_string()
+            ],
+            |row| Ok((MessagePk::new(row.get(0)?), MessagePk::new(row.get(1)?))),
+        )?
+        .collect::<Result<_, _>>()?;
+    for (&dropped, &kept) in &kept_for {
+        absorb_message(conn, dropped, kept, from, into)?;
+    }
+    move_chat(conn, MOVE_MESSAGES, session, from, into)?;
+    Ok(kept_for)
+}
+
+/// Runs a statement that refiles rows from one chat id to another.
+fn move_chat(
+    conn: &WriteConn<'_>,
+    sql: &str,
+    session: &SessionKey,
+    from: &ChatId,
+    into: &ChatId,
+) -> Result<(), StoreError> {
+    conn.inner.prepare_cached(sql)?.execute(rusqlite::params![
+        session.server.to_string(),
+        session.name,
+        from.to_string(),
+        into.to_string()
+    ])?;
+    Ok(())
+}
+
+/// Moves what only the copy `dropped` knew to the message `kept`, then
+/// deletes the copy.
+fn absorb_message(
+    conn: &WriteConn<'_>,
+    dropped: MessagePk,
+    kept: MessagePk,
+    from: &ChatId,
+    into: &ChatId,
+) -> Result<(), StoreError> {
+    let copy = messages::get_by_pk(conn, dropped)?.message;
+    let message = fold_messages(messages::get_by_pk(conn, kept)?.message, copy);
+    messages::upsert(conn, &message)?;
+    search::index_merged(conn, kept, dropped, message.body.as_deref())?;
+    conn.inner
+        .prepare_cached(COPY_REACTIONS)?
+        .execute(rusqlite::params![
+            dropped.get(),
+            kept.get(),
+            from.to_string(),
+            into.to_string()
+        ])?;
+    copy_receipts(conn, dropped, kept, from, into)?;
+    messages::delete(conn, dropped)
+}
+
+/// Copies the receipts of `dropped` to `kept`, with `from` written as
+/// `into`. A participant's ack never moves backwards.
+fn copy_receipts(
+    conn: &WriteConn<'_>,
+    dropped: MessagePk,
+    kept: MessagePk,
+    from: &ChatId,
+    into: &ChatId,
+) -> Result<(), StoreError> {
+    let receipts: Vec<(String, i64, Option<i64>)> = conn
+        .inner
+        .prepare_cached(RECEIPTS)?
+        .query_map([dropped.get()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let from = from.to_string();
+    for (participant, code, ts) in receipts {
+        let participant = if participant == from {
+            into.to_string()
+        } else {
+            participant
+        };
+        let stored: Option<i64> = conn
+            .inner
+            .prepare_cached(RECEIPT_ACK)?
+            .query_row(rusqlite::params![kept.get(), participant], |row| row.get(0))
+            .optional()?;
+        let stored = ack_from_column(stored, "receipts")?;
+        if merge_ack(stored, ack_from_column(Some(code), "receipts")?) != stored {
+            conn.inner
+                .prepare_cached(SET_RECEIPT)?
+                .execute(rusqlite::params![kept.get(), participant, code, ts])?;
+        }
+    }
+    Ok(())
+}
+
+/// `kept` with what only its second copy knew.
+fn fold_messages(kept: Message, copy: Message) -> Message {
+    let copy_has_the_later_edit = copy.edited_at > kept.edited_at;
+    let (body, edited_at) = if copy_has_the_later_edit {
+        (copy.body, copy.edited_at)
+    } else {
+        (kept.body, kept.edited_at)
+    };
+    Message {
+        body,
+        edited_at,
+        ack: merge_ack(kept.ack, copy.ack),
+        revoked: kept.revoked || copy.revoked,
+        temp_id: kept.temp_id.or(copy.temp_id),
+        media_hash: kept.media_hash.or(copy.media_hash),
+        ..kept
+    }
+}
+
+/// The surviving chat with `other` folded into it (see [`merge_into`]).
+fn fold_chats(survivor: Chat, other: Chat) -> Chat {
+    let last_msg_pk = match other.last_ts.cmp(&survivor.last_ts) {
+        Ordering::Greater => other.last_msg_pk,
+        Ordering::Equal => survivor.last_msg_pk.or(other.last_msg_pk),
+        Ordering::Less => survivor.last_msg_pk,
+    };
+    Chat {
+        last_msg_pk,
+        last_ts: survivor.last_ts.max(other.last_ts),
+        unread: survivor.unread.saturating_add(other.unread),
+        unread_mentions: survivor
+            .unread_mentions
+            .saturating_add(other.unread_mentions),
+        name: survivor.name.or(other.name),
+        avatar_media: survivor.avatar_media.or(other.avatar_media),
+        archived: survivor.archived && other.archived,
+        pinned: survivor.pinned || other.pinned,
+        muted_until: survivor.muted_until.max(other.muted_until),
+        draft: survivor.draft.or(other.draft),
+        raw_json: survivor.raw_json.or(other.raw_json),
+        ..survivor
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +432,21 @@ mod tests {
             assert_eq!(chat.last_ts, 60);
             assert_eq!(chat.last_msg_pk, Some(shared), "lid newer: {lid_is_newer}");
         }
+    }
+
+    /// Both chats end with a message of the same second, and only the other
+    /// one knows which message it is.
+    #[test]
+    fn merge_takes_the_last_message_the_survivor_does_not_know() {
+        let person = Person::new("merge-last-tie");
+        let last = person.store(&person.lid, "AAAA", 50, "one");
+        person.store_chat(&support::chat(&person.key, &person.pn, 50));
+        person.store_chat(&Chat {
+            last_msg_pk: Some(last),
+            ..support::chat(&person.key, &person.lid, 50)
+        });
+        let chat = person.merge().expect("merged").chat;
+        assert_eq!((chat.last_ts, chat.last_msg_pk), (50, Some(last)));
     }
 
     #[test]
@@ -635,6 +906,33 @@ mod tests {
         assert_eq!(support::search_pks(&read, "alex"), [kept]);
         assert_eq!(person.count("SELECT count(*) FROM message_search"), 1);
         support::fts_integrity_check(&person.conn);
+    }
+
+    /// A merge reads the two threads through their indexes, so the writer is
+    /// never held up by a scan of every message.
+    #[test]
+    fn merge_queries_use_their_indexes() {
+        const CHAT: &str =
+            "USING INDEX messages_by_chat_ts (server_id=? AND session=? AND chat_id=?)";
+        let dir = TempDir::new("merge-plans");
+        let conn = support::migrated_conn(&dir);
+        for (sql, expected) in [
+            (
+                DUPLICATES,
+                format!(
+                    "SEARCH dropped {CHAT}\nSEARCH kept USING INDEX messages_by_short_id \
+                     (server_id=? AND session=? AND short_id=?)\nUSE TEMP B-TREE FOR GROUP BY"
+                ),
+            ),
+            (MOVE_MESSAGES, format!("SEARCH messages {CHAT}")),
+            (
+                MOVE_OUTBOX,
+                "SEARCH outbox USING INDEX outbox_by_session (server_id=? AND session=?)"
+                    .to_owned(),
+            ),
+        ] {
+            assert_eq!(support::query_plan(&conn, sql), expected);
+        }
     }
 
     /// R4: one write transaction. When the operation fails after the merge,

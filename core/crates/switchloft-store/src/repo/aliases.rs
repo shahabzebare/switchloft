@@ -5,9 +5,18 @@
 //! receiving §6). The `@c.us` id is the canonical one. A row maps the `@lid`
 //! to it; a `@lid` without a row is its own canonical id.
 
+use rusqlite::OptionalExtension;
 use waha_types::{ChatId, SessionKey};
 
+use crate::repo::corrupt;
 use crate::{ReadConn, StoreError, WriteConn};
+
+const CANONICAL: &str = "SELECT chat_id FROM chat_aliases \
+     WHERE server_id = ?1 AND session = ?2 AND alias_id = ?3";
+
+const UPSERT: &str = "INSERT INTO chat_aliases (server_id, session, alias_id, chat_id) \
+     VALUES (?1, ?2, ?3, ?4) \
+     ON CONFLICT (server_id, session, alias_id) DO UPDATE SET chat_id = excluded.chat_id";
 
 /// The id `id`'s chat is filed under: the `@c.us` id of a `@lid` whose phone
 /// number is known, otherwise the id itself ([`ChatId::canonical`]).
@@ -25,8 +34,21 @@ pub fn canonical(
     session: &SessionKey,
     id: &ChatId,
 ) -> Result<ChatId, StoreError> {
-    let _ = (conn, session);
-    Ok(id.canonical())
+    if !matches!(id, ChatId::Lid(_)) {
+        return Ok(id.canonical());
+    }
+    let stored: Option<String> = conn
+        .inner
+        .prepare_cached(CANONICAL)?
+        .query_row(
+            rusqlite::params![session.server.to_string(), session.name, id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match stored {
+        Some(text) => ChatId::parse(&text).map_err(|_| corrupt("chat_aliases", "chat_id")),
+        None => Ok(id.canonical()),
+    }
 }
 
 /// Stores that `alias` is the person whose chat is `chat_id`, replacing what
@@ -47,7 +69,14 @@ pub fn upsert(
     alias: &ChatId,
     chat_id: &ChatId,
 ) -> Result<(), StoreError> {
-    let _ = (conn, session, alias, chat_id);
+    conn.inner
+        .prepare_cached(UPSERT)?
+        .execute(rusqlite::params![
+            session.server.to_string(),
+            session.name,
+            alias.to_string(),
+            chat_id.to_string()
+        ])?;
     Ok(())
 }
 

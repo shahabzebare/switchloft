@@ -124,6 +124,13 @@ const SET_PINNED: &str = concat!("UPDATE chats SET pinned = ?4", where_chat!());
 const SET_MUTED_UNTIL: &str = concat!("UPDATE chats SET muted_until = ?4", where_chat!());
 const SET_DRAFT: &str = concat!("UPDATE chats SET draft = ?4", where_chat!());
 
+/// Replaces every column but the server and session of the row `?1`.
+const REPLACE: &str = "UPDATE chats SET chat_id = ?2, kind = ?3, name = ?4, avatar_media = ?5, \
+     last_msg_pk = ?6, last_ts = ?7, unread = ?8, unread_mentions = ?9, archived = ?10, \
+     pinned = ?11, muted_until = ?12, draft = ?13, raw_json = ?14 WHERE pk = ?1";
+
+const DELETE: &str = "DELETE FROM chats WHERE pk = ?1";
+
 const GET: &str = concat!(
     "SELECT ",
     chat_columns!(),
@@ -209,6 +216,42 @@ pub fn upsert(conn: &WriteConn<'_>, chat: &Chat) -> Result<ChatPk, StoreError> {
         |row| row.get(0),
     )?;
     Ok(ChatPk(pk))
+}
+
+/// Writes every column of a stored chat as given, its id and the app-owned
+/// columns included. Only a merge does that; everything else goes through
+/// [`upsert`] and the setters.
+pub(crate) fn replace(conn: &WriteConn<'_>, stored: &StoredChat) -> Result<(), StoreError> {
+    let StoredChat { pk, chat } = stored;
+    let changed = conn
+        .inner
+        .prepare_cached(REPLACE)?
+        .execute(rusqlite::params![
+            pk.get(),
+            chat.chat_id.to_string(),
+            kind(&chat.chat_id),
+            chat.name,
+            chat.avatar_media,
+            chat.last_msg_pk.map(MessagePk::get),
+            chat.last_ts,
+            chat.unread,
+            chat.unread_mentions,
+            chat.archived,
+            chat.pinned,
+            chat.muted_until,
+            chat.draft,
+            chat.raw_json,
+        ])?;
+    match changed {
+        0 => Err(StoreError::NotFound),
+        _ => Ok(()),
+    }
+}
+
+/// Deletes the row and its label links. Its messages stay.
+pub(crate) fn delete(conn: &WriteConn<'_>, pk: ChatPk) -> Result<(), StoreError> {
+    conn.inner.prepare_cached(DELETE)?.execute([pk.get()])?;
+    Ok(())
 }
 
 /// Sets the chat's locally counted unread messages and mentions.
