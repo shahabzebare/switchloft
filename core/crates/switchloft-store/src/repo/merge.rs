@@ -737,6 +737,49 @@ mod tests {
         assert_eq!(person.thread(&person.pn).last().expect("two").pk, shown);
     }
 
+    /// The two copies of a message have different times, and the dropped one
+    /// is the last of its chat. The thread has the message at the time of the
+    /// copy that stays, so it isn't the last one there. `last_ts` is still
+    /// the max of both chats (R4).
+    #[test]
+    fn merge_places_a_dropped_last_message_by_the_time_that_stays() {
+        let person = Person::new("merge-copy-times");
+        person.store(&person.pn, "AAAA", 50, "one");
+        let shown = person.store(&person.pn, "BBBB", 55, "two");
+        let copy = person.store(&person.lid, "AAAA", 60, "one");
+        for (id, ts, last) in [(&person.pn, 55, shown), (&person.lid, 60, copy)] {
+            person.store_chat(&Chat {
+                last_msg_pk: Some(last),
+                ..support::chat(&person.key, id, ts)
+            });
+        }
+        let chat = person.merge().expect("merged").chat;
+        assert_eq!(person.thread(&person.pn).last().expect("two").pk, shown);
+        assert_eq!((chat.last_ts, chat.last_msg_pk), (60, Some(shown)));
+    }
+
+    /// R4: `last_ts` never goes down. A chat can know of a newer message
+    /// than any that is stored, whichever of the two it is.
+    #[test]
+    fn merge_keeps_a_last_time_newer_than_every_stored_message() {
+        for lid_is_newer in [true, false] {
+            let person = Person::new("merge-last-not-stored");
+            let (newer, older) = if lid_is_newer {
+                (&person.lid, &person.pn)
+            } else {
+                (&person.pn, &person.lid)
+            };
+            let stored = person.store(older, "AAAA", 50, "one");
+            person.store_chat(&support::chat(&person.key, newer, 100));
+            person.store_chat(&Chat {
+                last_msg_pk: Some(stored),
+                ..support::chat(&person.key, older, 50)
+            });
+            let chat = person.merge().expect("merged").chat;
+            assert_eq!((chat.last_ts, chat.last_msg_pk), (100, None));
+        }
+    }
+
     /// Messages can be filed under an id that has no chat row. After the
     /// merge they are in the thread, so they count for its last message,
     /// whichever of the two ids has no row.
@@ -1565,7 +1608,7 @@ mod tests {
     /// Without a chat row for the other id there is nothing to remove, but
     /// messages filed under it still move.
     #[test]
-    fn merge_without_the_other_chat_row_only_moves_its_messages() {
+    fn merge_without_the_other_chat_row_still_moves_its_messages() {
         let person = Person::new("merge-no-row");
         assert_eq!(person.merge(), None, "nothing stored at all");
         person.store_chat(&support::chat(&person.key, &person.pn, 10));
