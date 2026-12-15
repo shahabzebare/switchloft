@@ -3,7 +3,7 @@
 //! the two.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use rusqlite::{OptionalExtension, Params};
 use waha_types::{Ack, ChatId, SessionKey};
@@ -129,7 +129,7 @@ pub fn merge_into(
     if from == into {
         return Ok(None);
     }
-    let (kept_for, moved) = merge_messages(conn, session, from, into)?;
+    let (dropped, moved) = merge_messages(conn, session, from, into)?;
     move_chat(conn, MOVE_OUTBOX, session, from, into)?;
 
     let other = chats::get(conn, session, from)?;
@@ -137,15 +137,24 @@ pub fn merge_into(
         return Ok(None);
     }
     let survivor = chats::get(conn, session, into)?;
-    // In the order a thread is read: by `(ts, pk)`. The thread itself counts
-    // too, because messages can be filed under an id without a chat row.
+    // The thread itself counts too: messages can be filed under an id
+    // without a chat row.
     let thread = messages::page(conn, session, into, None, Direction::Older, 1)?;
-    let last = survivor
+    let last: Vec<(i64, Option<MessagePk>)> = survivor
         .iter()
         .chain(&other)
-        .map(|stored| last_message(&stored.chat, &kept_for))
+        .map(|stored| (stored.chat.last_ts, stored.chat.last_msg_pk))
         .chain(thread.items.iter().map(|m| (m.message.ts, Some(m.pk))))
-        .max();
+        .collect();
+    let last_ts = last.iter().map(|(ts, _)| *ts).max();
+    // In the order the thread is read: by `(ts, pk)`. A copy that was just
+    // dropped is left out. The message kept for it is in the thread, at its
+    // own time.
+    let last_msg_pk = last
+        .into_iter()
+        .filter(|(_, pk)| pk.is_none_or(|pk| !dropped.contains(&pk)))
+        .max()
+        .and_then(|(_, pk)| pk);
     let chat_is_gone = other.is_some();
     let mut merged = match (survivor, other) {
         (None, None) => return Ok(None),
@@ -168,36 +177,22 @@ pub fn merge_into(
             }
         }
     };
-    if let Some((last_ts, last_msg_pk)) = last {
-        merged.chat.last_ts = last_ts;
-        merged.chat.last_msg_pk = last_msg_pk;
-    }
+    merged.chat.last_ts = last_ts.unwrap_or(merged.chat.last_ts);
+    merged.chat.last_msg_pk = last_msg_pk;
     chats::replace(conn, &merged)?;
     Ok(chat_is_gone.then_some(merged))
 }
 
-/// The time and row id of the chat's last message. When that message is a
-/// copy that was just dropped, it is the one kept for it.
-fn last_message(
-    chat: &Chat,
-    kept_for: &BTreeMap<MessagePk, MessagePk>,
-) -> (i64, Option<MessagePk>) {
-    let pk = chat
-        .last_msg_pk
-        .map(|pk| kept_for.get(&pk).copied().unwrap_or(pk));
-    (chat.last_ts, pk)
-}
-
 /// Moves the messages of `from`, dropping the copies, and files the person's
-/// reactions and receipts in the thread under `into`. Returns the row id that
-/// stayed for each message that was dropped, and how many messages moved.
+/// reactions and receipts in the thread under `into`. Returns the row ids of
+/// the copies it dropped, and how many messages moved.
 fn merge_messages(
     conn: &WriteConn<'_>,
     session: &SessionKey,
     from: &ChatId,
     into: &ChatId,
-) -> Result<(BTreeMap<MessagePk, MessagePk>, usize), StoreError> {
-    let kept_for: BTreeMap<MessagePk, MessagePk> = conn
+) -> Result<(BTreeSet<MessagePk>, usize), StoreError> {
+    let duplicates: Vec<(MessagePk, MessagePk)> = conn
         .inner
         .prepare_cached(DUPLICATES)?
         .query_map(
@@ -210,7 +205,7 @@ fn merge_messages(
             |row| Ok((MessagePk::new(row.get(0)?), MessagePk::new(row.get(1)?))),
         )?
         .collect::<Result<_, _>>()?;
-    for (&dropped, &kept) in &kept_for {
+    for &(dropped, kept) in &duplicates {
         absorb_message(conn, dropped, kept)?;
     }
     let moved = move_chat(conn, MOVE_MESSAGES, session, from, into)?;
@@ -219,7 +214,8 @@ fn merge_messages(
     move_chat(conn, REFILE_REACTIONS, session, from, into)?;
     move_chat(conn, DELETE_REACTIONS, session, from, into)?;
     refile_receipts(conn, session, from, into)?;
-    Ok((kept_for, moved))
+    let dropped = duplicates.into_iter().map(|(dropped, _)| dropped).collect();
+    Ok((dropped, moved))
 }
 
 /// Runs a statement that refiles rows from one chat id (`?3`) to another
@@ -422,6 +418,8 @@ fn fold_chats(survivor: Chat, other: Chat) -> Chat {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use proptest::prelude::*;
     use rusqlite::Connection;
     use waha_types::MessageId;
