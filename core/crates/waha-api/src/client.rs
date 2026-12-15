@@ -153,8 +153,9 @@ pub(crate) enum ResponseRule {
     /// A 503 whose body fits the model is a result too: `GET /health` answers
     /// that way on an unhealthy server (spec M1-04, R1).
     Accept503,
-    /// The body can hold secrets, so nothing from it is logged, not even the
-    /// message of an error (spec M1-04, R10).
+    /// The body can hold secrets, or an error might repeat the ones in the
+    /// request, so nothing from it is logged, not even the message of an
+    /// error (spec M1-04, R10).
     PrivateBody,
 }
 
@@ -286,7 +287,7 @@ impl WahaClient {
         query: &[(&str, String)],
         rule: ResponseRule,
     ) -> Result<T, ApiError> {
-        self.execute_with(scope, Method::GET, path, query, None, rule)
+        self.execute(scope, Method::GET, path, query, None, rule)
             .await
     }
 
@@ -298,6 +299,19 @@ impl WahaClient {
         path: &str,
         body: Option<&B>,
     ) -> Result<T, ApiError> {
+        self.send_with(scope, method, path, body, ResponseRule::Usual)
+            .await
+    }
+
+    /// [`Self::send`] for an endpoint whose response isn't the usual kind.
+    pub(crate) async fn send_with<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        scope: Scope,
+        method: Method,
+        path: &str,
+        body: Option<&B>,
+        rule: ResponseRule,
+    ) -> Result<T, ApiError> {
         let body = match body {
             Some(body) => Some(
                 serde_json::to_vec(body).map_err(|_| ApiError::InvalidRequest {
@@ -306,22 +320,10 @@ impl WahaClient {
             ),
             None => None,
         };
-        self.execute(scope, method, path, &[], body).await
+        self.execute(scope, method, path, &[], body, rule).await
     }
 
     async fn execute<T: DeserializeOwned>(
-        &self,
-        scope: Scope,
-        method: Method,
-        path: &str,
-        query: &[(&str, String)],
-        body: Option<Vec<u8>>,
-    ) -> Result<T, ApiError> {
-        self.execute_with(scope, method, path, query, body, ResponseRule::Usual)
-            .await
-    }
-
-    async fn execute_with<T: DeserializeOwned>(
         &self,
         scope: Scope,
         method: Method,

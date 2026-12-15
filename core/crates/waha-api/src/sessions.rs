@@ -74,6 +74,9 @@ impl WahaClient {
     /// `POST /api/sessions`: creates a session, and starts it unless
     /// `request.start` is `Some(false)`.
     ///
+    /// An error might repeat the config, secrets included, so the client
+    /// never logs its text. [`ApiError::message`] returns it.
+    ///
     /// # Errors
     ///
     /// Any [`ApiError`].
@@ -85,8 +88,14 @@ impl WahaClient {
             Some(name) => session_scope(name),
             None => Scope::Server,
         };
-        self.send(scope, Method::POST, "/api/sessions", Some(request))
-            .await
+        self.send_with(
+            scope,
+            Method::POST,
+            "/api/sessions",
+            Some(request),
+            ResponseRule::PrivateBody,
+        )
+        .await
     }
 
     /// `PUT /api/sessions/{name}`: replaces the session's **whole** config.
@@ -94,6 +103,8 @@ impl WahaClient {
     ///
     /// The request is sent exactly as given. To change one setting, read the
     /// session, edit its config and send all of it back.
+    ///
+    /// An error might repeat the config, as in [`WahaClient::create_session`].
     ///
     /// # Errors
     ///
@@ -103,11 +114,12 @@ impl WahaClient {
         name: &str,
         request: &SessionUpdateRequest,
     ) -> Result<SessionDto, ApiError> {
-        self.send(
+        self.send_with(
             session_scope(name),
             Method::PUT,
             &session_path(name),
             Some(request),
+            ResponseRule::PrivateBody,
         )
         .await
     }
@@ -157,9 +169,26 @@ impl WahaClient {
 
     /// A `POST` without a body to one of the session's own routes.
     async fn session_action(&self, name: &str, action: &str) -> Result<SessionDto, ApiError> {
+        self.session_post::<()>(name, action, None).await
+    }
+
+    /// A `POST` to one of the session's own routes. It acts on the stored
+    /// config, so an error might repeat the secrets in it.
+    async fn session_post<B: Serialize + ?Sized>(
+        &self,
+        name: &str,
+        action: &str,
+        body: Option<&B>,
+    ) -> Result<SessionDto, ApiError> {
         let path = format!("{}/{action}", session_path(name));
-        self.send::<(), _>(session_scope(name), Method::POST, &path, None)
-            .await
+        self.send_with(
+            session_scope(name),
+            Method::POST,
+            &path,
+            body,
+            ResponseRule::PrivateBody,
+        )
+        .await
     }
 
     /// `POST /api/sessions/{name}/logout`: removes the login and keeps the
@@ -170,10 +199,8 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn logout(&self, name: &str, purge_apps: bool) -> Result<SessionDto, ApiError> {
-        let path = format!("{}/logout", session_path(name));
         let body = purge_apps.then(|| json!({ "apps": { "purge": true } }));
-        self.send(session_scope(name), Method::POST, &path, body.as_ref())
-            .await
+        self.session_post(name, "logout", body.as_ref()).await
     }
 
     /// `GET /api/sessions/{name}/me`: the logged-in account, or `None` when
@@ -227,6 +254,9 @@ impl WahaClient {
 
     /// A request for the session `name` whose 2xx means it worked, whatever
     /// the body: WAHA documents none for these routes.
+    ///
+    /// They carry a passkey assertion or act on the session's config, so the
+    /// text of an error isn't logged.
     pub(crate) async fn send_ignoring_body<B: Serialize + ?Sized>(
         &self,
         name: &str,
@@ -235,7 +265,13 @@ impl WahaClient {
         body: Option<&B>,
     ) -> Result<(), ApiError> {
         let result = self
-            .send::<B, IgnoredAny>(session_scope(name), method, path, body)
+            .send_with::<B, IgnoredAny>(
+                session_scope(name),
+                method,
+                path,
+                body,
+                ResponseRule::PrivateBody,
+            )
             .await;
         match result {
             // `Decode` only comes from a 2xx, here one that isn't JSON.
