@@ -33,8 +33,9 @@ struct ReactionBody<'a> {
 #[serde(rename_all = "camelCase")]
 struct SeenBody {
     chat_id: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    message_ids: Vec<String>,
+    /// `None` means every unread message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_ids: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     participant: Option<String>,
 }
@@ -210,11 +211,11 @@ impl WahaClient {
 
     /// Marks messages as read (blue ticks): `POST /api/sendSeen`.
     ///
-    /// With no `messages`, WAHA picks the chat's unread messages itself, within
-    /// limits its docs leave unclear (research sending §11, item 13). Only
-    /// NOWEB and GOWS are documented to honour `messages`; what WEBJS and WPP
-    /// do with them is an open question on #26. `participant` is the sender,
-    /// for messages in a group.
+    /// An empty [`SeenMessages::Only`] is `Ok` and sends nothing: to WAHA, a
+    /// request without ids means every unread message, which only
+    /// [`SeenMessages::AllUnread`] asks for. Only NOWEB and GOWS are documented
+    /// to honour the ids; what WEBJS and WPP do with them is an open question
+    /// on #26. `participant` is the sender, for messages in a group.
     ///
     /// # Errors
     ///
@@ -226,13 +227,14 @@ impl WahaClient {
         messages: SeenMessages<'_>,
         participant: Option<&ChatId>,
     ) -> Result<(), ApiError> {
-        let messages = match messages {
-            SeenMessages::AllUnread => &[],
-            SeenMessages::Only(messages) => messages,
+        let message_ids = match messages {
+            SeenMessages::AllUnread => None,
+            SeenMessages::Only([]) => return Ok(()),
+            SeenMessages::Only(ids) => Some(ids.iter().map(MessageId::canonical_string).collect()),
         };
         let body = SeenBody {
             chat_id: chat.to_string(),
-            message_ids: messages.iter().map(MessageId::canonical_string).collect(),
+            message_ids,
             participant: participant.map(ChatId::to_string),
         };
         self.send_in_session(session, Method::POST, "/api/sendSeen", &body)
