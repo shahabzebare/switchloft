@@ -1,0 +1,84 @@
+# Known gaps between our code and the pinned WAHA document (spec M1-07, R5).
+#
+# The contract test fails on every other disagreement, and on an entry that no
+# longer matches one. Each entry has:
+#
+#   endpoint or event   "METHOD /path" as in waha-api's ENDPOINTS, or the event's name
+#   check               what disagrees:
+#                         path, method        the document doesn't have it
+#                         query               the query param isn't declared
+#                         request-field       we can send it, the schema lacks it
+#                         request-required    the schema requires it, we don't always send it
+#                         response-field      we need it, the schema lacks it
+#                         webhook             the document doesn't describe the event
+#                         payload-field, envelope-field   as response-field, for events
+#   fields              nested ones as "file.filename"; left out for path, method and webhook
+#   reason              why our code is right, or why the gap is harmless
+#   research            a file in docs/research/ and its section
+
+[[exception]]
+endpoint = "POST /api/sessions"
+check = "request-required"
+fields = [
+    "config.proxy.server",
+    "config.noweb.markOnline",
+    "config.noweb.store.enabled",
+    "config.noweb.store.fullSync",
+    "config.webhooks.url",
+    "config.webhooks.events",
+    "config.webhooks.customHeaders.name",
+    "config.webhooks.customHeaders.value",
+]
+reason = "The config model can hold a config without any of its keys, because it must go back to WAHA exactly as it was read. Whoever builds a new part of a config fills these in; the fields' docs say that WAHA requires them."
+research = "sessions-auth-dashboard.md §2.3"
+
+[[exception]]
+endpoint = "PUT /api/sessions/{session}"
+check = "request-required"
+fields = [
+    "config.proxy.server",
+    "config.noweb.markOnline",
+    "config.noweb.store.enabled",
+    "config.noweb.store.fullSync",
+    "config.webhooks.url",
+    "config.webhooks.events",
+    "config.webhooks.customHeaders.name",
+    "config.webhooks.customHeaders.value",
+]
+reason = "The PUT replaces the whole config, so a key that was missing when it was read must stay missing. Adding one would change a setting that the user didn't touch."
+research = "sessions-auth-dashboard.md §2.3"
+
+[[exception]]
+endpoint = "POST /api/{session}/auth/passkey"
+check = "request-required"
+fields = ["id", "rawId", "type", "response"]
+reason = "The body is the browser's credential.toJSON(), passed on as it is, so our code has no model of it. WebAuthn defines these four fields for every assertion."
+research = "sessions-auth-dashboard.md §4.8"
+
+[[exception]]
+endpoint = "POST /api/sendVoice"
+check = "request-field"
+fields = ["file.filename"]
+reason = "A voice note sent as a link has no file name in the schema. Our file type is shared with images and documents, where the name is optional, so a caller can set one; the field's docs say when not to."
+research = "sending-messages.md §2.4"
+
+[[exception]]
+endpoint = "POST /api/sendVoice"
+check = "request-required"
+fields = ["file.filename"]
+reason = "A voice note sent as base64 needs a file name in the schema. The shared file type leaves it optional, and the field's docs say that a voice note needs one."
+research = "sending-messages.md §2.4"
+
+[[exception]]
+event = "message.reaction"
+check = "payload-field"
+fields = ["_data"]
+reason = "The schema has no _data here, unlike the other message events, so the model reads it when a server sends it and gives null otherwise."
+research = "receiving-chats-events.md §4.4"
+
+[[exception]]
+event = "group.v2.update"
+check = "payload-field"
+fields = ["group.id"]
+reason = "The document leaves `group` an untyped object, because only the group's id and the fields that changed are in it."
+research = "contacts-groups-labels-profile.md §5"

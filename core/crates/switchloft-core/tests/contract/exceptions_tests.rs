@@ -8,14 +8,14 @@ const VALID: &str = r#"
 [[exception]]
 endpoint = "POST /api/sendVoice"
 check = "request-field"
-field = "file.filename"
+fields = ["file.filename"]
 reason = "why"
 research = "sending-messages.md §2.4"
 
 [[exception]]
 event = "message.reaction"
 check = "payload-field"
-field = "_data"
+fields = ["_data"]
 reason = "why"
 research = "receiving-chats-events.md §4.4"
 "#;
@@ -49,6 +49,30 @@ fn an_exception_names_an_endpoint_or_an_event() {
     assert_eq!(exceptions[0].research, "sending-messages.md §2.4");
 }
 
+/// One reason can hold for several fields, or for the endpoint itself.
+#[test]
+fn an_exception_can_name_several_fields_or_none() {
+    let two = VALID.replacen("\"_data\"", "\"_data\", \"source\"", 1);
+    let exceptions = parsed(&two);
+    let fields: Vec<&str> = exceptions
+        .iter()
+        .map(|one| one.finding.field.as_str())
+        .collect();
+    assert_eq!(fields, ["file.filename", "_data", "source"]);
+    assert_eq!(exceptions[1].reason, exceptions[2].reason);
+    // Each field can go stale on its own.
+    let outcome = apply(vec![voice(), reaction()], exceptions);
+    let stale: Vec<&str> = outcome
+        .stale
+        .iter()
+        .map(|one| one.finding.field.as_str())
+        .collect();
+    assert_eq!(stale, ["source"]);
+
+    let itself = VALID.replacen("fields = [\"_data\"]\n", "", 1);
+    assert_eq!(parsed(&itself)[1].finding.field, "");
+}
+
 #[test]
 fn an_exception_must_be_complete() {
     let without = |line: &str| {
@@ -65,7 +89,8 @@ fn an_exception_must_be_complete() {
         with("check =", "event = \"message.any\"\ncheck ="),
         without("check = \"request-field\"\n"),
         with("request-field", "request-feild"),
-        with("field = \"file", "feild = \"file"),
+        with("fields = [\"file", "feilds = [\"file"),
+        with("[\"file.filename\"]", "[]"),
     ] {
         let result = parse(&broken);
         assert!(result.is_err(), "{result:?} from {broken}");
