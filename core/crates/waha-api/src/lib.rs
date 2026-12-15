@@ -18,12 +18,24 @@
 // Modules are private: every public item has one path, at the crate root.
 mod client;
 mod error;
+mod models;
 mod path;
+mod people;
+mod presence;
 mod ratelimit;
 mod retry;
+mod send;
 
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
 pub use error::{ApiError, ConfigError, NetworkKind};
+pub use models::people::{
+    ContactPicture, ContactsSortBy, LidPair, NumberStatus, Picture, SortOrder,
+};
+pub use models::send::{
+    EditMessageRequest, FileInput, FileSource, Mention, NewMessageId, SendFileRequest, SendResult,
+    SendTextRequest, SendVideoRequest, SendVoiceRequest, VideoFile,
+};
+pub use presence::Presence;
 pub use ratelimit::RateLimit;
 /// The URL type of [`ClientConfig::base_url`], re-exported from reqwest.
 pub use reqwest::Url;
