@@ -1,0 +1,77 @@
+name: Nightly contract
+
+# Compares the WAHA OpenAPI document that our contract test is pinned to with
+# the newest one WAHA publishes (spec M1-07, plan §9 and §13 risk 6). It fails
+# when an endpoint or event we use changed: read the job summary, then update
+# the pinned document (tools/openapi/README.md). Not a required check.
+#
+# The contract test itself runs in `cargo test` on every pull request (ci.yml).
+# Runs against real WAHA containers come with #28.
+
+on:
+  schedule:
+    # 03:17 UTC: GitHub delays or drops runs at the start of an hour.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      spec_url:
+        description: https URL of the OpenAPI document to compare with the pinned one
+        required: true
+        default: https://waha.devlike.pro/swagger/openapi.json
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  spec-drift:
+    name: spec drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      PINNED: tools/openapi/2026.10.1.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+      # No Rust cache: the repo's caches are at GitHub's limit (CONTRIBUTING,
+      # "Caches"), and a debug build of one crate is quick enough for a night.
+      - name: Download the document
+        env:
+          # A scheduled run has no inputs. The URL is only ever used as an
+          # environment variable, so it can't add commands to the script.
+          SPEC_URL: ${{ inputs.spec_url || 'https://waha.devlike.pro/swagger/openapi.json' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/contract"
+          # https only, also after a redirect. The size and time are limited
+          # because the document comes from someone else.
+          curl --fail --silent --show-error --location --globoff \
+            --proto '=https' --proto-redir '=https' \
+            --max-time 120 --max-filesize 20000000 --retry 3 \
+            --output "$RUNNER_TEMP/contract/new.json" --url "$SPEC_URL"
+      - name: Compare it with the pinned one
+        run: |
+          out="$RUNNER_TEMP/contract"
+          status=0
+          just contract-diff "$PINNED" "$out/new.json" --full "$out/full-diff.txt" > "$out/summary.md" || status=$?
+          cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::WAHA changed an endpoint or event we use, or the documents could not be compared. See the job summary and the log."
+            exit 1
+          fi
+      - name: Upload the full diff
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: waha-spec-diff
+          path: ${{ runner.temp }}/contract/full-diff.txt
+          retention-days: 14
+          if-no-files-found: warn
