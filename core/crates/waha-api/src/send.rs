@@ -7,7 +7,7 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use waha_types::{ChatId, MessageId, WaMessage, WahaVersion};
 
 use crate::models::send::{
-    EditMessageRequest, NewMessageId, SendFileRequest, SendResult, SendTextRequest,
+    EditMessageRequest, NewMessageId, SeenMessages, SendFileRequest, SendResult, SendTextRequest,
     SendVideoRequest, SendVoiceRequest,
 };
 use crate::path::segment;
@@ -223,9 +223,13 @@ impl WahaClient {
         &self,
         session: &str,
         chat: &ChatId,
-        messages: &[MessageId],
+        messages: SeenMessages<'_>,
         participant: Option<&ChatId>,
     ) -> Result<(), ApiError> {
+        let messages = match messages {
+            SeenMessages::AllUnread => &[],
+            SeenMessages::Only(messages) => messages,
+        };
         let body = SeenBody {
             chat_id: chat.to_string(),
             message_ids: messages.iter().map(MessageId::canonical_string).collect(),
