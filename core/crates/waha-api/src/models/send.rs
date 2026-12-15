@@ -1,108 +1,156 @@
 //! Models of the send endpoints and message actions (spec M1-06; research
 //! sending §2 and §5).
+//!
+//! Optional fields that aren't set are left out of the JSON. Chat and message
+//! ids are written in their canonical form, so `@s.whatsapp.net` is never sent
+//! (research sending §2.2).
+//!
+//! **Privacy:** every request and [`SendResult`] hold phone numbers or message
+//! text, and `Debug` prints them. Never log them at `info` or above.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use waha_types::{ChatId, MessageId};
 
-/// A media file to send.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A media file to send: WAHA's `file` object (research sending §2.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileInput {
-    /// The MIME type.
+    /// The MIME type, for example `image/jpeg`.
     pub mimetype: String,
-    /// The file name.
+    /// The file name. WAHA's schema requires one for a voice note sent as
+    /// [`FileSource::Data`], and has none for a voice note sent as
+    /// [`FileSource::Url`]. For images and documents it is optional.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub filename: Option<String>,
     /// Where the bytes come from.
+    #[serde(flatten)]
     pub source: FileSource,
 }
 
-impl Serialize for FileInput {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_unit()
-    }
-}
-
-/// A video file to send: a [`FileInput`] whose name is required.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A video file to send: WAHA's `file` object with the file name that
+/// `/api/sendVideo` requires (research sending §2.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VideoFile {
-    /// The MIME type.
+    /// The MIME type, for example `video/mp4`.
     pub mimetype: String,
     /// The file name.
     pub filename: String,
     /// Where the bytes come from.
+    #[serde(flatten)]
     pub source: FileSource,
 }
 
-impl Serialize for VideoFile {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_unit()
-    }
-}
-
 /// Where the bytes of a file come from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints only the length: the bytes are message content, and a link
+/// can carry a signature.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FileSource {
-    /// A link the WAHA server downloads.
+    /// A link. The WAHA **server** downloads it, so it must be reachable from
+    /// there; a local file has to go as [`FileSource::Data`].
     Url(String),
-    /// The file itself, as base64.
+    /// The whole file as base64, about a third larger than the file. #92 adds
+    /// a streaming encoder with progress.
     Data(String),
 }
 
-/// Who a message mentions.
+impl fmt::Debug for FileSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, text) = match self {
+            FileSource::Url(url) => ("Url", url),
+            FileSource::Data(data) => ("Data", data),
+        };
+        write!(f, "{name}(<{} bytes>)", text.len())
+    }
+}
+
+/// Who a message mentions (research sending §5.1). The text must also hold
+/// `@<number>` for each mentioned user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mention {
-    /// Everyone in the group.
+    /// `all`: everyone in the group.
     All,
-    /// One user.
+    /// One user, by `@c.us` or `@lid` id.
     User(ChatId),
 }
 
-/// A text message to send.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl Serialize for Mention {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Mention::All => serializer.serialize_str("all"),
+            Mention::User(user) => serializer.collect_str(user),
+        }
+    }
+}
+
+/// A text message for [`WahaClient::send_text`](crate::WahaClient::send_text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SendTextRequest {
     /// The chat to send to.
+    #[serde(rename = "chatId", serialize_with = "chat_id")]
     pub chat: ChatId,
     /// The text.
     pub text: String,
     /// The message to quote.
+    #[serde(
+        rename = "reply_to",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "message_id"
+    )]
     pub reply_to: Option<MessageId>,
     /// Who the text mentions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
-    /// Whether to add a link preview.
+    /// Whether the server adds a link preview.
     pub link_preview: bool,
-    /// Whether to upload a large preview image.
+    /// Whether the preview image is uploaded in high quality, which takes the
+    /// server an extra upload.
     pub link_preview_high_quality: bool,
-    /// A pre-generated message id.
+    /// A pre-generated id from
+    /// [`WahaClient::new_message_id`](crate::WahaClient::new_message_id), for
+    /// servers from 2026.4.3 on. Media requests have no such field.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }
 
 impl SendTextRequest {
-    /// A plain text message.
+    /// A text message with WAHA's defaults: a link preview, not in high
+    /// quality.
     pub fn new(chat: ChatId, text: impl Into<String>) -> Self {
         Self {
             chat,
             text: text.into(),
             reply_to: None,
             mentions: Vec::new(),
-            link_preview: false,
+            link_preview: true,
             link_preview_high_quality: false,
             id: None,
         }
     }
 }
 
-/// An image or a document to send.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An image for [`WahaClient::send_image`](crate::WahaClient::send_image), or
+/// a document for [`WahaClient::send_file`](crate::WahaClient::send_file).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SendFileRequest {
     /// The chat to send to.
+    #[serde(rename = "chatId", serialize_with = "chat_id")]
     pub chat: ChatId,
-    /// The file.
+    /// The file. WAHA never converts images; JPEG works best (research
+    /// sending §6).
     pub file: FileInput,
     /// The caption.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
     /// The message to quote.
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "message_id")]
     pub reply_to: Option<MessageId>,
     /// Who the caption mentions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
 }
 
@@ -119,27 +167,32 @@ impl SendFileRequest {
     }
 }
 
-/// A video to send.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A video for [`WahaClient::send_video`](crate::WahaClient::send_video).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SendVideoRequest {
     /// The chat to send to.
+    #[serde(rename = "chatId", serialize_with = "chat_id")]
     pub chat: ChatId,
     /// The video.
     pub file: VideoFile,
-    /// Whether the server converts the file first.
+    /// Whether the server converts the file to MP4 (libx264) first.
     pub convert: bool,
-    /// Whether to send a round video note.
+    /// Whether to send it as a round video note.
+    #[serde(rename = "asNote", skip_serializing_if = "std::ops::Not::not")]
     pub as_note: bool,
     /// The caption.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
     /// The message to quote.
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "message_id")]
     pub reply_to: Option<MessageId>,
     /// Who the caption mentions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
 }
 
 impl SendVideoRequest {
-    /// A video without a caption.
+    /// A normal video without a caption.
     pub fn new(chat: ChatId, file: VideoFile, convert: bool) -> Self {
         Self {
             chat,
@@ -153,21 +206,24 @@ impl SendVideoRequest {
     }
 }
 
-/// A voice note to send.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A voice note for [`WahaClient::send_voice`](crate::WahaClient::send_voice).
+/// It can't mention anyone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SendVoiceRequest {
     /// The chat to send to.
+    #[serde(rename = "chatId", serialize_with = "chat_id")]
     pub chat: ChatId,
-    /// The recording.
+    /// The recording. See [`FileInput::filename`] for when it needs a name.
     pub file: FileInput,
-    /// Whether the server converts the file first.
+    /// Whether the server converts the file to Opus in Ogg first.
     pub convert: bool,
     /// The message to quote.
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "message_id")]
     pub reply_to: Option<MessageId>,
 }
 
 impl SendVoiceRequest {
-    /// A voice note.
+    /// A voice note that quotes nothing.
     pub fn new(chat: ChatId, file: FileInput, convert: bool) -> Self {
         Self {
             chat,
@@ -178,47 +234,75 @@ impl SendVoiceRequest {
     }
 }
 
-/// The new text of a message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The new text for [`WahaClient::edit_message`](crate::WahaClient::edit_message).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EditMessageRequest {
-    /// The new text or caption.
+    /// The new text, or the new caption of a media message.
     pub text: String,
     /// Who the text mentions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
-    /// Whether to add a link preview.
+    /// Whether the server adds a link preview.
     pub link_preview: bool,
-    /// Whether to upload a large preview image.
+    /// Whether the preview image is uploaded in high quality.
     pub link_preview_high_quality: bool,
 }
 
 impl EditMessageRequest {
-    /// A plain new text.
+    /// A new text with WAHA's defaults: a link preview, not in high quality.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             mentions: Vec::new(),
-            link_preview: false,
+            link_preview: true,
             link_preview_high_quality: false,
         }
     }
 }
 
-/// What WAHA answers to a media send.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// What WAHA answers to a media send. The body has no documented shape and is
+/// empty on some endpoints (research sending §3.1), so a success may carry no
+/// id: the `message.any` event then tells which message was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendResult {
-    /// The message id.
-    #[serde(skip)]
+    /// The body's `id`, when it is a string.
     pub id: Option<String>,
-    /// The whole body.
-    #[serde(skip)]
+    /// The whole body. `None` when it is empty or `null`.
     pub raw: Option<Value>,
 }
 
-/// A pre-generated message id.
+impl<'de> Deserialize<'de> for SendResult {
+    /// Any JSON decodes: the message is already sent, so an odd body must not
+    /// look like a failure.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Option::<Value>::deserialize(deserializer)?;
+        let id = raw
+            .as_ref()
+            .and_then(|body| body.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Ok(Self { id, raw })
+    }
+}
+
+/// A pre-generated message id, for [`SendTextRequest::id`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct NewMessageId {
-    /// The bare id.
+    /// The bare id, without a chat.
     pub id: String,
+}
+
+/// Writes a chat id in its wire form.
+pub(crate) fn chat_id<S: Serializer>(chat: &ChatId, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(chat)
+}
+
+/// Writes a message id in its canonical form.
+fn message_id<S: Serializer>(id: &Option<MessageId>, serializer: S) -> Result<S::Ok, S::Error> {
+    id.as_ref()
+        .map(MessageId::canonical_string)
+        .serialize(serializer)
 }
 
 #[cfg(test)]

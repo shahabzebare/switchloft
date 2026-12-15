@@ -246,13 +246,6 @@ impl WahaClient {
     }
 
     /// The version last recorded with [`WahaClient::set_server_version`].
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by the endpoint modules in #24, #25 and #26"
-        )
-    )]
     pub(crate) fn server_version(&self) -> Option<WahaVersion> {
         self.inner
             .server_version
@@ -262,13 +255,6 @@ impl WahaClient {
     }
 
     /// `GET path?query`, retried as the policy says. Query names can repeat.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by the endpoint modules in #24, #25 and #26"
-        )
-    )]
     pub(crate) async fn get<T: DeserializeOwned>(
         &self,
         scope: Scope,
@@ -279,13 +265,6 @@ impl WahaClient {
     }
 
     /// A request with an optional JSON body. Only a `GET` is ever retried.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by the endpoint modules in #24, #25 and #26"
-        )
-    )]
     pub(crate) async fn send<B: Serialize + ?Sized, T: DeserializeOwned>(
         &self,
         scope: Scope,

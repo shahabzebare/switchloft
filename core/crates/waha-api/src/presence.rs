@@ -1,60 +1,91 @@
-//! The presence endpoints (spec M1-06). Stubs for now: every function fails
-//! without sending anything.
+//! The presence endpoints (spec M1-06, R8; research receiving §5.3).
 
+use reqwest::Method;
+use serde::Serialize;
+use serde::de::IgnoredAny;
 use waha_types::ChatId;
 
-use crate::{ApiError, WahaClient};
+use crate::models::send::chat_id;
+use crate::path::segment;
+use crate::{ApiError, Scope, WahaClient};
 
-/// What the session shows to others.
+/// What the session shows to others. Online and offline are for the whole
+/// account; the rest belong to one chat.
 ///
 /// Typing needs a chat, so this doesn't compile:
 ///
 /// ```compile_fail,E0533
 /// let typing = waha_api::Presence::Typing;
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "presence", rename_all = "lowercase")]
 pub enum Presence {
-    /// `online`
+    /// `online`: WhatsApp then sends no notifications to the user's phone, so
+    /// set [`Presence::Offline`] afterwards.
     Online,
     /// `offline`
     Offline,
     /// `typing`
     Typing {
         /// The chat that sees it.
+        #[serde(rename = "chatId", serialize_with = "chat_id")]
         chat: ChatId,
     },
-    /// `recording`
+    /// `recording`: recording a voice note.
     Recording {
         /// The chat that sees it.
+        #[serde(rename = "chatId", serialize_with = "chat_id")]
         chat: ChatId,
     },
-    /// `paused`
+    /// `paused`: no longer typing or recording.
     Paused {
         /// The chat that sees it.
+        #[serde(rename = "chatId", serialize_with = "chat_id")]
         chat: ChatId,
     },
 }
 
-const STUB: ApiError = ApiError::InvalidRequest {
-    reason: "not implemented yet",
-};
-
+/// Presence.
+///
+/// Every request that reaches WhatsApp marks the session online for 90 s by
+/// default, which silences the user's phone. Callers must not poll.
 impl WahaClient {
-    /// Stub.
+    /// Sets the session's presence: `POST /api/{s}/presence`.
     ///
     /// # Errors
     ///
-    /// Always.
-    pub async fn set_presence(&self, _session: &str, _presence: &Presence) -> Result<(), ApiError> {
-        Err(STUB)
+    /// Any [`ApiError`].
+    pub async fn set_presence(&self, session: &str, presence: &Presence) -> Result<(), ApiError> {
+        let path = format!("/api/{}/presence", segment(session));
+        self.send(
+            Scope::Session(session.to_owned()),
+            Method::POST,
+            &path,
+            Some(presence),
+        )
+        .await
+        .map(|IgnoredAny| ())
     }
 
-    /// Stub.
+    /// Subscribes to the `presence.update` events of a chat:
+    /// `POST /api/{s}/presence/{chatId}/subscribe`.
     ///
     /// # Errors
     ///
-    /// Always.
-    pub async fn subscribe_presence(&self, _session: &str, _chat: &ChatId) -> Result<(), ApiError> {
-        Err(STUB)
+    /// Any [`ApiError`].
+    pub async fn subscribe_presence(&self, session: &str, chat: &ChatId) -> Result<(), ApiError> {
+        let path = format!(
+            "/api/{}/presence/{}/subscribe",
+            segment(session),
+            chat.path_encoded()
+        );
+        self.send::<(), _>(
+            Scope::Session(session.to_owned()),
+            Method::POST,
+            &path,
+            None,
+        )
+        .await
+        .map(|IgnoredAny| ())
     }
 }

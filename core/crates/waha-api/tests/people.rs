@@ -302,3 +302,20 @@ async fn contact_picture_is_none_for_a_null_body() {
         .await;
     assert_eq!(picture.expect("decodes"), None);
 }
+
+/// A contact without a picture can also come as an object (research contacts
+/// §7, item 2: any picture field can be null).
+#[tokio::test]
+async fn contact_picture_decodes_a_null_url() {
+    let server = answering(json!({ "profilePictureURL": null })).await;
+    let picture = server
+        .client
+        .contact_picture("default", &chat("123@c.us"), false)
+        .await;
+    assert_eq!(
+        picture.expect("decodes"),
+        Some(ContactPicture {
+            profile_picture_url: None,
+        })
+    );
+}
