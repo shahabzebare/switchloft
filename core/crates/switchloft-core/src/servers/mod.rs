@@ -192,7 +192,8 @@ pub enum ServersError {
     /// The HTTP client couldn't be built.
     #[error(transparent)]
     HttpClient(ConfigError),
-    /// A background task panicked, or the app is shutting down.
+    /// A background task or the `progress` callback of [`Servers::add`]
+    /// panicked, or the app is shutting down.
     #[error("a background task stopped early")]
     TaskFailed,
 }
@@ -338,7 +339,7 @@ impl Servers {
     /// # Errors
     ///
     /// [`AddServerError`]. Whatever was stored before the failure is removed
-    /// again (R5).
+    /// again (R5). A panic in `progress` is a failure too.
     pub async fn add<P>(&self, server: AddServer, progress: P) -> Result<Server, AddServerError>
     where
         P: FnMut(ProbeStep, StepState) + Send + 'static,
@@ -532,7 +533,8 @@ impl Servers {
 }
 
 impl Inner {
-    /// `SaveKey` and `Connect` of a new server.
+    /// `SaveKey` and `Connect` of a new server. After a failure nothing of it
+    /// stays (R5).
     async fn save_and_connect<P>(
         &self,
         row: Server,
@@ -545,28 +547,29 @@ impl Inner {
         P: FnMut(ProbeStep, StepState),
     {
         let mut links = self.links.lock().await;
-        let key = progress
-            .step(ProbeStep::SaveKey, self.save(&row, sessions, key))
-            .await?;
-        progress
-            .step(ProbeStep::Connect, async {
-                match self.open_socket(row.id, &row.base_url, scope, &key) {
-                    Ok(socket) => {
-                        self.link(&mut links, row.id, socket);
-                        Ok(())
-                    }
-                    Err(error) => {
-                        self.undo_save(row.id).await;
-                        Err(error.into())
-                    }
-                }
-            })
-            .await?;
-        Ok(row)
+        let added = async {
+            let key = progress
+                .step(ProbeStep::SaveKey, self.save(&row, sessions, key))
+                .await?;
+            progress
+                .step(ProbeStep::Connect, async {
+                    let socket = self.open_socket(row.id, &row.base_url, scope, &key)?;
+                    self.link(&mut links, row.id, socket);
+                    Ok(())
+                })
+                .await
+        }
+        .await;
+        // `AlreadyAdded` comes before anything is stored.
+        if !matches!(added, Ok(()) | Err(AddServerError::AlreadyAdded)) {
+            self.undo_add(&mut links, row.id).await;
+        }
+        added.map(|()| row)
     }
 
     /// Stores a new server's key, then its row and sessions, and gives the
-    /// key back for the socket. After a failure nothing of it stays (R5).
+    /// key back for the socket. After a failure [`Inner::undo_add`] has to
+    /// clean up.
     async fn save(
         &self,
         row: &Server,
@@ -575,20 +578,8 @@ impl Inner {
     ) -> Result<Secret, AddServerError> {
         self.check_not_taken(row.id, &row.base_url, row.key_scope.as_deref())
             .await?;
-        let saved = self.save_key_and_rows(row.clone(), sessions, key).await;
-        if saved.is_err() {
-            self.undo_save(row.id).await;
-        }
-        Ok(saved?)
-    }
-
-    async fn save_key_and_rows(
-        &self,
-        row: Server,
-        sessions: Vec<Session>,
-        key: Secret,
-    ) -> Result<Secret, ServersError> {
         let key = self.put_key(KeyRef::for_server(&row.id), key).await?;
+        let row = row.clone();
         self.store
             .write(move |conn| {
                 servers::insert(conn, &row)?;
@@ -597,13 +588,15 @@ impl Inner {
                 }
                 Ok(())
             })
-            .await?;
+            .await
+            .map_err(ServersError::from)?;
         Ok(key)
     }
 
-    /// Removes what a failed add may have stored (R5). It tries both parts
+    /// Removes what a failed add may have left (R5). It tries every part
     /// whatever failed: an error can come after the work was done.
-    async fn undo_save(&self, id: ServerId) {
+    async fn undo_add(&self, links: &mut Links, id: ServerId) {
+        self.unlink(links, id).await;
         if let Err(error) = self.delete_key(KeyRef::for_server(&id)).await {
             tracing::warn!(server = %id, %error, "a failed add may have left its key behind");
         }
@@ -768,10 +761,7 @@ impl Inner {
     /// user can try again, and whatever is left can still be found.
     async fn remove(&self, id: ServerId) -> Result<(), ServersError> {
         let mut links = self.links.lock().await;
-        if let Some(link) = links.remove(&id) {
-            link.stop().await;
-        }
-        self.states.map().remove(&id);
+        self.unlink(&mut links, id).await;
         // A crash during a change can have left a second one.
         for key_ref in KeyRef::all_for_server(&id) {
             self.delete_key(key_ref).await?;
@@ -853,6 +843,14 @@ impl Inner {
                 pump: pump_task,
             },
         );
+    }
+
+    /// Stops the server's socket, if it has one, and forgets its state.
+    async fn unlink(&self, links: &mut Links, id: ServerId) {
+        if let Some(link) = links.remove(&id) {
+            link.stop().await;
+        }
+        self.states.map().remove(&id);
     }
 
     /// Stores a key, and gives it back.

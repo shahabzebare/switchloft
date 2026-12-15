@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use switchloft_sys::secrets::Secret;
 use waha_api::{ApiError, ApiKey, ClientConfig, ConfigError, NetworkKind, SessionInfo, WahaClient};
@@ -145,20 +146,35 @@ pub(super) struct Probed {
 pub(super) struct Progress<P>(pub(super) P);
 
 impl<P: FnMut(ProbeStep, StepState)> Progress<P> {
-    /// Runs one step and reports it.
+    /// Runs one step and reports it. When the callback panics, the step
+    /// fails, also if its work is done by then: the caller undoes it.
     pub(super) async fn step<T>(
         &mut self,
         step: ProbeStep,
         work: impl Future<Output = Result<T, AddServerError>>,
     ) -> Result<T, AddServerError> {
-        (self.0)(step, StepState::Running);
+        self.report(step, StepState::Running)?;
         let result = work.await;
         let state = match result {
             Ok(_) => StepState::Done,
             Err(_) => StepState::Failed,
         };
-        (self.0)(step, state);
-        result
+        let reported = self.report(step, state);
+        // The step's own error comes first: it says more.
+        let value = result?;
+        reported?;
+        Ok(value)
+    }
+
+    /// Calls the callback. A key and rows may be stored by then, and only an
+    /// error removes them again (R5), so a panic in it becomes one.
+    fn report(&mut self, step: ProbeStep, state: StepState) -> Result<(), ServersError> {
+        // Unwind safe: after an error no step runs, so a callback that
+        // panicked isn't called again.
+        catch_unwind(AssertUnwindSafe(|| (self.0)(step, state))).map_err(|_| {
+            tracing::error!(%step, ?state, "the progress callback panicked");
+            ServersError::TaskFailed
+        })
     }
 }
 
