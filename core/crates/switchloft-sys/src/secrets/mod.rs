@@ -148,6 +148,13 @@ impl KeyRef {
         Self(format!("{}{server_id}", Self::PREFIX))
     }
 
+    /// Both names a server's key can be stored under.
+    #[must_use]
+    pub fn all_for_server(server_id: &impl fmt::Display) -> [Self; 2] {
+        // A stub: the next commit gives the second one a name of its own.
+        [Self::for_server(server_id), Self::for_server(server_id)]
+    }
+
     /// The key reference as a string, which is also the keychain account name.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -453,6 +460,16 @@ mod tests {
             key_ref.to_string(),
             "waha-api-key/01JD2V6Q9ZKX3Y8B5N7M4P1R0T"
         );
+    }
+
+    /// Keys are found only by these names, so they never change. The second
+    /// one can't be another server's: an ID has no `/`.
+    #[test]
+    fn a_server_has_two_key_refs_the_first_is_for_server() {
+        let id = "01JD2V6Q9ZKX3Y8B5N7M4P1R0T";
+        let [first, second] = KeyRef::all_for_server(&id);
+        assert_eq!(first, KeyRef::for_server(&id));
+        assert_eq!(second.as_str(), "waha-api-key/01JD2V6Q9ZKX3Y8B5N7M4P1R0T/2");
     }
 
     #[test]

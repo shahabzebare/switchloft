@@ -66,17 +66,31 @@ impl Drop for TempDir {
     }
 }
 
+/// Where [`TestSecrets`] can make a call wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// In `put`, with nothing stored yet.
+    BeforePut,
+    /// In `put`, with the key stored.
+    AfterPut,
+    /// In `delete`, with the key still there.
+    BeforeDelete,
+}
+
+/// A call to hold: where, whom to tell, and what lets it go on.
+type Gate = (Hold, mpsc::UnboundedSender<()>, std_mpsc::Receiver<()>);
+
 /// `MemoryStore` that knows its entries and can be made to fail or wait.
 #[derive(Default)]
 struct TestSecrets {
     inner: MemoryStore,
     entries: Mutex<BTreeSet<KeyRef>>,
     fail_put: AtomicBool,
+    /// `put` stores the key, then reports an error anyway.
+    fail_put_late: AtomicBool,
     fail_get: AtomicBool,
     fail_delete: AtomicBool,
-    /// The next `put` says so on the first channel, then waits for the
-    /// second.
-    gate: Mutex<Option<(mpsc::UnboundedSender<()>, std_mpsc::Receiver<()>)>>,
+    gate: Mutex<Option<Gate>>,
 }
 
 impl TestSecrets {
@@ -87,13 +101,25 @@ impl TestSecrets {
         }
     }
 
-    /// Makes the next `put` wait. The first value hears when it is reached,
-    /// the second lets it go on.
-    fn hold_next_put(&self) -> (mpsc::UnboundedReceiver<()>, std_mpsc::Sender<()>) {
+    /// Makes the next call that gets to `at` wait there. The first value
+    /// hears when one does, the second lets it go on, also by being dropped.
+    fn hold_next(&self, at: Hold) -> (mpsc::UnboundedReceiver<()>, std_mpsc::Sender<()>) {
         let (entered, reached) = mpsc::unbounded_channel();
         let (release, released) = std_mpsc::channel();
-        *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = Some((entered, released));
+        *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = Some((at, entered, released));
         (reached, release)
+    }
+
+    fn pass(&self, here: Hold) {
+        let gate = self
+            .gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_if(|(at, ..)| *at == here);
+        if let Some((_, entered, released)) = gate {
+            let _ = entered.send(());
+            let _ = released.recv_timeout(WAIT);
+        }
     }
 
     fn entries(&self) -> Vec<String> {
@@ -105,25 +131,28 @@ impl TestSecrets {
             .collect()
     }
 
-    fn key(&self, server: ServerId) -> Option<String> {
-        self.inner
-            .get(&KeyRef::for_server(&server))
-            .expect("reads")
-            .map(|secret| secret.expose().to_owned())
+    /// The key stored under exactly this name.
+    fn key(&self, name: &str) -> Option<String> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let key_ref = entries.iter().find(|entry| entry.as_str() == name)?;
+        let secret = self.inner.get(key_ref).expect("reads")?;
+        Some(secret.expose().to_owned())
+    }
+
+    /// Another keychain with the same entries.
+    fn copy(&self) -> Self {
+        let copy = Self::default();
+        for entry in &*self.entries.lock().unwrap_or_else(PoisonError::into_inner) {
+            let secret = self.inner.get(entry).expect("reads").expect("an entry");
+            copy.put(entry, &secret).expect("stores");
+        }
+        copy
     }
 }
 
 impl SecretStore for TestSecrets {
     fn put(&self, key_ref: &KeyRef, secret: &Secret) -> Result<(), SecretError> {
-        let gate = self
-            .gate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some((entered, release)) = gate {
-            let _ = entered.send(());
-            let _ = release.recv_timeout(WAIT);
-        }
+        self.pass(Hold::BeforePut);
         if self.fail_put.load(Ordering::SeqCst) {
             return Err(Self::refused(key_ref));
         }
@@ -131,7 +160,12 @@ impl SecretStore for TestSecrets {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key_ref.clone());
-        self.inner.put(key_ref, secret)
+        self.inner.put(key_ref, secret)?;
+        self.pass(Hold::AfterPut);
+        if self.fail_put_late.load(Ordering::SeqCst) {
+            return Err(Self::refused(key_ref));
+        }
+        Ok(())
     }
 
     fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError> {
@@ -142,6 +176,7 @@ impl SecretStore for TestSecrets {
     }
 
     fn delete(&self, key_ref: &KeyRef) -> Result<(), SecretError> {
+        self.pass(Hold::BeforeDelete);
         if self.fail_delete.load(Ordering::SeqCst) {
             return Err(Self::refused(key_ref));
         }
@@ -203,6 +238,19 @@ impl App {
         Self::over(dir, store, secrets, Backoff::default())
     }
 
+    /// What the next start finds if the app quits right now: copies of the
+    /// database and the keychain as they are.
+    async fn after_a_crash(&self) -> Self {
+        let dir = TempDir::new();
+        let copy = dir.0.join(STORE_FILE_NAME);
+        self.sql()
+            .execute("VACUUM INTO ?1", [copy.to_str().expect("UTF-8")])
+            .expect("copies the database");
+        let store = Store::open(&dir.0).await.expect("opens the copy");
+        let secrets = Arc::new(self.secrets.copy());
+        Self::over(dir, store, secrets, Backoff::default())
+    }
+
     async fn rows(&self) -> Vec<Server> {
         self.store.read(servers::list).await.expect("lists")
     }
@@ -213,6 +261,17 @@ impl App {
             .await
             .expect("reads")
             .expect("the server is stored")
+    }
+
+    /// The key the server's row names.
+    async fn key(&self, id: ServerId) -> Option<String> {
+        self.secrets.key(&self.row(id).await.key_ref?)
+    }
+
+    /// There is one key, the one the server's row names.
+    async fn assert_one_key(&self, id: ServerId, what: &str) {
+        let named = self.row(id).await.key_ref.expect("a key ref");
+        assert_eq!(self.secrets.entries(), [named], "{what}");
     }
 
     async fn sessions(&self, id: ServerId) -> Vec<sessions::Session> {
@@ -514,7 +573,7 @@ async fn add_reports_six_steps_in_order_then_stores_and_connects() {
     let key_ref = format!("waha-api-key/{}", server.id);
     assert_eq!(server.key_ref.as_deref(), Some(key_ref.as_str()));
     assert_eq!(app.secrets.entries(), [key_ref]);
-    assert_eq!(app.secrets.key(server.id).as_deref(), Some(DEFAULT_API_KEY));
+    assert_eq!(app.key(server.id).await.as_deref(), Some(DEFAULT_API_KEY));
 
     let stored = app.sessions(server.id).await;
     let names: Vec<&str> = stored.iter().map(|s| s.key.name.as_str()).collect();
@@ -642,7 +701,7 @@ async fn a_key_pasted_with_space_around_it_connects_and_is_stored_without_it() {
         app.expect_connected(server.id).await;
         assert_eq!(app.servers.state(server.id), Some(ServerState::Connected));
         assert_eq!(
-            app.secrets.key(server.id).as_deref(),
+            app.key(server.id).await.as_deref(),
             Some(DEFAULT_API_KEY),
             "{pasted:?}"
         );
@@ -705,7 +764,7 @@ async fn a_scoped_key_is_added_with_its_session_although_the_version_is_forbidde
         (Engine::Unknown, None, Tier::Unknown),
         "the first envelope fills these in (#35)"
     );
-    assert_eq!(app.secrets.key(server.id).as_deref(), Some(SCOPED_KEY));
+    assert_eq!(app.key(server.id).await.as_deref(), Some(SCOPED_KEY));
     let stored = app.sessions(server.id).await;
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].key.name, STOPPED_SESSION);
@@ -1045,7 +1104,7 @@ async fn a_connect_failure_removes_the_committed_rows_and_the_key() {
 async fn an_add_dropped_while_saving_still_finishes() {
     let mock = mock().await;
     let mut app = App::start().await;
-    let (mut reached, release) = app.secrets.hold_next_put();
+    let (mut reached, release) = app.secrets.hold_next(Hold::BeforePut);
     let add = app.servers.add(add_server(mock.base_url()), |_, _| {});
     drop_once_held(add, &mut reached).await;
     release.send(()).expect("the put still waits");
@@ -1135,8 +1194,9 @@ async fn a_new_key_is_probed_then_replaces_the_stored_one_and_reconnects() {
     assert_eq!(updated.name, server.name);
     assert_eq!(updated.key_scope.as_deref(), Some("admin"), "a wider key");
     assert_eq!(updated.engine, Engine::Gows, "known now");
-    assert_eq!(app.secrets.key(server.id).as_deref(), Some(DEFAULT_API_KEY));
-    assert_eq!(app.secrets.entries().len(), 1);
+    assert_eq!(app.key(server.id).await.as_deref(), Some(DEFAULT_API_KEY));
+    assert_eq!(app.row(server.id).await.key_ref, updated.key_ref);
+    app.assert_one_key(server.id, "the old key is gone").await;
     app.expect_connected(server.id).await;
     assert_eq!(socket_sessions(&mock), [STOPPED_SESSION, "*"]);
 }
@@ -1160,11 +1220,16 @@ async fn a_new_key_pasted_with_space_around_it_connects_and_is_stored_without_it
             .unwrap_or_else(|error| panic!("{pasted:?}: {error:?}"));
         app.expect_connected(server.id).await;
         assert_eq!(
-            app.secrets.key(server.id).as_deref(),
+            app.key(server.id).await.as_deref(),
             Some(DEFAULT_API_KEY),
             "{pasted:?}"
         );
+        app.assert_one_key(server.id, "one change after another")
+            .await;
     }
+    let mut app = app.restart();
+    app.servers.connect_all().await.expect("starts");
+    app.expect_connected(server.id).await;
 }
 
 /// R6: "replaces the stored key only on success".
@@ -1191,40 +1256,45 @@ async fn a_key_that_fails_the_probe_changes_nothing() {
         "{error:?}"
     );
     assert_eq!(app.row(server.id).await, before, "not even the name");
-    assert_eq!(app.secrets.key(server.id).as_deref(), Some(DEFAULT_API_KEY));
+    assert_eq!(app.key(server.id).await.as_deref(), Some(DEFAULT_API_KEY));
     assert_eq!(app.servers.state(server.id), Some(ServerState::Connected));
     assert_eq!(requests(&mock, "/ws"), 1, "the socket stayed open");
 }
 
-/// R6: the key passed the probe, but storing it failed. The row goes back
-/// to what it was, and the old key and socket stay.
+/// R6: the URL and key passed the probe, but storing them failed. The row,
+/// the old key and the socket stay, and the new key doesn't: also when the
+/// keychain reports an error although it stored the key.
 #[tokio::test]
 async fn a_failure_while_storing_a_new_key_keeps_the_old_one() {
-    let mock = mock().await;
+    let (mock, other) = (mock().await, mock_with_new_key().await);
     let mut app = App::start().await;
     let server = app.connected(&mock).await;
     let before = app.row(server.id).await;
     let patch = || ServerPatch {
         name: Some("Renamed".to_owned()),
-        api_key: Some(secret(DEFAULT_API_KEY)),
-        ..ServerPatch::default()
+        base_url: Some(other.base_url().to_owned()),
+        api_key: Some(secret(NEW_KEY)),
     };
 
-    app.secrets.fail_put.store(true, Ordering::SeqCst);
-    let error = app
-        .servers
-        .update(server.id, patch())
-        .await
-        .expect_err("the keychain fails");
-    assert!(
-        matches!(
-            error,
-            UpdateServerError::Rejected(AddServerError::Local(ServersError::Secrets(_)))
-        ),
-        "{error:?}"
-    );
-    app.secrets.fail_put.store(false, Ordering::SeqCst);
-    assert_eq!(app.row(server.id).await, before);
+    for fault in [&app.secrets.fail_put, &app.secrets.fail_put_late] {
+        fault.store(true, Ordering::SeqCst);
+        let error = app
+            .servers
+            .update(server.id, patch())
+            .await
+            .expect_err("the keychain fails");
+        assert!(
+            matches!(
+                error,
+                UpdateServerError::Rejected(AddServerError::Local(ServersError::Secrets(_)))
+            ),
+            "{error:?}"
+        );
+        fault.store(false, Ordering::SeqCst);
+        assert_eq!(app.row(server.id).await, before);
+        assert_eq!(app.key(server.id).await.as_deref(), Some(DEFAULT_API_KEY));
+        app.assert_one_key(server.id, "the keychain failed").await;
+    }
 
     app.sql()
         .execute_batch(
@@ -1245,8 +1315,105 @@ async fn a_failure_while_storing_a_new_key_keeps_the_old_one() {
         "{error:?}"
     );
     assert_eq!(app.row(server.id).await, before);
-    assert_eq!(app.secrets.key(server.id).as_deref(), Some(DEFAULT_API_KEY));
+    assert_eq!(app.key(server.id).await.as_deref(), Some(DEFAULT_API_KEY));
+    app.assert_one_key(server.id, "the store failed").await;
     assert_eq!(app.servers.state(server.id), Some(ServerState::Connected));
+}
+
+/// Every place in a change of URL and key where the keychain is asked. The
+/// row is written between the last two.
+const HOLDS: [Hold; 3] = [Hold::BeforePut, Hold::AfterPut, Hold::BeforeDelete];
+
+/// Changes a server's URL and key from a mock that knows the old key only to
+/// one that knows [`NEW_KEY`] only, and quits when the change gets to `at`.
+/// Returns both mocks, and what the next start finds.
+async fn quit_during_a_change(at: Hold) -> (MockHandle, MockHandle, App, ServerId) {
+    let (old, new) = (mock().await, mock_with_new_key().await);
+    let mut app = App::start().await;
+    let server = app.connected(&old).await;
+    let (mut reached, _release) = app.secrets.hold_next(at);
+    let update = app.servers.update(server.id, to_new_key(&new));
+    drop_once_held(update, &mut reached).await;
+    let next = app.after_a_crash().await;
+    (old, new, next, server.id)
+}
+
+fn to_new_key(mock: &MockHandle) -> ServerPatch {
+    ServerPatch {
+        base_url: Some(mock.base_url().to_owned()),
+        api_key: Some(secret(NEW_KEY)),
+        ..ServerPatch::default()
+    }
+}
+
+/// The app quits while it stores a new URL and key, for example while the OS
+/// asks for access to the keychain. The next start uses the old pair or the
+/// new one: the old server's key never goes to the new address.
+#[tokio::test]
+async fn a_crash_during_a_change_never_pairs_a_url_with_another_ones_key() {
+    for at in HOLDS {
+        let (old, new, mut next, id) = quit_during_a_change(at).await;
+        next.servers.connect_all().await.expect("starts");
+        let signal = next.signal(id).await;
+        let pair = (next.row(id).await.base_url, next.key(id).await);
+        assert_eq!(
+            signal,
+            WsSignal::Connected { server: id },
+            "{at:?}: {pair:?}"
+        );
+        let expected = match at {
+            Hold::BeforePut | Hold::AfterPut => (old.base_url(), DEFAULT_API_KEY),
+            Hold::BeforeDelete => (new.base_url(), NEW_KEY),
+        };
+        assert_eq!(
+            (pair.0.as_str(), pair.1.as_deref()),
+            (expected.0, Some(expected.1)),
+            "{at:?}"
+        );
+    }
+}
+
+/// A crash can leave a second key behind. The next change of the key cleans
+/// it up, and so does a remove.
+#[tokio::test]
+async fn a_key_left_by_a_crash_goes_with_the_next_change_or_a_remove() {
+    for at in HOLDS {
+        let (_old, new, next, id) = quit_during_a_change(at).await;
+        let removed = next.after_a_crash().await;
+        next.servers
+            .update(id, to_new_key(&new))
+            .await
+            .unwrap_or_else(|error| panic!("{at:?}: {error:?}"));
+        assert_eq!(next.row(id).await.base_url, new.base_url(), "{at:?}");
+        assert_eq!(next.key(id).await.as_deref(), Some(NEW_KEY), "{at:?}");
+        next.assert_one_key(id, &format!("{at:?}")).await;
+
+        removed.servers.remove(id).await.expect("removes");
+        removed
+            .assert_nothing_stored(&format!("{at:?}, then a remove"))
+            .await;
+    }
+}
+
+/// The new URL and key are in use once the row names them. An old key that
+/// the keychain won't delete is no reason to report a failure: it stays
+/// until the next change or a remove.
+#[tokio::test]
+async fn an_old_key_that_cannot_be_deleted_does_not_fail_the_change() {
+    let (old, new) = (mock().await, mock_with_new_key().await);
+    let mut app = App::start().await;
+    let server = app.connected(&old).await;
+    app.secrets.fail_delete.store(true, Ordering::SeqCst);
+    app.servers
+        .update(server.id, to_new_key(&new))
+        .await
+        .expect("changes");
+    app.secrets.fail_delete.store(false, Ordering::SeqCst);
+    app.expect_connected(server.id).await;
+    assert_eq!(app.row(server.id).await.base_url, new.base_url());
+    assert_eq!(app.key(server.id).await.as_deref(), Some(NEW_KEY));
+    app.servers.remove(server.id).await.expect("removes");
+    app.assert_nothing_stored("after the remove").await;
 }
 
 /// R6: a new URL is probed with the stored key, and the socket moves there.
@@ -1283,7 +1450,7 @@ async fn a_new_url_is_probed_with_the_stored_key_and_reconnects_there() {
     app.expect_connected(server.id).await;
     assert_eq!((requests(&old, "/ws"), requests(&new, "/ws")), (1, 1));
     app.expect_silence(&old, &new, server.id).await;
-    assert_eq!(app.secrets.key(server.id).as_deref(), Some(DEFAULT_API_KEY));
+    assert_eq!(app.key(server.id).await.as_deref(), Some(DEFAULT_API_KEY));
 }
 
 /// R6 with R2: a server can't move onto another one.
@@ -1438,15 +1605,8 @@ async fn an_update_after_a_dropped_one_is_probed_with_the_key_that_one_stored() 
     let (old, first, second) = (mock().await, mock_with_new_key().await, mock().await);
     let mut app = App::start().await;
     let server = app.connected(&old).await;
-    let (mut reached, release) = app.secrets.hold_next_put();
-    let update = app.servers.update(
-        server.id,
-        ServerPatch {
-            base_url: Some(first.base_url().to_owned()),
-            api_key: Some(secret(NEW_KEY)),
-            ..ServerPatch::default()
-        },
-    );
+    let (mut reached, release) = app.secrets.hold_next(Hold::BeforePut);
+    let update = app.servers.update(server.id, to_new_key(&first));
     drop_once_held(update, &mut reached).await;
 
     // `second` knows the old key only.
@@ -1474,7 +1634,7 @@ async fn an_update_after_a_dropped_one_is_probed_with_the_key_that_one_stored() 
     assert_eq!(
         (
             app.row(server.id).await.base_url.as_str(),
-            app.secrets.key(server.id).as_deref()
+            app.key(server.id).await.as_deref()
         ),
         (first.base_url(), Some(NEW_KEY)),
         "the URL and key that were probed together"
@@ -1817,6 +1977,41 @@ async fn a_missing_key_is_key_missing_and_the_others_connect() {
         .await
         .expect("takes the key");
     app.expect_connected(locked_out.id).await;
+}
+
+/// The row says which key belongs to its URL. When it names none this build
+/// knows, no other key is tried: the server asks for one.
+#[tokio::test]
+async fn a_row_that_names_no_known_key_is_key_missing_until_it_gets_one() {
+    for key_ref in ["NULL", "'waha-api-key/another'"] {
+        let mock = mock().await;
+        let mut app = App::start().await;
+        let server = app.connected(&mock).await;
+        app.sql()
+            .execute(&format!("UPDATE servers SET key_ref = {key_ref}"), [])
+            .expect("updates");
+        let mut app = app.restart();
+        app.servers.connect_all().await.expect("nothing crashes");
+        assert_eq!(
+            app.servers.state(server.id),
+            Some(ServerState::KeyMissing),
+            "{key_ref}"
+        );
+        assert_eq!(requests(&mock, "/ws"), 1, "only the first run's");
+
+        app.servers
+            .update(
+                server.id,
+                ServerPatch {
+                    api_key: Some(secret(DEFAULT_API_KEY)),
+                    ..ServerPatch::default()
+                },
+            )
+            .await
+            .expect("takes the key");
+        app.expect_connected(server.id).await;
+        app.assert_one_key(server.id, key_ref).await;
+    }
 }
 
 /// A locked keychain is not a missing key: the user shouldn't be asked for
