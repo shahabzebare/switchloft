@@ -46,6 +46,7 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | axum (Rust crate, waha-mock only) | 0.8.9 | MIT | dev tool (waha-mock), not shipped | https://github.com/tokio-rs/axum |
 | insta (Rust crate, tests only) | 1.49.0 | Apache-2.0 | tests only, not shipped | https://github.com/mitsuhiko/insta |
 | proptest (Rust crate, tests only) | 1.12.0 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/proptest-rs/proptest |
+| toml (Rust crate, `parse` and `serde` features, with serde_spanned 1.1.3; the contract test's list of known gaps) | 1.2.3 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/toml-rs/toml |
 | reqwest (Rust crate, `json`, `query` and `rustls` features) | 0.13.5 | MIT OR Apache-2.0 | linked (waha-api); also waha-mock tests | https://github.com/seanmonstar/reqwest |
 | tokio-tungstenite (Rust crate, `connect` and `rustls-tls-native-roots` features; waha-ws), with tungstenite 0.30.0 (MIT OR Apache-2.0) | 0.30.0 | MIT | linked (waha-ws); also waha-mock tests | https://github.com/snapview/tokio-tungstenite |
 | rustls (Rust crate, `std`, `tls12` and `aws_lc_rs` features; waha-ws), with tokio-rustls 0.26.6 (MIT OR Apache-2.0), rustls-webpki 0.103.17 (ISC) and rustls-pki-types 1.16.0 (MIT OR Apache-2.0) | 0.23.46 | Apache-2.0 OR ISC OR MIT | linked (waha-api, waha-ws) | https://github.com/rustls/rustls |

@@ -40,6 +40,8 @@ pub struct Envelope {
     pub payload: Event,
 }
 
+waha_types::wire_leaf!(Envelope);
+
 /// Why a frame was dropped. Logged by category only: a serde error's text
 /// can quote message content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
