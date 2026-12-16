@@ -41,15 +41,24 @@ impl Clock for SystemClock {
     }
 }
 
-/// Calls `woke` after each sleep, forever.
+/// Calls `woke` after each sleep, forever. The time it takes counts towards
+/// the next gap, so a sleep while it runs is noticed too.
 pub(crate) async fn watch<W, F>(clock: Arc<dyn Clock>, mut woke: W)
 where
     W: FnMut() -> F,
     F: Future<Output = ()>,
 {
-    let _ = (clock, TICK, MAX_GAP);
-    woke().await;
-    std::future::pending().await
+    let mut last = clock.now();
+    loop {
+        clock.sleep(TICK).await;
+        let now = clock.now();
+        // An error means that the clock was set back.
+        let is_sleep = now.duration_since(last).is_ok_and(|gap| gap > MAX_GAP);
+        last = now;
+        if is_sleep {
+            woke().await;
+        }
+    }
 }
 
 #[cfg(test)]
