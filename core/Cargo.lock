@@ -2610,6 +2610,8 @@ dependencies = [
  "serde_json",
  "switchloft-core",
  "tokio",
+ "tracing",
+ "waha-mock",
  "waha-types",
 ]
 

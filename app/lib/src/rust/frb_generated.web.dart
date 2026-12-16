@@ -6,12 +6,17 @@
 // Static analysis wrongly picks the IO variant, thus ignore this
 // ignore_for_file: argument_type_not_assignable
 
-import 'api.dart';
+import 'api/caps.dart';
+import 'api/lifecycle.dart';
+import 'api/servers.dart';
+import 'api/sessions.dart';
+import 'api/settings.dart';
 import 'api/spike.dart';
 
 import 'dart:async';
 import 'dart:convert';
 
+import 'dto.dart';
 import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_web.dart';
@@ -36,10 +41,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
+  ActionDto dco_decode_action_dto(dynamic raw);
+
+  @protected
+  AddServerInput dco_decode_add_server_input(dynamic raw);
+
+  @protected
   AppInfo dco_decode_app_info(dynamic raw);
 
   @protected
   bool dco_decode_bool(dynamic raw);
+
+  @protected
+  AddServerInput dco_decode_box_autoadd_add_server_input(dynamic raw);
+
+  @protected
+  BridgeError dco_decode_box_autoadd_bridge_error(dynamic raw);
+
+  @protected
+  ChatRef dco_decode_box_autoadd_chat_ref(dynamic raw);
+
+  @protected
+  DisconnectReasonDto dco_decode_box_autoadd_disconnect_reason_dto(dynamic raw);
+
+  @protected
+  FailedReasonDto dco_decode_box_autoadd_failed_reason_dto(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
@@ -48,13 +74,81 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   InitConfig dco_decode_box_autoadd_init_config(dynamic raw);
 
   @protected
+  KeyScopeDto dco_decode_box_autoadd_key_scope_dto(dynamic raw);
+
+  @protected
+  MessageCappingDto dco_decode_box_autoadd_message_capping_dto(dynamic raw);
+
+  @protected
+  ReachoutTimelockDto dco_decode_box_autoadd_reachout_timelock_dto(dynamic raw);
+
+  @protected
+  ServerDto dco_decode_box_autoadd_server_dto(dynamic raw);
+
+  @protected
+  ServerPatchInput dco_decode_box_autoadd_server_patch_input(dynamic raw);
+
+  @protected
+  SessionDto dco_decode_box_autoadd_session_dto(dynamic raw);
+
+  @protected
+  SessionFilter dco_decode_box_autoadd_session_filter(dynamic raw);
+
+  @protected
+  SessionRef dco_decode_box_autoadd_session_ref(dynamic raw);
+
+  @protected
+  SessionStatusDto dco_decode_box_autoadd_session_status_dto(dynamic raw);
+
+  @protected
   SpikeReplyDto dco_decode_box_autoadd_spike_reply_dto(dynamic raw);
+
+  @protected
+  StatusDataDto dco_decode_box_autoadd_status_data_dto(dynamic raw);
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
+  int dco_decode_box_autoadd_u_8(dynamic raw);
+
+  @protected
+  UnsupportedReasonDto dco_decode_box_autoadd_unsupported_reason_dto(
+    dynamic raw,
+  );
+
+  @protected
   BridgeError dco_decode_bridge_error(dynamic raw);
+
+  @protected
+  CapabilityDto dco_decode_capability_dto(dynamic raw);
+
+  @protected
+  CappingStatusDto dco_decode_capping_status_dto(dynamic raw);
+
+  @protected
+  CapsDto dco_decode_caps_dto(dynamic raw);
+
+  @protected
+  ChatRef dco_decode_chat_ref(dynamic raw);
+
+  @protected
+  ConnectionDto dco_decode_connection_dto(dynamic raw);
+
+  @protected
+  DisconnectReasonDto dco_decode_disconnect_reason_dto(dynamic raw);
+
+  @protected
+  EngineDto dco_decode_engine_dto(dynamic raw);
+
+  @protected
+  ErrorCode dco_decode_error_code(dynamic raw);
+
+  @protected
+  FailedEventDto dco_decode_failed_event_dto(dynamic raw);
+
+  @protected
+  FailedReasonDto dco_decode_failed_reason_dto(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -66,25 +160,98 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   InitConfig dco_decode_init_config(dynamic raw);
 
   @protected
-  Int64List dco_decode_list_prim_i_64_strict(dynamic raw);
+  KeyProblemDto dco_decode_key_problem_dto(dynamic raw);
+
+  @protected
+  KeyScopeDto dco_decode_key_scope_dto(dynamic raw);
+
+  @protected
+  List<CapabilityDto> dco_decode_list_capability_dto(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<ServerDto> dco_decode_list_server_dto(dynamic raw);
+
+  @protected
+  List<SessionDto> dco_decode_list_session_dto(dynamic raw);
+
+  @protected
+  List<SettingDto> dco_decode_list_setting_dto(dynamic raw);
+
+  @protected
   List<SpikeMessageDto> dco_decode_list_spike_message_dto(dynamic raw);
+
+  @protected
+  List<UiEvent> dco_decode_list_ui_event(dynamic raw);
+
+  @protected
+  MessageCappingDto dco_decode_message_capping_dto(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  ChatRef? dco_decode_opt_box_autoadd_chat_ref(dynamic raw);
+
+  @protected
+  FailedReasonDto? dco_decode_opt_box_autoadd_failed_reason_dto(dynamic raw);
+
+  @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
+
+  @protected
+  KeyScopeDto? dco_decode_opt_box_autoadd_key_scope_dto(dynamic raw);
+
+  @protected
+  MessageCappingDto? dco_decode_opt_box_autoadd_message_capping_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ReachoutTimelockDto? dco_decode_opt_box_autoadd_reachout_timelock_dto(
+    dynamic raw,
+  );
 
   @protected
   SpikeReplyDto? dco_decode_opt_box_autoadd_spike_reply_dto(dynamic raw);
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_8(dynamic raw);
+
+  @protected
+  ProbeStateDto dco_decode_probe_state_dto(dynamic raw);
+
+  @protected
+  ProbeStepDto dco_decode_probe_step_dto(dynamic raw);
+
+  @protected
+  ReachoutTimelockDto dco_decode_reachout_timelock_dto(dynamic raw);
+
+  @protected
+  ServerDto dco_decode_server_dto(dynamic raw);
+
+  @protected
+  ServerPatchInput dco_decode_server_patch_input(dynamic raw);
+
+  @protected
+  SessionDto dco_decode_session_dto(dynamic raw);
+
+  @protected
+  SessionFilter dco_decode_session_filter(dynamic raw);
+
+  @protected
+  SessionRef dco_decode_session_ref(dynamic raw);
+
+  @protected
+  SessionStatusDto dco_decode_session_status_dto(dynamic raw);
+
+  @protected
+  SettingDto dco_decode_setting_dto(dynamic raw);
 
   @protected
   SpikeChatInfo dco_decode_spike_chat_info(dynamic raw);
@@ -105,16 +272,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SpikeWindow dco_decode_spike_window(dynamic raw);
 
   @protected
+  StatusDataDto dco_decode_status_data_dto(dynamic raw);
+
+  @protected
+  SupportDto dco_decode_support_dto(dynamic raw);
+
+  @protected
+  TierDto dco_decode_tier_dto(dynamic raw);
+
+  @protected
+  int dco_decode_u_16(dynamic raw);
+
+  @protected
   int dco_decode_u_32(dynamic raw);
 
   @protected
   int dco_decode_u_8(dynamic raw);
 
   @protected
+  UiEvent dco_decode_ui_event(dynamic raw);
+
+  @protected
   UiEventBatch dco_decode_ui_event_batch(dynamic raw);
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  UnsupportedReasonDto dco_decode_unsupported_reason_dto(dynamic raw);
 
   @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
@@ -128,10 +313,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  ActionDto sse_decode_action_dto(SseDeserializer deserializer);
+
+  @protected
+  AddServerInput sse_decode_add_server_input(SseDeserializer deserializer);
+
+  @protected
   AppInfo sse_decode_app_info(SseDeserializer deserializer);
 
   @protected
   bool sse_decode_bool(SseDeserializer deserializer);
+
+  @protected
+  AddServerInput sse_decode_box_autoadd_add_server_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeError sse_decode_box_autoadd_bridge_error(SseDeserializer deserializer);
+
+  @protected
+  ChatRef sse_decode_box_autoadd_chat_ref(SseDeserializer deserializer);
+
+  @protected
+  DisconnectReasonDto sse_decode_box_autoadd_disconnect_reason_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FailedReasonDto sse_decode_box_autoadd_failed_reason_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
@@ -140,7 +352,51 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   InitConfig sse_decode_box_autoadd_init_config(SseDeserializer deserializer);
 
   @protected
+  KeyScopeDto sse_decode_box_autoadd_key_scope_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MessageCappingDto sse_decode_box_autoadd_message_capping_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ReachoutTimelockDto sse_decode_box_autoadd_reachout_timelock_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ServerDto sse_decode_box_autoadd_server_dto(SseDeserializer deserializer);
+
+  @protected
+  ServerPatchInput sse_decode_box_autoadd_server_patch_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SessionDto sse_decode_box_autoadd_session_dto(SseDeserializer deserializer);
+
+  @protected
+  SessionFilter sse_decode_box_autoadd_session_filter(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SessionRef sse_decode_box_autoadd_session_ref(SseDeserializer deserializer);
+
+  @protected
+  SessionStatusDto sse_decode_box_autoadd_session_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SpikeReplyDto sse_decode_box_autoadd_spike_reply_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StatusDataDto sse_decode_box_autoadd_status_data_dto(
     SseDeserializer deserializer,
   );
 
@@ -148,7 +404,47 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_box_autoadd_u_8(SseDeserializer deserializer);
+
+  @protected
+  UnsupportedReasonDto sse_decode_box_autoadd_unsupported_reason_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeError sse_decode_bridge_error(SseDeserializer deserializer);
+
+  @protected
+  CapabilityDto sse_decode_capability_dto(SseDeserializer deserializer);
+
+  @protected
+  CappingStatusDto sse_decode_capping_status_dto(SseDeserializer deserializer);
+
+  @protected
+  CapsDto sse_decode_caps_dto(SseDeserializer deserializer);
+
+  @protected
+  ChatRef sse_decode_chat_ref(SseDeserializer deserializer);
+
+  @protected
+  ConnectionDto sse_decode_connection_dto(SseDeserializer deserializer);
+
+  @protected
+  DisconnectReasonDto sse_decode_disconnect_reason_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  EngineDto sse_decode_engine_dto(SseDeserializer deserializer);
+
+  @protected
+  ErrorCode sse_decode_error_code(SseDeserializer deserializer);
+
+  @protected
+  FailedEventDto sse_decode_failed_event_dto(SseDeserializer deserializer);
+
+  @protected
+  FailedReasonDto sse_decode_failed_reason_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -160,10 +456,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   InitConfig sse_decode_init_config(SseDeserializer deserializer);
 
   @protected
-  Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer);
+  KeyProblemDto sse_decode_key_problem_dto(SseDeserializer deserializer);
+
+  @protected
+  KeyScopeDto sse_decode_key_scope_dto(SseDeserializer deserializer);
+
+  @protected
+  List<CapabilityDto> sse_decode_list_capability_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  List<ServerDto> sse_decode_list_server_dto(SseDeserializer deserializer);
+
+  @protected
+  List<SessionDto> sse_decode_list_session_dto(SseDeserializer deserializer);
+
+  @protected
+  List<SettingDto> sse_decode_list_setting_dto(SseDeserializer deserializer);
 
   @protected
   List<SpikeMessageDto> sse_decode_list_spike_message_dto(
@@ -171,10 +484,41 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<UiEvent> sse_decode_list_ui_event(SseDeserializer deserializer);
+
+  @protected
+  MessageCappingDto sse_decode_message_capping_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  ChatRef? sse_decode_opt_box_autoadd_chat_ref(SseDeserializer deserializer);
+
+  @protected
+  FailedReasonDto? sse_decode_opt_box_autoadd_failed_reason_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
+  KeyScopeDto? sse_decode_opt_box_autoadd_key_scope_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MessageCappingDto? sse_decode_opt_box_autoadd_message_capping_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ReachoutTimelockDto? sse_decode_opt_box_autoadd_reachout_timelock_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   SpikeReplyDto? sse_decode_opt_box_autoadd_spike_reply_dto(
@@ -183,6 +527,41 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer);
+
+  @protected
+  ProbeStateDto sse_decode_probe_state_dto(SseDeserializer deserializer);
+
+  @protected
+  ProbeStepDto sse_decode_probe_step_dto(SseDeserializer deserializer);
+
+  @protected
+  ReachoutTimelockDto sse_decode_reachout_timelock_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ServerDto sse_decode_server_dto(SseDeserializer deserializer);
+
+  @protected
+  ServerPatchInput sse_decode_server_patch_input(SseDeserializer deserializer);
+
+  @protected
+  SessionDto sse_decode_session_dto(SseDeserializer deserializer);
+
+  @protected
+  SessionFilter sse_decode_session_filter(SseDeserializer deserializer);
+
+  @protected
+  SessionRef sse_decode_session_ref(SseDeserializer deserializer);
+
+  @protected
+  SessionStatusDto sse_decode_session_status_dto(SseDeserializer deserializer);
+
+  @protected
+  SettingDto sse_decode_setting_dto(SseDeserializer deserializer);
 
   @protected
   SpikeChatInfo sse_decode_spike_chat_info(SseDeserializer deserializer);
@@ -203,16 +582,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SpikeWindow sse_decode_spike_window(SseDeserializer deserializer);
 
   @protected
+  StatusDataDto sse_decode_status_data_dto(SseDeserializer deserializer);
+
+  @protected
+  SupportDto sse_decode_support_dto(SseDeserializer deserializer);
+
+  @protected
+  TierDto sse_decode_tier_dto(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_u_16(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_32(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
 
   @protected
+  UiEvent sse_decode_ui_event(SseDeserializer deserializer);
+
+  @protected
   UiEventBatch sse_decode_ui_event_batch(SseDeserializer deserializer);
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  UnsupportedReasonDto sse_decode_unsupported_reason_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   void sse_encode_AnyhowException(
@@ -230,10 +629,46 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_action_dto(ActionDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_add_server_input(
+    AddServerInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_app_info(AppInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_add_server_input(
+    AddServerInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_error(
+    BridgeError self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_chat_ref(ChatRef self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_disconnect_reason_dto(
+    DisconnectReasonDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_failed_reason_dto(
+    FailedReasonDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_i_64(
@@ -248,8 +683,68 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_key_scope_dto(
+    KeyScopeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_message_capping_dto(
+    MessageCappingDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_reachout_timelock_dto(
+    ReachoutTimelockDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_server_dto(
+    ServerDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_server_patch_input(
+    ServerPatchInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_session_dto(
+    SessionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_session_filter(
+    SessionFilter self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_session_ref(
+    SessionRef self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_session_status_dto(
+    SessionStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_spike_reply_dto(
     SpikeReplyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_status_data_dto(
+    StatusDataDto self,
     SseSerializer serializer,
   );
 
@@ -257,7 +752,58 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_u_8(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_unsupported_reason_dto(
+    UnsupportedReasonDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_error(BridgeError self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_capability_dto(CapabilityDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_capping_status_dto(
+    CappingStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_caps_dto(CapsDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_chat_ref(ChatRef self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_connection_dto(ConnectionDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_disconnect_reason_dto(
+    DisconnectReasonDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_engine_dto(EngineDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_error_code(ErrorCode self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_failed_event_dto(
+    FailedEventDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_failed_reason_dto(
+    FailedReasonDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
@@ -269,8 +815,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_init_config(InitConfig self, SseSerializer serializer);
 
   @protected
-  void sse_encode_list_prim_i_64_strict(
-    Int64List self,
+  void sse_encode_key_problem_dto(KeyProblemDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_key_scope_dto(KeyScopeDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_capability_dto(
+    List<CapabilityDto> self,
     SseSerializer serializer,
   );
 
@@ -281,8 +833,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_server_dto(
+    List<ServerDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_session_dto(
+    List<SessionDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_setting_dto(
+    List<SettingDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_spike_message_dto(
     List<SpikeMessageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_event(List<UiEvent> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_message_capping_dto(
+    MessageCappingDto self,
     SseSerializer serializer,
   );
 
@@ -290,8 +869,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_chat_ref(
+    ChatRef? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_failed_reason_dto(
+    FailedReasonDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_i_64(
     PlatformInt64? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_key_scope_dto(
+    KeyScopeDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_message_capping_dto(
+    MessageCappingDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_reachout_timelock_dto(
+    ReachoutTimelockDto? self,
     SseSerializer serializer,
   );
 
@@ -303,6 +912,48 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_probe_state_dto(ProbeStateDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_probe_step_dto(ProbeStepDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_reachout_timelock_dto(
+    ReachoutTimelockDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_server_dto(ServerDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_server_patch_input(
+    ServerPatchInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_session_dto(SessionDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_session_filter(SessionFilter self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_session_ref(SessionRef self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_session_status_dto(
+    SessionStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_setting_dto(SettingDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_spike_chat_info(SpikeChatInfo self, SseSerializer serializer);
@@ -329,16 +980,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_spike_window(SpikeWindow self, SseSerializer serializer);
 
   @protected
+  void sse_encode_status_data_dto(StatusDataDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_support_dto(SupportDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_tier_dto(TierDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_u_16(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_ui_event(UiEvent self, SseSerializer serializer);
+
+  @protected
   void sse_encode_ui_event_batch(UiEventBatch self, SseSerializer serializer);
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_unsupported_reason_dto(
+    UnsupportedReasonDto self,
+    SseSerializer serializer,
+  );
 }
 
 // Section: wire_class

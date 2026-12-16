@@ -24,11 +24,21 @@ all = { level = "warn", priority = -1 }
 waha-types.workspace = true
 switchloft-core.workspace = true
 flutter_rust_bridge.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
-# Spike code only (P0-10, #11): reads the fixture chat; #73 removes these uses.
-serde.workspace = true
+# `macros`: select! over the core's events, Dart's calls and the timer.
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+# Settings cross the bridge as JSON text (spec M1-16). Also the spike code.
 serde_json.workspace = true
+# When there can't be a log.
+tracing.workspace = true
+# Spike code only (P0-10, #11): reads the fixture chat; #73 removes these uses.
+# The DTO tests use serde too.
+serde.workspace = true
 image.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "sync", "time", "test-util"] }
+# Keys in memory: no test touches the OS keychain.
+switchloft-core = { workspace = true, features = ["test-util"] }
+# The whole bridge against a server (spec M1-16). A dev-only edge: see
+# tools/checks/check-deps.sh.
+waha-mock = { path = "../waha-mock" }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "test-util"] }

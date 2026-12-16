@@ -52,6 +52,41 @@ impl Keys {
     pub fn in_memory() -> Self {
         Self(Arc::new(switchloft_sys::secrets::MemoryStore::default()))
     }
+
+    /// A keychain that refuses every call, for tests.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn refused() -> Self {
+        Self(Arc::new(Refused))
+    }
+}
+
+/// See [`Keys::refused`].
+#[cfg(any(test, feature = "test-util"))]
+struct Refused;
+
+#[cfg(any(test, feature = "test-util"))]
+impl Refused {
+    fn error(key_ref: &KeyRef) -> SecretError {
+        SecretError::Keychain {
+            key_ref: key_ref.clone(),
+            kind: switchloft_sys::secrets::KeychainErrorKind::AccessDenied,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl SecretStore for Refused {
+    fn put(&self, key_ref: &KeyRef, _secret: &Secret) -> Result<(), SecretError> {
+        Err(Self::error(key_ref))
+    }
+
+    fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError> {
+        Err(Self::error(key_ref))
+    }
+
+    fn delete(&self, key_ref: &KeyRef) -> Result<(), SecretError> {
+        Err(Self::error(key_ref))
+    }
 }
 
 /// A key store that is opened by the first call that needs it.

@@ -15,12 +15,18 @@
 
 pub mod app;
 pub mod caps;
-pub mod demo;
 pub mod events;
 pub mod normalize;
 pub mod servers;
 mod sessions;
 pub mod sleep;
+
+// For the bridge, which depends on this crate only (Plan §2).
+pub use switchloft_store::StoreError;
+pub use switchloft_sys::logging;
+
+/// This crate's version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The crate's package name, used by the workspace smoke tests.
 pub fn crate_name() -> &'static str {

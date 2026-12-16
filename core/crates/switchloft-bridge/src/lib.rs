@@ -4,6 +4,12 @@
 //! Part of Switchloft, the desktop client for WAHA. See `docs/IMPLEMENTATION_PLAN.md` §3 and §4.
 
 pub mod api;
+mod bridge;
+mod coalesce;
+mod convert;
+pub mod dto;
+mod errors;
+mod logs;
 mod runtime;
 mod spike;
 

@@ -1,0 +1,672 @@
+//! What crosses the bridge (Plan §4.10; spec M1-16): plain structs and enums.
+//! flutter_rust_bridge scans this module and [`crate::api`].
+//!
+//! **No secret goes to Dart.** Only [`AddServerInput`] and [`ServerPatchInput`]
+//! hold a key, and they only come from Dart. A session's config, the challenge
+//! of a passkey and the name of a keychain entry stay in Rust.
+//!
+//! **Privacy.** Many types here hold phone numbers, names and free-form user
+//! data. So they have `Debug` in tests only: nothing can log them by accident.
+//!
+//! Times are in Unix seconds, unless the field says something else. Whole
+//! numbers are `i64` at most: `u64` would be a `BigInt` in Dart.
+
+use std::fmt;
+
+// ---- Starting ------------------------------------------------------------------
+
+/// What Flutter passes to `init`. The folders are absolute paths, and are
+/// created when they are missing.
+pub struct InitConfig {
+    /// For the database.
+    pub app_data_dir: String,
+    /// For downloaded media. Nothing uses it yet.
+    pub cache_dir: String,
+    /// For the log files.
+    pub logs_dir: String,
+    /// The UI locale, for example `en` or `ar`. Nothing uses it yet.
+    pub locale: String,
+    /// The OS the app runs on: `macos`, `windows` or `linux`. For the log.
+    pub platform: String,
+}
+
+/// What `init` returns.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct AppInfo {
+    /// The version of the app.
+    pub app_version: String,
+    /// The version of `switchloft-core`.
+    pub core_version: String,
+    /// The version of the database's schema.
+    pub schema_version: i64,
+}
+
+// ---- Errors ----------------------------------------------------------------------
+
+/// Why a call failed, or what went wrong in the background.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct BridgeError {
+    /// What kind of problem it is. The UI picks its text by this.
+    pub code: ErrorCode,
+    /// What happened, in English, for a detail line or a bug report. It never
+    /// holds a key, a URL as typed, or the server's own words.
+    pub message: String,
+    /// The server's trace id, to find the request in WAHA's log.
+    pub trace_id: Option<String>,
+}
+
+/// The kinds of problem.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum ErrorCode {
+    /// The server doesn't know the API key.
+    WrongKey,
+    /// The key reaches one session only: ask for its name.
+    NeedsSessionName,
+    /// The key doesn't reach a session with the given name.
+    ScopedSessionNotFound,
+    /// Nothing answered: wrong address, no network, or too slow.
+    Unreachable,
+    /// The secure connection failed.
+    Tls,
+    /// Something answered, but it isn't WAHA.
+    NotWaha,
+    /// This server is already there.
+    AlreadyAdded,
+    /// The keychain has no key for this server: ask for it again.
+    KeyMissing,
+    /// This server, engine or version can't do it.
+    Unsupported,
+    /// The server got too many requests.
+    RateLimited,
+    /// The server failed, or gave an answer that makes no sense here.
+    Server,
+    /// The local database failed.
+    Store,
+    /// The keychain is locked, refused the app, or failed.
+    Keychain,
+    /// A bug, or a computer that is out of resources.
+    Internal,
+
+    /// `init` hasn't finished yet.
+    NotInitialized,
+    /// The URL as typed can't be used. The message says why.
+    InvalidUrl,
+    /// The API key is empty or has characters a key can't have.
+    InvalidKey,
+    /// Another argument can't be used, such as an id that isn't one.
+    InvalidInput,
+    /// There is no such server or session any more.
+    NotFound,
+    /// The API key may not do this.
+    Forbidden,
+    /// WhatsApp blocks messages to new contacts for now (463). Never try again
+    /// automatically, and don't suggest a restart.
+    ReachoutTimelock,
+    /// The quota for new contacts is used up (475). The same holds.
+    MessageCapped,
+}
+
+// ---- Servers ---------------------------------------------------------------------
+
+/// What the user filled in to add a server.
+pub struct AddServerInput {
+    /// Made up by the caller. [`UiEvent::ProbeProgress`] has the same one.
+    pub request_id: String,
+    /// The server's name. Its host when missing or blank.
+    pub name: Option<String>,
+    /// The URL as typed.
+    pub base_url: String,
+    /// The API key as typed.
+    pub api_key: String,
+    /// The one session that a scoped key reaches.
+    pub session_name: Option<String>,
+}
+
+impl fmt::Debug for AddServerInput {
+    /// Without what was typed: a URL can hold a key or a password too.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AddServerInput")
+            .field("request_id", &self.request_id)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What to change about a server. What is missing stays as it is.
+pub struct ServerPatchInput {
+    /// The new name. A blank one resets it to the host.
+    pub name: Option<String>,
+    /// The new URL as typed.
+    pub base_url: Option<String>,
+    /// The new API key as typed.
+    pub api_key: Option<String>,
+}
+
+impl fmt::Debug for ServerPatchInput {
+    /// Without what was typed, like [`AddServerInput`].
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerPatchInput")
+            .field("name", &self.name)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key)
+            .finish()
+    }
+}
+
+/// A server.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct ServerDto {
+    /// The local id. It is never used again for another server.
+    pub id: String,
+    /// The name the user gave it.
+    pub name: String,
+    /// The URL, tidied up. It holds no password.
+    pub base_url: String,
+    /// The engine its sessions run on.
+    pub engine: EngineDto,
+    /// The WAHA version, for example `2026.10.1`. Missing until it is known.
+    pub version: Option<String>,
+    /// The WAHA tier. It only matters before 2026.6.1.
+    pub tier: TierDto,
+    /// The worker's name, when the server has one.
+    pub worker_id: Option<String>,
+    /// What the API key reaches. Missing when this build doesn't know the
+    /// stored value.
+    pub key_scope: Option<KeyScopeDto>,
+    /// The live connection.
+    pub connection: ConnectionDto,
+    /// Whether the key and the messages cross the network in clear text.
+    pub insecure_http: bool,
+    /// How many sessions it has.
+    pub session_count: u32,
+    /// When it was last reached.
+    pub last_seen_at: Option<i64>,
+}
+
+/// A WAHA engine.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum EngineDto {
+    /// whatsapp-web.js in a browser.
+    Webjs,
+    /// WPPConnect in a browser.
+    Wpp,
+    /// Baileys, without a browser.
+    Noweb,
+    /// whatsmeow, without a browser.
+    Gows,
+    /// Not known yet, or an engine this build doesn't know.
+    Unknown,
+}
+
+/// A WAHA tier.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum TierDto {
+    /// WAHA Core.
+    Core,
+    /// WAHA Plus.
+    Plus,
+    /// Not known yet, or a tier this build doesn't know.
+    Unknown,
+}
+
+/// What an API key reaches.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum KeyScopeDto {
+    /// Every session.
+    Admin,
+    /// One session.
+    Session {
+        /// Its name.
+        name: String,
+    },
+}
+
+/// A server's live connection.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum ConnectionDto {
+    /// Nothing has tried yet, or the server is being removed.
+    NotStarted,
+    /// It is opening for the first time.
+    Connecting,
+    /// It is open.
+    Connected,
+    /// It dropped or didn't open, and keeps trying.
+    Reconnecting {
+        /// Which try in a row comes next, from 1.
+        attempt: u32,
+        /// Why the last one failed.
+        reason: DisconnectReasonDto,
+    },
+    /// The server refused the key: it needs a new one.
+    AuthFailed,
+    /// The keychain has no key for this server: ask for it again.
+    KeyMissing,
+    /// The key is there, but can't be read.
+    KeyUnavailable {
+        /// What to do about it.
+        problem: KeyProblemDto,
+    },
+    /// This build can't use what is stored about the server.
+    Unusable,
+}
+
+/// Why a connection dropped or didn't open.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum DisconnectReasonDto {
+    /// The server refused the key.
+    Unauthorized,
+    /// The key may not open a connection.
+    Forbidden,
+    /// The server refused for another reason.
+    Rejected {
+        /// The HTTP status.
+        status: u16,
+    },
+    /// The server closed it.
+    Closed {
+        /// The WebSocket close code; 1005 when there was none.
+        code: u16,
+    },
+    /// Nothing came for too long.
+    TimedOut,
+    /// The network failed: refused, reset, or no secure connection.
+    Network,
+    /// The app opens it again, for example after a sleep.
+    Reopening,
+}
+
+/// Why a key can't be read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum KeyProblemDto {
+    /// The encrypted file with the keys needs its passphrase.
+    Locked,
+    /// The keychain is locked, or the app may not use it.
+    AccessDenied,
+    /// This computer has no keychain the app can use.
+    NoKeychain,
+    /// Anything else.
+    Failed,
+}
+
+// ---- Sessions ----------------------------------------------------------------------
+
+/// Names a session.
+#[derive(Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct SessionRef {
+    /// The server's id.
+    pub server_id: String,
+    /// The session's name.
+    pub name: String,
+}
+
+/// Names a chat.
+pub struct ChatRef {
+    /// The server's id.
+    pub server_id: String,
+    /// The session's name.
+    pub session: String,
+    /// The chat's WhatsApp id.
+    pub chat_id: String,
+}
+
+/// Which sessions to list.
+pub struct SessionFilter {
+    /// Only those of this server. Every server's when missing.
+    pub server_id: Option<String>,
+}
+
+/// A session.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct SessionDto {
+    /// The server's id.
+    pub server_id: String,
+    /// The session's name.
+    pub name: String,
+    /// What it is doing.
+    pub status: SessionStatusDto,
+    /// What comes with the status.
+    pub status_data: StatusDataDto,
+    /// When WAHA sent the status, by the server's clock, in Unix
+    /// **milliseconds**. Missing when that isn't known.
+    pub status_at: Option<i64>,
+    /// The account's WhatsApp id, also while the session is stopped.
+    pub me_id: Option<String>,
+    /// The account's name.
+    pub me_pushname: Option<String>,
+    /// The session's metadata, as JSON text.
+    pub metadata: Option<String>,
+    /// An index into the six session colors.
+    pub color: Option<u8>,
+    /// The last activity.
+    pub last_activity_at: Option<i64>,
+}
+
+/// What a session is doing.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum SessionStatusDto {
+    /// It is stopped.
+    Stopped,
+    /// It is starting, or connecting again.
+    Starting,
+    /// It waits for the user to scan a QR code.
+    ScanQrCode,
+    /// It waits for a passkey.
+    PasskeyRequired,
+    /// It waits for the user to compare a code with the phone.
+    PasskeyConfirmationRequired,
+    /// It works.
+    Working,
+    /// It failed.
+    Failed,
+    /// A status this build doesn't know.
+    Unknown {
+        /// As WAHA sent it.
+        status: String,
+    },
+}
+
+/// What comes with a session's status.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum StatusDataDto {
+    /// Nothing, or something that stays in Rust: the challenge of a passkey,
+    /// and data this build doesn't know.
+    None,
+    /// With `PasskeyConfirmationRequired`.
+    PasskeyConfirmation {
+        /// The code to compare with the phone. Show it, never log it.
+        code: String,
+    },
+    /// With `Working`: WhatsApp restricts the account.
+    Restricted {
+        /// Messages to new contacts are blocked for a while (463).
+        reachout_timelock: Option<ReachoutTimelockDto>,
+        /// There is a quota for new contacts (475).
+        message_capping: Option<MessageCappingDto>,
+    },
+    /// With `Failed`.
+    Failed {
+        /// Why, when the engine said it.
+        reason: Option<FailedReasonDto>,
+    },
+}
+
+/// WhatsApp's block on messages to new contacts.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct ReachoutTimelockDto {
+    /// WhatsApp's name for this kind of block.
+    pub enforcement_type: String,
+    /// Whether it counts now.
+    pub is_active: bool,
+    /// When it ends.
+    pub ends_at: Option<i64>,
+}
+
+/// WhatsApp's quota for new contacts.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct MessageCappingDto {
+    /// How close the account is to it.
+    pub status: CappingStatusDto,
+    /// New chats allowed this cycle; `-1` means no limit.
+    pub total_quota: i64,
+    /// New chats used this cycle.
+    pub used_quota: i64,
+    /// When the cycle started.
+    pub cycle_start: Option<i64>,
+    /// When it ends.
+    pub cycle_end: Option<i64>,
+}
+
+/// How close an account is to its quota.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum CappingStatusDto {
+    /// Far away.
+    None,
+    /// The first warning.
+    FirstWarning,
+    /// The second warning.
+    SecondWarning,
+    /// It is used up.
+    Capped,
+    /// A status this build doesn't know.
+    Unknown {
+        /// As WAHA sent it.
+        status: String,
+    },
+}
+
+/// Why a session failed.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct FailedReasonDto {
+    /// What happened.
+    pub event: FailedEventDto,
+    /// WhatsApp's code for a refused connection, for example 401.
+    pub failure_code: Option<i64>,
+    /// WhatsApp's code for a temporary ban, for example 101.
+    pub ban_code: Option<i64>,
+    /// How long the ban lasts, in seconds, counted from
+    /// [`SessionDto::status_at`]. Missing when that isn't known.
+    pub ban_seconds: Option<i64>,
+    /// The engine's own words.
+    pub message: Option<String>,
+}
+
+/// What made a session fail.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum FailedEventDto {
+    /// The account was logged out, on the phone or by WhatsApp.
+    LoggedOut,
+    /// The account is banned for a while.
+    TemporaryBan,
+    /// WhatsApp doesn't take this engine version any more.
+    ClientOutdated,
+    /// Something else uses the same session.
+    StreamReplaced,
+    /// WhatsApp refused the connection for another reason.
+    ConnectFailure,
+    /// The engine couldn't renew its token.
+    CatRefreshError,
+    /// Something this build doesn't know.
+    Unknown {
+        /// As the engine sent it.
+        event: String,
+    },
+}
+
+// ---- Capabilities --------------------------------------------------------------------
+
+/// What can be done with a session.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct CapsDto {
+    /// One answer for each [`ActionDto`], in that order.
+    pub capabilities: Vec<CapabilityDto>,
+}
+
+/// Whether one action can be done.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct CapabilityDto {
+    /// The action.
+    pub action: ActionDto,
+    /// The answer.
+    pub support: SupportDto,
+}
+
+/// Whether an action can be done.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum SupportDto {
+    /// Offer it.
+    Yes,
+    /// Hide it, or say why it can't be done. Never let it fail.
+    No {
+        /// Why.
+        reason: UnsupportedReasonDto,
+    },
+    /// Nobody knows. Offer it: the first try shows.
+    Unknown,
+}
+
+/// Why an action can't be done.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum UnsupportedReasonDto {
+    /// The engine doesn't have it.
+    Engine,
+    /// The server is too old.
+    VersionTooOld {
+        /// The first version that has it.
+        min: String,
+    },
+    /// The server's tier doesn't have it.
+    Tier,
+    /// The session's config turns it off.
+    SessionConfig,
+    /// The server said so when it was tried.
+    Learned,
+}
+
+/// What a session may be able to do. See `switchloft_core::caps::Action` for
+/// what each one needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+#[allow(missing_docs)]
+pub enum ActionDto {
+    ChatsApi,
+    Merge,
+    GapFillAllMessages,
+    PregeneratedMessageId,
+    AckPresenceEvents,
+    ArchiveChat,
+    DeleteChat,
+    ChatArchiveEvent,
+    StarMessage,
+    PinMessage,
+    Forward,
+    ContactAbout,
+    BlockContact,
+    LabelEvents,
+    PasskeyPairing,
+    ReachoutTimelock,
+    MessageCapping,
+    GroupJoinRequests,
+    SendSticker,
+    MemberTags,
+    FollowMuteChannel,
+    CreateChannel,
+    StatusAudience,
+    EventMessages,
+    SessionScreenshot,
+    ScopedApiKeys,
+    MultipleSessions,
+    SendMedia,
+}
+
+// ---- Settings -------------------------------------------------------------------------
+
+/// A setting of the user.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct SettingDto {
+    /// What `set_setting` calls its key, for example `appearance.theme`.
+    pub name: String,
+    /// The value, as JSON text.
+    pub value_json: String,
+}
+
+// ---- Events ------------------------------------------------------------------------------
+
+/// What changed since the last batch.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct UiEventBatch {
+    /// One event for each thing that changed, never none.
+    pub events: Vec<UiEvent>,
+}
+
+/// One change. Each event has everything there is to know about its thing, so
+/// the last one is enough.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum UiEvent {
+    /// This server is new, or something about it changed. A server that was
+    /// removed has no event: `remove_server` says when it is gone.
+    ServerChanged(ServerDto),
+    /// This session is new, or more than its status changed.
+    SessionUpsert(SessionDto),
+    /// Only this session's status changed, or what comes with it.
+    SessionStatus {
+        /// The session.
+        session: SessionRef,
+        /// Like [`SessionDto::status`].
+        status: SessionStatusDto,
+        /// Like [`SessionDto::status_data`].
+        status_data: StatusDataDto,
+        /// Like [`SessionDto::status_at`].
+        status_at: Option<i64>,
+    },
+    /// This session is gone, on its own or with its server.
+    SessionRemoved(SessionRef),
+    /// How far an `add_server` call got. A batch has only the newest step of a
+    /// call: every step before it is done.
+    ProbeProgress {
+        /// From [`AddServerInput::request_id`].
+        request_id: String,
+        /// The step.
+        step: ProbeStepDto,
+        /// How far it got.
+        state: ProbeStateDto,
+    },
+    /// Something went wrong in the background.
+    Error(BridgeError),
+}
+
+/// A step of adding a server, in order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum ProbeStepDto {
+    /// Tidy up the URL, and check it and the key.
+    Normalize,
+    /// Does WAHA answer?
+    Ping,
+    /// What does it run?
+    Version,
+    /// What does the key reach?
+    Sessions,
+    /// Store the key and the server.
+    SaveKey,
+    /// Start the live connection.
+    Connect,
+}
+
+/// How far a step got.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum ProbeStateDto {
+    /// It started.
+    Running,
+    /// It is done.
+    Done,
+    /// It failed, and the call with it.
+    Failed,
+}

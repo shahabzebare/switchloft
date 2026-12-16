@@ -1,0 +1,175 @@
+//! AC4: every error of the core and of the REST client has its code.
+
+use switchloft_core::servers::{NetworkKind, ProbeStep};
+
+use super::*;
+
+/// What a server can put in its error text.
+const PRIVATE: &str = "no such chat 15550001111@c.us, proxy password hunter2";
+
+const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+/// Every [`ApiError`], with its code. The match fails to compile when one is
+/// added.
+fn api_errors() -> Vec<(ApiError, ErrorCode)> {
+    let message = || Some(PRIVATE.to_owned());
+    let trace_id = || Some(TRACE.to_owned());
+    macro_rules! answer {
+        ($kind:ident $(, $status:literal)?) => {
+            ApiError::$kind { $(status: $status,)? message: message(), trace_id: trace_id() }
+        };
+    }
+    let network = |kind| ApiError::Network {
+        kind,
+        trace_id: trace_id(),
+    };
+    let errors = vec![
+        answer!(Unauthorized),
+        answer!(Forbidden),
+        answer!(NotFound),
+        answer!(Unsupported),
+        answer!(ReachoutTimelock, 463),
+        answer!(MessageCapped, 475),
+        answer!(RateLimited),
+        answer!(Rejected, 422),
+        answer!(Server, 500),
+        answer!(Decode, 200),
+        network(NetworkKind::Tls),
+        network(NetworkKind::Connect),
+        network(NetworkKind::Dns),
+        network(NetworkKind::Timeout),
+        network(NetworkKind::Other),
+        ApiError::InvalidRequest { reason: "a bug" },
+    ];
+    errors
+        .into_iter()
+        .map(|error| {
+            let code = match &error {
+                ApiError::Unauthorized { .. } => ErrorCode::WrongKey,
+                ApiError::Forbidden { .. } => ErrorCode::Forbidden,
+                ApiError::NotFound { .. } => ErrorCode::NotFound,
+                ApiError::Unsupported { .. } => ErrorCode::Unsupported,
+                ApiError::ReachoutTimelock { .. } => ErrorCode::ReachoutTimelock,
+                ApiError::MessageCapped { .. } => ErrorCode::MessageCapped,
+                ApiError::RateLimited { .. } => ErrorCode::RateLimited,
+                ApiError::Rejected { .. } | ApiError::Server { .. } | ApiError::Decode { .. } => {
+                    ErrorCode::Server
+                }
+                ApiError::Network {
+                    kind: NetworkKind::Tls,
+                    ..
+                } => ErrorCode::Tls,
+                ApiError::Network { .. } => ErrorCode::Unreachable,
+                ApiError::InvalidRequest { .. } => ErrorCode::Internal,
+            };
+            (error, code)
+        })
+        .collect()
+}
+
+#[test]
+fn every_api_error_has_its_code_and_its_trace_id() {
+    for (error, code) in api_errors() {
+        let what = format!("{error:?}");
+        let has_trace = error.trace_id().is_some();
+        let error = BridgeError::from(error);
+        assert_eq!(error.code, code, "{what}");
+        assert_eq!(error.trace_id.is_some(), has_trace, "{what}");
+        assert!(!error.message.is_empty());
+        assert!(!error.message.contains("15550001111"), "{error:?}");
+        assert!(!error.message.contains("hunter2"), "{error:?}");
+    }
+}
+
+#[test]
+fn every_add_server_error_has_its_code() {
+    for (error, code) in [
+        (
+            AddServerError::InvalidUrl("the URL is empty"),
+            ErrorCode::InvalidUrl,
+        ),
+        (AddServerError::InvalidKey, ErrorCode::InvalidKey),
+        (
+            AddServerError::Unreachable(NetworkKind::Dns),
+            ErrorCode::Unreachable,
+        ),
+        (AddServerError::Tls, ErrorCode::Tls),
+        (AddServerError::NotWaha, ErrorCode::NotWaha),
+        (AddServerError::WrongKey, ErrorCode::WrongKey),
+        (
+            AddServerError::NeedsSessionName,
+            ErrorCode::NeedsSessionName,
+        ),
+        (
+            AddServerError::ScopedSessionNotFound,
+            ErrorCode::ScopedSessionNotFound,
+        ),
+        (AddServerError::AlreadyAdded, ErrorCode::AlreadyAdded),
+        (
+            AddServerError::Local(ServersError::TaskFailed),
+            ErrorCode::Internal,
+        ),
+        (
+            AddServerError::Local(ServersError::Store(StoreError::WriterGone)),
+            ErrorCode::Store,
+        ),
+    ] {
+        let text = error.to_string();
+        let error = BridgeError::from(error);
+        assert_eq!(error, BridgeError::new(code, text));
+    }
+}
+
+/// The answers none of the other errors covers keep their code and trace id,
+/// but for two that would mislead.
+#[test]
+fn an_unexpected_answer_while_adding_keeps_its_code() {
+    for step in [ProbeStep::Ping, ProbeStep::Version, ProbeStep::Sessions] {
+        for (source, code) in api_errors() {
+            let expected = match (step, code) {
+                // Ping sends no key: something in front of WAHA wants one of
+                // its own.
+                (ProbeStep::Ping, ErrorCode::WrongKey | ErrorCode::Forbidden) => ErrorCode::Server,
+                // WAHA has had this route since 2024.9.1.
+                (ProbeStep::Version, ErrorCode::NotFound) => ErrorCode::Unsupported,
+                (_, code) => code,
+            };
+            let trace_id = source.trace_id().map(str::to_owned);
+            let what = format!("{step} {source:?}");
+            let error = BridgeError::from(AddServerError::Api { step, source });
+            assert_eq!(error.code, expected, "{what}");
+            assert_eq!(error.trace_id, trace_id, "{what}");
+            assert!(error.message.contains(&step.to_string()), "{error:?}");
+            assert!(!error.message.contains("15550001111"), "{error:?}");
+        }
+    }
+}
+
+#[test]
+fn every_other_error_has_its_code() {
+    for (error, code) in [
+        (
+            BridgeError::from(UpdateServerError::UnknownServer),
+            ErrorCode::NotFound,
+        ),
+        (UpdateServerError::KeyMissing.into(), ErrorCode::KeyMissing),
+        (
+            UpdateServerError::Rejected(AddServerError::WrongKey).into(),
+            ErrorCode::WrongKey,
+        ),
+        (ServersError::TaskFailed.into(), ErrorCode::Internal),
+        (
+            ServersError::Store(StoreError::WriterGone).into(),
+            ErrorCode::Store,
+        ),
+        (StoreError::NotFound.into(), ErrorCode::Store),
+        (SettingError::Reserved.into(), ErrorCode::InvalidInput),
+        (
+            SettingError::Store(StoreError::WriterGone).into(),
+            ErrorCode::Store,
+        ),
+    ] {
+        assert_eq!(error.code, code, "{error:?}");
+        assert_eq!(error.trace_id, None);
+    }
+}

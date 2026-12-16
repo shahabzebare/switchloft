@@ -1,0 +1,510 @@
+//! The batches on paused time (spec M1-16, AC2): the clock moves only when
+//! everything waits for it, so every time here is exact.
+
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::{Context, Poll};
+
+use switchloft_core::events::{Server, ServerView};
+use tokio::time::sleep;
+use waha_types::{Engine, ServerId, SessionKey, SessionStatus, StatusData, Tier};
+
+use super::*;
+use crate::dto::{
+    ConnectionDto, EngineDto, ErrorCode, KeyScopeDto, ProbeStateDto, ProbeStepDto, ServerDto,
+    SessionStatusDto, StatusDataDto, TierDto,
+};
+
+const MS: Duration = Duration::from_millis(1);
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// Records each batch with the time it came.
+#[derive(Clone)]
+struct Recorder {
+    start: Instant,
+    batches: mpsc::UnboundedSender<(Duration, UiEventBatch)>,
+    is_open: Arc<AtomicBool>,
+}
+
+impl BatchSink for Recorder {
+    fn send(&self, batch: UiEventBatch) -> bool {
+        let _ = self.batches.send((self.start.elapsed(), batch));
+        self.is_open.load(Ordering::SeqCst)
+    }
+
+    fn send_error(&self, _error: BridgeError) -> bool {
+        true
+    }
+}
+
+/// Counts how often a future is polled.
+struct Counted<F> {
+    future: Pin<Box<F>>,
+    polls: Arc<AtomicUsize>,
+}
+
+impl<F: Future> Future for Counted<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        self.polls.fetch_add(1, Ordering::SeqCst);
+        self.future.as_mut().poll(cx)
+    }
+}
+
+/// The task with both its ends in the test's hands.
+struct Harness {
+    core: mpsc::Sender<CoreEvent>,
+    window: watch::Sender<WindowState>,
+    events: Events,
+    polls: Arc<AtomicUsize>,
+    start: Instant,
+}
+
+impl Harness {
+    fn new() -> Self {
+        // As small as it can be: nothing may wait for room in it.
+        let (core, received) = mpsc::channel(1);
+        let window = watch::Sender::default();
+        let (events, task) = Events::new(received, window.subscribe());
+        let polls = Arc::new(AtomicUsize::new(0));
+        tokio::spawn(Counted {
+            future: Box::pin(task),
+            polls: Arc::clone(&polls),
+        });
+        Self {
+            core,
+            window,
+            events,
+            polls,
+            start: Instant::now(),
+        }
+    }
+
+    /// A listener, as Dart is one.
+    fn listen(&self) -> (Recorder, mpsc::UnboundedReceiver<(Duration, UiEventBatch)>) {
+        let (batches, received) = mpsc::unbounded_channel();
+        let recorder = Recorder {
+            start: self.start,
+            batches,
+            is_open: Arc::new(AtomicBool::new(true)),
+        };
+        self.events.subscribe(recorder.clone());
+        (recorder, received)
+    }
+
+    fn show(&self, visible: bool) {
+        self.window.send_modify(|state| state.visible = visible);
+    }
+
+    async fn core(&self, event: CoreEvent) {
+        self.core.send(event).await.expect("the task runs");
+    }
+}
+
+/// Everything that came so far: how many milliseconds after the start, and
+/// what.
+fn so_far(
+    batches: &mut mpsc::UnboundedReceiver<(Duration, UiEventBatch)>,
+) -> Vec<(u128, Vec<UiEvent>)> {
+    std::iter::from_fn(|| batches.try_recv().ok())
+        .map(|(at, batch)| (at.as_millis(), batch.events))
+        .collect()
+}
+
+fn server_id(n: u64) -> ServerId {
+    format!("{n:026}").parse().expect("a ULID")
+}
+
+fn session_key(server: u64, name: &str) -> SessionKey {
+    SessionKey {
+        server: server_id(server),
+        name: name.to_owned(),
+    }
+}
+
+fn session_ref(server: u64, name: &str) -> SessionRef {
+    SessionRef {
+        server_id: server_id(server).to_string(),
+        name: name.to_owned(),
+    }
+}
+
+fn status(server: u64, name: &str, at: i64) -> CoreEvent {
+    CoreEvent::SessionStatus {
+        session: session_key(server, name),
+        status: SessionStatus::Working,
+        data: StatusData::None,
+        status_at: Some(at),
+    }
+}
+
+fn status_dto(server: u64, name: &str, at: i64) -> UiEvent {
+    UiEvent::SessionStatus {
+        session: session_ref(server, name),
+        status: SessionStatusDto::Working,
+        status_data: StatusDataDto::None,
+        status_at: Some(at),
+    }
+}
+
+fn server(n: u64, name: &str) -> CoreEvent {
+    CoreEvent::ServerChanged {
+        server: ServerView {
+            server: Server {
+                id: server_id(n),
+                name: name.to_owned(),
+                base_url: "https://waha.example.com".to_owned(),
+                engine: Engine::Gows,
+                version: None,
+                tier: Tier::Core,
+                worker_id: None,
+                key_ref: None,
+                key_scope: Some("admin".to_owned()),
+                tls_mode: None,
+                insecure_http: false,
+                ssh_profile_id: None,
+                last_seen_at: None,
+            },
+            state: None,
+            session_count: 1,
+        },
+    }
+}
+
+fn server_dto(n: u64, name: &str) -> UiEvent {
+    UiEvent::ServerChanged(ServerDto {
+        id: server_id(n).to_string(),
+        name: name.to_owned(),
+        base_url: "https://waha.example.com".to_owned(),
+        engine: EngineDto::Gows,
+        version: None,
+        tier: TierDto::Core,
+        worker_id: None,
+        key_scope: Some(KeyScopeDto::Admin),
+        connection: ConnectionDto::NotStarted,
+        insecure_http: false,
+        session_count: 1,
+        last_seen_at: None,
+    })
+}
+
+fn session_dto(server: u64, name: &str, color: u8) -> SessionDto {
+    SessionDto {
+        server_id: server_id(server).to_string(),
+        name: name.to_owned(),
+        status: SessionStatusDto::Starting,
+        status_data: StatusDataDto::PasskeyConfirmation {
+            code: "1234".to_owned(),
+        },
+        status_at: Some(1),
+        me_id: Some("15550001111@c.us".to_owned()),
+        me_pushname: None,
+        metadata: None,
+        color: Some(color),
+        last_activity_at: None,
+    }
+}
+
+fn probe(call: &str, step: ProbeStepDto, state: ProbeStateDto) -> UiEvent {
+    UiEvent::ProbeProgress {
+        request_id: call.to_owned(),
+        step,
+        state,
+    }
+}
+
+fn error(message: &str) -> UiEvent {
+    UiEvent::Error(BridgeError {
+        code: ErrorCode::Store,
+        message: message.to_owned(),
+        trace_id: None,
+    })
+}
+
+/// AC2 (R4): a burst is one event, the newest, 16 ms after the first.
+#[tokio::test(start_paused = true)]
+async fn two_hundred_statuses_in_16_ms_are_one_batch_with_one_event() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    sleep(100 * MS).await;
+    for at in 1..=200 {
+        harness.core(status(1, "default", at)).await;
+        if at % 20 == 0 {
+            sleep(MS).await;
+        }
+    }
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(116, vec![status_dto(1, "default", 200)])]
+    );
+}
+
+/// R4: the next batch is another 16 ms later, not a moment after the last.
+#[tokio::test(start_paused = true)]
+async fn a_visible_window_gets_a_batch_every_16_ms_while_things_change() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    for at in 0..64 {
+        harness.core(status(1, "default", at)).await;
+        sleep(MS).await;
+    }
+    sleep(HOUR).await;
+    let times: Vec<_> = so_far(&mut batches).into_iter().map(|(at, _)| at).collect();
+    assert_eq!(times.len(), 4, "{times:?}");
+    assert_eq!(times[0], 16);
+    assert!(
+        times
+            .windows(2)
+            .all(|pair| (16..=17).contains(&(pair[1] - pair[0]))),
+        "{times:?}"
+    );
+}
+
+/// AC2 (R4): hidden, the same takes 250 ms. A window that comes back doesn't
+/// wait for what is old already.
+#[tokio::test(start_paused = true)]
+async fn a_hidden_window_gets_a_batch_after_250_ms() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    harness.show(false);
+    for at in 1..=200 {
+        harness.core(status(1, "default", at)).await;
+        sleep(MS).await;
+    }
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(250, vec![status_dto(1, "default", 200)])]
+    );
+
+    let start = harness.start.elapsed().as_millis();
+    harness.core(status(1, "default", 201)).await;
+    sleep(100 * MS).await;
+    harness.show(true);
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(start + 100, vec![status_dto(1, "default", 201)])]
+    );
+}
+
+/// AC2 (R4): with nothing to send there is no batch, and nothing wakes the
+/// task up. That holds after a batch, and for a hidden window.
+#[tokio::test(start_paused = true)]
+async fn an_idle_stream_has_no_batches_and_no_timer() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    for visible in [true, false] {
+        harness.show(visible);
+        harness.core(status(1, "default", 1)).await;
+        sleep(HOUR).await;
+        assert_eq!(so_far(&mut batches).len(), 1, "visible: {visible}");
+        let before = harness.polls.load(Ordering::SeqCst);
+        sleep(24 * HOUR).await;
+        assert_eq!(so_far(&mut batches), []);
+        assert_eq!(
+            harness.polls.load(Ordering::SeqCst),
+            before,
+            "visible: {visible}"
+        );
+    }
+}
+
+/// AC2 (R3, R4): every kind of event in one batch, the newest of each thing,
+/// in the order the things first changed.
+#[tokio::test(start_paused = true)]
+async fn a_batch_has_the_newest_event_of_each_thing() {
+    use ProbeStateDto::{Done, Running};
+    use ProbeStepDto::{Normalize, Ping};
+
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    harness.core(server(1, "old")).await;
+    harness.core(status(1, "default", 1)).await;
+    harness.core(server(2, "other")).await;
+    harness.core(server(1, "new")).await;
+    harness.core(status(1, "work", 1)).await;
+    harness.core(status(2, "default", 1)).await;
+    harness.core(status(1, "default", 2)).await;
+    harness
+        .core(CoreEvent::SessionRemoved {
+            session: session_key(1, "work"),
+        })
+        .await;
+    let upsert = UiEvent::SessionUpsert(session_dto(1, "sales", 3));
+    for event in [
+        upsert.clone(),
+        probe("req-1", Normalize, Running),
+        probe("req-2", Normalize, Running),
+        probe("req-1", Normalize, Done),
+        probe("req-1", Ping, Running),
+        error("one"),
+        error("two"),
+        error("one"),
+    ] {
+        harness.events.push(event);
+    }
+    sleep(HOUR).await;
+
+    let [(at, mut batch)] = <[_; 1]>::try_from(so_far(&mut batches)).expect("one batch");
+    assert_eq!(at, 16);
+    // What comes from the core and what doesn't have no order between them.
+    let is_pushed = |event: &UiEvent| {
+        matches!(
+            event,
+            UiEvent::SessionUpsert(_) | UiEvent::ProbeProgress { .. } | UiEvent::Error(_)
+        )
+    };
+    let pushed: Vec<_> = batch.extract_if(.., |event| is_pushed(event)).collect();
+    assert_eq!(
+        batch,
+        [
+            server_dto(1, "new"),
+            status_dto(1, "default", 2),
+            server_dto(2, "other"),
+            UiEvent::SessionRemoved(session_ref(1, "work")),
+            status_dto(2, "default", 1),
+        ]
+    );
+    assert_eq!(
+        pushed,
+        [
+            upsert,
+            probe("req-1", Ping, Running),
+            probe("req-2", Normalize, Running),
+            error("one"),
+            error("two"),
+        ]
+    );
+}
+
+/// The core sends a new session and its next status right after each other.
+/// With only the last one, the UI would never hear about the session.
+#[tokio::test(start_paused = true)]
+async fn a_status_goes_into_the_session_that_waits_before_it() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let session = session_dto(1, "default", 3);
+    harness.events.push(UiEvent::SessionUpsert(session.clone()));
+    harness.events.push(status_dto(1, "default", 7));
+    sleep(HOUR).await;
+    let whole = UiEvent::SessionUpsert(SessionDto {
+        status: SessionStatusDto::Working,
+        status_data: StatusDataDto::None,
+        status_at: Some(7),
+        ..session.clone()
+    });
+    assert_eq!(so_far(&mut batches), [(16, vec![whole])]);
+
+    // A whole session has the newest status, and a removed one has none.
+    let session = UiEvent::SessionUpsert(session);
+    let gone = UiEvent::SessionRemoved(session_ref(1, "default"));
+    for (events, newest) in [
+        ([status_dto(1, "default", 8), session.clone()], &session),
+        ([session.clone(), gone.clone()], &gone),
+        ([gone.clone(), session.clone()], &session),
+    ] {
+        for event in events {
+            harness.events.push(event);
+        }
+        sleep(HOUR).await;
+        let told: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
+        assert_eq!(told, [vec![newest.clone()]]);
+    }
+}
+
+/// R2, R4: the sockets run before Dart listens. Nothing may hold them up, and
+/// what Dart missed comes with its first batch.
+#[tokio::test(start_paused = true)]
+async fn events_are_read_before_anybody_listens_and_come_first() {
+    let harness = Harness::new();
+    harness.events.push(error("the servers can't be read"));
+    for at in 1..=1000 {
+        harness.core(status(1, "default", at)).await;
+    }
+    sleep(HOUR).await;
+    let idle = harness.polls.load(Ordering::SeqCst);
+    sleep(HOUR).await;
+    assert_eq!(harness.polls.load(Ordering::SeqCst), idle, "no timer");
+
+    let (_dart, mut batches) = harness.listen();
+    sleep(HOUR).await;
+    let told = so_far(&mut batches);
+    assert_eq!(
+        told,
+        [(
+            (2 * HOUR).as_millis(),
+            vec![
+                error("the servers can't be read"),
+                status_dto(1, "default", 1000)
+            ]
+        )],
+        "at once: they are old"
+    );
+}
+
+/// A hot restart listens again. The old stream gets nothing any more.
+#[tokio::test(start_paused = true)]
+async fn only_the_newest_listener_gets_batches() {
+    let harness = Harness::new();
+    let (_old, mut old_batches) = harness.listen();
+    let (new, mut new_batches) = harness.listen();
+    harness.core(status(1, "default", 1)).await;
+    sleep(HOUR).await;
+    assert_eq!(so_far(&mut old_batches), []);
+    assert_eq!(so_far(&mut new_batches).len(), 1);
+
+    // Dart cancels: the first batch after that finds it out.
+    new.is_open.store(false, Ordering::SeqCst);
+    for at in 2..=3 {
+        harness.core(status(1, "default", at)).await;
+        sleep(HOUR).await;
+    }
+    assert_eq!(so_far(&mut new_batches).len(), 1, "nobody listens");
+    let (_again, mut batches) = harness.listen();
+    sleep(HOUR).await;
+    assert_eq!(so_far(&mut batches).len(), 1, "the one after");
+}
+
+/// `remove_server` has returned: a `ServerChanged` that was on its way must
+/// not bring the server back. The sessions still go one by one.
+#[tokio::test(start_paused = true)]
+async fn a_removed_server_never_comes_back() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    harness.core(server(1, "doomed")).await;
+    harness.core(status(1, "default", 1)).await;
+    harness.core(server(2, "kept")).await;
+    harness
+        .events
+        .server_removed(server_id(1).to_string())
+        .await;
+    harness.core(server(1, "doomed")).await;
+    harness.core(status(1, "default", 2)).await;
+    for name in ["default", "work"] {
+        harness
+            .core(CoreEvent::SessionRemoved {
+                session: session_key(1, name),
+            })
+            .await;
+    }
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(
+            16,
+            vec![
+                server_dto(2, "kept"),
+                UiEvent::SessionRemoved(session_ref(1, "default")),
+                UiEvent::SessionRemoved(session_ref(1, "work")),
+            ]
+        )]
+    );
+
+    harness.core(server(1, "doomed")).await;
+    sleep(HOUR).await;
+    assert_eq!(so_far(&mut batches), [], "and no empty batch");
+}

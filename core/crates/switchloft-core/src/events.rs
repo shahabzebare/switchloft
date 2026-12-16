@@ -11,13 +11,13 @@
 use std::fmt;
 use std::sync::Arc;
 
-use switchloft_store::repo::chats::StoredChat;
 use switchloft_store::repo::sessions::Session;
 use switchloft_store::{Store, StoreError, WriteConn};
 use tokio::sync::{RwLock, mpsc};
 use tracing::Instrument;
 use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
 
+pub use switchloft_store::repo::chats::StoredChat;
 pub use switchloft_store::repo::servers::Server;
 
 use crate::servers::ServerState;

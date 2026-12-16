@@ -39,21 +39,128 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 450157406;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1543642516;
 
 // Section: executor
 
-flutter_rust_bridge::frb_generated_default_handler!();
+pub use crate::api::FLUTTER_RUST_BRIDGE_HANDLER;
 
 // Section: wire_funcs
 
-fn wire__crate__api__init_impl(
+fn wire__crate__api__servers__add_server_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
 ) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "add_server",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_input = <crate::dto::AddServerInput>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok = crate::api::servers::add_server(api_input).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__caps__capabilities_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "capabilities",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_s = <crate::dto::SessionRef>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok = crate::api::caps::capabilities(api_s).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__settings__get_settings_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "get_settings",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok = crate::api::settings::get_settings().await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__lifecycle__init_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
             debug_name: "init",
             port: Some(port_),
@@ -69,18 +176,21 @@ fn wire__crate__api__init_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_cfg = <crate::api::InitConfig>::sse_decode(&mut deserializer);
+            let api_cfg = <crate::dto::InitConfig>::sse_decode(&mut deserializer);
             deserializer.end();
-            move |context| {
-                transform_result_sse::<_, crate::api::BridgeError>((move || {
-                    let output_ok = crate::api::init(api_cfg)?;
-                    std::result::Result::Ok(output_ok)
-                })())
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok = crate::api::lifecycle::init(api_cfg).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
             }
         },
     )
 }
-fn wire__crate__api__init_app_impl(
+fn wire__crate__api__lifecycle__init_app_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -106,10 +216,194 @@ fn wire__crate__api__init_app_impl(
             move |context| {
                 transform_result_sse::<_, ()>((move || {
                     let output_ok = Ok::<_, ()>({
-                        crate::api::init_app();
+                        crate::api::lifecycle::init_app();
                     })?;
                     std::result::Result::Ok(output_ok)
                 })())
+            }
+        },
+    )
+}
+fn wire__crate__api__servers__list_servers_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "list_servers",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok = crate::api::servers::list_servers().await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__sessions__list_sessions_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "list_sessions",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_filter = <crate::dto::SessionFilter>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok = crate::api::sessions::list_sessions(api_filter).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__servers__remove_server_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "remove_server",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok = crate::api::servers::remove_server(api_id).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__settings__set_setting_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_setting",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_key = <String>::sse_decode(&mut deserializer);
+            let api_value_json = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::settings::set_setting(api_key, api_value_json).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__lifecycle__set_window_state_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_window_state",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_visible = <bool>::sse_decode(&mut deserializer);
+            let api_focused_chat = <Option<crate::dto::ChatRef>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::lifecycle::set_window_state(api_visible, api_focused_chat)
+                                .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
             }
         },
     )
@@ -301,7 +595,7 @@ fn wire__crate__api__spike__spike_page_newer_impl(
         },
     )
 }
-fn wire__crate__api__ui_events_impl(
+fn wire__crate__api__lifecycle__ui_events_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -324,15 +618,53 @@ fn wire__crate__api__ui_events_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_sink = <StreamSink<
-                crate::api::UiEventBatch,
+                crate::dto::UiEventBatch,
                 flutter_rust_bridge::for_generated::SseCodec,
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, crate::api::BridgeError>((move || {
-                    let output_ok = crate::api::ui_events(api_sink)?;
+                transform_result_sse::<_, crate::dto::BridgeError>((move || {
+                    let output_ok = crate::api::lifecycle::ui_events(api_sink)?;
                     std::result::Result::Ok(output_ok)
                 })())
+            }
+        },
+    )
+}
+fn wire__crate__api__servers__update_server_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "update_server",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <String>::sse_decode(&mut deserializer);
+            let api_patch = <crate::dto::ServerPatchInput>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::servers::update_server(api_id, api_patch).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
             }
         },
     )
@@ -349,7 +681,7 @@ impl SseDecode for flutter_rust_bridge::for_generated::anyhow::Error {
 }
 
 impl SseDecode
-    for StreamSink<crate::api::UiEventBatch, flutter_rust_bridge::for_generated::SseCodec>
+    for StreamSink<crate::dto::UiEventBatch, flutter_rust_bridge::for_generated::SseCodec>
 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -366,14 +698,72 @@ impl SseDecode for String {
     }
 }
 
-impl SseDecode for crate::api::AppInfo {
+impl SseDecode for crate::dto::ActionDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::dto::ActionDto::ChatsApi,
+            1 => crate::dto::ActionDto::Merge,
+            2 => crate::dto::ActionDto::GapFillAllMessages,
+            3 => crate::dto::ActionDto::PregeneratedMessageId,
+            4 => crate::dto::ActionDto::AckPresenceEvents,
+            5 => crate::dto::ActionDto::ArchiveChat,
+            6 => crate::dto::ActionDto::DeleteChat,
+            7 => crate::dto::ActionDto::ChatArchiveEvent,
+            8 => crate::dto::ActionDto::StarMessage,
+            9 => crate::dto::ActionDto::PinMessage,
+            10 => crate::dto::ActionDto::Forward,
+            11 => crate::dto::ActionDto::ContactAbout,
+            12 => crate::dto::ActionDto::BlockContact,
+            13 => crate::dto::ActionDto::LabelEvents,
+            14 => crate::dto::ActionDto::PasskeyPairing,
+            15 => crate::dto::ActionDto::ReachoutTimelock,
+            16 => crate::dto::ActionDto::MessageCapping,
+            17 => crate::dto::ActionDto::GroupJoinRequests,
+            18 => crate::dto::ActionDto::SendSticker,
+            19 => crate::dto::ActionDto::MemberTags,
+            20 => crate::dto::ActionDto::FollowMuteChannel,
+            21 => crate::dto::ActionDto::CreateChannel,
+            22 => crate::dto::ActionDto::StatusAudience,
+            23 => crate::dto::ActionDto::EventMessages,
+            24 => crate::dto::ActionDto::SessionScreenshot,
+            25 => crate::dto::ActionDto::ScopedApiKeys,
+            26 => crate::dto::ActionDto::MultipleSessions,
+            27 => crate::dto::ActionDto::SendMedia,
+            _ => unreachable!("Invalid variant for ActionDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::dto::AddServerInput {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_requestId = <String>::sse_decode(deserializer);
+        let mut var_name = <Option<String>>::sse_decode(deserializer);
+        let mut var_baseUrl = <String>::sse_decode(deserializer);
+        let mut var_apiKey = <String>::sse_decode(deserializer);
+        let mut var_sessionName = <Option<String>>::sse_decode(deserializer);
+        return crate::dto::AddServerInput {
+            request_id: var_requestId,
+            name: var_name,
+            base_url: var_baseUrl,
+            api_key: var_apiKey,
+            session_name: var_sessionName,
+        };
+    }
+}
+
+impl SseDecode for crate::dto::AppInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_appVersion = <String>::sse_decode(deserializer);
         let mut var_coreVersion = <String>::sse_decode(deserializer);
-        let mut var_platform = <String>::sse_decode(deserializer);
-        return crate::api::AppInfo {
+        let mut var_schemaVersion = <i64>::sse_decode(deserializer);
+        return crate::dto::AppInfo {
+            app_version: var_appVersion,
             core_version: var_coreVersion,
-            platform: var_platform,
+            schema_version: var_schemaVersion,
         };
     }
 }
@@ -385,14 +775,258 @@ impl SseDecode for bool {
     }
 }
 
-impl SseDecode for crate::api::BridgeError {
+impl SseDecode for crate::dto::BridgeError {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_code = <crate::dto::ErrorCode>::sse_decode(deserializer);
+        let mut var_message = <String>::sse_decode(deserializer);
+        let mut var_traceId = <Option<String>>::sse_decode(deserializer);
+        return crate::dto::BridgeError {
+            code: var_code,
+            message: var_message,
+            trace_id: var_traceId,
+        };
+    }
+}
+
+impl SseDecode for crate::dto::CapabilityDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_action = <crate::dto::ActionDto>::sse_decode(deserializer);
+        let mut var_support = <crate::dto::SupportDto>::sse_decode(deserializer);
+        return crate::dto::CapabilityDto {
+            action: var_action,
+            support: var_support,
+        };
+    }
+}
+
+impl SseDecode for crate::dto::CappingStatusDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::dto::CappingStatusDto::None;
+            }
+            1 => {
+                return crate::dto::CappingStatusDto::FirstWarning;
+            }
+            2 => {
+                return crate::dto::CappingStatusDto::SecondWarning;
+            }
+            3 => {
+                return crate::dto::CappingStatusDto::Capped;
+            }
+            4 => {
+                let mut var_status = <String>::sse_decode(deserializer);
+                return crate::dto::CappingStatusDto::Unknown { status: var_status };
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseDecode for crate::dto::CapsDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_capabilities = <Vec<crate::dto::CapabilityDto>>::sse_decode(deserializer);
+        return crate::dto::CapsDto {
+            capabilities: var_capabilities,
+        };
+    }
+}
+
+impl SseDecode for crate::dto::ChatRef {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_serverId = <String>::sse_decode(deserializer);
+        let mut var_session = <String>::sse_decode(deserializer);
+        let mut var_chatId = <String>::sse_decode(deserializer);
+        return crate::dto::ChatRef {
+            server_id: var_serverId,
+            session: var_session,
+            chat_id: var_chatId,
+        };
+    }
+}
+
+impl SseDecode for crate::dto::ConnectionDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::dto::ConnectionDto::NotStarted;
+            }
+            1 => {
+                return crate::dto::ConnectionDto::Connecting;
+            }
+            2 => {
+                return crate::dto::ConnectionDto::Connected;
+            }
+            3 => {
+                let mut var_attempt = <u32>::sse_decode(deserializer);
+                let mut var_reason = <crate::dto::DisconnectReasonDto>::sse_decode(deserializer);
+                return crate::dto::ConnectionDto::Reconnecting {
+                    attempt: var_attempt,
+                    reason: var_reason,
+                };
+            }
+            4 => {
+                return crate::dto::ConnectionDto::AuthFailed;
+            }
+            5 => {
+                return crate::dto::ConnectionDto::KeyMissing;
+            }
+            6 => {
+                let mut var_problem = <crate::dto::KeyProblemDto>::sse_decode(deserializer);
+                return crate::dto::ConnectionDto::KeyUnavailable {
+                    problem: var_problem,
+                };
+            }
+            7 => {
+                return crate::dto::ConnectionDto::Unusable;
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseDecode for crate::dto::DisconnectReasonDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::dto::DisconnectReasonDto::Unauthorized;
+            }
+            1 => {
+                return crate::dto::DisconnectReasonDto::Forbidden;
+            }
+            2 => {
+                let mut var_status = <u16>::sse_decode(deserializer);
+                return crate::dto::DisconnectReasonDto::Rejected { status: var_status };
+            }
+            3 => {
+                let mut var_code = <u16>::sse_decode(deserializer);
+                return crate::dto::DisconnectReasonDto::Closed { code: var_code };
+            }
+            4 => {
+                return crate::dto::DisconnectReasonDto::TimedOut;
+            }
+            5 => {
+                return crate::dto::DisconnectReasonDto::Network;
+            }
+            6 => {
+                return crate::dto::DisconnectReasonDto::Reopening;
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseDecode for crate::dto::EngineDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::api::BridgeError::NotInitialized,
-            1 => crate::api::BridgeError::RuntimeFailed,
-            _ => unreachable!("Invalid variant for BridgeError: {}", inner),
+            0 => crate::dto::EngineDto::Webjs,
+            1 => crate::dto::EngineDto::Wpp,
+            2 => crate::dto::EngineDto::Noweb,
+            3 => crate::dto::EngineDto::Gows,
+            4 => crate::dto::EngineDto::Unknown,
+            _ => unreachable!("Invalid variant for EngineDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::dto::ErrorCode {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::dto::ErrorCode::WrongKey,
+            1 => crate::dto::ErrorCode::NeedsSessionName,
+            2 => crate::dto::ErrorCode::ScopedSessionNotFound,
+            3 => crate::dto::ErrorCode::Unreachable,
+            4 => crate::dto::ErrorCode::Tls,
+            5 => crate::dto::ErrorCode::NotWaha,
+            6 => crate::dto::ErrorCode::AlreadyAdded,
+            7 => crate::dto::ErrorCode::KeyMissing,
+            8 => crate::dto::ErrorCode::Unsupported,
+            9 => crate::dto::ErrorCode::RateLimited,
+            10 => crate::dto::ErrorCode::Server,
+            11 => crate::dto::ErrorCode::Store,
+            12 => crate::dto::ErrorCode::Keychain,
+            13 => crate::dto::ErrorCode::Internal,
+            14 => crate::dto::ErrorCode::NotInitialized,
+            15 => crate::dto::ErrorCode::InvalidUrl,
+            16 => crate::dto::ErrorCode::InvalidKey,
+            17 => crate::dto::ErrorCode::InvalidInput,
+            18 => crate::dto::ErrorCode::NotFound,
+            19 => crate::dto::ErrorCode::Forbidden,
+            20 => crate::dto::ErrorCode::ReachoutTimelock,
+            21 => crate::dto::ErrorCode::MessageCapped,
+            _ => unreachable!("Invalid variant for ErrorCode: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::dto::FailedEventDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::dto::FailedEventDto::LoggedOut;
+            }
+            1 => {
+                return crate::dto::FailedEventDto::TemporaryBan;
+            }
+            2 => {
+                return crate::dto::FailedEventDto::ClientOutdated;
+            }
+            3 => {
+                return crate::dto::FailedEventDto::StreamReplaced;
+            }
+            4 => {
+                return crate::dto::FailedEventDto::ConnectFailure;
+            }
+            5 => {
+                return crate::dto::FailedEventDto::CatRefreshError;
+            }
+            6 => {
+                let mut var_event = <String>::sse_decode(deserializer);
+                return crate::dto::FailedEventDto::Unknown { event: var_event };
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseDecode for crate::dto::FailedReasonDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_event = <crate::dto::FailedEventDto>::sse_decode(deserializer);
+        let mut var_failureCode = <Option<i64>>::sse_decode(deserializer);
+        let mut var_banCode = <Option<i64>>::sse_decode(deserializer);
+        let mut var_banSeconds = <Option<i64>>::sse_decode(deserializer);
+        let mut var_message = <Option<String>>::sse_decode(deserializer);
+        return crate::dto::FailedReasonDto {
+            event: var_event,
+            failure_code: var_failureCode,
+            ban_code: var_banCode,
+            ban_seconds: var_banSeconds,
+            message: var_message,
         };
     }
 }
@@ -411,25 +1045,64 @@ impl SseDecode for i64 {
     }
 }
 
-impl SseDecode for crate::api::InitConfig {
+impl SseDecode for crate::dto::InitConfig {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_dataDir = <String>::sse_decode(deserializer);
+        let mut var_appDataDir = <String>::sse_decode(deserializer);
+        let mut var_cacheDir = <String>::sse_decode(deserializer);
+        let mut var_logsDir = <String>::sse_decode(deserializer);
         let mut var_locale = <String>::sse_decode(deserializer);
-        return crate::api::InitConfig {
-            data_dir: var_dataDir,
+        let mut var_platform = <String>::sse_decode(deserializer);
+        return crate::dto::InitConfig {
+            app_data_dir: var_appDataDir,
+            cache_dir: var_cacheDir,
+            logs_dir: var_logsDir,
             locale: var_locale,
+            platform: var_platform,
         };
     }
 }
 
-impl SseDecode for Vec<i64> {
+impl SseDecode for crate::dto::KeyProblemDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::dto::KeyProblemDto::Locked,
+            1 => crate::dto::KeyProblemDto::AccessDenied,
+            2 => crate::dto::KeyProblemDto::NoKeychain,
+            3 => crate::dto::KeyProblemDto::Failed,
+            _ => unreachable!("Invalid variant for KeyProblemDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::dto::KeyScopeDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::dto::KeyScopeDto::Admin;
+            }
+            1 => {
+                let mut var_name = <String>::sse_decode(deserializer);
+                return crate::dto::KeyScopeDto::Session { name: var_name };
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseDecode for Vec<crate::dto::CapabilityDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut len_ = <i32>::sse_decode(deserializer);
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
-            ans_.push(<i64>::sse_decode(deserializer));
+            ans_.push(<crate::dto::CapabilityDto>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -442,6 +1115,42 @@ impl SseDecode for Vec<u8> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<u8>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::dto::ServerDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::dto::ServerDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::dto::SessionDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::dto::SessionDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::dto::SettingDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::dto::SettingDto>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -461,6 +1170,36 @@ impl SseDecode for Vec<crate::api::spike::SpikeMessageDto> {
     }
 }
 
+impl SseDecode for Vec<crate::dto::UiEvent> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::dto::UiEvent>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for crate::dto::MessageCappingDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_status = <crate::dto::CappingStatusDto>::sse_decode(deserializer);
+        let mut var_totalQuota = <i64>::sse_decode(deserializer);
+        let mut var_usedQuota = <i64>::sse_decode(deserializer);
+        let mut var_cycleStart = <Option<i64>>::sse_decode(deserializer);
+        let mut var_cycleEnd = <Option<i64>>::sse_decode(deserializer);
+        return crate::dto::MessageCappingDto {
+            status: var_status,
+            total_quota: var_totalQuota,
+            used_quota: var_usedQuota,
+            cycle_start: var_cycleStart,
+            cycle_end: var_cycleEnd,
+        };
+    }
+}
+
 impl SseDecode for Option<String> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -472,11 +1211,66 @@ impl SseDecode for Option<String> {
     }
 }
 
+impl SseDecode for Option<crate::dto::ChatRef> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::dto::ChatRef>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::dto::FailedReasonDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::dto::FailedReasonDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<i64> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<i64>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::dto::KeyScopeDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::dto::KeyScopeDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::dto::MessageCappingDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::dto::MessageCappingDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::dto::ReachoutTimelockDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::dto::ReachoutTimelockDto>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -505,6 +1299,205 @@ impl SseDecode for Option<u32> {
     }
 }
 
+impl SseDecode for Option<u8> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<u8>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for crate::dto::ProbeStateDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::dto::ProbeStateDto::Running,
+            1 => crate::dto::ProbeStateDto::Done,
+            2 => crate::dto::ProbeStateDto::Failed,
+            _ => unreachable!("Invalid variant for ProbeStateDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::dto::ProbeStepDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::dto::ProbeStepDto::Normalize,
+            1 => crate::dto::ProbeStepDto::Ping,
+            2 => crate::dto::ProbeStepDto::Version,
+            3 => crate::dto::ProbeStepDto::Sessions,
+            4 => crate::dto::ProbeStepDto::SaveKey,
+            5 => crate::dto::ProbeStepDto::Connect,
+            _ => unreachable!("Invalid variant for ProbeStepDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::dto::ReachoutTimelockDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_enforcementType = <String>::sse_decode(deserializer);
+        let mut var_isActive = <bool>::sse_decode(deserializer);
+        let mut var_endsAt = <Option<i64>>::sse_decode(deserializer);
+        return crate::dto::ReachoutTimelockDto {
+            enforcement_type: var_enforcementType,
+            is_active: var_isActive,
+            ends_at: var_endsAt,
+        };
+    }
+}
+
+impl SseDecode for crate::dto::ServerDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_baseUrl = <String>::sse_decode(deserializer);
+        let mut var_engine = <crate::dto::EngineDto>::sse_decode(deserializer);
+        let mut var_version = <Option<String>>::sse_decode(deserializer);
+        let mut var_tier = <crate::dto::TierDto>::sse_decode(deserializer);
+        let mut var_workerId = <Option<String>>::sse_decode(deserializer);
+        let mut var_keyScope = <Option<crate::dto::KeyScopeDto>>::sse_decode(deserializer);
+        let mut var_connection = <crate::dto::ConnectionDto>::sse_decode(deserializer);
+        let mut var_insecureHttp = <bool>::sse_decode(deserializer);
+        let mut var_sessionCount = <u32>::sse_decode(deserializer);
+        let mut var_lastSeenAt = <Option<i64>>::sse_decode(deserializer);
+        return crate::dto::ServerDto {
+            id: var_id,
+            name: var_name,
+            base_url: var_baseUrl,
+            engine: var_engine,
+            version: var_version,
+            tier: var_tier,
+            worker_id: var_workerId,
+            key_scope: var_keyScope,
+            connection: var_connection,
+            insecure_http: var_insecureHttp,
+            session_count: var_sessionCount,
+            last_seen_at: var_lastSeenAt,
+        };
+    }
+}
+
+impl SseDecode for crate::dto::ServerPatchInput {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_name = <Option<String>>::sse_decode(deserializer);
+        let mut var_baseUrl = <Option<String>>::sse_decode(deserializer);
+        let mut var_apiKey = <Option<String>>::sse_decode(deserializer);
+        return crate::dto::ServerPatchInput {
+            name: var_name,
+            base_url: var_baseUrl,
+            api_key: var_apiKey,
+        };
+    }
+}
+
+impl SseDecode for crate::dto::SessionDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_serverId = <String>::sse_decode(deserializer);
+        let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_status = <crate::dto::SessionStatusDto>::sse_decode(deserializer);
+        let mut var_statusData = <crate::dto::StatusDataDto>::sse_decode(deserializer);
+        let mut var_statusAt = <Option<i64>>::sse_decode(deserializer);
+        let mut var_meId = <Option<String>>::sse_decode(deserializer);
+        let mut var_mePushname = <Option<String>>::sse_decode(deserializer);
+        let mut var_metadata = <Option<String>>::sse_decode(deserializer);
+        let mut var_color = <Option<u8>>::sse_decode(deserializer);
+        let mut var_lastActivityAt = <Option<i64>>::sse_decode(deserializer);
+        return crate::dto::SessionDto {
+            server_id: var_serverId,
+            name: var_name,
+            status: var_status,
+            status_data: var_statusData,
+            status_at: var_statusAt,
+            me_id: var_meId,
+            me_pushname: var_mePushname,
+            metadata: var_metadata,
+            color: var_color,
+            last_activity_at: var_lastActivityAt,
+        };
+    }
+}
+
+impl SseDecode for crate::dto::SessionFilter {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_serverId = <Option<String>>::sse_decode(deserializer);
+        return crate::dto::SessionFilter {
+            server_id: var_serverId,
+        };
+    }
+}
+
+impl SseDecode for crate::dto::SessionRef {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_serverId = <String>::sse_decode(deserializer);
+        let mut var_name = <String>::sse_decode(deserializer);
+        return crate::dto::SessionRef {
+            server_id: var_serverId,
+            name: var_name,
+        };
+    }
+}
+
+impl SseDecode for crate::dto::SessionStatusDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::dto::SessionStatusDto::Stopped;
+            }
+            1 => {
+                return crate::dto::SessionStatusDto::Starting;
+            }
+            2 => {
+                return crate::dto::SessionStatusDto::ScanQrCode;
+            }
+            3 => {
+                return crate::dto::SessionStatusDto::PasskeyRequired;
+            }
+            4 => {
+                return crate::dto::SessionStatusDto::PasskeyConfirmationRequired;
+            }
+            5 => {
+                return crate::dto::SessionStatusDto::Working;
+            }
+            6 => {
+                return crate::dto::SessionStatusDto::Failed;
+            }
+            7 => {
+                let mut var_status = <String>::sse_decode(deserializer);
+                return crate::dto::SessionStatusDto::Unknown { status: var_status };
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseDecode for crate::dto::SettingDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_valueJson = <String>::sse_decode(deserializer);
+        return crate::dto::SettingDto {
+            name: var_name,
+            value_json: var_valueJson,
+        };
+    }
+}
+
 impl SseDecode for crate::api::spike::SpikeChatInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -524,12 +1517,11 @@ impl SseDecode for crate::api::spike::SpikeError {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::api::spike::SpikeError::NotInitialized,
-            1 => crate::api::spike::SpikeError::NotOpened,
-            2 => crate::api::spike::SpikeError::NoSuchMessage,
-            3 => crate::api::spike::SpikeError::FixtureMissing,
-            4 => crate::api::spike::SpikeError::FixtureInvalid,
-            5 => crate::api::spike::SpikeError::Internal,
+            0 => crate::api::spike::SpikeError::NotOpened,
+            1 => crate::api::spike::SpikeError::NoSuchMessage,
+            2 => crate::api::spike::SpikeError::FixtureMissing,
+            3 => crate::api::spike::SpikeError::FixtureInvalid,
+            4 => crate::api::spike::SpikeError::Internal,
             _ => unreachable!("Invalid variant for SpikeError: {}", inner),
         };
     }
@@ -612,6 +1604,82 @@ impl SseDecode for crate::api::spike::SpikeWindow {
     }
 }
 
+impl SseDecode for crate::dto::StatusDataDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::dto::StatusDataDto::None;
+            }
+            1 => {
+                let mut var_code = <String>::sse_decode(deserializer);
+                return crate::dto::StatusDataDto::PasskeyConfirmation { code: var_code };
+            }
+            2 => {
+                let mut var_reachoutTimelock =
+                    <Option<crate::dto::ReachoutTimelockDto>>::sse_decode(deserializer);
+                let mut var_messageCapping =
+                    <Option<crate::dto::MessageCappingDto>>::sse_decode(deserializer);
+                return crate::dto::StatusDataDto::Restricted {
+                    reachout_timelock: var_reachoutTimelock,
+                    message_capping: var_messageCapping,
+                };
+            }
+            3 => {
+                let mut var_reason =
+                    <Option<crate::dto::FailedReasonDto>>::sse_decode(deserializer);
+                return crate::dto::StatusDataDto::Failed { reason: var_reason };
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseDecode for crate::dto::SupportDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::dto::SupportDto::Yes;
+            }
+            1 => {
+                let mut var_reason = <crate::dto::UnsupportedReasonDto>::sse_decode(deserializer);
+                return crate::dto::SupportDto::No { reason: var_reason };
+            }
+            2 => {
+                return crate::dto::SupportDto::Unknown;
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseDecode for crate::dto::TierDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::dto::TierDto::Core,
+            1 => crate::dto::TierDto::Plus,
+            2 => crate::dto::TierDto::Unknown,
+            _ => unreachable!("Invalid variant for TierDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for u16 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_u16::<NativeEndian>().unwrap()
+    }
+}
+
 impl SseDecode for u32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -626,21 +1694,95 @@ impl SseDecode for u8 {
     }
 }
 
-impl SseDecode for crate::api::UiEventBatch {
+impl SseDecode for crate::dto::UiEvent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_seq = <i64>::sse_decode(deserializer);
-        let mut var_ticks = <Vec<i64>>::sse_decode(deserializer);
-        return crate::api::UiEventBatch {
-            seq: var_seq,
-            ticks: var_ticks,
-        };
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                let mut var_field0 = <crate::dto::ServerDto>::sse_decode(deserializer);
+                return crate::dto::UiEvent::ServerChanged(var_field0);
+            }
+            1 => {
+                let mut var_field0 = <crate::dto::SessionDto>::sse_decode(deserializer);
+                return crate::dto::UiEvent::SessionUpsert(var_field0);
+            }
+            2 => {
+                let mut var_session = <crate::dto::SessionRef>::sse_decode(deserializer);
+                let mut var_status = <crate::dto::SessionStatusDto>::sse_decode(deserializer);
+                let mut var_statusData = <crate::dto::StatusDataDto>::sse_decode(deserializer);
+                let mut var_statusAt = <Option<i64>>::sse_decode(deserializer);
+                return crate::dto::UiEvent::SessionStatus {
+                    session: var_session,
+                    status: var_status,
+                    status_data: var_statusData,
+                    status_at: var_statusAt,
+                };
+            }
+            3 => {
+                let mut var_field0 = <crate::dto::SessionRef>::sse_decode(deserializer);
+                return crate::dto::UiEvent::SessionRemoved(var_field0);
+            }
+            4 => {
+                let mut var_requestId = <String>::sse_decode(deserializer);
+                let mut var_step = <crate::dto::ProbeStepDto>::sse_decode(deserializer);
+                let mut var_state = <crate::dto::ProbeStateDto>::sse_decode(deserializer);
+                return crate::dto::UiEvent::ProbeProgress {
+                    request_id: var_requestId,
+                    step: var_step,
+                    state: var_state,
+                };
+            }
+            5 => {
+                let mut var_field0 = <crate::dto::BridgeError>::sse_decode(deserializer);
+                return crate::dto::UiEvent::Error(var_field0);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseDecode for crate::dto::UiEventBatch {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_events = <Vec<crate::dto::UiEvent>>::sse_decode(deserializer);
+        return crate::dto::UiEventBatch { events: var_events };
     }
 }
 
 impl SseDecode for () {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {}
+}
+
+impl SseDecode for crate::dto::UnsupportedReasonDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::dto::UnsupportedReasonDto::Engine;
+            }
+            1 => {
+                let mut var_min = <String>::sse_decode(deserializer);
+                return crate::dto::UnsupportedReasonDto::VersionTooOld { min: var_min };
+            }
+            2 => {
+                return crate::dto::UnsupportedReasonDto::Tier;
+            }
+            3 => {
+                return crate::dto::UnsupportedReasonDto::SessionConfig;
+            }
+            4 => {
+                return crate::dto::UnsupportedReasonDto::Learned;
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
 }
 
 fn pde_ffi_dispatcher_primary_impl(
@@ -652,19 +1794,30 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        1 => wire__crate__api__init_impl(port, ptr, rust_vec_len, data_len),
-        2 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__spike__spike_first_pk_on_or_after_impl(
+        1 => wire__crate__api__servers__add_server_impl(port, ptr, rust_vec_len, data_len),
+        2 => wire__crate__api__caps__capabilities_impl(port, ptr, rust_vec_len, data_len),
+        3 => wire__crate__api__settings__get_settings_impl(port, ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__lifecycle__init_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__lifecycle__init_app_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__servers__list_servers_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__sessions__list_sessions_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__servers__remove_server_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__settings__set_setting_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__lifecycle__set_window_state_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__spike__spike_first_pk_on_or_after_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        4 => wire__crate__api__spike__spike_messages_around_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__spike__spike_open_chat_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__spike__spike_page_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__spike__spike_page_newer_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__ui_events_impl(port, ptr, rust_vec_len, data_len),
+        12 => {
+            wire__crate__api__spike__spike_messages_around_impl(port, ptr, rust_vec_len, data_len)
+        }
+        13 => wire__crate__api__spike__spike_open_chat_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__spike__spike_page_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__spike__spike_page_newer_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__lifecycle__ui_events_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__servers__update_server_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -684,50 +1837,611 @@ fn pde_ffi_dispatcher_sync_impl(
 // Section: rust2dart
 
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::AppInfo {
+impl flutter_rust_bridge::IntoDart for crate::dto::ActionDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::ChatsApi => 0.into_dart(),
+            Self::Merge => 1.into_dart(),
+            Self::GapFillAllMessages => 2.into_dart(),
+            Self::PregeneratedMessageId => 3.into_dart(),
+            Self::AckPresenceEvents => 4.into_dart(),
+            Self::ArchiveChat => 5.into_dart(),
+            Self::DeleteChat => 6.into_dart(),
+            Self::ChatArchiveEvent => 7.into_dart(),
+            Self::StarMessage => 8.into_dart(),
+            Self::PinMessage => 9.into_dart(),
+            Self::Forward => 10.into_dart(),
+            Self::ContactAbout => 11.into_dart(),
+            Self::BlockContact => 12.into_dart(),
+            Self::LabelEvents => 13.into_dart(),
+            Self::PasskeyPairing => 14.into_dart(),
+            Self::ReachoutTimelock => 15.into_dart(),
+            Self::MessageCapping => 16.into_dart(),
+            Self::GroupJoinRequests => 17.into_dart(),
+            Self::SendSticker => 18.into_dart(),
+            Self::MemberTags => 19.into_dart(),
+            Self::FollowMuteChannel => 20.into_dart(),
+            Self::CreateChannel => 21.into_dart(),
+            Self::StatusAudience => 22.into_dart(),
+            Self::EventMessages => 23.into_dart(),
+            Self::SessionScreenshot => 24.into_dart(),
+            Self::ScopedApiKeys => 25.into_dart(),
+            Self::MultipleSessions => 26.into_dart(),
+            Self::SendMedia => 27.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::ActionDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::ActionDto> for crate::dto::ActionDto {
+    fn into_into_dart(self) -> crate::dto::ActionDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::AddServerInput {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.request_id.into_into_dart().into_dart(),
+            self.name.into_into_dart().into_dart(),
+            self.base_url.into_into_dart().into_dart(),
+            self.api_key.into_into_dart().into_dart(),
+            self.session_name.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::AddServerInput {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::AddServerInput> for crate::dto::AddServerInput {
+    fn into_into_dart(self) -> crate::dto::AddServerInput {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::AppInfo {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.app_version.into_into_dart().into_dart(),
             self.core_version.into_into_dart().into_dart(),
+            self.schema_version.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::AppInfo {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::AppInfo> for crate::dto::AppInfo {
+    fn into_into_dart(self) -> crate::dto::AppInfo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::BridgeError {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.code.into_into_dart().into_dart(),
+            self.message.into_into_dart().into_dart(),
+            self.trace_id.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::BridgeError {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::BridgeError> for crate::dto::BridgeError {
+    fn into_into_dart(self) -> crate::dto::BridgeError {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::CapabilityDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.action.into_into_dart().into_dart(),
+            self.support.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::CapabilityDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::CapabilityDto> for crate::dto::CapabilityDto {
+    fn into_into_dart(self) -> crate::dto::CapabilityDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::CappingStatusDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::dto::CappingStatusDto::None => [0.into_dart()].into_dart(),
+            crate::dto::CappingStatusDto::FirstWarning => [1.into_dart()].into_dart(),
+            crate::dto::CappingStatusDto::SecondWarning => [2.into_dart()].into_dart(),
+            crate::dto::CappingStatusDto::Capped => [3.into_dart()].into_dart(),
+            crate::dto::CappingStatusDto::Unknown { status } => {
+                [4.into_dart(), status.into_into_dart().into_dart()].into_dart()
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::CappingStatusDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::CappingStatusDto>
+    for crate::dto::CappingStatusDto
+{
+    fn into_into_dart(self) -> crate::dto::CappingStatusDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::CapsDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [self.capabilities.into_into_dart().into_dart()].into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::CapsDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::CapsDto> for crate::dto::CapsDto {
+    fn into_into_dart(self) -> crate::dto::CapsDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::ChatRef {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.server_id.into_into_dart().into_dart(),
+            self.session.into_into_dart().into_dart(),
+            self.chat_id.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::ChatRef {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::ChatRef> for crate::dto::ChatRef {
+    fn into_into_dart(self) -> crate::dto::ChatRef {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::ConnectionDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::dto::ConnectionDto::NotStarted => [0.into_dart()].into_dart(),
+            crate::dto::ConnectionDto::Connecting => [1.into_dart()].into_dart(),
+            crate::dto::ConnectionDto::Connected => [2.into_dart()].into_dart(),
+            crate::dto::ConnectionDto::Reconnecting { attempt, reason } => [
+                3.into_dart(),
+                attempt.into_into_dart().into_dart(),
+                reason.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::dto::ConnectionDto::AuthFailed => [4.into_dart()].into_dart(),
+            crate::dto::ConnectionDto::KeyMissing => [5.into_dart()].into_dart(),
+            crate::dto::ConnectionDto::KeyUnavailable { problem } => {
+                [6.into_dart(), problem.into_into_dart().into_dart()].into_dart()
+            }
+            crate::dto::ConnectionDto::Unusable => [7.into_dart()].into_dart(),
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::ConnectionDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::ConnectionDto> for crate::dto::ConnectionDto {
+    fn into_into_dart(self) -> crate::dto::ConnectionDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::DisconnectReasonDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::dto::DisconnectReasonDto::Unauthorized => [0.into_dart()].into_dart(),
+            crate::dto::DisconnectReasonDto::Forbidden => [1.into_dart()].into_dart(),
+            crate::dto::DisconnectReasonDto::Rejected { status } => {
+                [2.into_dart(), status.into_into_dart().into_dart()].into_dart()
+            }
+            crate::dto::DisconnectReasonDto::Closed { code } => {
+                [3.into_dart(), code.into_into_dart().into_dart()].into_dart()
+            }
+            crate::dto::DisconnectReasonDto::TimedOut => [4.into_dart()].into_dart(),
+            crate::dto::DisconnectReasonDto::Network => [5.into_dart()].into_dart(),
+            crate::dto::DisconnectReasonDto::Reopening => [6.into_dart()].into_dart(),
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::dto::DisconnectReasonDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::DisconnectReasonDto>
+    for crate::dto::DisconnectReasonDto
+{
+    fn into_into_dart(self) -> crate::dto::DisconnectReasonDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::EngineDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Webjs => 0.into_dart(),
+            Self::Wpp => 1.into_dart(),
+            Self::Noweb => 2.into_dart(),
+            Self::Gows => 3.into_dart(),
+            Self::Unknown => 4.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::EngineDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::EngineDto> for crate::dto::EngineDto {
+    fn into_into_dart(self) -> crate::dto::EngineDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::ErrorCode {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::WrongKey => 0.into_dart(),
+            Self::NeedsSessionName => 1.into_dart(),
+            Self::ScopedSessionNotFound => 2.into_dart(),
+            Self::Unreachable => 3.into_dart(),
+            Self::Tls => 4.into_dart(),
+            Self::NotWaha => 5.into_dart(),
+            Self::AlreadyAdded => 6.into_dart(),
+            Self::KeyMissing => 7.into_dart(),
+            Self::Unsupported => 8.into_dart(),
+            Self::RateLimited => 9.into_dart(),
+            Self::Server => 10.into_dart(),
+            Self::Store => 11.into_dart(),
+            Self::Keychain => 12.into_dart(),
+            Self::Internal => 13.into_dart(),
+            Self::NotInitialized => 14.into_dart(),
+            Self::InvalidUrl => 15.into_dart(),
+            Self::InvalidKey => 16.into_dart(),
+            Self::InvalidInput => 17.into_dart(),
+            Self::NotFound => 18.into_dart(),
+            Self::Forbidden => 19.into_dart(),
+            Self::ReachoutTimelock => 20.into_dart(),
+            Self::MessageCapped => 21.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::ErrorCode {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::ErrorCode> for crate::dto::ErrorCode {
+    fn into_into_dart(self) -> crate::dto::ErrorCode {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::FailedEventDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::dto::FailedEventDto::LoggedOut => [0.into_dart()].into_dart(),
+            crate::dto::FailedEventDto::TemporaryBan => [1.into_dart()].into_dart(),
+            crate::dto::FailedEventDto::ClientOutdated => [2.into_dart()].into_dart(),
+            crate::dto::FailedEventDto::StreamReplaced => [3.into_dart()].into_dart(),
+            crate::dto::FailedEventDto::ConnectFailure => [4.into_dart()].into_dart(),
+            crate::dto::FailedEventDto::CatRefreshError => [5.into_dart()].into_dart(),
+            crate::dto::FailedEventDto::Unknown { event } => {
+                [6.into_dart(), event.into_into_dart().into_dart()].into_dart()
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::FailedEventDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::FailedEventDto> for crate::dto::FailedEventDto {
+    fn into_into_dart(self) -> crate::dto::FailedEventDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::FailedReasonDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.event.into_into_dart().into_dart(),
+            self.failure_code.into_into_dart().into_dart(),
+            self.ban_code.into_into_dart().into_dart(),
+            self.ban_seconds.into_into_dart().into_dart(),
+            self.message.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::FailedReasonDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::FailedReasonDto>
+    for crate::dto::FailedReasonDto
+{
+    fn into_into_dart(self) -> crate::dto::FailedReasonDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::InitConfig {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.app_data_dir.into_into_dart().into_dart(),
+            self.cache_dir.into_into_dart().into_dart(),
+            self.logs_dir.into_into_dart().into_dart(),
+            self.locale.into_into_dart().into_dart(),
             self.platform.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::AppInfo {}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::AppInfo> for crate::api::AppInfo {
-    fn into_into_dart(self) -> crate::api::AppInfo {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::InitConfig {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::InitConfig> for crate::dto::InitConfig {
+    fn into_into_dart(self) -> crate::dto::InitConfig {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::BridgeError {
+impl flutter_rust_bridge::IntoDart for crate::dto::KeyProblemDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
-            Self::NotInitialized => 0.into_dart(),
-            Self::RuntimeFailed => 1.into_dart(),
+            Self::Locked => 0.into_dart(),
+            Self::AccessDenied => 1.into_dart(),
+            Self::NoKeychain => 2.into_dart(),
+            Self::Failed => 3.into_dart(),
             _ => unreachable!(),
         }
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::BridgeError {}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::BridgeError> for crate::api::BridgeError {
-    fn into_into_dart(self) -> crate::api::BridgeError {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::KeyProblemDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::KeyProblemDto> for crate::dto::KeyProblemDto {
+    fn into_into_dart(self) -> crate::dto::KeyProblemDto {
         self
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::InitConfig {
+impl flutter_rust_bridge::IntoDart for crate::dto::KeyScopeDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::dto::KeyScopeDto::Admin => [0.into_dart()].into_dart(),
+            crate::dto::KeyScopeDto::Session { name } => {
+                [1.into_dart(), name.into_into_dart().into_dart()].into_dart()
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::KeyScopeDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::KeyScopeDto> for crate::dto::KeyScopeDto {
+    fn into_into_dart(self) -> crate::dto::KeyScopeDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::MessageCappingDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
-            self.data_dir.into_into_dart().into_dart(),
-            self.locale.into_into_dart().into_dart(),
+            self.status.into_into_dart().into_dart(),
+            self.total_quota.into_into_dart().into_dart(),
+            self.used_quota.into_into_dart().into_dart(),
+            self.cycle_start.into_into_dart().into_dart(),
+            self.cycle_end.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::InitConfig {}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::InitConfig> for crate::api::InitConfig {
-    fn into_into_dart(self) -> crate::api::InitConfig {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::MessageCappingDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::MessageCappingDto>
+    for crate::dto::MessageCappingDto
+{
+    fn into_into_dart(self) -> crate::dto::MessageCappingDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::ProbeStateDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Running => 0.into_dart(),
+            Self::Done => 1.into_dart(),
+            Self::Failed => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::ProbeStateDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::ProbeStateDto> for crate::dto::ProbeStateDto {
+    fn into_into_dart(self) -> crate::dto::ProbeStateDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::ProbeStepDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Normalize => 0.into_dart(),
+            Self::Ping => 1.into_dart(),
+            Self::Version => 2.into_dart(),
+            Self::Sessions => 3.into_dart(),
+            Self::SaveKey => 4.into_dart(),
+            Self::Connect => 5.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::ProbeStepDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::ProbeStepDto> for crate::dto::ProbeStepDto {
+    fn into_into_dart(self) -> crate::dto::ProbeStepDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::ReachoutTimelockDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.enforcement_type.into_into_dart().into_dart(),
+            self.is_active.into_into_dart().into_dart(),
+            self.ends_at.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::dto::ReachoutTimelockDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::ReachoutTimelockDto>
+    for crate::dto::ReachoutTimelockDto
+{
+    fn into_into_dart(self) -> crate::dto::ReachoutTimelockDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::ServerDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.name.into_into_dart().into_dart(),
+            self.base_url.into_into_dart().into_dart(),
+            self.engine.into_into_dart().into_dart(),
+            self.version.into_into_dart().into_dart(),
+            self.tier.into_into_dart().into_dart(),
+            self.worker_id.into_into_dart().into_dart(),
+            self.key_scope.into_into_dart().into_dart(),
+            self.connection.into_into_dart().into_dart(),
+            self.insecure_http.into_into_dart().into_dart(),
+            self.session_count.into_into_dart().into_dart(),
+            self.last_seen_at.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::ServerDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::ServerDto> for crate::dto::ServerDto {
+    fn into_into_dart(self) -> crate::dto::ServerDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::ServerPatchInput {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.name.into_into_dart().into_dart(),
+            self.base_url.into_into_dart().into_dart(),
+            self.api_key.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::ServerPatchInput {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::ServerPatchInput>
+    for crate::dto::ServerPatchInput
+{
+    fn into_into_dart(self) -> crate::dto::ServerPatchInput {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::SessionDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.server_id.into_into_dart().into_dart(),
+            self.name.into_into_dart().into_dart(),
+            self.status.into_into_dart().into_dart(),
+            self.status_data.into_into_dart().into_dart(),
+            self.status_at.into_into_dart().into_dart(),
+            self.me_id.into_into_dart().into_dart(),
+            self.me_pushname.into_into_dart().into_dart(),
+            self.metadata.into_into_dart().into_dart(),
+            self.color.into_into_dart().into_dart(),
+            self.last_activity_at.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::SessionDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::SessionDto> for crate::dto::SessionDto {
+    fn into_into_dart(self) -> crate::dto::SessionDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::SessionFilter {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [self.server_id.into_into_dart().into_dart()].into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::SessionFilter {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::SessionFilter> for crate::dto::SessionFilter {
+    fn into_into_dart(self) -> crate::dto::SessionFilter {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::SessionRef {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.server_id.into_into_dart().into_dart(),
+            self.name.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::SessionRef {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::SessionRef> for crate::dto::SessionRef {
+    fn into_into_dart(self) -> crate::dto::SessionRef {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::SessionStatusDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::dto::SessionStatusDto::Stopped => [0.into_dart()].into_dart(),
+            crate::dto::SessionStatusDto::Starting => [1.into_dart()].into_dart(),
+            crate::dto::SessionStatusDto::ScanQrCode => [2.into_dart()].into_dart(),
+            crate::dto::SessionStatusDto::PasskeyRequired => [3.into_dart()].into_dart(),
+            crate::dto::SessionStatusDto::PasskeyConfirmationRequired => {
+                [4.into_dart()].into_dart()
+            }
+            crate::dto::SessionStatusDto::Working => [5.into_dart()].into_dart(),
+            crate::dto::SessionStatusDto::Failed => [6.into_dart()].into_dart(),
+            crate::dto::SessionStatusDto::Unknown { status } => {
+                [7.into_dart(), status.into_into_dart().into_dart()].into_dart()
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::SessionStatusDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::SessionStatusDto>
+    for crate::dto::SessionStatusDto
+{
+    fn into_into_dart(self) -> crate::dto::SessionStatusDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::SettingDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.name.into_into_dart().into_dart(),
+            self.value_json.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::SettingDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::SettingDto> for crate::dto::SettingDto {
+    fn into_into_dart(self) -> crate::dto::SettingDto {
         self
     }
 }
@@ -757,12 +2471,11 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::spike::SpikeChatInfo>
 impl flutter_rust_bridge::IntoDart for crate::api::spike::SpikeError {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
-            Self::NotInitialized => 0.into_dart(),
-            Self::NotOpened => 1.into_dart(),
-            Self::NoSuchMessage => 2.into_dart(),
-            Self::FixtureMissing => 3.into_dart(),
-            Self::FixtureInvalid => 4.into_dart(),
-            Self::Internal => 5.into_dart(),
+            Self::NotOpened => 0.into_dart(),
+            Self::NoSuchMessage => 1.into_dart(),
+            Self::FixtureMissing => 2.into_dart(),
+            Self::FixtureInvalid => 3.into_dart(),
+            Self::Internal => 4.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -875,18 +2588,164 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::spike::SpikeWindow>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::UiEventBatch {
+impl flutter_rust_bridge::IntoDart for crate::dto::StatusDataDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.seq.into_into_dart().into_dart(),
-            self.ticks.into_into_dart().into_dart(),
-        ]
-        .into_dart()
+        match self {
+            crate::dto::StatusDataDto::None => [0.into_dart()].into_dart(),
+            crate::dto::StatusDataDto::PasskeyConfirmation { code } => {
+                [1.into_dart(), code.into_into_dart().into_dart()].into_dart()
+            }
+            crate::dto::StatusDataDto::Restricted {
+                reachout_timelock,
+                message_capping,
+            } => [
+                2.into_dart(),
+                reachout_timelock.into_into_dart().into_dart(),
+                message_capping.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::dto::StatusDataDto::Failed { reason } => {
+                [3.into_dart(), reason.into_into_dart().into_dart()].into_dart()
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::UiEventBatch {}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::UiEventBatch> for crate::api::UiEventBatch {
-    fn into_into_dart(self) -> crate::api::UiEventBatch {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::StatusDataDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::StatusDataDto> for crate::dto::StatusDataDto {
+    fn into_into_dart(self) -> crate::dto::StatusDataDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::SupportDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::dto::SupportDto::Yes => [0.into_dart()].into_dart(),
+            crate::dto::SupportDto::No { reason } => {
+                [1.into_dart(), reason.into_into_dart().into_dart()].into_dart()
+            }
+            crate::dto::SupportDto::Unknown => [2.into_dart()].into_dart(),
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::SupportDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::SupportDto> for crate::dto::SupportDto {
+    fn into_into_dart(self) -> crate::dto::SupportDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::TierDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Core => 0.into_dart(),
+            Self::Plus => 1.into_dart(),
+            Self::Unknown => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::TierDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::TierDto> for crate::dto::TierDto {
+    fn into_into_dart(self) -> crate::dto::TierDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::UiEvent {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::dto::UiEvent::ServerChanged(field0) => {
+                [0.into_dart(), field0.into_into_dart().into_dart()].into_dart()
+            }
+            crate::dto::UiEvent::SessionUpsert(field0) => {
+                [1.into_dart(), field0.into_into_dart().into_dart()].into_dart()
+            }
+            crate::dto::UiEvent::SessionStatus {
+                session,
+                status,
+                status_data,
+                status_at,
+            } => [
+                2.into_dart(),
+                session.into_into_dart().into_dart(),
+                status.into_into_dart().into_dart(),
+                status_data.into_into_dart().into_dart(),
+                status_at.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::dto::UiEvent::SessionRemoved(field0) => {
+                [3.into_dart(), field0.into_into_dart().into_dart()].into_dart()
+            }
+            crate::dto::UiEvent::ProbeProgress {
+                request_id,
+                step,
+                state,
+            } => [
+                4.into_dart(),
+                request_id.into_into_dart().into_dart(),
+                step.into_into_dart().into_dart(),
+                state.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::dto::UiEvent::Error(field0) => {
+                [5.into_dart(), field0.into_into_dart().into_dart()].into_dart()
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::UiEvent {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::UiEvent> for crate::dto::UiEvent {
+    fn into_into_dart(self) -> crate::dto::UiEvent {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::UiEventBatch {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [self.events.into_into_dart().into_dart()].into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::UiEventBatch {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::UiEventBatch> for crate::dto::UiEventBatch {
+    fn into_into_dart(self) -> crate::dto::UiEventBatch {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::UnsupportedReasonDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::dto::UnsupportedReasonDto::Engine => [0.into_dart()].into_dart(),
+            crate::dto::UnsupportedReasonDto::VersionTooOld { min } => {
+                [1.into_dart(), min.into_into_dart().into_dart()].into_dart()
+            }
+            crate::dto::UnsupportedReasonDto::Tier => [2.into_dart()].into_dart(),
+            crate::dto::UnsupportedReasonDto::SessionConfig => [3.into_dart()].into_dart(),
+            crate::dto::UnsupportedReasonDto::Learned => [4.into_dart()].into_dart(),
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::dto::UnsupportedReasonDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::UnsupportedReasonDto>
+    for crate::dto::UnsupportedReasonDto
+{
+    fn into_into_dart(self) -> crate::dto::UnsupportedReasonDto {
         self
     }
 }
@@ -899,7 +2758,7 @@ impl SseEncode for flutter_rust_bridge::for_generated::anyhow::Error {
 }
 
 impl SseEncode
-    for StreamSink<crate::api::UiEventBatch, flutter_rust_bridge::for_generated::SseCodec>
+    for StreamSink<crate::dto::UiEventBatch, flutter_rust_bridge::for_generated::SseCodec>
 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -914,11 +2773,65 @@ impl SseEncode for String {
     }
 }
 
-impl SseEncode for crate::api::AppInfo {
+impl SseEncode for crate::dto::ActionDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::dto::ActionDto::ChatsApi => 0,
+                crate::dto::ActionDto::Merge => 1,
+                crate::dto::ActionDto::GapFillAllMessages => 2,
+                crate::dto::ActionDto::PregeneratedMessageId => 3,
+                crate::dto::ActionDto::AckPresenceEvents => 4,
+                crate::dto::ActionDto::ArchiveChat => 5,
+                crate::dto::ActionDto::DeleteChat => 6,
+                crate::dto::ActionDto::ChatArchiveEvent => 7,
+                crate::dto::ActionDto::StarMessage => 8,
+                crate::dto::ActionDto::PinMessage => 9,
+                crate::dto::ActionDto::Forward => 10,
+                crate::dto::ActionDto::ContactAbout => 11,
+                crate::dto::ActionDto::BlockContact => 12,
+                crate::dto::ActionDto::LabelEvents => 13,
+                crate::dto::ActionDto::PasskeyPairing => 14,
+                crate::dto::ActionDto::ReachoutTimelock => 15,
+                crate::dto::ActionDto::MessageCapping => 16,
+                crate::dto::ActionDto::GroupJoinRequests => 17,
+                crate::dto::ActionDto::SendSticker => 18,
+                crate::dto::ActionDto::MemberTags => 19,
+                crate::dto::ActionDto::FollowMuteChannel => 20,
+                crate::dto::ActionDto::CreateChannel => 21,
+                crate::dto::ActionDto::StatusAudience => 22,
+                crate::dto::ActionDto::EventMessages => 23,
+                crate::dto::ActionDto::SessionScreenshot => 24,
+                crate::dto::ActionDto::ScopedApiKeys => 25,
+                crate::dto::ActionDto::MultipleSessions => 26,
+                crate::dto::ActionDto::SendMedia => 27,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::dto::AddServerInput {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.request_id, serializer);
+        <Option<String>>::sse_encode(self.name, serializer);
+        <String>::sse_encode(self.base_url, serializer);
+        <String>::sse_encode(self.api_key, serializer);
+        <Option<String>>::sse_encode(self.session_name, serializer);
+    }
+}
+
+impl SseEncode for crate::dto::AppInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.app_version, serializer);
         <String>::sse_encode(self.core_version, serializer);
-        <String>::sse_encode(self.platform, serializer);
+        <i64>::sse_encode(self.schema_version, serializer);
     }
 }
 
@@ -929,19 +2842,234 @@ impl SseEncode for bool {
     }
 }
 
-impl SseEncode for crate::api::BridgeError {
+impl SseEncode for crate::dto::BridgeError {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::dto::ErrorCode>::sse_encode(self.code, serializer);
+        <String>::sse_encode(self.message, serializer);
+        <Option<String>>::sse_encode(self.trace_id, serializer);
+    }
+}
+
+impl SseEncode for crate::dto::CapabilityDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::dto::ActionDto>::sse_encode(self.action, serializer);
+        <crate::dto::SupportDto>::sse_encode(self.support, serializer);
+    }
+}
+
+impl SseEncode for crate::dto::CappingStatusDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::dto::CappingStatusDto::None => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::dto::CappingStatusDto::FirstWarning => {
+                <i32>::sse_encode(1, serializer);
+            }
+            crate::dto::CappingStatusDto::SecondWarning => {
+                <i32>::sse_encode(2, serializer);
+            }
+            crate::dto::CappingStatusDto::Capped => {
+                <i32>::sse_encode(3, serializer);
+            }
+            crate::dto::CappingStatusDto::Unknown { status } => {
+                <i32>::sse_encode(4, serializer);
+                <String>::sse_encode(status, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseEncode for crate::dto::CapsDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Vec<crate::dto::CapabilityDto>>::sse_encode(self.capabilities, serializer);
+    }
+}
+
+impl SseEncode for crate::dto::ChatRef {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.server_id, serializer);
+        <String>::sse_encode(self.session, serializer);
+        <String>::sse_encode(self.chat_id, serializer);
+    }
+}
+
+impl SseEncode for crate::dto::ConnectionDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::dto::ConnectionDto::NotStarted => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::dto::ConnectionDto::Connecting => {
+                <i32>::sse_encode(1, serializer);
+            }
+            crate::dto::ConnectionDto::Connected => {
+                <i32>::sse_encode(2, serializer);
+            }
+            crate::dto::ConnectionDto::Reconnecting { attempt, reason } => {
+                <i32>::sse_encode(3, serializer);
+                <u32>::sse_encode(attempt, serializer);
+                <crate::dto::DisconnectReasonDto>::sse_encode(reason, serializer);
+            }
+            crate::dto::ConnectionDto::AuthFailed => {
+                <i32>::sse_encode(4, serializer);
+            }
+            crate::dto::ConnectionDto::KeyMissing => {
+                <i32>::sse_encode(5, serializer);
+            }
+            crate::dto::ConnectionDto::KeyUnavailable { problem } => {
+                <i32>::sse_encode(6, serializer);
+                <crate::dto::KeyProblemDto>::sse_encode(problem, serializer);
+            }
+            crate::dto::ConnectionDto::Unusable => {
+                <i32>::sse_encode(7, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseEncode for crate::dto::DisconnectReasonDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::dto::DisconnectReasonDto::Unauthorized => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::dto::DisconnectReasonDto::Forbidden => {
+                <i32>::sse_encode(1, serializer);
+            }
+            crate::dto::DisconnectReasonDto::Rejected { status } => {
+                <i32>::sse_encode(2, serializer);
+                <u16>::sse_encode(status, serializer);
+            }
+            crate::dto::DisconnectReasonDto::Closed { code } => {
+                <i32>::sse_encode(3, serializer);
+                <u16>::sse_encode(code, serializer);
+            }
+            crate::dto::DisconnectReasonDto::TimedOut => {
+                <i32>::sse_encode(4, serializer);
+            }
+            crate::dto::DisconnectReasonDto::Network => {
+                <i32>::sse_encode(5, serializer);
+            }
+            crate::dto::DisconnectReasonDto::Reopening => {
+                <i32>::sse_encode(6, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseEncode for crate::dto::EngineDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(
             match self {
-                crate::api::BridgeError::NotInitialized => 0,
-                crate::api::BridgeError::RuntimeFailed => 1,
+                crate::dto::EngineDto::Webjs => 0,
+                crate::dto::EngineDto::Wpp => 1,
+                crate::dto::EngineDto::Noweb => 2,
+                crate::dto::EngineDto::Gows => 3,
+                crate::dto::EngineDto::Unknown => 4,
                 _ => {
                     unimplemented!("");
                 }
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::dto::ErrorCode {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::dto::ErrorCode::WrongKey => 0,
+                crate::dto::ErrorCode::NeedsSessionName => 1,
+                crate::dto::ErrorCode::ScopedSessionNotFound => 2,
+                crate::dto::ErrorCode::Unreachable => 3,
+                crate::dto::ErrorCode::Tls => 4,
+                crate::dto::ErrorCode::NotWaha => 5,
+                crate::dto::ErrorCode::AlreadyAdded => 6,
+                crate::dto::ErrorCode::KeyMissing => 7,
+                crate::dto::ErrorCode::Unsupported => 8,
+                crate::dto::ErrorCode::RateLimited => 9,
+                crate::dto::ErrorCode::Server => 10,
+                crate::dto::ErrorCode::Store => 11,
+                crate::dto::ErrorCode::Keychain => 12,
+                crate::dto::ErrorCode::Internal => 13,
+                crate::dto::ErrorCode::NotInitialized => 14,
+                crate::dto::ErrorCode::InvalidUrl => 15,
+                crate::dto::ErrorCode::InvalidKey => 16,
+                crate::dto::ErrorCode::InvalidInput => 17,
+                crate::dto::ErrorCode::NotFound => 18,
+                crate::dto::ErrorCode::Forbidden => 19,
+                crate::dto::ErrorCode::ReachoutTimelock => 20,
+                crate::dto::ErrorCode::MessageCapped => 21,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::dto::FailedEventDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::dto::FailedEventDto::LoggedOut => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::dto::FailedEventDto::TemporaryBan => {
+                <i32>::sse_encode(1, serializer);
+            }
+            crate::dto::FailedEventDto::ClientOutdated => {
+                <i32>::sse_encode(2, serializer);
+            }
+            crate::dto::FailedEventDto::StreamReplaced => {
+                <i32>::sse_encode(3, serializer);
+            }
+            crate::dto::FailedEventDto::ConnectFailure => {
+                <i32>::sse_encode(4, serializer);
+            }
+            crate::dto::FailedEventDto::CatRefreshError => {
+                <i32>::sse_encode(5, serializer);
+            }
+            crate::dto::FailedEventDto::Unknown { event } => {
+                <i32>::sse_encode(6, serializer);
+                <String>::sse_encode(event, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseEncode for crate::dto::FailedReasonDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::dto::FailedEventDto>::sse_encode(self.event, serializer);
+        <Option<i64>>::sse_encode(self.failure_code, serializer);
+        <Option<i64>>::sse_encode(self.ban_code, serializer);
+        <Option<i64>>::sse_encode(self.ban_seconds, serializer);
+        <Option<String>>::sse_encode(self.message, serializer);
     }
 }
 
@@ -959,20 +3087,59 @@ impl SseEncode for i64 {
     }
 }
 
-impl SseEncode for crate::api::InitConfig {
+impl SseEncode for crate::dto::InitConfig {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <String>::sse_encode(self.data_dir, serializer);
+        <String>::sse_encode(self.app_data_dir, serializer);
+        <String>::sse_encode(self.cache_dir, serializer);
+        <String>::sse_encode(self.logs_dir, serializer);
         <String>::sse_encode(self.locale, serializer);
+        <String>::sse_encode(self.platform, serializer);
     }
 }
 
-impl SseEncode for Vec<i64> {
+impl SseEncode for crate::dto::KeyProblemDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::dto::KeyProblemDto::Locked => 0,
+                crate::dto::KeyProblemDto::AccessDenied => 1,
+                crate::dto::KeyProblemDto::NoKeychain => 2,
+                crate::dto::KeyProblemDto::Failed => 3,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::dto::KeyScopeDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::dto::KeyScopeDto::Admin => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::dto::KeyScopeDto::Session { name } => {
+                <i32>::sse_encode(1, serializer);
+                <String>::sse_encode(name, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::dto::CapabilityDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
-            <i64>::sse_encode(item, serializer);
+            <crate::dto::CapabilityDto>::sse_encode(item, serializer);
         }
     }
 }
@@ -987,6 +3154,36 @@ impl SseEncode for Vec<u8> {
     }
 }
 
+impl SseEncode for Vec<crate::dto::ServerDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::dto::ServerDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::dto::SessionDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::dto::SessionDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::dto::SettingDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::dto::SettingDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::spike::SpikeMessageDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -994,6 +3191,27 @@ impl SseEncode for Vec<crate::api::spike::SpikeMessageDto> {
         for item in self {
             <crate::api::spike::SpikeMessageDto>::sse_encode(item, serializer);
         }
+    }
+}
+
+impl SseEncode for Vec<crate::dto::UiEvent> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::dto::UiEvent>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for crate::dto::MessageCappingDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::dto::CappingStatusDto>::sse_encode(self.status, serializer);
+        <i64>::sse_encode(self.total_quota, serializer);
+        <i64>::sse_encode(self.used_quota, serializer);
+        <Option<i64>>::sse_encode(self.cycle_start, serializer);
+        <Option<i64>>::sse_encode(self.cycle_end, serializer);
     }
 }
 
@@ -1007,12 +3225,62 @@ impl SseEncode for Option<String> {
     }
 }
 
+impl SseEncode for Option<crate::dto::ChatRef> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::dto::ChatRef>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::dto::FailedReasonDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::dto::FailedReasonDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<i64> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <i64>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::dto::KeyScopeDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::dto::KeyScopeDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::dto::MessageCappingDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::dto::MessageCappingDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::dto::ReachoutTimelockDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::dto::ReachoutTimelockDto>::sse_encode(value, serializer);
         }
     }
 }
@@ -1037,6 +3305,164 @@ impl SseEncode for Option<u32> {
     }
 }
 
+impl SseEncode for Option<u8> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <u8>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for crate::dto::ProbeStateDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::dto::ProbeStateDto::Running => 0,
+                crate::dto::ProbeStateDto::Done => 1,
+                crate::dto::ProbeStateDto::Failed => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::dto::ProbeStepDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::dto::ProbeStepDto::Normalize => 0,
+                crate::dto::ProbeStepDto::Ping => 1,
+                crate::dto::ProbeStepDto::Version => 2,
+                crate::dto::ProbeStepDto::Sessions => 3,
+                crate::dto::ProbeStepDto::SaveKey => 4,
+                crate::dto::ProbeStepDto::Connect => 5,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::dto::ReachoutTimelockDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.enforcement_type, serializer);
+        <bool>::sse_encode(self.is_active, serializer);
+        <Option<i64>>::sse_encode(self.ends_at, serializer);
+    }
+}
+
+impl SseEncode for crate::dto::ServerDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <String>::sse_encode(self.name, serializer);
+        <String>::sse_encode(self.base_url, serializer);
+        <crate::dto::EngineDto>::sse_encode(self.engine, serializer);
+        <Option<String>>::sse_encode(self.version, serializer);
+        <crate::dto::TierDto>::sse_encode(self.tier, serializer);
+        <Option<String>>::sse_encode(self.worker_id, serializer);
+        <Option<crate::dto::KeyScopeDto>>::sse_encode(self.key_scope, serializer);
+        <crate::dto::ConnectionDto>::sse_encode(self.connection, serializer);
+        <bool>::sse_encode(self.insecure_http, serializer);
+        <u32>::sse_encode(self.session_count, serializer);
+        <Option<i64>>::sse_encode(self.last_seen_at, serializer);
+    }
+}
+
+impl SseEncode for crate::dto::ServerPatchInput {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.name, serializer);
+        <Option<String>>::sse_encode(self.base_url, serializer);
+        <Option<String>>::sse_encode(self.api_key, serializer);
+    }
+}
+
+impl SseEncode for crate::dto::SessionDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.server_id, serializer);
+        <String>::sse_encode(self.name, serializer);
+        <crate::dto::SessionStatusDto>::sse_encode(self.status, serializer);
+        <crate::dto::StatusDataDto>::sse_encode(self.status_data, serializer);
+        <Option<i64>>::sse_encode(self.status_at, serializer);
+        <Option<String>>::sse_encode(self.me_id, serializer);
+        <Option<String>>::sse_encode(self.me_pushname, serializer);
+        <Option<String>>::sse_encode(self.metadata, serializer);
+        <Option<u8>>::sse_encode(self.color, serializer);
+        <Option<i64>>::sse_encode(self.last_activity_at, serializer);
+    }
+}
+
+impl SseEncode for crate::dto::SessionFilter {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.server_id, serializer);
+    }
+}
+
+impl SseEncode for crate::dto::SessionRef {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.server_id, serializer);
+        <String>::sse_encode(self.name, serializer);
+    }
+}
+
+impl SseEncode for crate::dto::SessionStatusDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::dto::SessionStatusDto::Stopped => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::dto::SessionStatusDto::Starting => {
+                <i32>::sse_encode(1, serializer);
+            }
+            crate::dto::SessionStatusDto::ScanQrCode => {
+                <i32>::sse_encode(2, serializer);
+            }
+            crate::dto::SessionStatusDto::PasskeyRequired => {
+                <i32>::sse_encode(3, serializer);
+            }
+            crate::dto::SessionStatusDto::PasskeyConfirmationRequired => {
+                <i32>::sse_encode(4, serializer);
+            }
+            crate::dto::SessionStatusDto::Working => {
+                <i32>::sse_encode(5, serializer);
+            }
+            crate::dto::SessionStatusDto::Failed => {
+                <i32>::sse_encode(6, serializer);
+            }
+            crate::dto::SessionStatusDto::Unknown { status } => {
+                <i32>::sse_encode(7, serializer);
+                <String>::sse_encode(status, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseEncode for crate::dto::SettingDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.name, serializer);
+        <String>::sse_encode(self.value_json, serializer);
+    }
+}
+
 impl SseEncode for crate::api::spike::SpikeChatInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -1051,12 +3477,11 @@ impl SseEncode for crate::api::spike::SpikeError {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(
             match self {
-                crate::api::spike::SpikeError::NotInitialized => 0,
-                crate::api::spike::SpikeError::NotOpened => 1,
-                crate::api::spike::SpikeError::NoSuchMessage => 2,
-                crate::api::spike::SpikeError::FixtureMissing => 3,
-                crate::api::spike::SpikeError::FixtureInvalid => 4,
-                crate::api::spike::SpikeError::Internal => 5,
+                crate::api::spike::SpikeError::NotOpened => 0,
+                crate::api::spike::SpikeError::NoSuchMessage => 1,
+                crate::api::spike::SpikeError::FixtureMissing => 2,
+                crate::api::spike::SpikeError::FixtureInvalid => 3,
+                crate::api::spike::SpikeError::Internal => 4,
                 _ => {
                     unimplemented!("");
                 }
@@ -1121,6 +3546,84 @@ impl SseEncode for crate::api::spike::SpikeWindow {
     }
 }
 
+impl SseEncode for crate::dto::StatusDataDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::dto::StatusDataDto::None => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::dto::StatusDataDto::PasskeyConfirmation { code } => {
+                <i32>::sse_encode(1, serializer);
+                <String>::sse_encode(code, serializer);
+            }
+            crate::dto::StatusDataDto::Restricted {
+                reachout_timelock,
+                message_capping,
+            } => {
+                <i32>::sse_encode(2, serializer);
+                <Option<crate::dto::ReachoutTimelockDto>>::sse_encode(
+                    reachout_timelock,
+                    serializer,
+                );
+                <Option<crate::dto::MessageCappingDto>>::sse_encode(message_capping, serializer);
+            }
+            crate::dto::StatusDataDto::Failed { reason } => {
+                <i32>::sse_encode(3, serializer);
+                <Option<crate::dto::FailedReasonDto>>::sse_encode(reason, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseEncode for crate::dto::SupportDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::dto::SupportDto::Yes => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::dto::SupportDto::No { reason } => {
+                <i32>::sse_encode(1, serializer);
+                <crate::dto::UnsupportedReasonDto>::sse_encode(reason, serializer);
+            }
+            crate::dto::SupportDto::Unknown => {
+                <i32>::sse_encode(2, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseEncode for crate::dto::TierDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::dto::TierDto::Core => 0,
+                crate::dto::TierDto::Plus => 1,
+                crate::dto::TierDto::Unknown => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for u16 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_u16::<NativeEndian>(self).unwrap();
+    }
+}
+
 impl SseEncode for u32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -1135,17 +3638,92 @@ impl SseEncode for u8 {
     }
 }
 
-impl SseEncode for crate::api::UiEventBatch {
+impl SseEncode for crate::dto::UiEvent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i64>::sse_encode(self.seq, serializer);
-        <Vec<i64>>::sse_encode(self.ticks, serializer);
+        match self {
+            crate::dto::UiEvent::ServerChanged(field0) => {
+                <i32>::sse_encode(0, serializer);
+                <crate::dto::ServerDto>::sse_encode(field0, serializer);
+            }
+            crate::dto::UiEvent::SessionUpsert(field0) => {
+                <i32>::sse_encode(1, serializer);
+                <crate::dto::SessionDto>::sse_encode(field0, serializer);
+            }
+            crate::dto::UiEvent::SessionStatus {
+                session,
+                status,
+                status_data,
+                status_at,
+            } => {
+                <i32>::sse_encode(2, serializer);
+                <crate::dto::SessionRef>::sse_encode(session, serializer);
+                <crate::dto::SessionStatusDto>::sse_encode(status, serializer);
+                <crate::dto::StatusDataDto>::sse_encode(status_data, serializer);
+                <Option<i64>>::sse_encode(status_at, serializer);
+            }
+            crate::dto::UiEvent::SessionRemoved(field0) => {
+                <i32>::sse_encode(3, serializer);
+                <crate::dto::SessionRef>::sse_encode(field0, serializer);
+            }
+            crate::dto::UiEvent::ProbeProgress {
+                request_id,
+                step,
+                state,
+            } => {
+                <i32>::sse_encode(4, serializer);
+                <String>::sse_encode(request_id, serializer);
+                <crate::dto::ProbeStepDto>::sse_encode(step, serializer);
+                <crate::dto::ProbeStateDto>::sse_encode(state, serializer);
+            }
+            crate::dto::UiEvent::Error(field0) => {
+                <i32>::sse_encode(5, serializer);
+                <crate::dto::BridgeError>::sse_encode(field0, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseEncode for crate::dto::UiEventBatch {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Vec<crate::dto::UiEvent>>::sse_encode(self.events, serializer);
     }
 }
 
 impl SseEncode for () {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {}
+}
+
+impl SseEncode for crate::dto::UnsupportedReasonDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::dto::UnsupportedReasonDto::Engine => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::dto::UnsupportedReasonDto::VersionTooOld { min } => {
+                <i32>::sse_encode(1, serializer);
+                <String>::sse_encode(min, serializer);
+            }
+            crate::dto::UnsupportedReasonDto::Tier => {
+                <i32>::sse_encode(2, serializer);
+            }
+            crate::dto::UnsupportedReasonDto::SessionConfig => {
+                <i32>::sse_encode(3, serializer);
+            }
+            crate::dto::UnsupportedReasonDto::Learned => {
+                <i32>::sse_encode(4, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
