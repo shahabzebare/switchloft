@@ -603,6 +603,51 @@ mod tests {
         }
     }
 
+    /// Only the manifest needs `environment`. An envelope without one is
+    /// kept once the manifest is there, and never starts a capture.
+    #[tokio::test]
+    async fn an_envelope_without_an_environment_is_kept_after_the_manifest() {
+        let out = std::env::temp_dir().join(format!("switchloft-capture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let config = RecorderConfig {
+            server: "https://h".to_owned(),
+            api_key: ApiKey::new("s3cr3t"),
+            engine: Engine::Gows,
+            session: None,
+            out: out.clone(),
+            rest: false,
+            block_list: BlockList::default(),
+        };
+        let mut capture = Capture::new(config, out.join("gows"));
+        let mut steps = Vec::new();
+        let bare = json!({
+            "id": "evt_1", "timestamp": 1_767_225_600_000_i64, "event": "chat.archive",
+            "session": "default", "engine": "GOWS", "payload": { "id": "1@c.us", "archived": true },
+        });
+        let mut whole = bare.clone();
+        whole["environment"] = json!({ "version": "2026.10.1", "engine": "GOWS", "tier": "CORE" });
+        for envelope in [&bare, &whole, &bare] {
+            let frame = envelope.to_string();
+            let decoded =
+                crate::envelope::decode(&frame).unwrap_or_else(|e| panic!("{}", e.as_str()));
+            capture
+                .event(&decoded, &frame, &mut |step| steps.push(step))
+                .await
+                .expect("the files are written");
+        }
+        std::fs::remove_dir_all(&out).expect("clean up");
+        let files: Vec<Progress> = [
+            "manifest.json",
+            "events/chat.archive/001.json",
+            "events/chat.archive/002.json",
+        ]
+        .map(|file| Progress::Saved {
+            file: file.to_owned(),
+        })
+        .to_vec();
+        assert_eq!(steps, files);
+    }
+
     #[test]
     fn debug_output_hides_the_key_and_the_blocked_numbers() {
         let config = RecorderConfig {

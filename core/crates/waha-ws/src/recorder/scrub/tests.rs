@@ -695,6 +695,17 @@ fn an_allowed_key_only_keeps_allowed_values() {
             assert!(!text.contains("202"), "{key}: {value} -> {text}");
         }
     }
+    // Each form is tight enough that a spelled-out number doesn't fit it.
+    for (key, value) in [
+        ("version", "202.555.0143"),
+        ("version", "2025550.1.1"),
+        ("mimetype", "image/202-555-0143"),
+        ("type", "a202"),
+        ("platform", "linux/alice"),
+    ] {
+        let scrubbed = scrub(json!({ key: value }));
+        assert_ne!(scrubbed[key], json!(value), "{key}");
+    }
     // A contact's "about" text is called `status` too.
     assert_ne!(
         scrub(json!({ "status": "married" })),
@@ -743,6 +754,50 @@ fn object_keys_are_scrubbed_unless_they_are_field_names() {
     }
     assert_eq!(keys.len(), 10, "no two keys fell together: {text}");
     assert_eq!(scrubbed["x-api-key"], json!("***"));
+}
+
+/// Digits spread over a key are still a number.
+#[test]
+fn a_number_spread_over_an_object_key_is_gone() {
+    for key in [
+        "tel-202-555-0143",
+        "tel_202_555_0143",
+        "t2.0.2.5.5.5.0.1.4.3",
+    ] {
+        let scrubbed = scrub(json!({ key: true }));
+        assert_eq!(scrubbed, json!({ "keyA": true }), "{key}");
+    }
+}
+
+/// Anyone can send any text, so no length or depth may stop a capture.
+#[test]
+fn very_long_and_very_deep_values_do_not_panic() {
+    for text in [
+        "7".repeat(200_000),
+        "@7".repeat(50_000),
+        "*_~`".repeat(50_000),
+        "a ".repeat(50_000),
+        "1. x\n".repeat(50_000),
+        "é".repeat(50_000),
+        "[".repeat(50_000),
+        format!("evt_{}", "0".repeat(100_000)),
+        format!("true_{0}@c.us_{0}_{0}@lid", "7".repeat(100_000)),
+    ] {
+        let scrubbed = scrub(json!({ "id": text, "body": text, "new": text }));
+        assert!(!scrubbed.to_string().contains('7'));
+    }
+    let mut deep = json!({ "x": PHONE });
+    for _ in 0..6 {
+        for _ in 0..40 {
+            deep = json!([deep]);
+        }
+        deep = json!(deep.to_string());
+    }
+    assert!(
+        !scrub(json!({ "new": deep }))
+            .to_string()
+            .contains("2025550143")
+    );
 }
 
 /// The server's time zone says where its owner is.
