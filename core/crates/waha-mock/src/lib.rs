@@ -245,6 +245,16 @@ impl MockHandle {
         self.state.add_lid_pairs(session, pairs)
     }
 
+    /// Removes a session, as if someone else deleted it on the server (spec
+    /// M1-15, AC2). No event is sent: WAHA documents none for it.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::UnknownSession`] if no session has this name.
+    pub fn remove_session(&self, session: &str) -> Result<(), MockError> {
+        self.state.remove_session(session)
+    }
+
     /// Cuts every open `/ws` socket at once, with no close frame, as a
     /// network drop would (spec M1-09, AC4). Clients see the stream end
     /// without a close handshake; new sockets open as usual.

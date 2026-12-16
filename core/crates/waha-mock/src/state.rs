@@ -430,6 +430,17 @@ impl State {
         Ok(())
     }
 
+    /// Removes a session (a test hook).
+    pub(crate) fn remove_session(&self, session: &str) -> Result<(), MockError> {
+        let mut sessions = self.write_sessions();
+        let index = sessions
+            .iter()
+            .position(|candidate| candidate.name == session)
+            .ok_or_else(|| MockError::UnknownSession(session.to_owned()))?;
+        sessions.remove(index);
+        Ok(())
+    }
+
     /// Tells open sockets to close and refuses new ones. Safe to call twice.
     pub(crate) fn stop(&self) {
         self.stopping.send_replace(true);
