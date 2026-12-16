@@ -24,6 +24,7 @@ use crate::config::{Backoff, Heartbeat};
 use crate::connection::{CLOSE_GRACE, ConnEnd, Link, deliver, run_connection, stopped};
 use crate::dedupe::{SEEN_CAPACITY, SeenIds};
 use crate::output::{DisconnectReason, WsOutput, WsSignal};
+use crate::tap::FrameTap;
 
 /// Opens one socket. The real one dials the network; tests hand over one
 /// end of an in-memory pipe.
@@ -56,6 +57,7 @@ pub(crate) fn start<D, C, J>(
     dial: D,
     clock: C,
     jitter: J,
+    tap: FrameTap,
 ) -> (WsHandle, mpsc::Receiver<WsOutput>)
 where
     D: Dial,
@@ -71,6 +73,7 @@ where
         dial,
         clock,
         jitter,
+        tap,
         tx,
         reconnect: Arc::clone(&reconnect),
         stop: stop_rx,
@@ -85,6 +88,7 @@ struct Task<D, C, J> {
     dial: D,
     clock: C,
     jitter: J,
+    tap: FrameTap,
     tx: mpsc::Sender<WsOutput>,
     reconnect: Arc<Notify>,
     stop: watch::Receiver<bool>,
@@ -139,6 +143,7 @@ where
                             Link {
                                 tx: &self.tx,
                                 seen: &mut seen,
+                                tap: &self.tap,
                                 last_frame_ms: &mut last,
                                 clock: &self.clock,
                                 heartbeat: self.settings.heartbeat,

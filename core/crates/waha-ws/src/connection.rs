@@ -19,11 +19,13 @@ use crate::config::Heartbeat;
 use crate::dedupe::SeenIds;
 use crate::envelope::decode;
 use crate::output::{DisconnectReason, WsOutput};
+use crate::tap::FrameTap;
 
 /// What one connection shares with the supervisor.
 pub(crate) struct Link<'a, C> {
     pub(crate) tx: &'a mpsc::Sender<WsOutput>,
     pub(crate) seen: &'a mut SeenIds,
+    pub(crate) tap: &'a FrameTap,
     /// Wall-clock ms when the last frame of any kind was read (spec R6).
     /// The supervisor sets it at the open.
     pub(crate) last_frame_ms: &'a mut i64,
@@ -56,6 +58,7 @@ where
     let Link {
         tx,
         seen,
+        tap,
         last_frame_ms,
         clock,
         heartbeat,
@@ -119,6 +122,7 @@ where
                     continue;
                 }
                 let id = envelope.id.clone();
+                tap.send(text.as_str());
                 if !deliver(tx, stop, WsOutput::Event(Box::new(envelope))).await {
                     return ConnEnd::Stopped;
                 }

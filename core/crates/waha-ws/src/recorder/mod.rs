@@ -1,19 +1,43 @@
 //! Records real payloads as scrubbed test fixtures (spec M3-01). A developer
 //! tool behind the `recorder` feature; the app is never built with it.
+//!
+//! [`record`] opens one socket to a WAHA server (`session=*`, the Plan §4.4
+//! events) and writes, under `<out>/<engine>/`:
+//! - `manifest.json`: engine, WAHA version, tier and capture date. It is
+//!   written first, because `just check-fixtures` checks the folders that
+//!   have one;
+//! - `events/<event>/<NNN>.json`: whole envelopes, at most
+//!   [`SAMPLES_PER_KIND`] per event and message kind;
+//! - `rest/*.json`, if asked: one response of each endpoint in spec R2, taken
+//!   after the events so that it holds the messages just sent.
+//!
+//! Every value goes through one [`Scrubber`]. Then each file's text is
+//! searched for the API key and for the numbers of the local [`BlockList`],
+//! and a file with a hit is not written. Media is never downloaded.
 
 pub mod cli;
 
 mod block_list;
 mod kind;
+mod rest;
 mod scrub;
 
+use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use waha_types::Engine;
+use serde_json::{Value, json};
+use waha_types::{Engine, ServerId, Tier, WahaEnvironment};
 
-use crate::config::ApiKey;
+use crate::client::WsClient;
+use crate::config::{ApiKey, DEFAULT_EVENTS, Scope, WsConfig, redacted_base_url};
+use crate::envelope::Envelope;
 use crate::error::WsError;
+use crate::output::{DisconnectReason, WsOutput, WsSignal};
+use crate::tap::FrameTap;
+
+use rest::{Rest, RestError};
 
 pub use block_list::{BlockList, BlockListError};
 pub use scrub::Scrubber;
@@ -21,8 +45,9 @@ pub use scrub::Scrubber;
 /// How many samples of one event and message kind are kept (R1).
 pub const SAMPLES_PER_KIND: usize = 5;
 
-/// What [`record`] needs. `Debug` prints the key as `***`.
-#[derive(Debug, Clone)]
+/// What [`record`] needs. `Debug` prints no key and no number, and the server
+/// as [`WsConfig`] does.
+#[derive(Clone)]
 pub struct RecorderConfig {
     /// The server's base URL, as in [`crate::WsConfig::base_url`].
     pub server: String,
@@ -39,6 +64,20 @@ pub struct RecorderConfig {
     pub rest: bool,
     /// Numbers no file may contain (R5).
     pub block_list: BlockList,
+}
+
+impl fmt::Debug for RecorderConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecorderConfig")
+            .field("server", &redacted_base_url(&self.server))
+            .field("api_key", &self.api_key)
+            .field("engine", &self.engine)
+            .field("session", &self.session)
+            .field("out", &self.out)
+            .field("rest", &self.rest)
+            .field("block_list", &self.block_list)
+            .finish()
+    }
 }
 
 /// What happened, for the command line to print. Nothing here holds a
@@ -116,6 +155,13 @@ pub enum RecorderError {
     /// The server refused the key.
     #[error("the server refused the API key")]
     Unauthorized,
+    /// The key can't be sent in an HTTP header, or TLS can't be set up.
+    #[error("can't set up the REST calls: check the API key for odd characters")]
+    Rest,
+    /// The manifest itself would hold the key or a blocked number, so nothing
+    /// can be recorded.
+    #[error("can't write manifest.json: {0}")]
+    Manifest(Refusal),
     /// No envelope of the engine arrived, so there is nothing to say which
     /// server this is.
     #[error("no event of this engine arrived, so nothing was recorded")]
@@ -130,22 +176,413 @@ pub enum RecorderError {
     },
 }
 
-/// Records one server until `stop` resolves.
+/// Records one server until `stop` resolves, then the REST responses if
+/// `config` asks for them. `report` hears about each step.
+///
+/// The client reconnects by itself while it records. `/ws` has no replay, so
+/// what was sent during a drop is not in the capture.
 ///
 /// # Errors
 ///
-/// [`RecorderError`].
+/// [`RecorderError`]. Files written before the error stay, already scrubbed.
 pub async fn record(
-    _config: RecorderConfig,
-    _stop: impl Future<Output = ()>,
-    _report: impl FnMut(Progress),
+    config: RecorderConfig,
+    stop: impl Future<Output = ()>,
+    mut report: impl FnMut(Progress),
 ) -> Result<Summary, RecorderError> {
-    Ok(Summary::default())
+    let folder = config.out.join(engine_folder(config.engine)?);
+    let rest = if config.rest {
+        Some(Rest::new(&config.server, &config.api_key)?.ok_or(RecorderError::Rest)?)
+    } else {
+        None
+    };
+    check_unused(&folder).await?;
+    let (tap, mut frames) = FrameTap::new();
+    let socket = WsConfig::new(
+        ServerId::new(),
+        config.server.clone(),
+        config.api_key.clone(),
+        Scope::AllSessions,
+    );
+    let (handle, mut outputs) = WsClient::spawn_with_tap(socket, tap)?;
+    let mut capture = Capture::new(config, folder);
+
+    tokio::pin!(stop);
+    let mut was_connected = false;
+    loop {
+        let output = tokio::select! {
+            biased;
+            () = &mut stop => break,
+            output = outputs.recv() => output,
+        };
+        match output {
+            Some(WsOutput::Event(envelope)) => {
+                // The tap sent this event's frame first.
+                if let Ok(frame) = frames.try_recv() {
+                    capture.event(&envelope, &frame, &mut report).await?;
+                }
+            }
+            Some(WsOutput::Signal(WsSignal::Disconnected { reason, .. })) => {
+                let refused = matches!(
+                    reason,
+                    DisconnectReason::Unauthorized | DisconnectReason::Forbidden
+                );
+                if refused && !was_connected {
+                    return Err(RecorderError::Unauthorized);
+                }
+                let reason = reason.to_string();
+                report(Progress::Disconnected { reason });
+            }
+            Some(WsOutput::Signal(WsSignal::Connected { .. } | WsSignal::Reconnected { .. })) => {
+                was_connected = true;
+                report(Progress::Connected);
+            }
+            // The client only ends with its handle, which is still here.
+            None => break,
+        }
+    }
+    handle.shutdown().await;
+    // What had arrived when `stop` resolved.
+    while let Some(output) = outputs.recv().await {
+        if let WsOutput::Event(envelope) = output
+            && let Ok(frame) = frames.try_recv()
+        {
+            capture.event(&envelope, &frame, &mut report).await?;
+        }
+    }
+
+    // Only a saved envelope says which session and server this is.
+    let Some(session) = capture.session.clone() else {
+        return Err(RecorderError::NoEvents);
+    };
+    if let Some(rest) = rest {
+        capture.rest(&rest, &session, &mut report).await?;
+    }
+    Ok(capture.summary)
 }
 
-/// The UTC date of a Unix time in milliseconds, as `YYYY-MM-DD`.
-fn utc_date(_ms: i64) -> String {
-    String::new()
+/// One run: what was saved so far, and the scrubber all of it went through.
+struct Capture {
+    config: RecorderConfig,
+    /// `<out>/<engine>`.
+    folder: PathBuf,
+    scrubber: Scrubber,
+    /// Saved samples per event and kind.
+    samples: HashMap<(String, String), usize>,
+    /// Saved files per event, for their numbers.
+    files: HashMap<String, usize>,
+    /// The session of the first saved envelope. `None` until the manifest is
+    /// written.
+    session: Option<String>,
+    summary: Summary,
+}
+
+impl Capture {
+    fn new(config: RecorderConfig, folder: PathBuf) -> Self {
+        Self {
+            config,
+            folder,
+            scrubber: Scrubber::new(),
+            samples: HashMap::new(),
+            files: HashMap::new(),
+            session: None,
+            summary: Summary::default(),
+        }
+    }
+
+    /// Saves one envelope, if it is of the right engine and session and its
+    /// kind has room. `frame` is the envelope as the server sent it.
+    async fn event(
+        &mut self,
+        envelope: &Envelope,
+        frame: &str,
+        report: &mut impl FnMut(Progress),
+    ) -> Result<(), RecorderError> {
+        let engine = envelope.engine.unwrap_or_default();
+        if engine != self.config.engine {
+            if self.summary.other_engine == 0 {
+                report(Progress::OtherEngine { engine });
+            }
+            self.summary.other_engine += 1;
+            return Ok(());
+        }
+        let chosen = self.config.session.as_ref();
+        if chosen.is_some_and(|session| *session != envelope.session)
+            // Event names become folders, so only the subscribed ones do.
+            || !DEFAULT_EVENTS.contains(&envelope.event.as_str())
+        {
+            return Ok(());
+        }
+        let Some(environment) = &envelope.environment else {
+            return Ok(());
+        };
+        let Ok(value) = serde_json::from_str::<Value>(frame) else {
+            return Ok(());
+        };
+        if self.session.is_none() {
+            self.manifest(environment, envelope.timestamp, report)
+                .await?;
+            self.session = Some(envelope.session.clone());
+        }
+        let kind = kind::sample_kind(
+            &envelope.event,
+            value.get("payload").unwrap_or(&Value::Null),
+        );
+        let key = (envelope.event.clone(), kind);
+        if self.samples.get(&key).copied().unwrap_or(0) >= SAMPLES_PER_KIND {
+            return Ok(());
+        }
+        let number = self.files.get(&envelope.event).copied().unwrap_or(0) + 1;
+        let file = format!("events/{}/{number:03}.json", envelope.event);
+        let scrubbed = self.scrubber.scrub(value);
+        if self.save(file, &scrubbed, report).await?.is_ok() {
+            *self.samples.entry(key).or_default() += 1;
+            self.files.insert(envelope.event.clone(), number);
+        }
+        Ok(())
+    }
+
+    /// Writes `manifest.json` (R4). The date is the first envelope's.
+    async fn manifest(
+        &mut self,
+        environment: &WahaEnvironment,
+        timestamp: i64,
+        report: &mut impl FnMut(Progress),
+    ) -> Result<(), RecorderError> {
+        // Only a CalVer version: any other text could be anything.
+        let version = environment.waha_version();
+        let manifest = json!({
+            "engine": engine_name(self.config.engine),
+            "version": version.as_ref().map_or("unknown", |version| version.as_str()),
+            "tier": match environment.tier {
+                Tier::Core => "CORE",
+                Tier::Plus => "PLUS",
+                Tier::Unknown => "unknown",
+            },
+            "captured": utc_date(timestamp),
+        });
+        self.save("manifest.json".to_owned(), &manifest, report)
+            .await?
+            .map_err(RecorderError::Manifest)
+    }
+
+    /// The REST responses (R2), of the newest direct chat and group in the
+    /// overview. A failed call costs its own file only.
+    async fn rest(
+        &mut self,
+        rest: &Rest,
+        session: &str,
+        report: &mut impl FnMut(Progress),
+    ) -> Result<(), RecorderError> {
+        const LIMIT: (&str, &str) = ("limit", "20");
+        const MERGE: (&str, &str) = ("merge", "true");
+        let messages = [LIMIT, ("downloadMedia", "false"), MERGE];
+
+        let chats = ["api", session, "chats", "overview"];
+        let overview = rest.get(&chats, &[LIMIT, MERGE]).await;
+        let direct = newest_chat(&overview, &["@c.us", "@lid"]);
+        let group = newest_chat(&overview, &["@g.us"]);
+        self.response("chats-overview", overview, report).await?;
+
+        match &direct {
+            Some(chat) => {
+                let path = ["api", session, "chats", chat, "messages"];
+                let found = rest.get(&path, &messages).await;
+                self.response("messages-direct", found, report).await?;
+            }
+            None => not_recorded("messages-direct", "no direct chat in the overview", report),
+        }
+        match &group {
+            Some(group) => {
+                let path = ["api", session, "chats", group, "messages"];
+                let found = rest.get(&path, &messages).await;
+                self.response("messages-group", found, report).await?;
+                let path = ["api", session, "groups", group];
+                let found = rest.get(&path, &[]).await;
+                self.response("group", found, report).await?;
+                let path = ["api", session, "groups", group, "participants", "v2"];
+                let found = rest.get(&path, &[]).await;
+                self.response("group-participants-v2", found, report)
+                    .await?;
+            }
+            None => {
+                for name in ["messages-group", "group", "group-participants-v2"] {
+                    not_recorded(name, "no group in the overview", report);
+                }
+            }
+        }
+        let contacts = rest
+            .get(&["api", "contacts", "all"], &[("session", session), LIMIT])
+            .await;
+        self.response("contacts-all", contacts, report).await?;
+        let lids = rest.get(&["api", session, "lids"], &[LIMIT]).await;
+        self.response("lids", lids, report).await
+    }
+
+    async fn response(
+        &mut self,
+        name: &str,
+        response: Result<Value, RestError>,
+        report: &mut impl FnMut(Progress),
+    ) -> Result<(), RecorderError> {
+        match response {
+            Ok(value) => {
+                let scrubbed = self.scrubber.scrub(value);
+                // A refusal is reported and counted; the others go on.
+                let _ = self.save(rest_file(name), &scrubbed, report).await?;
+            }
+            Err(error) => not_recorded(name, &error.to_string(), report),
+        }
+        Ok(())
+    }
+
+    /// Writes a scrubbed value, unless its text holds the key or a blocked
+    /// number: then it says why.
+    async fn save(
+        &mut self,
+        file: String,
+        scrubbed: &Value,
+        report: &mut impl FnMut(Progress),
+    ) -> Result<Result<(), Refusal>, RecorderError> {
+        let text = format!("{scrubbed:#}\n");
+        let refusal = if holds_key(&text, &self.config.api_key) {
+            Some(Refusal::ApiKey)
+        } else if self.config.block_list.matches(&text) {
+            Some(Refusal::BlockedNumber)
+        } else {
+            None
+        };
+        if let Some(why) = refusal {
+            self.summary.refused += 1;
+            report(Progress::Refused { file, why });
+            return Ok(Err(why));
+        }
+        write(self.folder.join(&file), text).await?;
+        self.summary.saved += 1;
+        report(Progress::Saved { file });
+        Ok(Ok(()))
+    }
+}
+
+fn rest_file(name: &str) -> String {
+    format!("rest/{name}.json")
+}
+
+fn not_recorded(name: &str, why: &str, report: &mut impl FnMut(Progress)) {
+    report(Progress::NotRecorded {
+        file: rest_file(name),
+        why: why.to_owned(),
+    });
+}
+
+/// The first chat of an overview whose id ends like one of `suffixes`. The
+/// overview lists the newest chat first (research receiving §5.1).
+fn newest_chat(overview: &Result<Value, RestError>, suffixes: &[&str]) -> Option<String> {
+    overview
+        .as_ref()
+        .ok()?
+        .as_array()?
+        .iter()
+        .filter_map(|chat| chat.get("id")?.as_str())
+        .find(|id| suffixes.iter().any(|suffix| id.ends_with(suffix)))
+        .map(str::to_owned)
+}
+
+/// Whether `text` holds the key as it is, as JSON writes it or as a URL does.
+fn holds_key(text: &str, key: &ApiKey) -> bool {
+    let key = key.expose();
+    if key.is_empty() {
+        return false;
+    }
+    let json = Value::from(key).to_string();
+    text.contains(key)
+        || text.contains(json.trim_matches('"'))
+        || text
+            .to_ascii_lowercase()
+            .contains(&crate::url::encode(key).to_ascii_lowercase())
+}
+
+/// Refuses a folder that already has a capture.
+async fn check_unused(folder: &Path) -> Result<(), RecorderError> {
+    let path = folder.to_owned();
+    let used = blocking(folder, move || {
+        Ok(["manifest.json", "events", "rest"]
+            .iter()
+            .any(|name| path.join(name).exists()))
+    })
+    .await?;
+    if used {
+        return Err(RecorderError::AlreadyRecorded(folder.to_owned()));
+    }
+    Ok(())
+}
+
+async fn write(path: PathBuf, text: String) -> Result<(), RecorderError> {
+    let target = path.clone();
+    blocking(&path, move || {
+        if let Some(folder) = target.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::write(&target, text)
+    })
+    .await
+}
+
+/// Runs file work off the async runtime.
+async fn blocking<T: Send + 'static>(
+    path: &Path,
+    work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, RecorderError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|error| Err(std::io::Error::other(error)))
+        .map_err(|source| RecorderError::Write {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+/// The engine's folder under `tools/fixtures/`.
+fn engine_folder(engine: Engine) -> Result<String, RecorderError> {
+    match engine {
+        Engine::Unknown => Err(RecorderError::UnknownEngine),
+        known => Ok(engine_name(known).to_ascii_lowercase()),
+    }
+}
+
+/// The name WAHA uses.
+fn engine_name(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Webjs => "WEBJS",
+        Engine::Wpp => "WPP",
+        Engine::Noweb => "NOWEB",
+        Engine::Gows => "GOWS",
+        Engine::Unknown => "unknown",
+    }
+}
+
+/// The UTC date of a Unix time in milliseconds, as `YYYY-MM-DD` (the
+/// Gregorian calendar: 146,097 days in 400 years, counted from a March).
+fn utc_date(ms: i64) -> String {
+    const DAY_MS: i64 = 86_400_000;
+    const ERA_DAYS: i64 = 146_097;
+    // Days from 0000-03-01 to 1970-01-01.
+    const EPOCH: i64 = 719_468;
+    let days = ms.div_euclid(DAY_MS) + EPOCH;
+    let era = days.div_euclid(ERA_DAYS);
+    let day_of_era = days.rem_euclid(ERA_DAYS);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let march_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * march_month + 2) / 5 + 1;
+    let month = if march_month < 10 {
+        march_month + 3
+    } else {
+        march_month - 9
+    };
+    let year = era * 400 + year_of_era + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 #[cfg(test)]

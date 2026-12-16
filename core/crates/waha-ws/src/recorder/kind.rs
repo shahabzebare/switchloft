@@ -4,8 +4,87 @@
 use serde_json::Value;
 
 /// The kind of `payload`, only to count samples: it is never written.
-pub(crate) fn sample_kind(_event: &str, _payload: &Value) -> String {
-    String::new()
+pub(crate) fn sample_kind(event: &str, payload: &Value) -> String {
+    let text = |pointer: &str| {
+        payload
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    match event {
+        "message.any" | "message.edited" => message_kind(payload),
+        // An empty text means the reaction was removed.
+        "message.reaction" if text("/reaction/text").is_empty() => "removed".to_owned(),
+        "message.reaction" => "added".to_owned(),
+        "message.ack" | "message.ack.group" => text("/ackName").to_owned(),
+        "session.status" => text("/status").to_owned(),
+        "group.v2.participants" => text("/type").to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// A `WAMessage` has no type field (research receiving §4.2): its kind is
+/// where it was sent, what the documented fields say it holds, and what the
+/// engine's own data calls it.
+fn message_kind(payload: &Value) -> String {
+    let field = |name: &str| payload.get(name).filter(|value| !value.is_null());
+    let ids = ["from", "to"].map(|name| field(name).and_then(Value::as_str));
+    let in_group = ids.into_iter().flatten().any(|id| id.ends_with("@g.us"));
+    let body = field("body").and_then(Value::as_str).unwrap_or_default();
+    let mimetype = payload.pointer("/media/mimetype").and_then(Value::as_str);
+    let content = if field("location").is_some() {
+        "location"
+    } else if field("vCards").is_some() {
+        "vcard"
+    } else if let Some(mimetype) = mimetype {
+        mimetype.split(';').next().unwrap_or_default()
+    } else if field("hasMedia").and_then(Value::as_bool) == Some(true) {
+        "media"
+    } else if body.is_empty() {
+        "empty"
+    } else {
+        "text"
+    };
+    format!(
+        "{}|{content}|{}|{}|{}",
+        if in_group { "group" } else { "direct" },
+        if has_mention(body) { "mention" } else { "" },
+        if field("replyTo").is_some() {
+            "reply"
+        } else {
+            ""
+        },
+        engine_type(payload)
+    )
+}
+
+/// Whether `body` has an `@<number>` token.
+fn has_mention(body: &str) -> bool {
+    body.split('@').skip(1).any(|after| {
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        digits >= 6
+    })
+}
+
+/// What `_data` calls the message, so that a poll or a system message doesn't
+/// count as plain text: its `type`, or the fields named `…Message` in the
+/// objects right inside it. No source documents either. A wrong guess only
+/// changes which samples are counted together, never what is saved.
+fn engine_type(payload: &Value) -> String {
+    let Some(data) = payload.get("_data").and_then(Value::as_object) else {
+        return String::new();
+    };
+    if let Some(kind) = data.get("type").and_then(Value::as_str) {
+        return kind.to_owned();
+    }
+    let names: Vec<&str> = data
+        .values()
+        .filter_map(Value::as_object)
+        .flat_map(|inner| inner.keys())
+        .map(String::as_str)
+        .filter(|name| name.contains("Message"))
+        .collect();
+    names.join("+")
 }
 
 #[cfg(test)]

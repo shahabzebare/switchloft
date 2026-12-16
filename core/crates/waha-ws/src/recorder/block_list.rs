@@ -51,8 +51,17 @@ impl BlockList {
     /// # Errors
     ///
     /// [`BlockListError`].
-    pub fn read(_path: &Path, _out: &Path) -> Result<Self, BlockListError> {
-        Ok(Self::default())
+    pub fn read(path: &Path, out: &Path) -> Result<Self, BlockListError> {
+        let read_error = |source| BlockListError::Read {
+            path: path.to_owned(),
+            source,
+        };
+        // Both without links and `..`, so that the comparison holds.
+        let real = path.canonicalize().map_err(read_error)?;
+        if repository_of(out).is_some_and(|repository| real.starts_with(repository)) {
+            return Err(BlockListError::InsideRepository);
+        }
+        Self::parse(&std::fs::read_to_string(&real).map_err(read_error)?)
     }
 
     /// Parses a list: one number per line, in any spelling (`+`, spaces,
@@ -62,15 +71,63 @@ impl BlockList {
     /// # Errors
     ///
     /// [`BlockListError`], naming the line.
-    pub fn parse(_text: &str) -> Result<Self, BlockListError> {
-        Ok(Self::default())
+    pub fn parse(text: &str) -> Result<Self, BlockListError> {
+        let mut numbers = Vec::new();
+        for (line, number) in (1..).zip(text.lines()) {
+            let number = number.trim();
+            if number.is_empty() || number.starts_with('#') {
+                continue;
+            }
+            if !number
+                .chars()
+                .all(|c| c.is_ascii_digit() || is_separator(c))
+            {
+                return Err(BlockListError::NotANumber { line });
+            }
+            let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+            if digits.len() < MIN_DIGITS {
+                return Err(BlockListError::TooShort { line });
+            }
+            numbers.push(digits);
+        }
+        if numbers.is_empty() {
+            return Err(BlockListError::Empty);
+        }
+        Ok(Self(numbers))
     }
 
     /// Whether `text` holds any listed number, also written with spaces,
     /// dots, dashes or brackets between its digits.
-    pub(crate) fn matches(&self, _text: &str) -> bool {
-        false
+    pub(crate) fn matches(&self, text: &str) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        // Separators go and everything else stays, so digits of two values
+        // never come together.
+        let joined: String = text.chars().filter(|&c| !is_separator(c)).collect();
+        self.0.iter().any(|number| joined.contains(number.as_str()))
     }
+}
+
+/// The shortest number a list may hold.
+const MIN_DIGITS: usize = 5;
+
+/// What people put between the digits of a phone number.
+fn is_separator(c: char) -> bool {
+    matches!(c, '+' | ' ' | '.' | '-' | '(' | ')' | '/')
+}
+
+/// The root of the Git repository or worktree that holds `path`, which may
+/// not exist yet.
+fn repository_of(path: &Path) -> Option<PathBuf> {
+    let absolute = std::path::absolute(path).ok()?;
+    let existing = absolute
+        .ancestors()
+        .find_map(|folder| folder.canonicalize().ok())?;
+    let root = existing
+        .ancestors()
+        .find(|folder| folder.join(".git").exists())?;
+    Some(root.to_owned())
 }
 
 #[cfg(test)]

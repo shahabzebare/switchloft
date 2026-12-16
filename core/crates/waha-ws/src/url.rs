@@ -79,6 +79,27 @@ impl fmt::Debug for WsUrl {
     }
 }
 
+/// The `http(s)` base for REST calls, without a trailing `/`: the recorder
+/// uses one base URL for both (spec M3-01, R2).
+///
+/// # Errors
+///
+/// As [`WsUrl::build`].
+#[cfg(feature = "recorder")]
+pub(crate) fn rest_base(base_url: &str) -> Result<String, WsError> {
+    let base = parse_base(base_url)?;
+    let scheme = if base.tls { "https" } else { "http" };
+    Ok(format!("{scheme}://{}{}", base.authority, base.path))
+}
+
+/// `text` percent-encoded for one path segment.
+#[cfg(feature = "recorder")]
+pub(crate) fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    encode_into(text, &mut out);
+    out
+}
+
 /// Appends `text` percent-encoded: only RFC 3986 unreserved characters stay
 /// as they are.
 fn encode_into(text: &str, out: &mut String) {
@@ -299,6 +320,20 @@ mod tests {
         assert!(!shown.contains("s3cr3t"));
         assert!(!format!("{built:?}").contains("s3cr3t"));
         assert!(built.expose().contains("x-api-key=s3cr3t"));
+    }
+
+    #[cfg(feature = "recorder")]
+    #[test]
+    fn rest_base_keeps_the_subpath_and_refuses_what_the_socket_url_does() {
+        for (base, expected) in [
+            ("http://h:3000", "http://h:3000"),
+            ("https://h/waha/", "https://h/waha"),
+            ("HTTPS://h/", "https://h"),
+        ] {
+            assert_eq!(rest_base(base).as_deref(), Ok(expected), "{base}");
+        }
+        assert!(rest_base("https://user:pass@h").is_err());
+        assert_eq!(encode("123@c.us"), "123%40c.us");
     }
 
     proptest! {

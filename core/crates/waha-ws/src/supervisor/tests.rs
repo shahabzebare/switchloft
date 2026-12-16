@@ -20,6 +20,7 @@ use crate::client::WsHandle;
 use crate::config::{Backoff, Heartbeat};
 use crate::event::Event;
 use crate::output::{DisconnectReason, WsOutput, WsSignal};
+use crate::tap::FrameTap;
 use crate::testing::{FakeDial, FixedJitter, Logs, Peer, Script, TokioWallClock};
 
 const fn secs(n: u64) -> Duration {
@@ -62,6 +63,7 @@ impl Harness {
             dial,
             TokioWallClock::new(BASE_MS),
             FixedJitter(0.0),
+            FrameTap::default(),
         );
         Self {
             server,

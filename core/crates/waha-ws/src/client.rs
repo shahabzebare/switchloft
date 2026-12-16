@@ -19,6 +19,7 @@ use crate::connection::network;
 use crate::error::WsError;
 use crate::output::{DisconnectReason, OUTPUT_CAPACITY, WsOutput};
 use crate::supervisor::{self, Dial, Settings};
+use crate::tap::FrameTap;
 use crate::tls;
 use crate::url::WsUrl;
 
@@ -57,6 +58,15 @@ impl WsClient {
     /// query, fragment or user info; an empty events list, `*` or
     /// `engine.event`; an empty session name; bad timings; or no runtime.
     pub fn spawn(config: WsConfig) -> Result<(WsHandle, mpsc::Receiver<WsOutput>), WsError> {
+        Self::spawn_with_tap(config, FrameTap::default())
+    }
+
+    /// [`WsClient::spawn`], with every delivered event's frame also sent to
+    /// `tap`.
+    pub(crate) fn spawn_with_tap(
+        config: WsConfig,
+        tap: FrameTap,
+    ) -> Result<(WsHandle, mpsc::Receiver<WsOutput>), WsError> {
         config.validate()?;
         let url = WsUrl::build(
             &config.base_url,
@@ -78,6 +88,7 @@ impl WsClient {
             NetDial::new(url),
             SystemClock,
             StdJitter::new(),
+            tap,
         ))
     }
 }

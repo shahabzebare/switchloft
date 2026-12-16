@@ -1,15 +1,36 @@
 //! The `record_fixtures` command line (spec M3-01). The API key is never an
 //! argument: shells keep those in their history and other users can list them.
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 
+use tokio_tungstenite::tungstenite::http::Uri;
 use waha_types::Engine;
 
 /// The environment variable that holds the API key.
 pub const KEY_VARIABLE: &str = "WAHA_API_KEY";
 
 /// What `--help` prints.
-pub const USAGE: &str = "";
+pub const USAGE: &str = "\
+Usage: record_fixtures --server URL --engine ENGINE [--rest] [--session NAME]
+                       [--block-list FILE] [--out DIR]
+
+Records scrubbed test fixtures from a real WAHA server into
+tools/fixtures/<engine>/. It connects, saves at most five samples of each
+event and message kind, and stops at Ctrl-C. See docs/fixtures.md.
+
+  --server URL       the server's base URL, with its subpath if it has one
+  --engine ENGINE    WEBJS, NOWEB, GOWS or WPP: what the server runs
+  --rest             at the end, also record the REST responses
+  --session NAME     save only this session's events (default: every session)
+  --block-list FILE  your own list of phone numbers, one per line, kept
+                     outside the repository: a file that contains one is not
+                     written
+  --out DIR          write to DIR/<engine>/ instead
+  -h, --help         show this help
+
+The API key is read from the environment variable WAHA_API_KEY, never from an
+argument.";
 
 /// The parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,14 +60,86 @@ pub struct ArgsError(String);
 /// # Errors
 ///
 /// [`ArgsError`] for a missing, unknown or repeated flag, or a bad value.
-pub fn parse(_args: impl IntoIterator<Item = String>) -> Result<Option<Args>, ArgsError> {
-    Ok(None)
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, ArgsError> {
+    let mut server = None;
+    let mut engine = None;
+    let mut rest = None;
+    let mut session = None;
+    let mut block_list = None;
+    let mut out = None;
+    let mut args = (1..).zip(args);
+    while let Some((position, flag)) = args.next() {
+        let mut value = |flag: &str| {
+            args.next()
+                .map(|(_, value)| value)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| ArgsError(format!("{flag} needs a value")))
+        };
+        match flag.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--server" => set(&mut server, "--server", value("--server")?)?,
+            "--engine" => set(&mut engine, "--engine", parse_engine(&value("--engine")?)?)?,
+            "--rest" => set(&mut rest, "--rest", true)?,
+            "--session" => set(&mut session, "--session", value("--session")?)?,
+            "--block-list" => {
+                let path = PathBuf::from(value("--block-list")?);
+                set(&mut block_list, "--block-list", path)?;
+            }
+            "--out" => set(&mut out, "--out", PathBuf::from(value("--out")?))?,
+            _ => {
+                return Err(ArgsError(format!(
+                    "argument {position} is not a known flag (see --help). \
+                     The API key goes in the environment variable {KEY_VARIABLE}, never here"
+                )));
+            }
+        }
+    }
+    let missing = |flag: &str| ArgsError(format!("{flag} is required (see --help)"));
+    Ok(Some(Args {
+        server: server.ok_or_else(|| missing("--server"))?,
+        engine: engine.ok_or_else(|| missing("--engine"))?,
+        rest: rest.unwrap_or(false),
+        session,
+        block_list,
+        out,
+    }))
+}
+
+/// Stores a flag's value, once.
+fn set<T>(slot: &mut Option<T>, flag: &str, value: T) -> Result<(), ArgsError> {
+    match slot.replace(value) {
+        None => Ok(()),
+        Some(_) => Err(ArgsError(format!("{flag} is given twice"))),
+    }
+}
+
+fn parse_engine(name: &str) -> Result<Engine, ArgsError> {
+    match name.to_ascii_uppercase().as_str() {
+        "WEBJS" => Ok(Engine::Webjs),
+        "NOWEB" => Ok(Engine::Noweb),
+        "GOWS" => Ok(Engine::Gows),
+        "WPP" => Ok(Engine::Wpp),
+        _ => Err(ArgsError(
+            "--engine must be WEBJS, NOWEB, GOWS or WPP".to_owned(),
+        )),
+    }
 }
 
 /// A warning when `server` is `http://` on another machine: the key and the
 /// messages would cross the network unencrypted.
-pub fn plain_http_warning(_server: &str) -> Option<&'static str> {
-    None
+pub fn plain_http_warning(server: &str) -> Option<&'static str> {
+    let uri: Uri = server.parse().ok()?;
+    let is_http = uri
+        .scheme_str()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http"));
+    let host = uri.host()?.trim_matches(['[', ']']);
+    let is_local = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    (is_http && !is_local).then_some(
+        "this server has no TLS: the API key and every message cross the network unencrypted",
+    )
 }
 
 #[cfg(test)]

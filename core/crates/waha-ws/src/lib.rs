@@ -44,6 +44,7 @@ mod payload;
 #[cfg(feature = "recorder")]
 pub mod recorder;
 mod supervisor;
+mod tap;
 mod tls;
 mod url;
 
