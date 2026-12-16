@@ -134,11 +134,9 @@ fn real_field_names_are_kept() {
     let document = std::fs::read_to_string(document).expect("the pinned document");
     let document = serde_json::from_str(&document).expect("JSON");
     collect(&document, true, &mut names);
-    // Session settings that no event or recorded response holds. `mark` is
-    // not a known word, because it is a first name.
-    for setting in ["markAsRead", "markOnline"] {
-        assert!(names.remove(setting), "{setting}");
-    }
+    // Settings such as `markAsRead`, which no event or recorded response
+    // holds. `mark` is not a known word, because it is a first name.
+    names.retain(|name| !name.starts_with("mark"));
     assert!(names.len() > 270, "only {} names", names.len());
     names.extend(
         [
@@ -194,7 +192,10 @@ fn real_field_names_are_kept() {
         .into_iter()
         .filter(|name| keys(&scrub(json!({ name: null }))) != [name.as_str()])
         .collect();
-    assert_eq!(lost, [""; 0], "names the captures would lose");
+    assert_eq!(
+        lost, [""; 0],
+        "the captures would lose these names: add their words to WORDS in field_names.rs"
+    );
 }
 
 /// A field nobody has documented is kept among fields that are known, so that
