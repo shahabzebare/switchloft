@@ -289,18 +289,46 @@ mod tests {
         assert_eq!(LIDS.path(&["default", "1@lid", "extra"]), None);
     }
 
+    /// Nothing listens there, so a request that went out would be `Network`.
+    fn client() -> WahaClient {
+        let base = reqwest::Url::parse("http://127.0.0.1:1").expect("a URL");
+        WahaClient::new(crate::ClientConfig::new(base)).expect("client builds")
+    }
+
+    /// An entry of [`ENDPOINTS`].
+    fn listed(method: Method, path: &str) -> &'static EndpointSpec {
+        let mut endpoints = ENDPOINTS.iter();
+        endpoints
+            .find(|spec| spec.method == method && spec.path_template == path)
+            .expect("an endpoint")
+    }
+
+    /// The contract test doesn't see an endpoint that isn't in the list.
+    #[tokio::test]
+    async fn an_endpoint_that_is_not_in_the_list_is_not_sent() {
+        static STRAY: EndpointSpec = EndpointSpec::new(Method::GET, "/api/stray");
+        // The same request as a listed one, but nothing checks this copy.
+        static COPY: EndpointSpec = EndpointSpec::new(Method::GET, "/api/sessions");
+        let client = client();
+        for endpoint in [&STRAY, &COPY] {
+            let call = client.call(endpoint, Scope::Server, &[]);
+            let result: Result<serde_json::Value, ApiError> = call.send().await;
+            assert!(
+                matches!(result, Err(ApiError::InvalidRequest { .. })),
+                "{}: {result:?}",
+                endpoint.path_template
+            );
+        }
+    }
+
     /// What the contract test checks is what can be sent.
     #[tokio::test]
     async fn a_call_that_does_not_fit_its_endpoint_is_not_sent() {
-        // Nothing listens there, so a request that went out would be `Network`.
-        let base = reqwest::Url::parse("http://127.0.0.1:1").expect("a URL");
-        let client = WahaClient::new(crate::ClientConfig::new(base)).expect("client builds");
-        let call = |values| client.call(&LIDS, Scope::Server, values);
-        let unlisted = [("limit", "1".to_owned()), ("offset", "0".to_owned())];
-        for call in [
-            call(&["default"]),
-            call(&["default", "1@lid"]).query(unlisted),
-        ] {
+        let client = client();
+        let lids = listed(Method::GET, "/api/{session}/lids");
+        let call = |values| client.call(lids, Scope::Server, values);
+        let unlisted = [("limit", "1".to_owned()), ("page", "0".to_owned())];
+        for call in [call(&[]), call(&["default"]).query(unlisted)] {
             let result: Result<serde_json::Value, ApiError> = call.send().await;
             assert!(
                 matches!(result, Err(ApiError::InvalidRequest { .. })),

@@ -7,7 +7,7 @@ mod session_support;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use session_support::{client, received, reply, server_with};
+use session_support::{client, received, reply, server_with, source_files};
 use waha_api::{
     CodeMethod, ContactsSortBy, ENDPOINTS, EditMessageRequest, EndpointSpec, FileInput, FileSource,
     Mention, MessagesQuery, MessagesSortBy, Presence, SeenMessages, SendFileRequest,
@@ -410,4 +410,45 @@ fn every_endpoint_is_listed_once() {
     let names: BTreeSet<String> = ENDPOINTS.iter().map(|spec| name(spec)).collect();
     assert!(!names.is_empty(), "the list is empty");
     assert_eq!(names.len(), ENDPOINTS.len(), "an endpoint is listed twice");
+}
+
+/// `source` without its `endpoints! { … }` blocks. rustfmt puts both ends of a
+/// block at the start of a line.
+fn outside_the_lists(source: &str) -> String {
+    let mut inside = false;
+    let mut outside = String::new();
+    for line in source.lines() {
+        inside |= line.starts_with("endpoints! {");
+        if !inside {
+            outside.push_str(line);
+            outside.push('\n');
+        }
+        inside &= line != "}";
+    }
+    outside
+}
+
+/// `every_endpoint_lists_exactly_what_its_functions_send` only sees the
+/// functions that it calls. So no module may send a request that isn't built
+/// from an endpoint, or declare an endpoint that isn't in `ENDPOINTS`.
+#[test]
+fn nothing_is_sent_except_through_the_list() {
+    let mut problems = Vec::new();
+    let mut declared = 0;
+    for (path, text) in source_files() {
+        // `WahaClient` itself, with the code that sends an endpoint's request.
+        if path.starts_with("client") || path.as_os_str() == "client.rs" {
+            continue;
+        }
+        let outside = outside_the_lists(&text);
+        for raw in [".execute(", "EndpointSpec::new(", "EndpointSpec {"] {
+            if outside.contains(raw) {
+                problems.push(format!("{}: {raw}", path.display()));
+            }
+        }
+        declared += text.matches("EndpointSpec::new(").count();
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+    // Every module's block is in `ENDPOINTS`, and the scan reads them all.
+    assert_eq!(declared, ENDPOINTS.len());
 }
