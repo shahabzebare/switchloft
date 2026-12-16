@@ -11,15 +11,37 @@
 use reqwest::Method;
 use waha_types::{ChatId, MessageId, WaMessage, WahaVersion};
 
+use crate::client::endpoint::{Param, endpoints};
 use crate::models::chat::{ChatSummary, MessagesQuery, ReadMessages};
-use crate::path::segment;
-use crate::{ApiError, Scope, WahaClient};
+use crate::sessions::session_scope;
+use crate::{ApiError, EndpointSpec, WahaClient};
+
+endpoints! {
+    OVERVIEW = EndpointSpec::new(Method::GET, "/api/{session}/chats/overview")
+        .query(&["limit", "offset", "ids", "merge"])
+        .response::<Vec<ChatSummary>>();
+    MESSAGES = EndpointSpec::new(Method::GET, "/api/{session}/chats/{chatId}/messages")
+        .query(&[
+            "limit",
+            "offset",
+            "sortBy",
+            "sortOrder",
+            "filter.timestamp.lte",
+            "filter.timestamp.gte",
+            "downloadMedia",
+            "merge",
+        ])
+        .response::<Vec<WaMessage>>();
+    MESSAGE = EndpointSpec::new(Method::GET, "/api/{session}/chats/{chatId}/messages/{messageId}")
+        .query(&["downloadMedia", "merge"])
+        .response::<WaMessage>();
+    READ = EndpointSpec::new(Method::POST, "/api/{session}/chats/{chatId}/messages/read")
+        .query(&["messages", "days"])
+        .response::<ReadMessages>();
+}
 
 /// The chat id that stands for every chat of the session.
 const ALL_CHATS: &str = "all";
-
-/// A query param. Names can repeat.
-type Param = (&'static str, String);
 
 impl WahaClient {
     /// One page of the session's chats, sorted by the time of their last
@@ -42,8 +64,10 @@ impl WahaClient {
         let mut query = vec![("limit", limit.to_string()), ("offset", offset.to_string())];
         query.extend(ids.iter().map(|id| ("ids", id.to_string())));
         query.extend(self.merge_param());
-        let path = format!("/api/{}/chats/overview", segment(session));
-        self.get(scope(session), &path, &query).await
+        self.call(&OVERVIEW, session_scope(session), &[session])
+            .query(query)
+            .send()
+            .await
     }
 
     /// Messages of one chat: `GET /api/{session}/chats/{chat}/messages`.
@@ -57,8 +81,7 @@ impl WahaClient {
         chat: &ChatId,
         query: &MessagesQuery,
     ) -> Result<Vec<WaMessage>, ApiError> {
-        let path = messages_path(session, &chat.to_string());
-        self.history(session, &path, query).await
+        self.history(session, &chat.to_string(), query).await
     }
 
     /// One message by its full id, with its latest ack:
@@ -78,12 +101,10 @@ impl WahaClient {
         id: &MessageId,
         download_media: bool,
     ) -> Result<WaMessage, ApiError> {
-        let mut query = vec![download_media_param(download_media)];
-        query.extend(self.merge_param());
         // The canonical form, so an `@s.whatsapp.net` id is never sent.
-        let id = segment(&id.canonical_string());
-        let path = format!("{}/{id}", messages_path(session, &chat.to_string()));
-        self.get(scope(session), &path, &query).await
+        let (chat, id) = (chat.to_string(), id.canonical_string());
+        self.one_message([session, &chat, &id], download_media)
+            .await
     }
 
     /// Messages of every chat sent at or after `timestamp_gte` (Unix
@@ -107,8 +128,7 @@ impl WahaClient {
             timestamp_gte: Some(timestamp_gte),
             ..MessagesQuery::new(limit)
         };
-        let path = messages_path(session, ALL_CHATS);
-        self.history(session, &path, &query).await
+        self.history(session, ALL_CHATS, &query).await
     }
 
     /// One message by its bare id (`3EB0…`), in whatever chat it is:
@@ -130,10 +150,7 @@ impl WahaClient {
         session: &str,
         bare_id: &str,
     ) -> Result<WaMessage, ApiError> {
-        let mut query = vec![download_media_param(false)];
-        query.extend(self.merge_param());
-        let path = format!("{}/{}", messages_path(session, ALL_CHATS), segment(bare_id));
-        self.get(scope(session), &path, &query).await
+        self.one_message([session, ALL_CHATS, bare_id], false).await
     }
 
     /// Marks the chat's unread messages as read, which sends read receipts:
@@ -165,24 +182,41 @@ impl WahaClient {
         let mut query: Vec<Param> = Vec::new();
         query.extend(messages.map(|count| ("messages", count.to_string())));
         query.extend(days.map(|days| ("days", days.to_string())));
-        let path = format!("{}/read", messages_path(session, &chat.to_string()));
+        let values = [session, &chat.to_string()];
         // The client reads an empty body as `null`.
         let read: Option<ReadMessages> = self
-            .send_query(scope(session), Method::POST, &path, &query)
+            .call(&READ, session_scope(session), &values)
+            .query(query)
+            .send()
             .await?;
         Ok(read.unwrap_or_default())
     }
 
-    /// A page of messages from `path`, one chat's or every chat's.
+    /// A page of messages of one chat, or of [`ALL_CHATS`].
     async fn history(
         &self,
         session: &str,
-        path: &str,
+        chat: &str,
         query: &MessagesQuery,
     ) -> Result<Vec<WaMessage>, ApiError> {
-        let mut params = history_params(query);
-        params.extend(self.merge_param());
-        self.get(scope(session), path, &params).await
+        self.call(&MESSAGES, session_scope(session), &[session, chat])
+            .query(history_params(query))
+            .query(self.merge_param())
+            .send()
+            .await
+    }
+
+    /// The message at `[session, chat, message]`.
+    async fn one_message(
+        &self,
+        at: [&str; 3],
+        download_media: bool,
+    ) -> Result<WaMessage, ApiError> {
+        self.call(&MESSAGE, session_scope(at[0]), &at)
+            .query([download_media_param(download_media)])
+            .query(self.merge_param())
+            .send()
+            .await
     }
 
     /// [`merge_param`] for the recorded version, as a query param (R6). It is
@@ -202,16 +236,6 @@ impl WahaClient {
 /// [`WahaClient::set_server_version`], so callers don't pass it.
 pub fn merge_param(version: &WahaVersion) -> Option<bool> {
     (*version >= WahaVersion::V2026_3_1).then_some(true)
-}
-
-/// The session's own rate-limit bucket.
-fn scope(session: &str) -> Scope {
-    Scope::Session(session.to_owned())
-}
-
-/// `/api/{session}/chats/{chat}/messages`, with both segments escaped (R7).
-fn messages_path(session: &str, chat: &str) -> String {
-    format!("/api/{}/chats/{}/messages", segment(session), segment(chat))
 }
 
 fn download_media_param(download_media: bool) -> Param {

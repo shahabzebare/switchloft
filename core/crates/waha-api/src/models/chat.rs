@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 use serde_json::Value;
+use waha_types::wire_model;
 
 use super::null_as_default;
 
@@ -31,6 +32,8 @@ pub struct ChatSummary {
     #[serde(rename = "_chat")]
     pub chat: Option<Value>,
 }
+
+wire_model!(response ChatSummary { id, name, picture, last_message, chat = "_chat" });
 
 /// The params of [`WahaClient::chat_messages`](crate::WahaClient::chat_messages).
 ///
@@ -137,3 +140,5 @@ pub struct ReadMessages {
     #[serde(default, deserialize_with = "null_as_default")]
     pub ids: Vec<String>,
 }
+
+wire_model!(response ReadMessages { ids });

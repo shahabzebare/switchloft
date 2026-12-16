@@ -52,7 +52,7 @@ pub use client::{WsClient, WsHandle};
 pub use config::{ApiKey, Backoff, DEFAULT_EVENTS, Heartbeat, Scope, WsConfig};
 pub use envelope::Envelope;
 pub use error::WsError;
-pub use event::Event;
+pub use event::{EVENT_MODELS, Event, EventModel};
 pub use output::{DisconnectReason, OUTPUT_CAPACITY, WsOutput, WsSignal};
 pub use payload::{
     CallData, ChatArchive, ChatPresences, GroupInfo, GroupJoin, GroupLeave, GroupParticipantsEvent,

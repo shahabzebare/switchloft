@@ -11,7 +11,7 @@ use std::fmt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Number, Value};
-use waha_types::{MeInfo, SessionStatus};
+use waha_types::{MeInfo, SessionStatus, Shape, WireType, wire_model};
 
 use super::null_as_default;
 
@@ -60,6 +60,10 @@ pub struct SessionInfo {
     pub apps: Option<Vec<App>>,
 }
 
+wire_model!(response SessionInfo {
+    name, status, me, assigned_worker, presence, timestamps, config, apps,
+});
+
 /// `SessionInfo.timestamps`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,6 +74,8 @@ pub struct SessionTimestamps {
     #[serde(default, deserialize_with = "lenient_whole_number")]
     pub activity: Option<i64>,
 }
+
+wire_model!(response SessionTimestamps { activity });
 
 fn lenient_whole_number<'de, D: Deserializer<'de>>(
     deserializer: D,
@@ -92,6 +98,8 @@ pub struct SessionDto {
     pub config: Option<SessionConfig>,
 }
 
+wire_model!(response SessionDto { name, status, config });
+
 /// The body of `POST /api/sessions`. A part that is `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +118,8 @@ pub struct SessionCreateRequest {
     pub apps: Option<Vec<App>>,
 }
 
+wire_model!(request SessionCreateRequest { name, start, config, apps });
+
 /// The body of `PUT /api/sessions/{s}`. A part that is `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,6 +131,8 @@ pub struct SessionUpdateRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apps: Option<Vec<App>>,
 }
+
+wire_model!(request SessionUpdateRequest { config, apps });
 
 /// One field of a session's config, kept so that it goes back to WAHA as it
 /// came: a missing key stays missing, `null` stays `null`, and a value this
@@ -154,6 +166,15 @@ impl<T> ConfigField<T> {
 impl<T> From<T> for ConfigField<T> {
     fn from(value: T) -> Self {
         ConfigField::Set(value)
+    }
+}
+
+/// Like an `Option`: a missing key stays missing.
+impl<T: WireType> WireType for ConfigField<T> {
+    const OPTIONAL: bool = true;
+
+    fn shape() -> Shape {
+        T::shape()
     }
 }
 
@@ -230,6 +251,10 @@ pub struct SessionConfig {
     pub extra: Map<String, Value>,
 }
 
+wire_model!(request SessionConfig {
+    metadata, proxy, debug, ignore, client, noweb, gows, webjs, webhooks,
+} open { extra });
+
 /// `SessionConfig.proxy`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -247,6 +272,8 @@ pub struct ProxyConfig {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+wire_model!(request ProxyConfig { server, username, password } open { extra });
 
 /// `SessionConfig.ignore`: `true` drops the events (and on GOWS and NOWEB the
 /// storage) of that chat type. The server's defaults apply to what is left
@@ -271,6 +298,8 @@ pub struct IgnoreConfig {
     pub extra: Map<String, Value>,
 }
 
+wire_model!(request IgnoreConfig { status, groups, channels, broadcast } open { extra });
+
 /// `SessionConfig.client`: the name in "Linked devices". GOWS ignores it and
 /// reads the server's environment instead.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,6 +316,8 @@ pub struct ClientDeviceConfig {
     pub extra: Map<String, Value>,
 }
 
+wire_model!(request ClientDeviceConfig { device_name, browser_name } open { extra });
+
 /// `SessionConfig.noweb`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -302,6 +333,8 @@ pub struct NowebConfig {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+wire_model!(request NowebConfig { mark_online, store } open { extra });
 
 /// `SessionConfig.noweb.store`. Don't change it after pairing: the chat
 /// history can be lost.
@@ -321,6 +354,8 @@ pub struct NowebStoreConfig {
     pub extra: Map<String, Value>,
 }
 
+wire_model!(request NowebStoreConfig { enabled, full_sync } open { extra });
+
 /// `SessionConfig.gows`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -332,6 +367,8 @@ pub struct GowsConfig {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+wire_model!(request GowsConfig { storage } open { extra });
 
 /// `SessionConfig.gows.storage`: what GOWS stores. A key that is missing or
 /// `null` means enabled.
@@ -361,6 +398,10 @@ pub struct GowsStorageConfig {
     pub extra: Map<String, Value>,
 }
 
+wire_model!(request GowsStorageConfig {
+    messages, groups, chats, labels, contacts, message_secrets,
+} open { extra });
+
 /// `SessionConfig.webjs`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -373,6 +414,8 @@ pub struct WebjsConfig {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+wire_model!(request WebjsConfig { tags_events_on } open { extra });
 
 /// One entry of `SessionConfig.webhooks` (research receiving §1.2).
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,6 +441,8 @@ pub struct WebhookConfig {
     pub extra: Map<String, Value>,
 }
 
+wire_model!(request WebhookConfig { url, events, hmac, retries, custom_headers } open { extra });
+
 /// `hmac` of a webhook.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -409,6 +454,8 @@ pub struct WebhookHmac {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+wire_model!(request WebhookHmac { key } open { extra });
 
 /// `retries` of a webhook.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,6 +475,8 @@ pub struct WebhookRetries {
     pub extra: Map<String, Value>,
 }
 
+wire_model!(request WebhookRetries { policy, delay_seconds, attempts } open { extra });
+
 /// One entry of a webhook's `customHeaders`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -442,6 +491,8 @@ pub struct WebhookHeader {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+wire_model!(request WebhookHeader { name, value } open { extra });
 
 /// An app of a session (research sessions §4.3).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -463,6 +514,8 @@ pub struct App {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+wire_model!(request App { id, session, app, config, enabled } open { extra });
 
 opaque_debug!(
     SessionConfig,

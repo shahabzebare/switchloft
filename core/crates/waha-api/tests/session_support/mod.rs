@@ -1,10 +1,13 @@
 //! Helpers for the server, session and pairing tests: a client for a wiremock
-//! server, checks on the one request it received, and log capture.
+//! server, checks on the one request it received, log capture, and the crate's
+//! source files.
 
 #![allow(dead_code, reason = "each test binary uses only some of the helpers")]
 
+use std::fs;
 use std::io::{self, Write};
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -165,4 +168,24 @@ impl LogCapture {
         let bytes = self.logs.0.lock().unwrap_or_else(PoisonError::into_inner);
         String::from_utf8_lossy(&bytes).into_owned()
     }
+}
+
+/// Every `.rs` file of this crate, by its path in `src/`, with its text.
+pub fn source_files() -> Vec<(PathBuf, String)> {
+    fn collect(dir: &Path, src: &Path, files: &mut Vec<(PathBuf, String)>) {
+        for entry in fs::read_dir(dir).expect("the source folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                collect(&path, src, files);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let text = fs::read_to_string(&path).expect("UTF-8 source");
+                let name = path.strip_prefix(src).expect("under src").to_owned();
+                files.push((name, text));
+            }
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&src, &src, &mut files);
+    files
 }

@@ -3,13 +3,12 @@
 
 mod session_support;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 use session_support::{
     Expected, KEY, LogCapture, ODD_NAME, ODD_NAME_ENCODED, assert_only_request,
-    assert_session_scope, client, received, reply, server_with,
+    assert_session_scope, client, received, reply, server_with, source_files,
 };
 use waha_api::{
     ApiError, App, ConfigField, SessionConfig, SessionCreateRequest, SessionDto,
@@ -659,30 +658,14 @@ async fn calls_that_ignore_the_body_still_return_errors() {
     }
 }
 
-/// Every `.rs` file under `dir`, with its text.
-fn sources(dir: &Path) -> Vec<(PathBuf, String)> {
-    let mut files = Vec::new();
-    for entry in fs::read_dir(dir).expect("the source folder") {
-        let path = entry.expect("an entry").path();
-        if path.is_dir() {
-            files.extend(sources(&path));
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            let text = fs::read_to_string(&path).expect("UTF-8 source");
-            files.push((path, text));
-        }
-    }
-    files
-}
-
 #[test]
 fn deprecated_session_routes_are_only_in_compat() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let files = sources(&src);
+    let files = source_files();
     let holding = |route: &str| -> Vec<&Path> {
         files
             .iter()
             .filter(|(_, text)| text.contains(route))
-            .map(|(path, _)| path.strip_prefix(&src).expect("under src"))
+            .map(|(path, _)| path.as_path())
             .collect()
     };
     for route in ["/api/sessions/start", "/api/sessions/stop"] {

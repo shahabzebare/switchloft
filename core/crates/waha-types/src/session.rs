@@ -17,6 +17,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use crate::{wire_leaf, wire_model};
+
 /// A session's state. Unknown statuses from a newer WAHA keep their string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SessionStatus {
@@ -96,6 +98,8 @@ pub struct StatusEntry {
     pub timestamp: Option<i64>,
 }
 
+wire_model!(response StatusEntry { status, timestamp });
+
 /// `WASessionStatusBody`: the `session.status` event payload (research
 /// receiving §4.1, sessions §4.11).
 ///
@@ -117,6 +121,8 @@ pub struct SessionStatusBody {
     /// What the status carries.
     pub data: StatusData,
 }
+
+wire_model!(response SessionStatusBody { name, status, statuses, data });
 
 /// `SessionStatusBody` as sent, before `data` is typed.
 #[derive(Deserialize)]
@@ -341,6 +347,10 @@ pub struct PasskeyChallenge {
     pub extensions: Option<Value>,
 }
 
+wire_model!(response PasskeyChallenge {
+    challenge, timeout, rp_id, allow_credentials, user_verification, extensions,
+});
+
 impl fmt::Debug for PasskeyChallenge {
     /// Like a derived `Debug`, but the challenge prints as `***`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -378,6 +388,8 @@ pub struct PasskeyCredential {
     #[serde(default, deserialize_with = "crate::de::null_as_default")]
     pub transports: Vec<String>,
 }
+
+wire_model!(response PasskeyCredential { id, kind = "type", transports });
 
 /// GOWS's `data.reason` on `FAILED` (research sessions §4.12, engines §2.7).
 ///
@@ -492,6 +504,8 @@ pub struct ReachoutTimelock {
     pub time_enforcement_ends: Option<i64>,
 }
 
+wire_model!(response ReachoutTimelock { enforcement_type, is_active, time_enforcement_ends });
+
 /// `MessageCappingData`: once capped, sends to new contacts fail with error
 /// 475 until the cycle ends (research sessions §4.5).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -512,6 +526,10 @@ pub struct MessageCapping {
     /// One-time engagement status, informational.
     pub ote_status: Option<String>,
 }
+
+wire_model!(response MessageCapping {
+    capping_status, total_quota, used_quota, cycle_start, cycle_end, mv_status, ote_status,
+});
 
 /// `cappingStatus`, an open set.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -575,6 +593,11 @@ pub struct MeInfo {
     #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub message_capping: Option<MessageCapping>,
 }
+
+wire_model!(response MeInfo { id, lid, jid, push_name, reachout_timelock, message_capping });
+
+// `StatusData` depends on the status, so WAHA declares no fields for it.
+wire_leaf!(SessionStatus, StatusData, CappingStatus);
 
 #[cfg(test)]
 mod tests {

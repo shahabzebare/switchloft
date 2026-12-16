@@ -465,6 +465,8 @@ impl FromStr for MessageId {
     }
 }
 
+crate::wire_leaf!(ChatId, MessageId);
+
 #[cfg(test)]
 mod tests {
     use super::*;
