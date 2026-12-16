@@ -55,6 +55,8 @@ const LIST_BY_SERVER: &str = concat!(
 
 const KEYS_BY_SERVER: &str = "SELECT name FROM sessions WHERE server_id = ?1 ORDER BY name";
 
+const COUNT_BY_SERVER: &str = "SELECT count(*) FROM sessions WHERE server_id = ?1";
+
 /// A session row.
 ///
 /// **Privacy:** `me_id`, `me_lid` and `me_pushname` identify the account:
@@ -288,8 +290,11 @@ pub fn keys_by_server(
 /// # Errors
 ///
 /// Any SQLite error.
-pub fn count_by_server(_conn: &ReadConn<'_>, _server: ServerId) -> Result<u32, StoreError> {
-    Ok(0)
+pub fn count_by_server(conn: &ReadConn<'_>, server: ServerId) -> Result<u32, StoreError> {
+    Ok(conn
+        .inner
+        .prepare_cached(COUNT_BY_SERVER)?
+        .query_row([server.to_string()], |row| row.get(0))?)
 }
 
 /// A stored color.

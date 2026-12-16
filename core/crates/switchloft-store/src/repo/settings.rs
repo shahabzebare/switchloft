@@ -11,6 +11,8 @@ const GET: &str = "SELECT value_json FROM settings WHERE key = ?1";
 const SET: &str = "INSERT INTO settings (key, value_json) VALUES (?1, ?2) \
      ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json";
 
+const LIST: &str = "SELECT key, value_json FROM settings ORDER BY key";
+
 const DELETE: &str = "DELETE FROM settings WHERE key = ?1";
 
 /// The value stored under `key`, if any.
@@ -29,13 +31,21 @@ pub fn get(conn: &ReadConn<'_>, key: &str) -> Result<Option<Value>, StoreError> 
         .transpose()
 }
 
-/// Every setting with its value, by key.
+/// Every setting by key, with its value as the JSON text that is stored.
+///
+/// A text that isn't JSON comes along too: one bad value must not hide the
+/// other settings. Whoever decodes the values finds it.
 ///
 /// # Errors
 ///
-/// [`StoreError::Corrupt`] when a stored text isn't JSON, or any SQLite error.
-pub fn list(_conn: &ReadConn<'_>) -> Result<Vec<(String, Value)>, StoreError> {
-    Ok(Vec::new())
+/// Any SQLite error.
+pub fn list(conn: &ReadConn<'_>) -> Result<Vec<(String, String)>, StoreError> {
+    let settings = conn
+        .inner
+        .prepare_cached(LIST)?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(settings)
 }
 
 /// Stores `value` under `key`, replacing any earlier value.
@@ -144,20 +154,22 @@ mod tests {
         let conn = support::migrated_conn(&dir);
         let r = ReadConn::new(&conn);
         assert_eq!(list(&r).expect("lists"), [], "nothing is stored yet");
-        for (key, value) in [("language", json!("ar")), ("appearance.theme", json!("dark"))] {
+        for (key, value) in [
+            ("language", json!("ar")),
+            ("appearance.theme", json!("dark")),
+        ] {
             set(&WriteConn::new(&conn), key, &value).expect("stores");
         }
+        conn.execute(
+            "UPDATE settings SET value_json = 'not json' WHERE key = 'language'",
+            [],
+        )
+        .expect("updates");
+        let expected = [("appearance.theme", "\"dark\""), ("language", "not json")];
         assert_eq!(
-            list(&r).expect("lists"),
-            [
-                ("appearance.theme".to_owned(), json!("dark")),
-                ("language".to_owned(), json!("ar")),
-            ]
+            list(&r).expect("a bad value doesn't hide the others"),
+            expected.map(|(key, text)| (key.to_owned(), text.to_owned()))
         );
-        conn.execute("UPDATE settings SET value_json = 'x' WHERE key = 'language'", [])
-            .expect("updates");
-        let error = list(&r).expect_err("not JSON");
-        assert!(matches!(error, StoreError::Corrupt { .. }), "{error:?}");
     }
 
     #[test]
