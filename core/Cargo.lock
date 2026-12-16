@@ -2606,6 +2606,7 @@ version = "0.0.0"
 dependencies = [
  "flutter_rust_bridge",
  "image",
+ "rusqlite",
  "serde",
  "serde_json",
  "switchloft-core",

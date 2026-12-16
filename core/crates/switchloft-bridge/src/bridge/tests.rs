@@ -48,6 +48,14 @@ impl TempDir {
         path.to_str().expect("UTF-8").to_owned()
     }
 
+    /// Runs SQL on the closed database.
+    fn sql(&self, sql: &str) {
+        let path = self.0.join("data").join("store.db");
+        let conn = rusqlite::Connection::open(path).expect("opens");
+        conn.busy_timeout(WAIT).expect("sets the timeout");
+        conn.execute_batch(sql).expect("runs");
+    }
+
     fn config(&self) -> InitConfig {
         InitConfig {
             app_data_dir: self.sub("data"),
@@ -213,12 +221,55 @@ async fn a_failed_init_can_be_tried_again() {
         .await
         .expect_err("a file is where the folder should be");
     assert_eq!(error.code, ErrorCode::Store);
+    let (what, why) = error.message.split_once(": ").expect("says why, too");
+    assert_eq!(what, "store I/O failed");
+    assert!(!why.is_empty());
 
     std::fs::remove_file(dir.sub("data")).expect("removes");
     bridge
         .init(dir.config(), Keys::in_memory(), no_logs)
         .await
         .expect("starts");
+}
+
+/// A database from a newer app can't be opened. The message says so, or the
+/// user would never find out that an update is all it takes.
+#[tokio::test]
+async fn a_database_from_a_newer_app_is_named_as_the_reason() {
+    let dir = TempDir::new();
+    started(&dir, Keys::in_memory()).await;
+    dir.sql("PRAGMA user_version = 99");
+    let error = Bridge::new()
+        .init(dir.config(), Keys::in_memory(), no_logs)
+        .await
+        .expect_err("too new");
+    assert_eq!(error.code, ErrorCode::Store);
+    assert!(error.message.contains("too high"), "{error:?}");
+}
+
+/// The servers are read after `init`. When that fails, only the stream can
+/// say so.
+#[tokio::test]
+async fn an_error_in_the_background_is_an_event() {
+    let dir = TempDir::new();
+    started(&dir, Keys::in_memory()).await;
+    dir.sql(
+        "INSERT INTO servers (id, name, base_url, engine, tier, insecure_http)
+         VALUES ('not an id', 'x', 'x', 'GOWS', 'CORE', 0)",
+    );
+    let bridge = started(&dir, Keys::in_memory()).await;
+    let mut stream = Stream::of(&bridge);
+    let told = stream
+        .until("the error", |event| matches!(event, UiEvent::Error(_)))
+        .await;
+    let error = bridge
+        .core()
+        .expect("runs")
+        .list_servers()
+        .await
+        .expect_err("the same error");
+    assert_eq!(error.code, ErrorCode::Store);
+    assert_eq!(told, [UiEvent::Error(error)]);
 }
 
 /// Before `init` every call says so, and the stream too: the generated Dart
