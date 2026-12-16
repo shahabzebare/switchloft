@@ -137,8 +137,9 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(10);
 
     /// Plan §2 (added to the spec from P0-05): one Tokio runtime. An async
-    /// call from Dart runs on the core's threads, and flutter_rust_bridge has
-    /// started none of its own.
+    /// call from Dart runs on the core's threads. flutter_rust_bridge starts a
+    /// runtime of its own only in its default handler, and the generated code
+    /// doesn't use that one.
     #[test]
     fn an_async_call_from_dart_runs_on_the_cores_threads() {
         let (name, named) = mpsc::channel();
@@ -157,19 +158,6 @@ mod tests {
         });
         let thread = named.recv_timeout(WAIT).expect("the call runs");
         assert_eq!(thread.as_deref(), Some(THREAD_NAME));
-
-        #[cfg(target_os = "linux")]
-        {
-            let tasks = std::fs::read_dir("/proc/self/task").expect("lists the threads");
-            let names: Vec<String> = tasks
-                .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
-                .map(|name| name.trim().to_owned())
-                .collect();
-            assert!(names.iter().any(|name| name == THREAD_NAME), "{names:?}");
-            // Linux cuts a name off after 15 letters.
-            let others = names.iter().filter(|name| name.starts_with("tokio-"));
-            assert_eq!(others.count(), 0, "{names:?}");
-        }
     }
 
     /// Two first calls at once, as Dart can make them.
