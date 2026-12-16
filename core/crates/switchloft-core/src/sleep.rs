@@ -322,11 +322,11 @@ pub(crate) mod tests {
         let wakes = Wakes::new(Arc::clone(&clock) as Arc<dyn Clock>);
         clock.move_by(Duration::from_secs(600));
         let at = wakes.now();
-        clock.move_by(Duration::from_secs(4));
+        clock.move_by(Duration::from_secs(14));
         assert!(wakes.tick());
         assert!(!wakes.resume(at));
         clock.move_by(Duration::from_secs(5));
-        assert!(!wakes.tick(), "the timer goes on from its own last look");
+        assert!(!wakes.tick(), "19 s after the signal, 5 s after the tick");
     }
 
     /// A wake-up that seems to be in the future says nothing about this one.

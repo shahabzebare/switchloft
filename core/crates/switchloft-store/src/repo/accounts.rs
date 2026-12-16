@@ -479,6 +479,28 @@ mod tests {
         assert!(claim_as(&conn, &key, A_LID, None), "and back");
         assert!(claim_as(&conn, &key, B, Some(B_LID)));
         assert!(!claim_as(&conn, &key, B, None), "it has a phone number now");
+
+        // Also when it comes with the account's return.
+        let work = support::session_key(key.server, "work");
+        claim_as(&conn, &work, A, None);
+        claim_as(&conn, &work, B, None);
+        assert!(claim_as(&conn, &work, A, Some(A_LID)));
+        assert!(claim_as(&conn, &work, B_LID, None), "not A's LID");
+    }
+
+    /// The stored account can be the one that has only a LID. An alias of its
+    /// session then tells its phone number.
+    #[test]
+    fn an_account_stored_by_its_lid_is_compared_by_its_known_phone_number() {
+        let dir = TempDir::new("account-lid-alias");
+        let (conn, key) = seeded(&dir);
+        add_chat(&conn, &key, "15550003333", "alpha");
+        claim_as(&conn, &key, A_LID, None);
+        aliases::upsert(&WriteConn::new(&conn), &key, &id(A_LID), &id(A)).expect("stores");
+        assert!(claim_as(&conn, &key, B, None));
+        assert_eq!(drafts(&conn, &ChatFilter::Session(key.clone())), [""; 0]);
+        assert!(claim_as(&conn, &key, A, None), "its aliases went along");
+        assert_eq!(drafts(&conn, &ChatFilter::Session(key)), ["draft alpha"]);
     }
 
     /// R2: nothing changes before the new account is certain. A phone number
