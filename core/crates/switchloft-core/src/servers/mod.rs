@@ -610,7 +610,18 @@ impl Servers {
     ///
     /// [`StoreError`] when the database can't be read.
     pub async fn list(&self) -> Result<Vec<ServerView>, StoreError> {
-        Ok(Vec::new())
+        let rows = self.inner.store.read(|conn| {
+            let rows = servers::list(conn)?.into_iter();
+            rows.map(|row| {
+                let count = stored_sessions::count_by_server(conn, row.id)?;
+                Ok((row, count))
+            })
+            .collect::<Result<Vec<_>, StoreError>>()
+        });
+        let views = rows.await?.into_iter();
+        Ok(views
+            .map(|(server, session_count)| self.view_with(server, session_count))
+            .collect())
     }
 
     /// A stored server, as [`Servers::add`] and [`Servers::update`] return it,
@@ -619,10 +630,24 @@ impl Servers {
     /// A number that can't be read is 0, and the log says so. What the caller
     /// asked for is done by then, so it is no reason to report a failure.
     pub async fn view(&self, server: Server) -> ServerView {
+        let id = server.id;
+        let count = self
+            .inner
+            .store
+            .read(move |conn| stored_sessions::count_by_server(conn, id))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(server = %id, %error, "the sessions were not counted");
+                0
+            });
+        self.view_with(server, count)
+    }
+
+    fn view_with(&self, server: Server, session_count: u32) -> ServerView {
         ServerView {
+            state: self.state(server.id),
             server,
-            state: None,
-            session_count: 0,
+            session_count,
         }
     }
 

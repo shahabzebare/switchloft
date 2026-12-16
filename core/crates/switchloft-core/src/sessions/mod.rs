@@ -65,6 +65,9 @@ pub(crate) struct LiveSessions {
     /// The account each session's events have named since the last connect.
     /// Almost every event repeats it, and only a change is worth a write.
     accounts: HashMap<String, Account>,
+    /// Whether the server has more or fewer sessions than when somebody last
+    /// asked ([`LiveSessions::take_new_count`]).
+    has_new_count: bool,
 }
 
 impl LiveSessions {
@@ -84,6 +87,7 @@ impl LiveSessions {
             request: JoinSet::new(),
             waiting: Vec::new(),
             accounts: HashMap::new(),
+            has_new_count: false,
         }
     }
 
@@ -140,6 +144,12 @@ impl LiveSessions {
         self.store_said(waiting, accounts.collect()).await;
     }
 
+    /// Whether the number of the server's sessions has changed since the last
+    /// call.
+    pub(crate) fn take_new_count(&mut self) -> bool {
+        std::mem::take(&mut self.has_new_count)
+    }
+
     /// Whether another event can be handled. If not, finish the resync first.
     pub(crate) fn has_room(&self) -> bool {
         self.waiting.len() < MAX_WAITING
@@ -175,7 +185,27 @@ impl LiveSessions {
         }
     }
 
-    async fn store_list(&self, listed: Vec<SessionInfo>) {
+    /// [`Changes::write`] for what changes the server's sessions. It keeps for
+    /// [`LiveSessions::take_new_count`] whether there are more or fewer now.
+    async fn write<F>(&mut self, op: F) -> Result<(), StoreError>
+    where
+        F: FnOnce(&WriteConn<'_>) -> Result<Vec<UiEvent>, StoreError> + Send + 'static,
+    {
+        let server = self.server;
+        let is_new = self
+            .changes
+            .write(move |conn| {
+                let before = sessions::count_by_server(conn, server)?;
+                let events = op(conn)?;
+                let after = sessions::count_by_server(conn, server)?;
+                Ok((before != after, events))
+            })
+            .await?;
+        self.has_new_count |= is_new;
+        Ok(())
+    }
+
+    async fn store_list(&mut self, listed: Vec<SessionInfo>) {
         let accounts: Vec<_> = listed
             .iter()
             .filter_map(|info| {
@@ -185,8 +215,7 @@ impl LiveSessions {
             .collect();
         let (server, is_whole_list) = (self.server, self.scope == KeyScope::Admin);
         let stored = self
-            .changes
-            .write(move |conn| Ok(((), reconcile(conn, server, listed, is_whole_list)?)))
+            .write(move |conn| reconcile(conn, server, listed, is_whole_list))
             .await;
         match stored {
             Ok(()) => tracing::debug!(%server, "the sessions were resynced"),
@@ -202,7 +231,7 @@ impl LiveSessions {
     /// Stores what events have said, in one write: the statuses in the order
     /// they came, then the accounts. Returns whether it is stored.
     async fn store_said(
-        &self,
+        &mut self,
         statuses: Vec<StatusReport>,
         accounts: Vec<(SessionKey, Account)>,
     ) -> bool {
@@ -210,7 +239,6 @@ impl LiveSessions {
             return true;
         }
         let stored = self
-            .changes
             .write(move |conn| {
                 let mut events = Vec::new();
                 for report in statuses {
@@ -219,7 +247,7 @@ impl LiveSessions {
                 for (key, account) in &accounts {
                     events.extend(status::store_account(conn, key, account)?);
                 }
-                Ok(((), events))
+                Ok(events)
             })
             .await;
         if let Err(error) = &stored {

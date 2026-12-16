@@ -227,7 +227,7 @@ async fn by_hand(app: &App, mock: &MockHandle) -> (Server, Pump, WahaClient) {
 async fn resync(pump: &mut Pump, server: ServerId) {
     pump.handle(WsOutput::Signal(WsSignal::Connected { server }))
         .await;
-    within("the resync ends", pump.finish_resync()).await;
+    within("the resync ends", pump.await_resync()).await;
 }
 
 // ---- Resyncs (R1, R10) -------------------------------------------------------
@@ -553,7 +553,7 @@ async fn an_account_that_arrives_before_the_list_wins() {
         ..envelope()
     };
     pump.handle(WsOutput::Event(Box::new(event))).await;
-    within("the resync ends", pump.finish_resync()).await;
+    within("the resync ends", pump.await_resync()).await;
     let row = app.session(server.id).await;
     assert_eq!(row.me_id, ChatId::parse("22222222222@c.us").ok());
     assert_eq!(row.me_pushname.as_deref(), Some("New"));
