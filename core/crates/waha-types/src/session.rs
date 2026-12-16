@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 /// A session's state. Unknown statuses from a newer WAHA keep their string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -229,7 +229,28 @@ impl StatusData {
     /// Never log it.
     #[must_use]
     pub fn to_json(&self) -> Option<Value> {
-        None
+        Some(match self {
+            StatusData::None => return None,
+            StatusData::PasskeyChallenge(challenge) => challenge.to_json(),
+            StatusData::PasskeyConfirmation { code } => json!({ "code": code }),
+            StatusData::Working {
+                reachout_timelock,
+                message_capping,
+            } => object([
+                (
+                    "reachoutTimelock",
+                    reachout_timelock.as_ref().map(ReachoutTimelock::to_json),
+                ),
+                (
+                    "messageCapping",
+                    message_capping.as_ref().map(MessageCapping::to_json),
+                ),
+            ]),
+            StatusData::Failed { reason } => {
+                json!({ "reason": reason.as_ref().map(|reason| &reason.raw) })
+            }
+            StatusData::Raw(data) => data.clone(),
+        })
     }
 
     /// `{reachoutTimelock?, messageCapping?}`. Each key decodes on its own:
@@ -295,6 +316,14 @@ impl fmt::Debug for StatusData {
     }
 }
 
+/// A JSON object with the fields that have a value.
+fn object<const N: usize>(fields: [(&str, Option<Value>); N]) -> Value {
+    let fields = fields
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?)));
+    Value::Object(fields.collect::<Map<_, _>>())
+}
+
 /// Stands in for a secret in `Debug` output: it prints `***`.
 struct Redacted;
 
@@ -355,6 +384,33 @@ pub struct PasskeyChallenge {
     pub extensions: Option<Value>,
 }
 
+impl PasskeyChallenge {
+    /// For [`StatusData::to_json`]. The challenge is in it in clear text.
+    fn to_json(&self) -> Value {
+        // Destructured, so a new field can't be left out by accident.
+        let Self {
+            challenge,
+            timeout,
+            rp_id,
+            allow_credentials,
+            user_verification,
+            extensions,
+        } = self;
+        let credentials = allow_credentials.iter().map(PasskeyCredential::to_json);
+        object([
+            ("challenge", Some(json!(challenge))),
+            ("timeout", timeout.map(Value::from)),
+            ("rpId", rp_id.as_deref().map(Value::from)),
+            ("allowCredentials", Some(credentials.collect())),
+            (
+                "userVerification",
+                user_verification.as_deref().map(Value::from),
+            ),
+            ("extensions", extensions.clone()),
+        ])
+    }
+}
+
 impl fmt::Debug for PasskeyChallenge {
     /// Like a derived `Debug`, but the challenge prints as `***`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -391,6 +447,22 @@ pub struct PasskeyCredential {
     /// missing or `null`.
     #[serde(default, deserialize_with = "crate::de::null_as_default")]
     pub transports: Vec<String>,
+}
+
+impl PasskeyCredential {
+    /// For [`StatusData::to_json`].
+    fn to_json(&self) -> Value {
+        let Self {
+            id,
+            kind,
+            transports,
+        } = self;
+        object([
+            ("id", Some(json!(id))),
+            ("type", kind.as_deref().map(Value::from)),
+            ("transports", Some(json!(transports))),
+        ])
+    }
 }
 
 /// GOWS's `data.reason` on `FAILED` (research sessions §4.12, engines §2.7).
@@ -506,6 +578,25 @@ pub struct ReachoutTimelock {
     pub time_enforcement_ends: Option<i64>,
 }
 
+impl ReachoutTimelock {
+    /// For [`StatusData::to_json`].
+    fn to_json(&self) -> Value {
+        let Self {
+            enforcement_type,
+            is_active,
+            time_enforcement_ends,
+        } = self;
+        object([
+            ("enforcementType", Some(json!(enforcement_type))),
+            ("isActive", Some(json!(is_active))),
+            (
+                "timeEnforcementEnds",
+                time_enforcement_ends.map(Value::from),
+            ),
+        ])
+    }
+}
+
 /// `MessageCappingData`: once capped, sends to new contacts fail with error
 /// 475 until the cycle ends (research sessions §4.5).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -527,6 +618,30 @@ pub struct MessageCapping {
     pub ote_status: Option<String>,
 }
 
+impl MessageCapping {
+    /// For [`StatusData::to_json`].
+    fn to_json(&self) -> Value {
+        let Self {
+            capping_status,
+            total_quota,
+            used_quota,
+            cycle_start,
+            cycle_end,
+            mv_status,
+            ote_status,
+        } = self;
+        object([
+            ("cappingStatus", Some(json!(capping_status.as_str()))),
+            ("totalQuota", Some(json!(total_quota))),
+            ("usedQuota", Some(json!(used_quota))),
+            ("cycleStart", cycle_start.map(Value::from)),
+            ("cycleEnd", cycle_end.map(Value::from)),
+            ("mvStatus", mv_status.as_deref().map(Value::from)),
+            ("oteStatus", ote_status.as_deref().map(Value::from)),
+        ])
+    }
+}
+
 /// `cappingStatus`, an open set.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CappingStatus {
@@ -540,6 +655,19 @@ pub enum CappingStatus {
     Capped,
     /// A status this build doesn't know, as sent.
     Unknown(String),
+}
+
+impl CappingStatus {
+    /// The wire string.
+    fn as_str(&self) -> &str {
+        match self {
+            CappingStatus::None => "NONE",
+            CappingStatus::FirstWarning => "FIRST_WARNING",
+            CappingStatus::SecondWarning => "SECOND_WARNING",
+            CappingStatus::Capped => "CAPPED",
+            CappingStatus::Unknown(status) => status,
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for CappingStatus {
