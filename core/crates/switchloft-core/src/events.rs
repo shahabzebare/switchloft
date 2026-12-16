@@ -9,12 +9,13 @@
 //! [`Normalizer`](crate::normalize::Normalizer), and reads the other end.
 
 use std::fmt;
+use std::sync::Arc;
 
 use switchloft_store::repo::chats::StoredChat;
 use switchloft_store::repo::servers::Server;
 use switchloft_store::repo::sessions::Session;
 use switchloft_store::{Store, StoreError, WriteConn};
-use tokio::sync::mpsc;
+use tokio::sync::{RwLock, mpsc};
 use tracing::Instrument;
 use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
 
@@ -69,7 +70,8 @@ pub enum UiEvent {
         /// When WAHA sent it, like [`SessionView::status_at`].
         status_at: Option<i64>,
     },
-    /// This session is gone from its server.
+    /// This session is gone from its server, or went with it when the server
+    /// was removed.
     SessionRemoved {
         /// The session that is gone.
         session: SessionKey,
@@ -187,11 +189,18 @@ impl fmt::Debug for SessionView {
 pub(crate) struct Changes {
     pub(crate) store: Store,
     events: mpsc::Sender<UiEvent>,
+    /// Every [`Changes::write`] shares it until its events are sent, so
+    /// [`Changes::tell_after`] can wait for them.
+    telling: Arc<RwLock<()>>,
 }
 
 impl Changes {
     pub(crate) fn new(store: Store, events: mpsc::Sender<UiEvent>) -> Self {
-        Self { store, events }
+        Self {
+            store,
+            events,
+            telling: Arc::default(),
+        }
     }
 
     /// Runs `op`, and sends the events it returns once its writes are
@@ -204,6 +213,7 @@ impl Changes {
     {
         let this = self.clone();
         let task = async move {
+            let _telling = this.telling.read().await;
             let (value, events) = this.store.write(op).await?;
             for event in events {
                 this.tell(event).await;
@@ -213,6 +223,22 @@ impl Changes {
         tokio::spawn(task.in_current_span())
             .await
             .unwrap_or(Err(StoreError::TaskFailed))
+    }
+
+    /// Sends the events of a change that is committed, for a caller that can't
+    /// wait for a slow UI: it returns at once. They come after the events of
+    /// every [`Changes::write`] that was committed before.
+    pub(crate) fn tell_after(&self, events: Vec<UiEvent>) {
+        let this = self.clone();
+        let task = async move {
+            // Whoever wrote before has told everything once this is free. A
+            // later write finds the change.
+            drop(this.telling.write().await);
+            for event in events {
+                this.tell(event).await;
+            }
+        };
+        tokio::spawn(task.in_current_span());
     }
 
     /// Sends one event, for what isn't stored. It waits while the channel is

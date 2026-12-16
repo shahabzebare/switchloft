@@ -23,7 +23,8 @@
 //! server's sessions, and events do the rest (spec M1-15, `sessions`). When
 //! the computer wakes up, every socket opens again ([`crate::sleep`]).
 //!
-//! **What comes out.** The UI hears about every change as a [`UiEvent`].
+//! **What comes out.** The UI hears about every change as a [`UiEvent`], but
+//! for one: that a server was removed is the result of [`Servers::remove`].
 //! [`Servers::new`] returns the channel every socket's events and signals
 //! arrive on, as [`ServerOutput`], for the rest of the core.
 //! [`Servers::state`] gives one server's connection now.
@@ -39,6 +40,7 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 
 use switchloft_store::repo::servers::{self, Server};
+use switchloft_store::repo::sessions as stored_sessions;
 use switchloft_store::repo::settings;
 use switchloft_store::{Store, StoreError};
 use switchloft_sys::secrets::{KeyRef, KeychainErrorKind, Secret, SecretError, SecretStore};
@@ -315,9 +317,12 @@ impl Servers {
     /// the session list. Once it is dropped, the sockets stay connected, the
     /// sessions stay up to date, and the other events are lost.
     ///
-    /// `events` hears about every change to a server or session. Keep reading
-    /// it too. `normalizer` learns the two ids of each account. `caps` learns
-    /// what each server runs, and forgets a server when it is removed.
+    /// `events` hears about every change to a server or session, but for one:
+    /// no event says that a server was removed, only that its sessions are
+    /// gone. Whoever calls [`Servers::remove`] learns it from the result. Keep
+    /// reading this channel too. `normalizer` learns the two ids of each
+    /// account. `caps` learns what each server runs, and forgets a server when
+    /// it is removed.
     pub fn new(
         store: Store,
         secrets: Arc<dyn SecretStore>,
@@ -538,6 +543,12 @@ impl Servers {
     /// Removes a server: stops its socket, then deletes its key, what caps
     /// learned about it, and its row, which takes everything cached for it
     /// along (R7). Removing a server that isn't there does nothing.
+    ///
+    /// The UI hears [`UiEvent::SessionRemoved`] for each of its sessions (spec
+    /// M1-15, R9), possibly after this has returned: a slow UI doesn't hold it
+    /// up. No event says that the server itself is gone. The caller knows it
+    /// from the result, and drops a [`UiEvent::ServerChanged`] that was still
+    /// on its way.
     ///
     /// Once started it runs to the end, even if nobody waits for it.
     ///
@@ -855,12 +866,20 @@ impl Inner {
             self.delete_key(key_ref).await?;
         }
         self.caps.forget(id).await;
-        self.store
+        let gone = self
+            .store
             .write(move |conn| {
+                // The cascade deletes them, and says nothing.
+                let sessions = stored_sessions::keys_by_server(conn, id)?;
                 settings::delete(conn, &caps::learned_settings_key(id))?;
-                servers::delete(conn, id)
+                servers::delete(conn, id)?;
+                Ok(sessions)
             })
             .await?;
+        // Nothing here waits for the UI, because `links` is locked.
+        let removed = |session| UiEvent::SessionRemoved { session };
+        self.changes
+            .tell_after(gone.into_iter().map(removed).collect());
         tracing::info!(server = %id, "server removed");
         Ok(())
     }
