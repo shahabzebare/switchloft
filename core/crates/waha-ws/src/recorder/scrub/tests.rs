@@ -1026,6 +1026,22 @@ fn check_unknown(value: &Value) -> Result<(), String> {
     }
 }
 
+/// The property tests below must draw the line where the scrubber does: at four
+/// digits, whether they stand together or apart.
+#[test]
+fn the_property_checks_count_a_keys_digits_as_the_scrubber_does() {
+    for key in ["a4355", "a8166", "c3835e", "h264-1"] {
+        let scrubbed = unknown(json!([{ key: 3_656_955_286_744_584_730_i64 }]));
+        assert_eq!(scrubbed, json!([{ key: 0 }]));
+        assert_eq!(check_unknown(&scrubbed), Ok(()));
+    }
+    for key in ["a43551", "c3835e1", "tel-202-55"] {
+        assert_eq!(unknown(json!([{ key: 1 }])), json!([{ "keyA": 0 }]));
+        let kept = json!([{ key: 0 }]);
+        assert!(check_unknown(&kept).is_err(), "{key} would pass");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
