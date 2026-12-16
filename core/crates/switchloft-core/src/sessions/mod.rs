@@ -23,7 +23,7 @@ mod status;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use switchloft_store::repo::accounts;
 use switchloft_store::repo::sessions::{self, Session};
@@ -70,6 +70,12 @@ pub(crate) struct LiveSessions {
     /// The account each session's events have named since the last connect.
     /// Almost every event repeats it, and only a change is worth a write.
     accounts: HashMap<String, Named>,
+    /// Whether the last list was empty, and nothing has shown a session since
+    /// (spec M1-15b, R1).
+    was_empty: bool,
+    /// The names of the sessions the last list removed, as long as nothing
+    /// says that there is one again (spec M1-15b, R3).
+    removed: HashSet<String>,
 }
 
 /// The account a session's events name.
@@ -97,6 +103,8 @@ impl LiveSessions {
             request: JoinSet::new(),
             waiting: Vec::new(),
             accounts: HashMap::new(),
+            was_empty: false,
+            removed: HashSet::new(),
         }
     }
 
@@ -109,6 +117,7 @@ impl LiveSessions {
         let waiting = std::mem::take(&mut self.waiting);
         self.store_said(waiting, Vec::new()).await;
         self.accounts.clear();
+        self.removed.clear();
         let (client, scope) = (self.client.clone(), self.scope.clone());
         let request = async move {
             match scope {
@@ -137,7 +146,10 @@ impl LiveSessions {
     /// sent, which is newer (R2).
     ///
     /// Without a whole answer nothing is deleted or changed. The next connect
-    /// asks again: there is no timer that would (R10).
+    /// asks again: there is no timer that would (R10). An empty answer deletes
+    /// nothing either, unless the one before it was empty too (spec M1-15b,
+    /// R1). A status that waited for the answer can't bring back a session
+    /// the answer removed: it is the older one (spec M1-15b, R3).
     pub(crate) async fn finish_resync(&mut self, listed: Listed) {
         let server = self.server;
         match listed {
@@ -147,7 +159,8 @@ impl LiveSessions {
             }
             Err(_) => tracing::error!(%server, "a resync panicked"),
         }
-        let waiting = std::mem::take(&mut self.waiting);
+        let mut waiting = std::mem::take(&mut self.waiting);
+        waiting.retain(|report| !self.removed.contains(&report.key.name));
         let accounts = self.accounts.iter();
         let accounts =
             accounts.map(|(name, named)| (self.key(name.clone()), named.account.clone()));
@@ -163,10 +176,16 @@ impl LiveSessions {
     pub(crate) async fn on_event(&mut self, envelope: &Envelope) {
         let key = self.key(envelope.session.clone());
         let me = envelope.me.as_ref();
+        self.was_empty = false;
         if let Some(account) = me.and_then(Account::of) {
             self.on_account(&key, account).await;
         }
         if let Event::SessionStatus(body) = &envelope.payload {
+            // It can come just after the list that removed the session.
+            if body.status == SessionStatus::Stopped && self.removed.contains(&key.name) {
+                return;
+            }
+            self.removed.remove(&key.name);
             let report = StatusReport::new(key, envelope.timestamp, body, me);
             if self.request.is_empty() {
                 self.store_said(vec![report], Vec::new()).await;
@@ -198,7 +217,15 @@ impl LiveSessions {
         }
     }
 
-    async fn store_list(&self, mut listed: Vec<SessionInfo>) {
+    /// Makes the table match a list the server sent. A session that isn't in
+    /// it is gone, if the key would show it.
+    async fn store_list(&mut self, mut listed: Vec<SessionInfo>) {
+        // Research doesn't say whether WAHA can list nothing while it starts
+        // (sessions §10, item 14). So an empty list counts only when the one
+        // after the next connect says the same.
+        let is_empty = listed.is_empty();
+        let is_first_empty = is_empty && !self.was_empty;
+        self.was_empty = is_empty;
         for info in &mut listed {
             // An event has named another account since the request was sent.
             // The old one must not come back, not even until the events are
@@ -215,13 +242,24 @@ impl LiveSessions {
                 Some((self.key(info.name.clone()), account))
             })
             .collect();
-        let (server, is_whole_list) = (self.server, self.scope == KeyScope::Admin);
+        let server = self.server;
+        let is_whole_list = self.scope == KeyScope::Admin && !is_first_empty;
         let stored = self
             .changes
-            .write(move |conn| Ok(((), reconcile(conn, server, listed, is_whole_list)?)))
+            .write(move |conn| {
+                let events = reconcile(conn, server, listed, is_whole_list)?;
+                let removed = events.iter().filter_map(|event| match event {
+                    UiEvent::SessionRemoved { session } => Some(session.name.clone()),
+                    _ => None,
+                });
+                Ok((removed.collect(), events))
+            })
             .await;
         match stored {
-            Ok(()) => tracing::debug!(%server, "the sessions were resynced"),
+            Ok(removed) => {
+                self.removed = removed;
+                tracing::debug!(%server, is_first_empty, "the sessions were resynced");
+            }
             Err(error) => {
                 tracing::warn!(%server, %error, "the resynced sessions were not stored");
             }

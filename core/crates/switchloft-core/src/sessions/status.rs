@@ -12,7 +12,7 @@ use crate::events::UiEvent;
 /// can hold a passkey challenge.
 #[derive(Clone)]
 pub(super) struct StatusReport {
-    key: SessionKey,
+    pub(super) key: SessionKey,
     status: SessionStatus,
     data_json: Option<String>,
     /// The envelope's `timestamp`, in Unix milliseconds.
