@@ -37,7 +37,7 @@ Media is never downloaded.
 - [ ] **WEBJS:** the session has `config.webjs.tagsEventsOn: true`. Without it there are no acks and no presence events.
 - [ ] **NOWEB:** the session has `config.noweb.store.enabled: true`. Without it the REST calls return nothing.
 - [ ] You have a second phone, or a helper, and a small test group with that phone in it. At least one member must show up as `@lid`.
-- [ ] Optional but recommended: a text file **outside this repository** with the phone numbers that must never appear, one per line, for example `~/switchloft-numbers.txt`. Put in your own number, the helper's and your family's. A file that contains one is not written.
+- [ ] Optional but recommended: a text file **outside this repository** with the phone numbers that must never appear, one per line, for example `~/switchloft-numbers.txt`. Put in your own number, the helper's and your family's, **each with its country code**: `+964 750 123 4567`, not `0750 123 4567`. A file that contains one is not written. The number is also found as it is dialled at home (`0750 123 4567`, `750 123 4567`), if it has at least 7 digits without the country code.
 
 Use a session with as few private chats as you can: the recorder sees everything that arrives while it runs.
 

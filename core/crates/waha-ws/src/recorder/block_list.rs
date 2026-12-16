@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// Numbers that must not appear in any file. `Debug` prints only how many.
+/// Numbers that must not appear in any file, each as the digits that all its
+/// forms have in common ([`shortest_form`]). `Debug` prints only how many.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct BlockList(Vec<String>);
 
@@ -64,9 +65,9 @@ impl BlockList {
         Self::parse(&std::fs::read_to_string(&real).map_err(read_error)?)
     }
 
-    /// Parses a list: one number per line, in any spelling (`+`, spaces,
-    /// dots, dashes and brackets are skipped). Blank lines and lines that
-    /// start with `#` are ignored.
+    /// Parses a list: one number per line with its country code, in any
+    /// spelling (`+`, spaces, dots, dashes and brackets are skipped). Blank
+    /// lines and lines that start with `#` are ignored.
     ///
     /// # Errors
     ///
@@ -85,10 +86,11 @@ impl BlockList {
                 return Err(BlockListError::NotANumber { line });
             }
             let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+            let digits = digits.trim_start_matches('0');
             if digits.len() < MIN_DIGITS {
                 return Err(BlockListError::TooShort { line });
             }
-            numbers.push(digits);
+            numbers.push(shortest_form(digits).to_owned());
         }
         if numbers.is_empty() {
             return Err(BlockListError::Empty);
@@ -96,8 +98,8 @@ impl BlockList {
         Ok(Self(numbers))
     }
 
-    /// Whether `text` holds any listed number, also written with spaces,
-    /// dots, dashes or brackets between its digits.
+    /// Whether `text` holds any listed number: with or without its country
+    /// code, and also with spaces, dots, dashes or brackets between its digits.
     pub(crate) fn matches(&self, text: &str) -> bool {
         if self.0.is_empty() {
             return false;
@@ -111,6 +113,39 @@ impl BlockList {
 
 /// The shortest number a list may hold.
 const MIN_DIGITS: usize = 5;
+
+/// How many digits a number must have without its country code to be searched
+/// for like that. Fewer would match by chance.
+const MIN_LOCAL_DIGITS: usize = 7;
+
+/// The country codes of two digits (ITU-T E.164). 1 and 7 are the only ones of
+/// one digit; all others have three.
+const TWO_DIGIT_CODES: [&str; 44] = [
+    "20", "27", "30", "31", "32", "33", "34", "36", "39", "40", "41", "43", "44", "45", "46", "47",
+    "48", "49", "51", "52", "53", "54", "55", "56", "57", "58", "60", "61", "62", "63", "64", "65",
+    "66", "81", "82", "84", "86", "90", "91", "92", "93", "94", "95", "98",
+];
+
+/// What every form of a number has in common: its digits without the country
+/// code and without the 0 that stands for it at home (`0750 …`, `(0)20 …`).
+/// Whoever finds this in a text has found the longer forms too. A number too
+/// short for that keeps its country code.
+///
+/// `digits` has no 0 in front: `00` and `0` are dialled, not part of an id.
+fn shortest_form(digits: &str) -> &str {
+    let code = match digits.get(..2) {
+        Some(start) if start.starts_with(['1', '7']) => 1,
+        Some(start) if TWO_DIGIT_CODES.contains(&start) => 2,
+        _ => 3,
+    };
+    let local = digits.get(code..).unwrap_or_default();
+    let local = local.trim_start_matches('0');
+    if local.len() < MIN_LOCAL_DIGITS {
+        digits
+    } else {
+        local
+    }
+}
 
 /// What people put between the digits of a phone number.
 fn is_separator(c: char) -> bool {

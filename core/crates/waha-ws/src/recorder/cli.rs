@@ -26,9 +26,10 @@ event and message kind, and stops when you press Enter. See docs/fixtures.md.
   --engine ENGINE    WEBJS, NOWEB, GOWS or WPP: what the server runs
   --rest             at the end, also record the REST responses
   --session NAME     save only this session's events (default: every session)
-  --block-list FILE  your own list of phone numbers, one per line, kept
-                     outside the repository: a file that contains one is not
-                     written
+  --block-list FILE  your own list of phone numbers, one per line, each with
+                     its country code (+964 750 ...), kept outside the
+                     repository. A file that contains one is not written, also
+                     if the country code is missing there
   --out DIR          write to DIR/<engine>/ instead
   -h, --help         show this help
 
