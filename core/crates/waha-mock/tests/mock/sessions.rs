@@ -2,6 +2,7 @@
 //! (R2, R7, AC1; spec M1-14, R3).
 
 use serde_json::Value;
+use waha_mock::MockError;
 use waha_mock::seed::{ME, SESSION, STOPPED_SESSION};
 
 use crate::common::{get, keys, start};
@@ -81,4 +82,19 @@ async fn an_unknown_session_name_gets_404() {
     let (status, body) = get(&mock, "/api/sessions/nobody").await;
     assert_eq!(status, 404);
     assert_eq!(body["message"], "Session \"nobody\" does not exist");
+}
+
+/// Spec M1-15, AC2: a session someone deleted is in no answer any more.
+#[tokio::test]
+async fn a_removed_session_is_gone_from_the_list_and_by_name() {
+    let mock = start().await;
+    mock.remove_session(STOPPED_SESSION).expect("removes");
+    let (_, sessions) = get(&mock, "/api/sessions?all=true").await;
+    assert_eq!(names(&sessions), [SESSION]);
+    let (status, _) = get(&mock, &format!("/api/sessions/{STOPPED_SESSION}")).await;
+    assert_eq!(status, 404);
+    assert_eq!(
+        mock.remove_session(STOPPED_SESSION),
+        Err(MockError::UnknownSession(STOPPED_SESSION.to_owned()))
+    );
 }

@@ -2630,6 +2630,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "tracing-subscriber",
  "waha-api",
  "waha-mock",
  "waha-types",

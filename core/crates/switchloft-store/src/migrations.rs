@@ -9,6 +9,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/001_init.sql")),
     M::up(include_str!("migrations/002_search.sql")),
     M::up(include_str!("migrations/003_server_insecure_http.sql")),
+    M::up(include_str!("migrations/004_session_status_at.sql")),
 ];
 
 /// The migration set.
@@ -16,7 +17,7 @@ pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRAT
 
 /// The latest schema version: `user_version` after every migration.
 #[cfg(test)]
-pub(crate) const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 4;
 
 #[cfg(test)]
 mod tests {
@@ -265,7 +266,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 3);
+        assert_eq!(MIGRATION_LIST.len(), 4);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -831,6 +832,37 @@ mod tests {
         let dir = TempDir::new("snapshot-v3");
         let conn = migrated(&dir, 3);
         insta::assert_snapshot!("schema_v3", schema_text(&conn));
+    }
+
+    /// Spec M1-15, R3: schema v4 adds `sessions.status_at`, the time of the
+    /// stored status. It isn't known for a session stored before it.
+    #[test]
+    fn migration_4_adds_the_time_of_the_status_to_sessions() {
+        let dir = TempDir::new("v4-status-at");
+        let mut conn = migrated(&dir, 3);
+        insert_message(&conn, "A");
+        conn.execute(
+            "INSERT INTO sessions (server_id, name, status) SELECT id, 'default', 'WORKING' FROM servers",
+            [],
+        )
+        .expect("inserts the session");
+        MIGRATIONS.to_version(&mut conn, 4).expect("migrates");
+        assert_eq!(
+            columns(&conn, "sessions").last().map(String::as_str),
+            Some("status_at")
+        );
+        let at: Option<i64> = conn
+            .query_row("SELECT status_at FROM sessions", [], |row| row.get(0))
+            .expect("the session from schema v3");
+        assert_eq!(at, None);
+    }
+
+    /// Schema v4 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v4_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v4");
+        let conn = migrated(&dir, 4);
+        insta::assert_snapshot!("schema_v4", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

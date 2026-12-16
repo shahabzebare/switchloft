@@ -30,7 +30,7 @@ use waha_types::{Shape, WireType};
 use waha_ws::{DEFAULT_EVENTS, EVENT_MODELS, Envelope};
 
 /// The version the pinned document describes.
-const PINNED_VERSION: &str = "2026.10.1";
+const PINNED_VERSION: &str = "2026.11.1";
 
 /// A path from the repository's root.
 fn repo_path(path: &str) -> PathBuf {

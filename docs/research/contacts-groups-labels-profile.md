@@ -2,6 +2,8 @@
 
 Sources: the docs pages `docs/how-to/contacts`, `docs/how-to/groups`, `docs/how-to/labels` and `docs/how-to/profile` (all read in full); the OpenAPI spec for **WAHA 2026.10.1** (tags `👤 Contacts`, `👥 Groups`, `🏷️ Labels`, `🆔 Profile`); and, for cross-checks, `docs/how-to/engines`, `docs/how-to/events`, `docs/how-to/sessions` (GOWS/NOWEB config), `docs/engines/noweb`, `docs/apps/phone-numbers`, `docs/how-to/waha-plus`, the changelog and the 2026.10 release blog.
 
+**Checked against WAHA 2026.11.1** on 2026-12-16: the OpenAPI document and the changelog. The API of this slice didn't change, only the example ids (`@lid` instead of `@c.us`).
+
 Engine abbreviations used below: **W** = WEBJS, **P** = WPP, **N** = NOWEB, **G** = GOWS.
 
 ---

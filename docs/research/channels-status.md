@@ -7,6 +7,11 @@ Sources (read completely):
 - OpenAPI spec `openapi.json`, WAHA **2026.10.1**: every operation tagged `📢 Channels` or `🟢 Status`, plus the reused endpoints under 📤 Chatting, 💬 Chats and 🖼️ Media.
 - Cross-checked against `docs/how-to/engines` (same matrices), `docs/how-to/sessions` and `docs/how-to/config` (`config.ignore`), `docs/engines/gows` (status batch size), `docs/how-to/polls` (`pollServerId`), `docs/how-to/events` (`message.ack`), `docs/how-to/waha-plus`, and `docs/overview/changelog`.
 
+**Checked against WAHA 2026.11.1** on 2026-12-16: the OpenAPI document and the changelog, plus `docs/how-to/status`. New for this slice, and nothing was removed:
+- `canBeReshared` (default `true`) on `POST /api/{session}/status/text`, `image`, `voice` and `video`.
+- A status posted to a group arrives as a `message` event of that group, with `isGroupStatus` set.
+- The changelog says that WEBJS sending and deleting a status was fixed, but the status page still says WEBJS can't delete one (S5).
+
 ---
 
 ## 1. Overview

@@ -146,7 +146,7 @@ switchloft/
 │  └─ integration_test/       # desktop E2E against waha-mock
 ├─ third_party/               # vendored forks if needed (e.g. media_kit)
 ├─ tools/
-│  ├─ openapi/2026.10.1.json  # pinned WAHA spec for contract checks
+│  ├─ openapi/2026.11.1.json  # pinned WAHA spec for contract checks
 │  ├─ fixtures/               # recorded payloads per engine, 10k-message perf seed
 │  └─ perf/                   # RAM / startup / frame-time scripts
 ├─ docs/  (research/, IMPLEMENTATION_PLAN.md, ARCHITECTURE.md, USER_GUIDE.md)
@@ -226,7 +226,7 @@ Crate naming: `waha-*` crates model the WAHA protocol (`waha-types`, `waha-api`,
 | Table | Key columns |
 |---|---|
 | `servers` | id, name, base_url, engine, version, tier, worker_id, key_ref (keychain id), key_scope, tls_mode, ssh_profile_id, last_seen_at, insecure_http (schema v3, M1-14) |
-| `sessions` | server_id, name, status, status_data_json, me_id, me_lid, me_pushname, metadata_json, config_json, config_hash, color, last_activity_at |
+| `sessions` | server_id, name, status, status_data_json, me_id, me_lid, me_pushname, metadata_json, config_json, config_hash, color, last_activity_at, status_at (Unix ms; schema v4, M1-15) |
 | `chats` | pk, server_id, session, chat_id (canonical), kind, name, avatar_media, last_msg_pk, last_ts, unread, unread_mentions, archived, pinned, muted_until, draft, raw_json |
 | `chat_aliases` | server_id, session, alias_id, chat_id: @lid ↔ @c.us merges |
 | `messages` | pk, server_id, session, chat_id, msg_id (full, unique), short_id, temp_id, from_me, sender_id, ts, kind, body, has_media, media_hash, quoted_msg_id, quoted_body, ack, edited_at, revoked, source, extra_json (poll/location/vcard), raw_json |
@@ -510,7 +510,7 @@ Edited or revoked events for messages not in the cache resolve through `chats/al
 
 ## 7. Capability matrix (initial)
 
-Built from WAHA 2026.10.1 docs. At runtime a 501/404 overrides the table for that server.
+Built from WAHA 2026.10.1 docs. Checked against 2026.11.1 on 2026-12-16: WAHA's engine comparison page is the same. At runtime a 501/404 overrides the table for that server.
 
 | Action / event | WEBJS | WPP | NOWEB | GOWS | Min version / note |
 |---|:-:|:-:|:-:|:-:|---|
