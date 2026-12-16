@@ -129,7 +129,7 @@ impl SessionView {
         Self {
             key: row.key.clone(),
             status: row.status.clone(),
-            data: StatusData::None,
+            data: shown_data(row),
             status_at: row.status_at,
             me_id: row.me_id.clone(),
             me_lid: row.me_lid.clone(),
@@ -138,6 +138,17 @@ impl SessionView {
             color: row.color,
             last_activity_at: row.last_activity_at,
         }
+    }
+}
+
+/// The data of the row's status, as far as the UI may have it: see
+/// [`SessionView::data`].
+fn shown_data(row: &Session) -> StatusData {
+    let json = row.status_data_json.as_deref();
+    let stored = json.and_then(|json| serde_json::from_str(json).ok());
+    match StatusData::from_parts(&row.status, stored) {
+        StatusData::PasskeyChallenge(_) | StatusData::Raw(_) => StatusData::None,
+        data => data,
     }
 }
 

@@ -21,6 +21,8 @@ switchloft-sys.workspace = true
 # caps: reads session config_json (SessionFacts) and encodes learned
 # capabilities for the settings table.
 serde_json.workspace = true
+# sessions: config_hash, the SHA-256 of a session's config (spec M1-15).
+sha2.workspace = true
 # caps: CapsError. normalize: NormalizeError. servers: its error types.
 thiserror.workspace = true
 # servers: `rt` for the task behind each socket and for keychain calls, which
