@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::{wire_leaf, wire_model};
 
@@ -224,6 +224,41 @@ impl StatusData {
         }
     }
 
+    /// The data as JSON, in the shape WAHA sends: [`StatusData::from_parts`]
+    /// with the same status gives an equal value back. `None` when there is
+    /// no data.
+    ///
+    /// What typing dropped (unknown keys, a malformed restriction next to a
+    /// good one) isn't in it.
+    ///
+    /// **Privacy:** it holds the passkey challenge and code in clear text.
+    /// Never log it.
+    #[must_use]
+    pub fn to_json(&self) -> Option<Value> {
+        Some(match self {
+            StatusData::None => return None,
+            StatusData::PasskeyChallenge(challenge) => challenge.to_json(),
+            StatusData::PasskeyConfirmation { code } => json!({ "code": code }),
+            StatusData::Working {
+                reachout_timelock,
+                message_capping,
+            } => object([
+                (
+                    "reachoutTimelock",
+                    reachout_timelock.as_ref().map(ReachoutTimelock::to_json),
+                ),
+                (
+                    "messageCapping",
+                    message_capping.as_ref().map(MessageCapping::to_json),
+                ),
+            ]),
+            StatusData::Failed { reason } => {
+                json!({ "reason": reason.as_ref().map(|reason| &reason.raw) })
+            }
+            StatusData::Raw(data) => data.clone(),
+        })
+    }
+
     /// `{reachoutTimelock?, messageCapping?}`. Each key decodes on its own:
     ///
     /// - once one decodes, it is kept, and a malformed other one gives `None`;
@@ -285,6 +320,14 @@ impl fmt::Debug for StatusData {
             StatusData::Raw(value) => f.debug_tuple("Raw").field(value).finish(),
         }
     }
+}
+
+/// A JSON object with the fields that have a value.
+fn object<const N: usize>(fields: [(&str, Option<Value>); N]) -> Value {
+    let fields = fields
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?)));
+    Value::Object(fields.collect::<Map<_, _>>())
 }
 
 /// Stands in for a secret in `Debug` output: it prints `***`.
@@ -351,6 +394,33 @@ wire_model!(response PasskeyChallenge {
     challenge, timeout, rp_id, allow_credentials, user_verification, extensions,
 });
 
+impl PasskeyChallenge {
+    /// For [`StatusData::to_json`]. The challenge is in it in clear text.
+    fn to_json(&self) -> Value {
+        // Destructured, so a new field can't be left out by accident.
+        let Self {
+            challenge,
+            timeout,
+            rp_id,
+            allow_credentials,
+            user_verification,
+            extensions,
+        } = self;
+        let credentials = allow_credentials.iter().map(PasskeyCredential::to_json);
+        object([
+            ("challenge", Some(json!(challenge))),
+            ("timeout", timeout.map(Value::from)),
+            ("rpId", rp_id.as_deref().map(Value::from)),
+            ("allowCredentials", Some(credentials.collect())),
+            (
+                "userVerification",
+                user_verification.as_deref().map(Value::from),
+            ),
+            ("extensions", extensions.clone()),
+        ])
+    }
+}
+
 impl fmt::Debug for PasskeyChallenge {
     /// Like a derived `Debug`, but the challenge prints as `***`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -390,6 +460,22 @@ pub struct PasskeyCredential {
 }
 
 wire_model!(response PasskeyCredential { id, kind = "type", transports });
+
+impl PasskeyCredential {
+    /// For [`StatusData::to_json`].
+    fn to_json(&self) -> Value {
+        let Self {
+            id,
+            kind,
+            transports,
+        } = self;
+        object([
+            ("id", Some(json!(id))),
+            ("type", kind.as_deref().map(Value::from)),
+            ("transports", Some(json!(transports))),
+        ])
+    }
+}
 
 /// GOWS's `data.reason` on `FAILED` (research sessions §4.12, engines §2.7).
 ///
@@ -506,6 +592,25 @@ pub struct ReachoutTimelock {
 
 wire_model!(response ReachoutTimelock { enforcement_type, is_active, time_enforcement_ends });
 
+impl ReachoutTimelock {
+    /// For [`StatusData::to_json`].
+    fn to_json(&self) -> Value {
+        let Self {
+            enforcement_type,
+            is_active,
+            time_enforcement_ends,
+        } = self;
+        object([
+            ("enforcementType", Some(json!(enforcement_type))),
+            ("isActive", Some(json!(is_active))),
+            (
+                "timeEnforcementEnds",
+                time_enforcement_ends.map(Value::from),
+            ),
+        ])
+    }
+}
+
 /// `MessageCappingData`: once capped, sends to new contacts fail with error
 /// 475 until the cycle ends (research sessions §4.5).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -531,6 +636,30 @@ wire_model!(response MessageCapping {
     capping_status, total_quota, used_quota, cycle_start, cycle_end, mv_status, ote_status,
 });
 
+impl MessageCapping {
+    /// For [`StatusData::to_json`].
+    fn to_json(&self) -> Value {
+        let Self {
+            capping_status,
+            total_quota,
+            used_quota,
+            cycle_start,
+            cycle_end,
+            mv_status,
+            ote_status,
+        } = self;
+        object([
+            ("cappingStatus", Some(json!(capping_status.as_str()))),
+            ("totalQuota", Some(json!(total_quota))),
+            ("usedQuota", Some(json!(used_quota))),
+            ("cycleStart", cycle_start.map(Value::from)),
+            ("cycleEnd", cycle_end.map(Value::from)),
+            ("mvStatus", mv_status.as_deref().map(Value::from)),
+            ("oteStatus", ote_status.as_deref().map(Value::from)),
+        ])
+    }
+}
+
 /// `cappingStatus`, an open set.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CappingStatus {
@@ -544,6 +673,19 @@ pub enum CappingStatus {
     Capped,
     /// A status this build doesn't know, as sent.
     Unknown(String),
+}
+
+impl CappingStatus {
+    /// The wire string.
+    fn as_str(&self) -> &str {
+        match self {
+            CappingStatus::None => "NONE",
+            CappingStatus::FirstWarning => "FIRST_WARNING",
+            CappingStatus::SecondWarning => "SECOND_WARNING",
+            CappingStatus::Capped => "CAPPED",
+            CappingStatus::Unknown(status) => status,
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for CappingStatus {
@@ -865,6 +1007,48 @@ mod tests {
                 code: "1234".to_owned()
             }
         );
+    }
+
+    /// Spec M1-15, R1 and R3: the core stores a status's data as JSON. It is
+    /// WAHA's own shape, so whoever reads it back types it with `from_parts`.
+    #[test]
+    fn status_data_json_has_the_shape_waha_sends() {
+        let timelock = json!({ "enforcementType": "RESTRICT_ALL_COMPANIONS", "isActive": true,
+                               "timeEnforcementEnds": 1_784_477_333 });
+        let capping = json!({ "cappingStatus": "FIRST_WARNING", "totalQuota": 1000, "usedQuota": 640,
+                              "cycleStart": 1_782_874_800, "cycleEnd": 1_785_553_199,
+                              "mvStatus": "NOT_ELIGIBLE", "oteStatus": "NOT_ELIGIBLE" });
+        let challenge = json!({
+            "challenge": "9WVUYm9AsQ", "timeout": 60000, "rpId": "web.whatsapp.com",
+            "allowCredentials": [{ "id": "AX8bTgH2", "type": "public-key",
+                                   "transports": ["internal", "hybrid"] }],
+            "userVerification": "required", "extensions": {}
+        });
+        let reason = json!({ "reason": { "event": "ConnectFailure", "Reason": 403,
+                                         "Message": "locked", "Raw": { "attrs": {} } } });
+        for (status, data) in [
+            (
+                SessionStatus::Working,
+                json!({ "reachoutTimelock": timelock }),
+            ),
+            (SessionStatus::Working, json!({ "messageCapping": capping })),
+            (
+                SessionStatus::Working,
+                json!({ "reachoutTimelock": timelock, "messageCapping": capping }),
+            ),
+            (SessionStatus::PasskeyRequired, challenge),
+            (
+                SessionStatus::PasskeyConfirmationRequired,
+                json!({ "code": "1234" }),
+            ),
+            (SessionStatus::Failed, reason),
+            (SessionStatus::Failed, json!({ "reason": null })),
+            (SessionStatus::ScanQrCode, json!({ "new": ["shape"] })),
+        ] {
+            let typed = StatusData::from_parts(&status, Some(data.clone()));
+            assert_eq!(typed.to_json(), Some(data), "{status:?}");
+        }
+        assert_eq!(StatusData::None.to_json(), None);
     }
 
     /// Review finding: the derived `Debug` printed the passkey confirmation
@@ -1408,13 +1592,28 @@ mod tests {
         })
     }
 
+    fn arb_status() -> impl Strategy<Value = SessionStatus> {
+        prop_oneof![
+            proptest::sample::select(ALL_STATUSES.map(|(_, s)| s).to_vec()),
+            "[A-Z_]{1,12}".prop_map(|s| SessionStatus::from_wire(&s)),
+        ]
+    }
+
     proptest! {
+        /// What was typed once comes back the same from its JSON.
+        #[test]
+        fn prop_status_data_survives_its_json(
+            status in arb_status(),
+            data in proptest::option::of(arb_json()),
+        ) {
+            let typed = StatusData::from_parts(&status, data);
+            let again = StatusData::from_parts(&status, typed.to_json());
+            prop_assert_eq!(again, typed);
+        }
+
         #[test]
         fn prop_status_data_from_parts_is_total(
-            status in prop_oneof![
-                proptest::sample::select(ALL_STATUSES.map(|(_, s)| s).to_vec()),
-                "[A-Z_]{1,12}".prop_map(|s| SessionStatus::from_wire(&s)),
-            ],
+            status in arb_status(),
             data in proptest::option::of(arb_json()),
         ) {
             let typed = StatusData::from_parts(&status, data.clone());

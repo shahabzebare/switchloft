@@ -8,16 +8,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError, mpsc as std_mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod live;
+
 use proptest::prelude::*;
 use serde_json::json;
-use switchloft_store::repo::{servers, sessions};
+use switchloft_store::repo::sessions::{self as sessions_repo, Session};
 use switchloft_store::{STORE_FILE_NAME, Store};
 use switchloft_sys::secrets::{KeyRef, KeychainErrorKind, MemoryStore};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
-use waha_mock::seed::{ME, ME_LID, SESSION, STOPPED_SESSION};
+use waha_mock::seed::{ENGLISH_CHAT, ME, ME_LID, SESSION, STOPPED_SESSION};
 use waha_mock::{DEFAULT_API_KEY, Fault, MockConfig, MockHandle, MockServer, ScopedKey};
-use waha_types::SessionStatus;
+use waha_types::{SessionStatus, StatusData};
 use waha_ws::WsSignal;
 
 use super::*;
@@ -203,11 +205,18 @@ impl SecretStore for TestSecrets {
 struct App {
     servers: Servers,
     outputs: mpsc::Receiver<ServerOutput>,
+    /// What the UI hears. It has room for everything a test causes, so a test
+    /// that doesn't care needn't read it.
+    events: mpsc::Receiver<UiEvent>,
     store: Store,
     secrets: Arc<TestSecrets>,
     caps: Arc<Caps>,
+    normalizer: Normalizer,
     dir: TempDir,
 }
+
+/// How many events a test can cause without reading them.
+const EVENTS: usize = 4096;
 
 impl App {
     async fn start() -> Self {
@@ -221,19 +230,36 @@ impl App {
     }
 
     fn over(dir: TempDir, store: Store, secrets: Arc<TestSecrets>, backoff: Backoff) -> Self {
+        Self::on_clock(dir, store, secrets, backoff, Arc::new(SystemClock))
+    }
+
+    fn on_clock(
+        dir: TempDir,
+        store: Store,
+        secrets: Arc<TestSecrets>,
+        backoff: Backoff,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         let caps = Arc::new(Caps::new());
-        let (servers, outputs) = Servers::with_backoff(
+        let (sender, events) = mpsc::channel(EVENTS);
+        let normalizer = Normalizer::new(store.clone(), sender.clone());
+        let (servers, outputs) = Servers::build(
             store.clone(),
             Arc::clone(&secrets) as Arc<dyn SecretStore>,
             Arc::clone(&caps),
+            normalizer.clone(),
+            sender,
+            clock,
             backoff,
         );
         Self {
             servers,
             outputs,
+            events,
             store,
             secrets,
             caps,
+            normalizer,
             dir,
         }
     }
@@ -285,9 +311,9 @@ impl App {
         assert_eq!(self.secrets.entries(), [named], "{what}");
     }
 
-    async fn sessions(&self, id: ServerId) -> Vec<sessions::Session> {
+    async fn sessions(&self, id: ServerId) -> Vec<Session> {
         self.store
-            .read(move |conn| sessions::list_by_server(conn, id))
+            .read(move |conn| sessions_repo::list_by_server(conn, id))
             .await
             .expect("lists")
     }
@@ -358,6 +384,42 @@ impl App {
                     if item.server == server && envelope.id == id),
                 "{item:?}"
             );
+        }
+    }
+
+    /// The next event for the UI.
+    async fn event(&mut self) -> UiEvent {
+        within("an event for the UI", self.events.recv())
+            .await
+            .expect("the channel is open")
+    }
+
+    /// Returns once everything the socket of `server` brought so far is
+    /// stored, the resync after its last connect too: an event waits for that
+    /// one (spec M1-15, R2). Skips the events for the UI until then.
+    async fn settle(&mut self, mock: &MockHandle, server: ServerId) {
+        self.settle_with(mock, server, SESSION).await;
+    }
+
+    /// [`App::settle`] with an event of another session, for a scoped key.
+    async fn settle_with(&mut self, mock: &MockHandle, server: ServerId, session: &str) {
+        static ROUND: AtomicUsize = AtomicUsize::new(1);
+        let round = ROUND.fetch_add(1, Ordering::Relaxed);
+        let data = json!({ "messageCapping": {
+            "cappingStatus": "NONE", "totalQuota": -1, "usedQuota": round } });
+        mock.emit(
+            session,
+            "session.status",
+            json!({ "status": "WORKING", "data": data }),
+        )
+        .expect("emit");
+        let expected = StatusData::from_parts(&SessionStatus::Working, Some(data));
+        loop {
+            if let UiEvent::SessionStatus { session, data, .. } = self.event().await
+                && (session.server, data) == (server, expected.clone())
+            {
+                return;
+            }
         }
     }
 
@@ -488,12 +550,10 @@ fn requests(mock: &MockHandle, path: &str) -> usize {
         .count()
 }
 
-/// The probe's requests: what `connect_all` must never send.
+/// The requests only a probe sends: what `connect_all` must never send. A
+/// resync asks for the sessions too (spec M1-15).
 fn probe_requests(mock: &MockHandle) -> usize {
-    mock.requests()
-        .iter()
-        .filter(|record| record.path != "/ws")
-        .count()
+    requests(mock, "/ping") + requests(mock, "/api/server/version")
 }
 
 /// The `session=` of every socket the mock was asked for.
@@ -611,13 +671,15 @@ async fn add_reports_six_steps_in_order_then_stores_and_connects() {
     assert_eq!(socket_sessions(&mock), ["*"]);
     assert_eq!(requests(&mock, "/ping"), 1);
     assert_eq!(requests(&mock, "/api/server/version"), 1);
+    app.settle(&mock, server.id).await;
     let listed: Vec<_> = mock
         .requests()
         .into_iter()
         .filter(|record| record.path == "/api/sessions")
         .map(|record| record.query)
         .collect();
-    assert_eq!(listed, [[("all".to_owned(), "true".to_owned())]]);
+    let all = || [("all".to_owned(), "true".to_owned())];
+    assert_eq!(listed, [all(), all()], "the probe, then the resync (#35)");
 
     // Every connect updates last_seen_at; the rest of the row stays.
     let row = app.row(server.id).await;
@@ -1213,6 +1275,7 @@ async fn a_rename_sends_no_request_and_keeps_the_rest() {
     let mock = mock().await;
     let mut app = App::start().await;
     let server = app.connected(&mock).await;
+    app.settle(&mock, server.id).await;
     let before = app.row(server.id).await;
     let sent = mock.requests().len();
     let renamed = app
@@ -1839,6 +1902,8 @@ async fn a_remove_leaves_nothing_behind() {
     let mut app = App::start().await;
     let doomed = app.connected(&doomed_mock).await;
     let kept = app.connected(&kept_mock).await;
+    app.settle(&doomed_mock, doomed.id).await;
+    app.settle(&kept_mock, kept.id).await;
     let facts = |server: &Server| ServerFacts {
         id: server.id,
         engine: server.engine,
@@ -1872,7 +1937,7 @@ async fn a_remove_leaves_nothing_behind() {
         tables.sort();
         tables
     };
-    let full = ["chats", "servers", "sessions", "settings"];
+    let full = ["chat_aliases", "chats", "servers", "sessions", "settings"];
     assert_eq!(tables(&doomed), full, "there is something to remove");
 
     within("the remove finishes", app.servers.remove(doomed.id))
@@ -1957,7 +2022,8 @@ async fn a_remove_does_not_wait_for_a_full_output_channel() {
     .await;
     within("the channel fills up", async {
         while app.outputs.len() < app.outputs.max_capacity() {
-            mock.emit(SESSION, "session.status", status_payload())
+            let presence = json!({ "id": ENGLISH_CHAT, "presences": [] });
+            mock.emit(SESSION, "presence.update", presence)
                 .expect("emit");
             tokio::task::yield_now().await;
         }
@@ -2183,8 +2249,8 @@ async fn an_unknown_key_scope_is_unusable_and_never_connects() {
     assert_eq!(requests(&mock, "/ws"), 1, "only the first run's");
 }
 
-/// `waha-ws` keeps trying after a 401 and reports each one. The state says
-/// why, and a later success clears it.
+/// `waha-ws` keeps trying after a 401 and reports each one. The state asks for
+/// a key, and a later success clears it.
 #[tokio::test]
 async fn a_socket_the_server_refuses_shows_why_until_it_opens() {
     let mock = mock().await;
@@ -2197,10 +2263,7 @@ async fn a_socket_the_server_refuses_shows_why_until_it_opens() {
         reason: DisconnectReason::Unauthorized,
     };
     assert_eq!(app.signal(server.id).await, unauthorized);
-    assert_eq!(
-        app.servers.state(server.id),
-        Some(ServerState::Disconnected(DisconnectReason::Unauthorized))
-    );
+    assert_eq!(app.servers.state(server.id), Some(ServerState::AuthFailed));
     assert_eq!(app.row(server.id).await.last_seen_at, None, "never seen");
     app.servers.connect_all().await.expect("tries again");
     assert_eq!(app.signal(server.id).await, unauthorized, "reported again");

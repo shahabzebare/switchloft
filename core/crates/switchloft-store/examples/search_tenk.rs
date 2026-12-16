@@ -320,6 +320,7 @@ fn session(key: SessionKey) -> Session {
         key,
         status: SessionStatus::Working,
         status_data_json: None,
+        status_at: None,
         me_id: None,
         me_lid: None,
         me_pushname: None,
