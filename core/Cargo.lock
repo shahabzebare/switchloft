@@ -3273,6 +3273,7 @@ dependencies = [
  "insta",
  "log",
  "proptest",
+ "reqwest",
  "rustls",
  "rustls-platform-verifier",
  "serde",
@@ -3284,6 +3285,7 @@ dependencies = [
  "tracing-subscriber",
  "waha-mock",
  "waha-types",
+ "waha-ws",
 ]
 
 [[package]]

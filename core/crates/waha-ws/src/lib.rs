@@ -41,6 +41,8 @@ mod error;
 mod event;
 mod output;
 mod payload;
+#[cfg(feature = "recorder")]
+pub mod recorder;
 mod supervisor;
 mod tls;
 mod url;
