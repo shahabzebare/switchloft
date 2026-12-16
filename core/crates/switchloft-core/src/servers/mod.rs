@@ -1076,6 +1076,7 @@ fn session_row(server: ServerId, info: SessionInfo) -> Session {
         },
         status: info.status,
         status_data_json: None,
+        status_at: None,
         me_id: me.and_then(|me| chat_id(&me.id)),
         me_lid: me.and_then(|me| me.lid.as_deref()).and_then(chat_id),
         me_pushname: me.and_then(|me| me.push_name.clone()),

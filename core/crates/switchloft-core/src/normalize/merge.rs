@@ -127,6 +127,7 @@ mod tests {
             key,
             status: SessionStatus::Working,
             status_data_json: None,
+            status_at: None,
             me_id: Some(id("15550001111@c.us")),
             me_lid: None,
             me_pushname: None,

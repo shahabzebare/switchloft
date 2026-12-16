@@ -64,6 +64,10 @@ pub struct Session {
     /// `status.data`, as JSON text. It can hold passkey challenge data:
     /// never log it.
     pub status_data_json: Option<String>,
+    /// When WAHA sent the status, by the server's clock, in Unix
+    /// **milliseconds**, the unit of an event's `timestamp`. `None` when that
+    /// isn't known.
+    pub status_at: Option<i64>,
     /// The account's `@c.us` id.
     pub me_id: Option<ChatId>,
     /// The account's `@lid` id.
@@ -92,6 +96,7 @@ impl fmt::Debug for Session {
             key,
             status,
             status_data_json,
+            status_at,
             me_id,
             me_lid,
             me_pushname,
@@ -105,6 +110,7 @@ impl fmt::Debug for Session {
             .field("key", key)
             .field("status", status)
             .field("status_data_json", &JsonLength(status_data_json))
+            .field("status_at", status_at)
             .field("me_id", me_id)
             .field("me_lid", me_lid)
             .field("me_pushname", me_pushname)
@@ -179,6 +185,17 @@ pub fn set_color(
         0 => Err(StoreError::NotFound),
         _ => Ok(()),
     }
+}
+
+/// The color of the session that was added last, whatever its server. `None`
+/// when no session has a color.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when the stored color doesn't decode, or any
+/// SQLite error.
+pub fn newest_color(_conn: &ReadConn<'_>) -> Result<Option<u8>, StoreError> {
+    Ok(None)
 }
 
 /// Deletes the session row. Returns whether one was deleted.
@@ -279,6 +296,7 @@ impl RawSession {
             },
             status: SessionStatus::from_wire(&self.status),
             status_data_json: self.status_data_json,
+            status_at: None,
             me_id: chat(self.me_id, "me_id")?,
             me_lid: chat(self.me_lid, "me_lid")?,
             me_pushname: self.me_pushname,
@@ -307,6 +325,7 @@ mod tests {
             key,
             status: SessionStatus::Working,
             status_data_json: Some(r#"{"qr":null}"#.to_owned()),
+            status_at: Some(1_767_225_647_123),
             me_id: Some(support::chat_id("15550001111")),
             me_lid: Some(ChatId::parse("100000000000001@lid").expect("valid")),
             me_pushname: Some("Me".to_owned()),
@@ -426,6 +445,39 @@ mod tests {
             set_color(&w, &missing, Some(1)),
             Err(StoreError::NotFound)
         ));
+    }
+
+    /// M1-15 R11: the next color goes on from the session that was added
+    /// last, not from the one that changed last or sorts last by name.
+    #[test]
+    fn the_newest_color_is_the_one_of_the_session_added_last() {
+        let dir = TempDir::new("session-newest-color");
+        let conn = support::migrated_conn(&dir);
+        let newest = || newest_color(&ReadConn::new(&conn)).expect("reads");
+        assert_eq!(newest(), None, "no session yet");
+        let w = WriteConn::new(&conn);
+        for n in [1, 2] {
+            servers::insert(&w, &support::server(n)).expect("inserts");
+        }
+        let add = |server: u8, name: &str, color: Option<u8>| {
+            let key = support::session_key(support::server_id(server), name);
+            let session = Session {
+                color,
+                ..support::session(key)
+            };
+            upsert(&w, &session).expect("upserts");
+        };
+        add(1, "work", Some(4));
+        assert_eq!(newest(), Some(4));
+        add(2, "default", Some(5));
+        assert_eq!(newest(), Some(5), "another server's");
+        add(1, "work", Some(4));
+        assert_eq!(newest(), Some(5), "an update adds nothing");
+        add(1, "zeta", None);
+        assert_eq!(newest(), Some(5), "one without a color doesn't count");
+        let key = support::session_key(support::server_id(2), "default");
+        delete(&w, &key).expect("deletes");
+        assert_eq!(newest(), Some(4), "its color is free again");
     }
 
     /// `Debug` never prints the JSON columns: the config can hold a proxy
