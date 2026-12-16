@@ -19,7 +19,7 @@ setup:
 codegen:
     @if [ -f app/flutter_rust_bridge.yaml ]; then cd app && flutter_rust_bridge_codegen generate; else echo "skipped: codegen config arrives with P0-05 (#6)"; fi
 
-# Run the mock WAHA server (defaults, or flags such as `just dev-mock --seed tenk`)
+# Run the mock WAHA server (defaults, or flags such as `--seed tenk` or `--scenario qr_expire`; see `--help`)
 dev-mock *ARGS:
     @if [ -f core/Cargo.toml ]; then cd core && cargo run -p waha-mock -- "$@"; else echo "skipped: waha-mock arrives with P0-03 (#4) and P0-07 (#8)"; fi
 
@@ -42,6 +42,13 @@ test-app *ARGS:
 test-ci:
     @sh tools/ci/cargokit-cache-report.test.sh
     @sh tools/ci/cargokit-cache-prune.test.sh
+
+# Exits with 1 when an endpoint or event we use changed, and 2 when a file can't
+# be read. `--full FILE` also writes every change to FILE.
+# Show what changed between two WAHA OpenAPI documents for the endpoints and events we use (spec M1-07)
+[no-cd]
+contract-diff OLD NEW *ARGS:
+    @cargo run --quiet --manifest-path "{{justfile_directory()}}/core/Cargo.toml" -p switchloft-core --example contract_diff -- "$@"
 
 # (CI runs these three recipes as separate steps, not `just lint`.)
 # Run all linters (Rust, then Flutter), then check that secrets stay out of the bridge

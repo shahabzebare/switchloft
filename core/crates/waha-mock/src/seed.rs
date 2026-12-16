@@ -11,6 +11,7 @@
 //! Message ids come from the seeded counter, so they are the same on every run.
 
 use serde_json::{Value, json};
+use waha_types::SessionStatus;
 
 use crate::builders::{GroupInfo, Participant, Role};
 use crate::clock::{CLOCK_START_MS, Clock};
@@ -193,19 +194,10 @@ pub(crate) fn sessions(clock: &mut Clock) -> Vec<Session> {
         }
     }
 
+    let session = |name, status, config| Session::new(name, status, config, CLOCK_START_MS);
     vec![
         Session {
-            name: SESSION.to_owned(),
-            status: "WORKING",
-            me: Some(json!({
-                "id": ME,
-                "lid": ME_LID,
-                "jid": "11111111111:1@s.whatsapp.net",
-                "pushName": "Switchloft Mock",
-                "reachoutTimelock": null,
-                "messageCapping": null,
-            })),
-            config: json!({ "metadata": { "switchloft.seed": "builtin" }, "debug": false }),
+            me: Some(account()),
             activity_ms: Some(CLOCK_START_MS),
             chats,
             contacts: contacts(),
@@ -216,20 +208,31 @@ pub(crate) fn sessions(clock: &mut Clock) -> Vec<Session> {
             pictures: [ENGLISH_CHAT, LID_CHAT, GROUP_CHAT]
                 .map(str::to_owned)
                 .to_vec(),
+            ..session(
+                SESSION,
+                SessionStatus::Working,
+                json!({ "metadata": { "switchloft.seed": "builtin" }, "debug": false }),
+            )
         },
-        Session {
-            name: STOPPED_SESSION.to_owned(),
-            status: "STOPPED",
-            me: None,
-            config: json!({ "metadata": { "team": "sales" }, "debug": false }),
-            activity_ms: None,
-            chats: Vec::new(),
-            contacts: Vec::new(),
-            lid_pairs: Vec::new(),
-            groups: Vec::new(),
-            pictures: Vec::new(),
-        },
+        session(
+            STOPPED_SESSION,
+            SessionStatus::Stopped,
+            json!({ "metadata": { "team": "sales" }, "debug": false }),
+        ),
     ]
+}
+
+/// `MeInfo` of [`ME`]: the account of [`SESSION`], and of every session that
+/// pairs in a scenario.
+pub(crate) fn account() -> Value {
+    json!({
+        "id": ME,
+        "lid": ME_LID,
+        "jid": "11111111111:1@s.whatsapp.net",
+        "pushName": "Switchloft Mock",
+        "reachoutTimelock": null,
+        "messageCapping": null,
+    })
 }
 
 /// A contact in the research's shape (contacts §4.1).

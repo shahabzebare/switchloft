@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::ack::Ack;
+use crate::{wire_leaf, wire_model};
 
 /// `WAMessage`: the `message` and `message.any` payload, and the message in
 /// chat history (research receiving §4.2, sending §5.11).
@@ -90,6 +91,11 @@ pub struct WaMessage {
     pub data: Value,
 }
 
+wire_model!(response WaMessage {
+    id, timestamp, from, from_me, source, to, participant, author, body, has_media, media,
+    media_url, ack, ack_name, location, v_cards, reply_to, data = "_data",
+});
+
 /// `WAMessage.media`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +112,8 @@ pub struct WaMedia {
     /// Why the download failed, if it did.
     pub error: Option<Value>,
 }
+
+wire_model!(response WaMedia { url, mimetype, filename, s3, error });
 
 /// `WALocation`. Received coordinates are strings (research sending §5.4);
 /// numbers are accepted too and kept as their decimal text.
@@ -133,6 +141,10 @@ pub struct WaLocation {
     pub thumbnail: Option<String>,
 }
 
+wire_model!(response WaLocation {
+    latitude, longitude, live, name, address, url, description, thumbnail,
+});
+
 /// `WAMessage.replyTo`: the quoted message.
 ///
 /// **Privacy:** `Debug` prints the quoted body. Never log it at `info` or above.
@@ -157,6 +169,8 @@ pub struct WaReplyTo {
     pub data: Value,
 }
 
+wire_model!(response WaReplyTo { id, participant, body, has_media, media, data = "_data" });
+
 /// `GroupParticipant` in `participants/v2` and group events (research
 /// contacts §4.6, receiving §4.10).
 ///
@@ -173,6 +187,8 @@ pub struct GroupParticipant {
     #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub role: Option<GroupRole>,
 }
+
+wire_model!(response GroupParticipant { id, pn, role });
 
 /// A group member's role. Unknown roles keep their string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -204,6 +220,8 @@ impl<'de> Deserialize<'de> for GroupRole {
         })
     }
 }
+
+wire_leaf!(GroupRole);
 
 #[cfg(test)]
 mod tests {

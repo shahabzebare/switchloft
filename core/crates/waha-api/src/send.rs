@@ -4,14 +4,45 @@
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
-use waha_types::{ChatId, MessageId, WaMessage, WahaVersion};
+use waha_types::{ChatId, Field, MessageId, Shape, WaMessage, WahaVersion, WireType, wire_model};
 
+use crate::client::endpoint::endpoints;
 use crate::models::send::{
     EditMessageRequest, NewMessageId, SeenMessages, SendFileRequest, SendResult, SendTextRequest,
     SendVideoRequest, SendVoiceRequest,
 };
-use crate::path::segment;
-use crate::{ApiError, Scope, WahaClient};
+use crate::sessions::session_scope;
+use crate::{ApiError, EndpointSpec, WahaClient};
+
+/// The path of one message in a chat.
+const MESSAGE: &str = "/api/{session}/chats/{chatId}/messages/{messageId}";
+
+// WAHA's document gives only the text send a typed answer (research sending
+// §11, item 11).
+endpoints! {
+    TEXT = EndpointSpec::new(Method::POST, "/api/sendText")
+        .request::<InSession<'_, SendTextRequest>>()
+        .response::<WaMessage>();
+    IMAGE = EndpointSpec::new(Method::POST, "/api/sendImage")
+        .request::<InSession<'_, SendFileRequest>>();
+    FILE = EndpointSpec::new(Method::POST, "/api/sendFile")
+        .request::<InSession<'_, SendFileRequest>>();
+    VIDEO = EndpointSpec::new(Method::POST, "/api/sendVideo")
+        .request::<InSession<'_, SendVideoRequest>>();
+    VOICE = EndpointSpec::new(Method::POST, "/api/sendVoice")
+        .request::<InSession<'_, SendVoiceRequest>>();
+    REACTION = EndpointSpec::new(Method::PUT, "/api/reaction")
+        .request::<InSession<'_, ReactionBody<'_>>>();
+    EDIT = EndpointSpec::new(Method::PUT, MESSAGE).request::<EditMessageRequest>();
+    DELETE = EndpointSpec::new(Method::DELETE, MESSAGE);
+    SEEN = EndpointSpec::new(Method::POST, "/api/sendSeen").request::<InSession<'_, SeenBody>>();
+    START_TYPING = EndpointSpec::new(Method::POST, "/api/startTyping")
+        .request::<InSession<'_, TypingBody>>();
+    STOP_TYPING = EndpointSpec::new(Method::POST, "/api/stopTyping")
+        .request::<InSession<'_, TypingBody>>();
+    NEW_MESSAGE_ID = EndpointSpec::new(Method::GET, "/api/{session}/new-message-id")
+        .response::<NewMessageId>();
+}
 
 /// A request body with the session in it, as the endpoints without a session
 /// in their path want it.
@@ -22,12 +53,20 @@ struct InSession<'a, B> {
     body: &'a B,
 }
 
+impl<B: WireType> WireType for InSession<'_, B> {
+    fn shape() -> Shape {
+        B::shape().with(Field::new::<String>("session"))
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReactionBody<'a> {
     message_id: String,
     reaction: &'a str,
 }
+
+wire_model!(request ReactionBody<'_> { message_id, reaction });
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,21 +79,15 @@ struct SeenBody {
     participant: Option<String>,
 }
 
+wire_model!(request SeenBody { chat_id, message_ids, participant });
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TypingBody {
     chat_id: String,
 }
 
-/// The path of one message in a chat.
-fn message_path(session: &str, chat: &ChatId, message: &MessageId) -> String {
-    format!(
-        "/api/{}/chats/{}/messages/{}",
-        segment(session),
-        chat.path_encoded(),
-        message.path_encoded()
-    )
-}
+wire_model!(request TypingBody { chat_id });
 
 /// Sending, and actions on messages.
 ///
@@ -79,8 +112,7 @@ impl WahaClient {
         session: &str,
         request: &SendTextRequest,
     ) -> Result<WaMessage, ApiError> {
-        self.send_in_session(session, Method::POST, "/api/sendText", request)
-            .await
+        self.send_in_session(&TEXT, session, request).await
     }
 
     /// Sends an image: `POST /api/sendImage`.
@@ -96,8 +128,7 @@ impl WahaClient {
         session: &str,
         request: &SendFileRequest,
     ) -> Result<SendResult, ApiError> {
-        self.send_in_session(session, Method::POST, "/api/sendImage", request)
-            .await
+        self.send_in_session(&IMAGE, session, request).await
     }
 
     /// Sends a document, in its original quality: `POST /api/sendFile`.
@@ -110,8 +141,7 @@ impl WahaClient {
         session: &str,
         request: &SendFileRequest,
     ) -> Result<SendResult, ApiError> {
-        self.send_in_session(session, Method::POST, "/api/sendFile", request)
-            .await
+        self.send_in_session(&FILE, session, request).await
     }
 
     /// Sends a video or a round video note: `POST /api/sendVideo`.
@@ -124,8 +154,7 @@ impl WahaClient {
         session: &str,
         request: &SendVideoRequest,
     ) -> Result<SendResult, ApiError> {
-        self.send_in_session(session, Method::POST, "/api/sendVideo", request)
-            .await
+        self.send_in_session(&VIDEO, session, request).await
     }
 
     /// Sends a voice note: `POST /api/sendVoice`.
@@ -138,8 +167,7 @@ impl WahaClient {
         session: &str,
         request: &SendVoiceRequest,
     ) -> Result<SendResult, ApiError> {
-        self.send_in_session(session, Method::POST, "/api/sendVoice", request)
-            .await
+        self.send_in_session(&VOICE, session, request).await
     }
 
     /// Sets or replaces this account's reaction to a message:
@@ -158,7 +186,7 @@ impl WahaClient {
             message_id: message.canonical_string(),
             reaction,
         };
-        self.send_in_session(session, Method::PUT, "/api/reaction", &body)
+        self.send_in_session(&REACTION, session, &body)
             .await
             .map(|IgnoredAny| ())
     }
@@ -176,14 +204,12 @@ impl WahaClient {
         message: &MessageId,
         request: &EditMessageRequest,
     ) -> Result<(), ApiError> {
-        self.send(
-            Scope::Session(session.to_owned()),
-            Method::PUT,
-            &message_path(session, chat, message),
-            Some(request),
-        )
-        .await
-        .map(|IgnoredAny| ())
+        let values = [session, &chat.to_string(), &message.canonical_string()];
+        self.call(&EDIT, session_scope(session), &values)
+            .body(request)
+            .send()
+            .await
+            .map(|IgnoredAny| ())
     }
 
     /// Deletes a message: `DELETE /api/{s}/chats/{chat}/messages/{id}`. WAHA's
@@ -199,14 +225,11 @@ impl WahaClient {
         chat: &ChatId,
         message: &MessageId,
     ) -> Result<(), ApiError> {
-        self.send::<(), _>(
-            Scope::Session(session.to_owned()),
-            Method::DELETE,
-            &message_path(session, chat, message),
-            None,
-        )
-        .await
-        .map(|IgnoredAny| ())
+        let values = [session, &chat.to_string(), &message.canonical_string()];
+        self.call(&DELETE, session_scope(session), &values)
+            .send()
+            .await
+            .map(|IgnoredAny| ())
     }
 
     /// Marks messages as read (blue ticks): `POST /api/sendSeen`.
@@ -237,7 +260,7 @@ impl WahaClient {
             message_ids,
             participant: participant.map(ChatId::to_string),
         };
-        self.send_in_session(session, Method::POST, "/api/sendSeen", &body)
+        self.send_in_session(&SEEN, session, &body)
             .await
             .map(|IgnoredAny| ())
     }
@@ -248,7 +271,7 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn start_typing(&self, session: &str, chat: &ChatId) -> Result<(), ApiError> {
-        self.typing(session, chat, "/api/startTyping").await
+        self.typing(&START_TYPING, session, chat).await
     }
 
     /// Clears "typing…" in a chat: `POST /api/stopTyping`.
@@ -257,14 +280,19 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn stop_typing(&self, session: &str, chat: &ChatId) -> Result<(), ApiError> {
-        self.typing(session, chat, "/api/stopTyping").await
+        self.typing(&STOP_TYPING, session, chat).await
     }
 
-    async fn typing(&self, session: &str, chat: &ChatId, path: &str) -> Result<(), ApiError> {
+    async fn typing(
+        &self,
+        endpoint: &'static EndpointSpec,
+        session: &str,
+        chat: &ChatId,
+    ) -> Result<(), ApiError> {
         let body = TypingBody {
             chat_id: chat.to_string(),
         };
-        self.send_in_session(session, Method::POST, path, &body)
+        self.send_in_session(endpoint, session, &body)
             .await
             .map(|IgnoredAny| ())
     }
@@ -288,21 +316,21 @@ impl WahaClient {
                 trace_id: None,
             });
         }
-        let path = format!("/api/{}/new-message-id", segment(session));
-        self.get(Scope::Session(session.to_owned()), &path, &[])
+        self.call(&NEW_MESSAGE_ID, session_scope(session), &[session])
+            .send()
             .await
     }
 
     /// A request to an endpoint that takes the session in its body.
-    async fn send_in_session<B: Serialize, T: DeserializeOwned>(
+    async fn send_in_session<B: Serialize, T: DeserializeOwned + WireType>(
         &self,
+        endpoint: &'static EndpointSpec,
         session: &str,
-        method: Method,
-        path: &str,
         body: &B,
     ) -> Result<T, ApiError> {
-        let scope = Scope::Session(session.to_owned());
-        self.send(scope, method, path, Some(&InSession { session, body }))
+        self.call(endpoint, session_scope(session), &[])
+            .body(&InSession { session, body })
+            .send()
             .await
     }
 }

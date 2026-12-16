@@ -3,13 +3,12 @@
 //! limit that never binds; the timing rules have paused-clock tests in
 //! `retry` and `ratelimit`.
 
-use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener};
 use std::num::NonZeroU32;
 use std::sync::Mutex;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use tracing_subscriber::fmt::MakeWriter;
@@ -54,6 +53,41 @@ fn client(base: &str) -> WahaClient {
 
 fn session() -> Scope {
     Scope::Session("default".to_owned())
+}
+
+/// Requests by path. The endpoint functions can't send them.
+impl WahaClient {
+    async fn get<T: DeserializeOwned>(
+        &self,
+        scope: Scope,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T, ApiError> {
+        self.send_query(scope, Method::GET, path, query).await
+    }
+
+    async fn send_query<T: DeserializeOwned>(
+        &self,
+        scope: Scope,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T, ApiError> {
+        self.execute(scope, method, path, query, None, ResponseRule::Usual)
+            .await
+    }
+
+    async fn send<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        scope: Scope,
+        method: Method,
+        path: &str,
+        body: Option<&B>,
+    ) -> Result<T, ApiError> {
+        let body = body.map(|body| serde_json::to_vec(body).expect("the body is JSON"));
+        self.execute(scope, method, path, &[], body, ResponseRule::Usual)
+            .await
+    }
 }
 
 async fn received(server: &MockServer) -> Vec<wiremock::Request> {
@@ -813,23 +847,6 @@ async fn decode_error_never_contains_the_key() {
     assert!(err.message().is_some(), "{err:?}");
     let shown = format!("{err} {err:?} {:?}", err.message());
     assert!(!shown.contains(KEY), "{shown}");
-}
-
-#[tokio::test]
-async fn send_body_that_cannot_serialize_is_invalid_request() {
-    let server = MockServer::start().await;
-    Mock::given(any())
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&server)
-        .await;
-    // JSON map keys must be strings.
-    let body: BTreeMap<Vec<u8>, u8> = BTreeMap::from([(vec![1], 1)]);
-    let err = client(&server.uri())
-        .send::<_, Value>(session(), Method::POST, "/api/sendText", Some(&body))
-        .await
-        .expect_err("not JSON");
-    assert!(matches!(err, ApiError::InvalidRequest { .. }), "{err:?}");
-    assert!(received(&server).await.is_empty(), "nothing was sent");
 }
 
 /// AC3: a 500 whose body says `server returned error 463` is a timelock and

@@ -5,24 +5,29 @@
 //! held across an `.await`.
 //!
 //! Lock order, when more than one is needed: sessions, then the clock, then
-//! the files registry. In practice handlers read the clock first and let it
-//! go, collect what they need under the sessions lock, release it, and only
-//! then create files.
+//! the files registry or the waiting scenarios. In practice handlers read the
+//! clock first and let it go, collect what they need under the sessions lock,
+//! release it, and only then create files. A change to a session holds the
+//! sessions and the clock ([`State::change`]), so nobody sees half of it.
 
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 use axum::extract::ws::Utf8Bytes;
 use serde_json::{Value, json};
 use tokio::sync::{OnceCell, broadcast, mpsc, watch};
+use waha_types::SessionStatus;
 
 use crate::MockError;
 use crate::clock::Clock;
-use crate::config::{Engine, LogSink, MockConfig, ScopedKey};
+use crate::config::{Duplicates, Engine, LogSink, MockConfig, ScopedActions, ScopedKey};
 use crate::fault::FaultTable;
 use crate::foreign::ForeignOrigin;
 use crate::request_log::RequestLog;
 use crate::routes::media::{FileRegistry, Placeholder};
+use crate::scenarios::Scenario;
+use crate::sessions::{Lifecycle, STATUS_EVENT};
 
 /// The first WAHA version that merges `@lid` and `@c.us` chats (Plan §7).
 const MERGE_SINCE: (u32, u32, u32) = (2026, 3, 1);
@@ -48,11 +53,14 @@ pub(crate) type SocketGuard = mpsc::Sender<()>;
 
 pub(crate) struct Session {
     pub(crate) name: String,
-    pub(crate) status: &'static str,
-    /// `MeInfo` while logged in, otherwise `None`.
+    /// The status and what comes next; see [`crate::sessions`].
+    pub(crate) life: Lifecycle,
+    /// `MeInfo` while logged in, also when stopped; otherwise `None`.
     pub(crate) me: Option<Value>,
     /// `SessionConfig`; its `metadata` is echoed in every envelope.
     pub(crate) config: Value,
+    /// `App[]`, shown with `?expand=apps`.
+    pub(crate) apps: Vec<Value>,
     /// `timestamps.activity`, in ms.
     pub(crate) activity_ms: Option<i64>,
     pub(crate) chats: Vec<Chat>,
@@ -103,6 +111,23 @@ impl Chat {
 }
 
 impl Session {
+    /// A session without a login or any data.
+    pub(crate) fn new(name: &str, status: SessionStatus, config: Value, now_ms: i64) -> Self {
+        Self {
+            name: name.to_owned(),
+            life: Lifecycle::new(status, now_ms),
+            me: None,
+            config,
+            apps: Vec::new(),
+            activity_ms: None,
+            chats: Vec::new(),
+            contacts: Vec::new(),
+            lid_pairs: Vec::new(),
+            groups: Vec::new(),
+            pictures: Vec::new(),
+        }
+    }
+
     pub(crate) fn chat(&self, id: &str) -> Option<&Chat> {
         self.chats.iter().find(|chat| chat.id == id)
     }
@@ -222,6 +247,8 @@ pub(crate) enum Access<'s> {
 pub(crate) struct State {
     api_key: String,
     scoped_key: Option<ScopedKey>,
+    /// What the scoped key may do to its session (spec M2-01, R11).
+    pub(crate) scoped_actions: ScopedActions,
     /// Every key, longest first: what the logs mask. A key that holds
     /// another one must be masked first, or its tail would stay readable.
     pub(crate) keys: Vec<String>,
@@ -257,6 +284,15 @@ pub(crate) struct State {
     /// While `true`, sockets don't read client frames, so pings get no pong
     /// (spec M1-09, AC5).
     ignore_pings: watch::Sender<bool>,
+    /// What `GET /api/server/environment` answers (spec M2-01, R7).
+    pub(crate) server_env: BTreeMap<String, String>,
+    /// Whether `session.status` goes out twice (spec M2-01, R8).
+    duplicate_status: Duplicates,
+    /// Scenarios waiting for the next start of the session with this name
+    /// (spec M2-01, R9).
+    waiting_scenarios: Mutex<HashMap<String, Scenario>>,
+    /// The sessions whose app data was purged, in order (spec M2-01, R3).
+    purged_apps: Mutex<Vec<String>>,
 }
 
 /// What a socket task watches besides the stop signal: the drop counter and
@@ -299,6 +335,7 @@ impl State {
         let state = Self {
             api_key: config.api_key.clone(),
             scoped_key: config.scoped_key.clone(),
+            scoped_actions: config.scoped_actions,
             keys,
             engine: config.engine,
             version: config.version.clone(),
@@ -318,6 +355,10 @@ impl State {
             sockets: Mutex::new(Some(sockets)),
             drop_sockets: watch::Sender::new(0),
             ignore_pings: watch::Sender::new(false),
+            server_env: config.server_env.clone(),
+            duplicate_status: config.duplicate_status,
+            waiting_scenarios: Mutex::new(HashMap::new()),
+            purged_apps: Mutex::new(Vec::new()),
         };
         (state, sockets_done)
     }
@@ -468,8 +509,98 @@ impl State {
         self.clock().now_ms()
     }
 
+    /// Moves the clock, and takes every scenario step on the way at its own
+    /// time, whichever session it belongs to.
     pub(crate) fn advance_clock(&self, by: Duration) {
-        self.clock().advance(by);
+        self.change(|sessions, live| {
+            let mut left = by;
+            loop {
+                let next = sessions
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, session)| Some((session.next_step_at()?, index)))
+                    .min();
+                let Some((at, index)) = next else { break };
+                let wait = at.saturating_sub(live.now_ms());
+                let wait = Duration::from_millis(u64::try_from(wait).unwrap_or(0));
+                if wait > left {
+                    break;
+                }
+                live.clock.advance(wait);
+                left -= wait;
+                sessions[index].take_due_steps(live);
+            }
+            live.clock.advance(left);
+        });
+    }
+
+    /// Runs `change` with the sessions and the clock held, so no request sees
+    /// half of it and its envelopes reach sockets together.
+    pub(crate) fn change<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<Session>, &mut Live<'_>) -> T,
+    ) -> T {
+        let mut sessions = self.write_sessions();
+        let mut live = self.live();
+        change(&mut sessions, &mut live)
+    }
+
+    /// [`State::change`] for the session called `name`.
+    pub(crate) fn change_session<T>(
+        &self,
+        name: &str,
+        change: impl FnOnce(&mut Session, &mut Live<'_>) -> T,
+    ) -> Result<T, MockError> {
+        self.change(|sessions, live| {
+            sessions
+                .iter_mut()
+                .find(|session| session.name == name)
+                .map(|session| change(session, live))
+                .ok_or_else(|| MockError::UnknownSession(name.to_owned()))
+        })
+    }
+
+    fn live(&self) -> Live<'_> {
+        Live {
+            state: self,
+            clock: self.clock(),
+        }
+    }
+
+    /// Plays `scenario` on a session at once.
+    pub(crate) fn start_scenario(&self, name: &str, scenario: Scenario) -> Result<(), MockError> {
+        scenario.check(self.engine)?;
+        self.change_session(name, |session, live| session.play(scenario, live))
+    }
+
+    /// Keeps `scenario` for the next start of a session called `name`, which
+    /// may not exist yet.
+    pub(crate) fn scenario_on_start(
+        &self,
+        name: &str,
+        scenario: Scenario,
+    ) -> Result<(), MockError> {
+        scenario.check(self.engine)?;
+        self.waiting_scenarios
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned(), scenario);
+        Ok(())
+    }
+
+    /// Records that a logout purged the app data of the session `name`.
+    pub(crate) fn record_purge(&self, name: &str) {
+        self.purged().push(name.to_owned());
+    }
+
+    pub(crate) fn purged_apps(&self) -> Vec<String> {
+        self.purged().clone()
+    }
+
+    fn purged(&self) -> MutexGuard<'_, Vec<String>> {
+        self.purged_apps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `WAHAEnvironment`, as `/api/server/version` and envelopes report it.
@@ -498,47 +629,23 @@ impl State {
         event: &str,
         payload: Value,
     ) -> Result<String, MockError> {
-        let (metadata, me) = {
-            let sessions = self.read_sessions();
-            let found = sessions
-                .iter()
-                .find(|candidate| candidate.name == session)
-                .ok_or_else(|| MockError::UnknownSession(session.to_owned()))?;
-            (
-                found.config.get("metadata").cloned().unwrap_or(Value::Null),
-                found.me.clone().unwrap_or(Value::Null),
-            )
-        };
+        let unknown = || MockError::UnknownSession(session.to_owned());
         if event == "message.any" {
+            // Checked before the payload: the name is the likelier mistake.
+            if !self.read_sessions().iter().any(|s| s.name == session) {
+                return Err(unknown());
+            }
             self.store_message(session, payload.clone())?;
             // Like WAHA_EVENTS_DOWNLOAD_MEDIA=true: the event's file exists
             // now. No other lock is held here.
             self.create_event_file(&payload);
         }
-        // Hold the clock until the frame is sent, so concurrent emits reach
-        // sockets in id order.
-        let mut clock = self.clock();
-        let (id, timestamp) = (clock.next_event_id(), clock.now_ms());
-        let envelope = json!({
-            "id": id,
-            "timestamp": timestamp,
-            "event": event,
-            "session": session,
-            "metadata": metadata,
-            "me": me,
-            "payload": payload,
-            "engine": self.engine.as_str(),
-            "environment": self.environment(),
-        });
-        let frame = Frame {
-            session: session.to_owned(),
-            event: event.to_owned(),
-            json: envelope.to_string().into(),
-        };
-        // No subscribers is fine: WAHA's /ws has no replay either.
-        let _ = self.events.send(Arc::new(frame));
-        drop(clock);
-        Ok(id)
+        let sessions = self.read_sessions();
+        let found = sessions
+            .iter()
+            .find(|candidate| candidate.name == session)
+            .ok_or_else(unknown)?;
+        Ok(self.live().send(found, event, payload))
     }
 
     /// Creates the `/api/files/` file an event's `media.url` points at.
@@ -604,6 +711,79 @@ impl State {
         };
         found.chats[index].insert(message);
         Ok(())
+    }
+}
+
+/// The clock and the sockets, held for one change. Envelopes get their ids
+/// and reach sockets in the same order, because the clock is held until they
+/// are sent.
+pub(crate) struct Live<'s> {
+    state: &'s State,
+    clock: MutexGuard<'s, Clock>,
+}
+
+impl Live<'_> {
+    pub(crate) fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
+
+    pub(crate) fn engine(&self) -> Engine {
+        self.state.engine
+    }
+
+    /// The next value of the seeded counter.
+    pub(crate) fn next_counter(&mut self) -> u64 {
+        self.clock.next_counter()
+    }
+
+    /// The scenario waiting for this start of `name`, which then waits no
+    /// longer.
+    pub(crate) fn take_scenario(&self, name: &str) -> Option<Scenario> {
+        self.state
+            .waiting_scenarios
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name)
+    }
+
+    /// Sends one event of `session` to the subscribed sockets and returns its
+    /// id; `session.status` goes out again if the mock repeats it (R8).
+    pub(crate) fn send(&mut self, session: &Session, event: &str, payload: Value) -> String {
+        let id = self.clock.next_event_id();
+        let metadata = session.config.get("metadata").cloned();
+        let mut envelope = json!({
+            "id": id,
+            "timestamp": self.now_ms(),
+            "event": event,
+            "session": session.name,
+            "metadata": metadata,
+            "me": session.connected_me(),
+            "payload": payload,
+            "engine": self.state.engine.as_str(),
+            "environment": self.state.environment(),
+        });
+        self.send_frame(session, event, &envelope);
+        if event == STATUS_EVENT {
+            match self.state.duplicate_status {
+                Duplicates::Never => {}
+                Duplicates::SameId => self.send_frame(session, event, &envelope),
+                Duplicates::NewId => {
+                    envelope["id"] = json!(self.clock.next_event_id());
+                    self.send_frame(session, event, &envelope);
+                }
+            }
+        }
+        id
+    }
+
+    fn send_frame(&self, session: &Session, event: &str, envelope: &Value) {
+        let frame = Frame {
+            session: session.name.clone(),
+            event: event.to_owned(),
+            json: envelope.to_string().into(),
+        };
+        // No subscribers is fine: WAHA's /ws has no replay either.
+        let _ = self.state.events.send(Arc::new(frame));
     }
 }
 

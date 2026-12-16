@@ -9,9 +9,10 @@
 //! session. Every failure is one [`ApiError`]. API keys print as `***`, and
 //! no error or log line from this crate contains one.
 //!
-//! The endpoint modules (#24, #25, #26) build on `WahaClient::get` and
-//! `WahaClient::send`, and escape every dynamic path segment so that `@`
-//! becomes `%40`.
+//! The endpoint modules (#24, #25, #26) declare each endpoint once, as an
+//! [`EndpointSpec`], and build every request from it. [`ENDPOINTS`] lists them
+//! all, and the contract test compares the list with WAHA's OpenAPI document.
+//! Every dynamic path segment is escaped, so that `@` becomes `%40`.
 
 #![warn(missing_docs)]
 
@@ -32,6 +33,7 @@ mod server;
 mod sessions;
 
 pub use chats::merge_param;
+pub use client::endpoint::{ENDPOINTS, EndpointSpec};
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
 pub use error::{ApiError, ConfigError, NetworkKind};
 pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};
@@ -49,6 +51,8 @@ pub use models::session::{
 pub use pairing::{CodeMethod, PairingCode, PasskeyConfirmation, QrCode};
 pub use presence::Presence;
 pub use ratelimit::RateLimit;
+/// The method type of [`EndpointSpec::method`], re-exported from reqwest.
+pub use reqwest::Method;
 /// The URL type of [`ClientConfig::base_url`], re-exported from reqwest.
 pub use reqwest::Url;
 pub use retry::RetryPolicy;

@@ -12,7 +12,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use waha_types::{ChatId, MessageId};
+use waha_types::{ChatId, Field, MessageId, Model, Shape, WireType, wire_leaf, wire_model};
 
 /// A media file to send: WAHA's `file` object (research sending §2.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -29,6 +29,12 @@ pub struct FileInput {
     pub source: FileSource,
 }
 
+impl WireType for FileInput {
+    fn shape() -> Shape {
+        file_shape("FileInput", Field::new::<Option<String>>("filename"))
+    }
+}
+
 /// A video file to send: WAHA's `file` object with the file name that
 /// `/api/sendVideo` requires (research sending §2.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,6 +46,26 @@ pub struct VideoFile {
     /// Where the bytes come from.
     #[serde(flatten)]
     pub source: FileSource,
+}
+
+impl WireType for VideoFile {
+    fn shape() -> Shape {
+        file_shape("VideoFile", Field::new::<String>("filename"))
+    }
+}
+
+/// A file has one of the two [`FileSource`]s.
+fn file_shape(name: &'static str, filename: Field) -> Shape {
+    let from = |source| Model {
+        name,
+        fields: vec![
+            Field::new::<String>("mimetype"),
+            filename.clone(),
+            Field::new::<String>(source),
+        ],
+        decoded: None,
+    };
+    Shape::OneOf(vec![from("url"), from("data")])
 }
 
 /// Where the bytes of a file come from.
@@ -86,6 +112,8 @@ impl Serialize for Mention {
     }
 }
 
+wire_leaf!(Mention);
+
 /// A text message for [`WahaClient::send_text`](crate::WahaClient::send_text).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,6 +144,10 @@ pub struct SendTextRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }
+
+wire_model!(request SendTextRequest {
+    chat = "chatId", text, reply_to = "reply_to", link_preview, link_preview_high_quality, id,
+} sometimes { mentions });
 
 impl SendTextRequest {
     /// A text message with WAHA's defaults: a link preview, not in high
@@ -154,6 +186,10 @@ pub struct SendFileRequest {
     pub mentions: Vec<Mention>,
 }
 
+wire_model!(request SendFileRequest {
+    chat = "chatId", file, caption, reply_to = "reply_to",
+} sometimes { mentions });
+
 impl SendFileRequest {
     /// A file without a caption.
     pub fn new(chat: ChatId, file: FileInput) -> Self {
@@ -191,6 +227,10 @@ pub struct SendVideoRequest {
     pub mentions: Vec<Mention>,
 }
 
+wire_model!(request SendVideoRequest {
+    chat = "chatId", file, convert, caption, reply_to = "reply_to",
+} sometimes { as_note, mentions });
+
 impl SendVideoRequest {
     /// A normal video without a caption.
     pub fn new(chat: ChatId, file: VideoFile, convert: bool) -> Self {
@@ -222,6 +262,8 @@ pub struct SendVoiceRequest {
     pub reply_to: Option<MessageId>,
 }
 
+wire_model!(request SendVoiceRequest { chat = "chatId", file, convert, reply_to = "reply_to" });
+
 impl SendVoiceRequest {
     /// A voice note that quotes nothing.
     pub fn new(chat: ChatId, file: FileInput, convert: bool) -> Self {
@@ -248,6 +290,10 @@ pub struct EditMessageRequest {
     /// Whether the preview image is uploaded in high quality.
     pub link_preview_high_quality: bool,
 }
+
+wire_model!(request EditMessageRequest {
+    text, link_preview, link_preview_high_quality,
+} sometimes { mentions });
 
 impl EditMessageRequest {
     /// A new text with WAHA's defaults: a link preview, not in high quality.
@@ -283,6 +329,8 @@ pub struct SendResult {
     pub raw: Option<Value>,
 }
 
+wire_leaf!(SendResult);
+
 impl<'de> Deserialize<'de> for SendResult {
     /// Any JSON decodes: the message is already sent, so an odd body must not
     /// look like a failure.
@@ -303,6 +351,8 @@ pub struct NewMessageId {
     /// The bare id, without a chat.
     pub id: String,
 }
+
+wire_model!(response NewMessageId { id });
 
 /// Writes a chat id in its wire form.
 pub(crate) fn chat_id<S: Serializer>(chat: &ChatId, serializer: S) -> Result<S::Ok, S::Error> {

@@ -180,7 +180,7 @@ switchloft/
 | IDs / hashing | ulid 3.0.0 · sha2 0.11.2 | |
 | Errors / retry / logs | thiserror 2.0.21 · backon 1.6.0 · tracing 0.1.44 · tracing-subscriber 0.3.23 · tracing-appender 0.2.5 · log 0.4.35 (capped at debug: tungstenite's trace lines hold the key) | |
 | Text | unicode-normalization 0.1.26 | |
-| Tests | axum 0.8.9 (mock) · insta 1.49.0 · wiremock 0.6.5 · proptest 1.12.0 | |
+| Tests | axum 0.8.9 (mock) · insta 1.49.0 · wiremock 0.6.5 · proptest 1.12.0 · toml 1.2.3 (contract exceptions) | |
 
 Crate naming: `waha-*` crates model the WAHA protocol (`waha-types`, `waha-api`, `waha-ws`, `waha-mock`). `switchloft-*` crates are the app.
 

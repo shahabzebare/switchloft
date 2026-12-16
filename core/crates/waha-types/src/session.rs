@@ -17,6 +17,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
+use crate::{wire_leaf, wire_model};
+
 /// A session's state. Unknown statuses from a newer WAHA keep their string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SessionStatus {
@@ -96,6 +98,8 @@ pub struct StatusEntry {
     pub timestamp: Option<i64>,
 }
 
+wire_model!(response StatusEntry { status, timestamp });
+
 /// `WASessionStatusBody`: the `session.status` event payload (research
 /// receiving §4.1, sessions §4.11).
 ///
@@ -117,6 +121,8 @@ pub struct SessionStatusBody {
     /// What the status carries.
     pub data: StatusData,
 }
+
+wire_model!(response SessionStatusBody { name, status, statuses, data });
 
 /// `SessionStatusBody` as sent, before `data` is typed.
 #[derive(Deserialize)]
@@ -384,6 +390,10 @@ pub struct PasskeyChallenge {
     pub extensions: Option<Value>,
 }
 
+wire_model!(response PasskeyChallenge {
+    challenge, timeout, rp_id, allow_credentials, user_verification, extensions,
+});
+
 impl PasskeyChallenge {
     /// For [`StatusData::to_json`]. The challenge is in it in clear text.
     fn to_json(&self) -> Value {
@@ -448,6 +458,8 @@ pub struct PasskeyCredential {
     #[serde(default, deserialize_with = "crate::de::null_as_default")]
     pub transports: Vec<String>,
 }
+
+wire_model!(response PasskeyCredential { id, kind = "type", transports });
 
 impl PasskeyCredential {
     /// For [`StatusData::to_json`].
@@ -578,6 +590,8 @@ pub struct ReachoutTimelock {
     pub time_enforcement_ends: Option<i64>,
 }
 
+wire_model!(response ReachoutTimelock { enforcement_type, is_active, time_enforcement_ends });
+
 impl ReachoutTimelock {
     /// For [`StatusData::to_json`].
     fn to_json(&self) -> Value {
@@ -617,6 +631,10 @@ pub struct MessageCapping {
     /// One-time engagement status, informational.
     pub ote_status: Option<String>,
 }
+
+wire_model!(response MessageCapping {
+    capping_status, total_quota, used_quota, cycle_start, cycle_end, mv_status, ote_status,
+});
 
 impl MessageCapping {
     /// For [`StatusData::to_json`].
@@ -717,6 +735,11 @@ pub struct MeInfo {
     #[serde(default, deserialize_with = "crate::de::lenient_option")]
     pub message_capping: Option<MessageCapping>,
 }
+
+wire_model!(response MeInfo { id, lid, jid, push_name, reachout_timelock, message_capping });
+
+// `StatusData` depends on the status, so WAHA declares no fields for it.
+wire_leaf!(SessionStatus, StatusData, CappingStatus);
 
 #[cfg(test)]
 mod tests {

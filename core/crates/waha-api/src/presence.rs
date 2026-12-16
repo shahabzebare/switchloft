@@ -3,11 +3,17 @@
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::IgnoredAny;
-use waha_types::ChatId;
+use waha_types::{ChatId, Field, Model, Shape, WireType};
 
+use crate::client::endpoint::endpoints;
 use crate::models::send::chat_id;
-use crate::path::segment;
-use crate::{ApiError, Scope, WahaClient};
+use crate::sessions::session_scope;
+use crate::{ApiError, EndpointSpec, WahaClient};
+
+endpoints! {
+    SET = EndpointSpec::new(Method::POST, "/api/{session}/presence").request::<Presence>();
+    SUBSCRIBE = EndpointSpec::new(Method::POST, "/api/{session}/presence/{chatId}/subscribe");
+}
 
 /// What the session shows to others. Online and offline are for the whole
 /// account; the rest belong to one chat.
@@ -45,6 +51,22 @@ pub enum Presence {
     },
 }
 
+impl WireType for Presence {
+    fn shape() -> Shape {
+        let model = |fields| Model {
+            name: "Presence",
+            fields,
+            decoded: None,
+        };
+        let presence = Field::new::<String>("presence");
+        let chat = Field::new::<ChatId>("chatId");
+        Shape::OneOf(vec![
+            model(vec![presence.clone()]),
+            model(vec![presence, chat]),
+        ])
+    }
+}
+
 /// Presence.
 ///
 /// Every request that reaches WhatsApp marks the session online for 90 s by
@@ -56,15 +78,11 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn set_presence(&self, session: &str, presence: &Presence) -> Result<(), ApiError> {
-        let path = format!("/api/{}/presence", segment(session));
-        self.send(
-            Scope::Session(session.to_owned()),
-            Method::POST,
-            &path,
-            Some(presence),
-        )
-        .await
-        .map(|IgnoredAny| ())
+        self.call(&SET, session_scope(session), &[session])
+            .body(presence)
+            .send()
+            .await
+            .map(|IgnoredAny| ())
     }
 
     /// Subscribes to the `presence.update` events of a chat:
@@ -74,18 +92,10 @@ impl WahaClient {
     ///
     /// Any [`ApiError`].
     pub async fn subscribe_presence(&self, session: &str, chat: &ChatId) -> Result<(), ApiError> {
-        let path = format!(
-            "/api/{}/presence/{}/subscribe",
-            segment(session),
-            chat.path_encoded()
-        );
-        self.send::<(), _>(
-            Scope::Session(session.to_owned()),
-            Method::POST,
-            &path,
-            None,
-        )
-        .await
-        .map(|IgnoredAny| ())
+        let values = [session, &chat.to_string()];
+        self.call(&SUBSCRIBE, session_scope(session), &values)
+            .send()
+            .await
+            .map(|IgnoredAny| ())
     }
 }
