@@ -713,6 +713,53 @@ fn an_allowed_key_only_keeps_allowed_values() {
     );
 }
 
+/// R6: what marks a sticker, a poll or a system message must survive under the
+/// names each engine gives it. GOWS is written in Go, whose field names start
+/// with a capital. Only an enum name or a small number stays.
+#[test]
+fn type_markers_are_kept_whatever_the_case_of_their_field() {
+    for field in [
+        "type",
+        "Type",
+        "mediaType",
+        "MediaType",
+        "mediatype",
+        "subtype",
+        "SubType",
+        "messageStubType",
+        "MessageStubType",
+    ] {
+        for marker in [
+            json!("sticker"),
+            json!("poll_creation"),
+            json!("CIPHERTEXT"),
+            json!("gp2"),
+            json!(16),
+        ] {
+            assert_eq!(
+                scrub(json!({ field: marker })),
+                json!({ field: marker }),
+                "{field}"
+            );
+        }
+        for personal in [
+            json!("Alice"),
+            json!("alice smith"),
+            json!("alice@example.com"),
+            json!("a2025550143"),
+            json!("12025550143"),
+            json!("+1 202 555 0143"),
+            json!(12_025_550_143_i64),
+        ] {
+            let text = scrub(json!({ field: personal })).to_string();
+            assert!(
+                !text.contains("lice") && !text.contains("202"),
+                "{field}: {personal} -> {text}"
+            );
+        }
+    }
+}
+
 /// The session's `metadata` is the owner's own data, names included, and so
 /// are the session's name and the worker's id.
 #[test]
