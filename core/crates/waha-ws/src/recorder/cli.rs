@@ -1,11 +1,14 @@
 //! The `record_fixtures` command line (spec M3-01). The API key is never an
 //! argument: shells keep those in their history and other users can list them.
 
+use std::fmt;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
 use tokio_tungstenite::tungstenite::http::Uri;
 use waha_types::Engine;
+
+use crate::config::redacted_base_url;
 
 /// The environment variable that holds the API key.
 pub const KEY_VARIABLE: &str = "WAHA_API_KEY";
@@ -32,8 +35,9 @@ event and message kind, and stops when you press Enter. See docs/fixtures.md.
 The API key is read from the environment variable WAHA_API_KEY, never from an
 argument.";
 
-/// The parsed command line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The parsed command line. `Debug` shows the server as
+/// [`crate::WsConfig`] does: someone may have put a key in its URL.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Args {
     /// `--server`: the server's base URL.
     pub server: String,
@@ -47,6 +51,19 @@ pub struct Args {
     pub block_list: Option<PathBuf>,
     /// `--out`: the fixtures folder, instead of the repository's.
     pub out: Option<PathBuf>,
+}
+
+impl fmt::Debug for Args {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Args")
+            .field("server", &redacted_base_url(&self.server))
+            .field("engine", &self.engine)
+            .field("rest", &self.rest)
+            .field("session", &self.session)
+            .field("block_list", &self.block_list)
+            .field("out", &self.out)
+            .finish()
+    }
 }
 
 /// A command line that can't be used. The text never repeats a value, which
