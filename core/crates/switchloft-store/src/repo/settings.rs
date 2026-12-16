@@ -29,6 +29,15 @@ pub fn get(conn: &ReadConn<'_>, key: &str) -> Result<Option<Value>, StoreError> 
         .transpose()
 }
 
+/// Every setting with its value, by key.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored text isn't JSON, or any SQLite error.
+pub fn list(_conn: &ReadConn<'_>) -> Result<Vec<(String, Value)>, StoreError> {
+    Ok(Vec::new())
+}
+
 /// Stores `value` under `key`, replacing any earlier value.
 ///
 /// # Errors
@@ -126,6 +135,29 @@ mod tests {
             Some(json!("dark"))
         );
         assert!(!delete(&WriteConn::new(&conn), "language").expect("nothing to delete"));
+    }
+
+    /// Spec M1-16, R1: the UI reads every setting at once.
+    #[test]
+    fn setting_list_returns_every_setting_by_key() {
+        let dir = TempDir::new("setting-list");
+        let conn = support::migrated_conn(&dir);
+        let r = ReadConn::new(&conn);
+        assert_eq!(list(&r).expect("lists"), [], "nothing is stored yet");
+        for (key, value) in [("language", json!("ar")), ("appearance.theme", json!("dark"))] {
+            set(&WriteConn::new(&conn), key, &value).expect("stores");
+        }
+        assert_eq!(
+            list(&r).expect("lists"),
+            [
+                ("appearance.theme".to_owned(), json!("dark")),
+                ("language".to_owned(), json!("ar")),
+            ]
+        );
+        conn.execute("UPDATE settings SET value_json = 'x' WHERE key = 'language'", [])
+            .expect("updates");
+        let error = list(&r).expect_err("not JSON");
+        assert!(matches!(error, StoreError::Corrupt { .. }), "{error:?}");
     }
 
     #[test]
