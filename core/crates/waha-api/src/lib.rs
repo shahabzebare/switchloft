@@ -31,6 +31,7 @@ mod send;
 mod server;
 mod sessions;
 
+pub use chats::merge_param;
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
 pub use error::{ApiError, ConfigError, NetworkKind};
 pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};

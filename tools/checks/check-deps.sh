@@ -21,9 +21,10 @@ allowed() {
 
 # Edges allowed only as dev-dependencies: integration tests run against the
 # mock (Plan §9). waha-ws needs it for spec M1-09 (AC4 and AC5), and
-# switchloft-core for spec M1-14 (AC1 to AC5: adding, editing and removing a
-# server against a real socket). Neither crate links the mock itself, so a
-# normal edge to waha-mock still fails.
+# switchloft-core for specs M1-14 (AC1 to AC5: adding, editing and removing a
+# server against a real socket) and M3-03 (AC4 and AC5: the merge param and the
+# LID lookups, read from the mock's request log). Neither crate links the mock
+# itself, so a normal edge to waha-mock still fails.
 allowed_dev() {
   case "$1" in
     waha-ws|switchloft-core) echo "waha-mock" ;;

@@ -21,17 +21,18 @@ switchloft-sys.workspace = true
 # caps: reads session config_json (SessionFacts) and encodes learned
 # capabilities for the settings table.
 serde_json.workspace = true
-# caps: CapsError. servers: its error types.
+# caps: CapsError. normalize: NormalizeError. servers: its error types.
 thiserror.workspace = true
 # servers: `rt` for the task behind each socket and for keychain calls, which
-# block.
+# block. normalize: `rt` for the tasks that outlive a caller who stops waiting.
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
-# servers: a span per server, and what went wrong in the background.
+# servers and normalize: a span per server. servers: what went wrong in the
+# background.
 tracing.workspace = true
 
 [dev-dependencies]
-# servers: integration tests run against the mock (Plan §9). A dev-only edge:
-# see tools/checks/check-deps.sh.
+# servers and normalize: integration tests run against the mock (Plan §9). A
+# dev-only edge: see tools/checks/check-deps.sh.
 waha-mock = { path = "../waha-mock" }
 # servers: MemoryStore stands in for the OS keychain, which tests never touch.
 switchloft-sys = { workspace = true, features = ["test-util"] }

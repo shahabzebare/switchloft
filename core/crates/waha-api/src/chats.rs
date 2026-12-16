@@ -185,12 +185,23 @@ impl WahaClient {
         self.get(scope(session), path, &params).await
     }
 
-    /// `merge=true` for a server known to have the param (R6).
+    /// [`merge_param`] for the recorded version, as a query param (R6). It is
+    /// left out while the version isn't known.
     fn merge_param(&self) -> Option<Param> {
-        self.known_server_version()
-            .filter(|version| *version >= WahaVersion::V2026_3_1)
-            .map(|_| ("merge", true.to_string()))
+        let merge = merge_param(&self.known_server_version()?)?;
+        Some(("merge", merge.to_string()))
     }
+}
+
+/// The `merge` param for a server of this version: `Some(true)` from
+/// 2026.3.1 on, and `None`, which leaves it out, for older servers: they
+/// don't have the param.
+///
+/// This is the only place with the rule. The read calls of [`WahaClient`]
+/// apply it to the version recorded with
+/// [`WahaClient::set_server_version`], so callers don't pass it.
+pub fn merge_param(version: &WahaVersion) -> Option<bool> {
+    (*version >= WahaVersion::V2026_3_1).then_some(true)
 }
 
 /// The session's own rate-limit bucket.
