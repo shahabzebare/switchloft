@@ -313,13 +313,13 @@ impl Capture {
         {
             return Ok(());
         }
-        let Some(environment) = &envelope.environment else {
-            return Ok(());
-        };
         let Ok(value) = serde_json::from_str::<Value>(frame) else {
             return Ok(());
         };
         if self.session.is_none() {
+            let Some(environment) = &envelope.environment else {
+                return Ok(());
+            };
             self.manifest(environment, envelope.timestamp, report)
                 .await?;
             self.session = Some(envelope.session.clone());
@@ -350,10 +350,10 @@ impl Capture {
         report: &mut impl FnMut(Progress),
     ) -> Result<(), RecorderError> {
         // Only a CalVer version: any other text could be anything.
-        let version = environment.waha_version();
+        let version = environment.version.as_deref();
         let manifest = json!({
             "engine": engine_name(self.config.engine),
-            "version": version.as_ref().map_or("unknown", |version| version.as_str()),
+            "version": version.filter(|text| scrub::is_version(text)).unwrap_or("unknown"),
             "tier": match environment.tier {
                 Tier::Core => "CORE",
                 Tier::Plus => "PLUS",

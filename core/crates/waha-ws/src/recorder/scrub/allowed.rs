@@ -11,11 +11,11 @@
 use serde_json::Number;
 use waha_types::WahaVersion;
 
-use super::{MIN_NUMBER_DIGITS, SUFFIXES, longest_digit_run};
+use super::{SUFFIXES, count_digits};
 use crate::config::DEFAULT_EVENTS;
 
 /// Fields that hold a Unix time, in seconds or milliseconds.
-const TIMES: [&str; 11] = [
+const TIMES: [&str; 8] = [
     "timestamp",
     "timestampMs",
     "messageTimestamp",
@@ -24,17 +24,15 @@ const TIMES: [&str; 11] = [
     "timeEnforcementEnds",
     "cycleStart",
     "cycleEnd",
-    "startTime",
-    "endTime",
-    "eventTimestamp",
 ];
 
-/// Unix seconds a time may have: 2009, when WhatsApp started, to 2033. No
-/// phone number fits: with ten digits, national numbers start with 2 or more.
+/// Unix seconds a time may have: 2009, when WhatsApp started, to 2033. In
+/// seconds or milliseconds that is 10 or 13 digits starting with 1. No phone
+/// number with its country code is like that: after +1 come ten more digits.
 const TIME_RANGE: std::ops::RangeInclusive<f64> = 1.230_768e9..=2.0e9;
 
 /// Fields that hold an enum or a small count.
-const SMALL_NUMBERS: [&str; 8] = [
+const SMALL_NUMBERS: [&str; 7] = [
     "ack",
     "type",
     "color",
@@ -42,7 +40,6 @@ const SMALL_NUMBERS: [&str; 8] = [
     "totalQuota",
     "usedQuota",
     "extraGuestCount",
-    "serverId",
 ];
 
 /// The largest number kept under [`SMALL_NUMBERS`], in either direction.
@@ -101,10 +98,14 @@ pub(super) fn text(field: &str, text: &str) -> bool {
     }
 }
 
-fn is_version(text: &str) -> bool {
-    text.len() <= 12
-        && longest_digit_run(text) < MIN_NUMBER_DIGITS
-        && WahaVersion::parse(text).is_ok()
+/// `2026.10.1`: a year, a month and a build number.
+pub(in crate::recorder) fn is_version(text: &str) -> bool {
+    WahaVersion::parse(text).is_ok_and(|version| {
+        (2020..2100).contains(&version.year())
+            && (1..=12).contains(&version.month())
+            && version.build() < 1_000
+            && text.len() <= "2026.10.100".len()
+    })
 }
 
 /// `linux/x86`: an operating system and a processor.
@@ -125,7 +126,7 @@ fn is_mimetype(text: &str) -> bool {
             && name
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".+-".contains(&b))
-            && longest_digit_run(name) < MIN_NUMBER_DIGITS
+            && count_digits(name) <= 2
     })
 }
 
@@ -138,9 +139,8 @@ fn is_enum_name(text: &str) -> bool {
                 .bytes()
                 .all(|b| is_letter(&b) || b.is_ascii_digit() || b == b'_')
     };
-    let digits = text.bytes().filter(u8::is_ascii_digit).count();
     text == "Buffer"
         || (text.len() <= 32
-            && digits <= 2
+            && count_digits(text) <= 2
             && (one_case(u8::is_ascii_lowercase) || one_case(u8::is_ascii_uppercase)))
 }

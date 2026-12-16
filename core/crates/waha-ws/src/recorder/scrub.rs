@@ -33,6 +33,8 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
+pub(super) use allowed::is_version;
+
 /// How many digits in a row make a phone number or LID (R5).
 const MIN_NUMBER_DIGITS: usize = 6;
 
@@ -95,8 +97,15 @@ const EXTENSIONS: [&str; 22] = [
 const BYTES_KEPT: usize = 3;
 
 /// How deep JSON inside strings inside JSON is followed. Deeper, the string
-/// is scrubbed as text.
-const MAX_NESTED: u8 = 8;
+/// is scrubbed as text. Each level may nest 128 deep, so this bounds the stack.
+const MAX_NESTED: u8 = 3;
+
+/// The longest fake number or message id. Real ones are far shorter; text
+/// with more digits in a row than this is not a number.
+const MAX_ID_LEN: usize = 64;
+
+/// How many digits a field name may have, as `sha256` or `h264` do.
+const MAX_FIELD_NAME_DIGITS: usize = 4;
 
 /// Replaces personal data, the same way for everything one value scrubs: use
 /// one for a whole run. It holds what it replaced in memory, so `Debug`
@@ -317,7 +326,7 @@ impl Scrubber {
     /// digits at most, so it never looks like a phone number.
     fn message_id(&mut self, bare: &str) -> String {
         const DIGITS: usize = 5;
-        let len = bare.chars().count().min(64);
+        let len = bare.chars().count().min(MAX_ID_LEN);
         match len.checked_sub(DIGITS) {
             Some(padding) if padding > 0 => {
                 let n = (self.message_ids.index(bare) + 1) % 100_000;
@@ -474,7 +483,7 @@ impl Numbers {
         if let Some(fake) = self.fakes.get(digits) {
             return fake.clone();
         }
-        let len = digits.len();
+        let len = digits.len().min(MAX_ID_LEN);
         let used = self.used.entry(len).or_insert(0);
         *used += 1;
         let room = u32::try_from(len.saturating_sub(3)).unwrap_or(u32::MAX);
@@ -524,11 +533,9 @@ fn digits_len(text: &str) -> usize {
     text.bytes().take_while(u8::is_ascii_digit).count()
 }
 
-fn longest_digit_run(text: &str) -> usize {
-    text.split(|c: char| !c.is_ascii_digit())
-        .map(str::len)
-        .max()
-        .unwrap_or(0)
+/// How many ASCII digits `text` has anywhere.
+fn count_digits(text: &str) -> usize {
+    text.bytes().filter(u8::is_ascii_digit).count()
 }
 
 /// The device number in `123:12@s.whatsapp.net`.
@@ -556,15 +563,15 @@ fn jid_tail(rest: &str) -> &str {
         .map_or("", |suffix| &rest[..device + 1 + suffix.len()])
 }
 
-/// A name a programmer would give a field: no digit run that could be part of
-/// a number, and not a message id.
+/// A name a programmer would give a field: too few digits for a number, even
+/// spread out, and not a message id.
 fn is_field_name(key: &str) -> bool {
     key.len() <= 64
         && key.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '$'))
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_$.-".contains(&b))
-        && longest_digit_run(key) < 4
+        && count_digits(key) <= MAX_FIELD_NAME_DIGITS
         && !is_hex_message_id(key)
 }
 

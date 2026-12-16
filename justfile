@@ -29,7 +29,7 @@ fixtures:
 
 # Record scrubbed fixtures from a real WAHA server, e.g. `just record-fixtures --server URL --engine GOWS --rest`. The key comes from WAHA_API_KEY. See docs/fixtures.md
 record-fixtures *ARGS:
-    @cd core && cargo run --quiet -p waha-ws --features recorder --example record_fixtures -- "$@"
+    @cargo run --quiet --manifest-path core/Cargo.toml -p waha-ws --features recorder --example record_fixtures -- "$@"
 
 # Run all tests (Rust, Flutter, then the CI scripts)
 test: test-rust test-app test-ci

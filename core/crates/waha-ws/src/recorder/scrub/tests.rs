@@ -784,7 +784,8 @@ fn very_long_and_very_deep_values_do_not_panic() {
         format!("true_{0}@c.us_{0}_{0}@lid", "7".repeat(100_000)),
     ] {
         let scrubbed = scrub(json!({ "id": text, "body": text, "new": text }));
-        assert!(!scrubbed.to_string().contains('7'));
+        // A list is numbered again, so a lone 7 may come out.
+        assert!(!scrubbed.to_string().contains("777"));
     }
     let mut deep = json!({ "x": PHONE });
     for _ in 0..6 {
