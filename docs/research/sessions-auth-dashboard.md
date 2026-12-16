@@ -10,6 +10,10 @@
 > `docs/engines/gows` (FAILED reasons), `docs/how-to/engines`, `docs/how-to/config`, `blog/waha-passkey`,
 > dashboard-related blog posts and the changelog.
 >
+> **Checked against WAHA 2026.11.1** on 2026-12-16: the OpenAPI document and the changelog, plus `docs/how-to/proxy`.
+> New for this slice: `config.proxy.scheme` (`http`, `https` or `socks5`), a `config.proxy.server` that can be a
+> full URL (see `engines-config-infra.md`), and ten `POST …/proxy/…` endpoints that test a proxy. Nothing was removed.
+>
 > Anything not stated by the docs is marked **(unverified)** or listed under [Open questions](#13-open-questions).
 
 ---

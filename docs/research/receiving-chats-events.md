@@ -2,6 +2,10 @@
 
 Slice: `receiving-chats-events`. Target server: WAHA **2026.10.1** (OpenAPI `info.version`).
 
+**Checked against WAHA 2026.11.1** on 2026-12-16: the OpenAPI document and the changelog. New for this slice, and nothing was removed:
+- `isGroupStatus` on `WAMessage` and `WAMessageEditedBody`: a status posted to a group. It arrives as a `message` event of that group, but isn't a regular group message.
+- `_data` on `message.reaction` (§4.4).
+
 Sources read in full:
 
 - `docs/how-to/receive-messages`

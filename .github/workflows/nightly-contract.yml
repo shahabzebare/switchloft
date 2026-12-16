@@ -36,7 +36,7 @@ jobs:
       run:
         shell: bash
     env:
-      PINNED: tools/openapi/2026.10.1.json
+      PINNED: tools/openapi/2026.11.1.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
