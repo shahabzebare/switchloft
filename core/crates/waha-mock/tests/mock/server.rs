@@ -41,3 +41,32 @@ async fn version_follows_the_configured_engine_and_version() {
     assert_eq!(body["engine"], "NOWEB");
     assert_eq!(body["version"], "2026.3.1");
 }
+
+/// Spec M2-01, R7: exactly the configured variables, with or without `all`.
+#[tokio::test]
+async fn environment_returns_the_configured_variables() {
+    let env = [("WHATSAPP_DEFAULT_ENGINE", "GOWS"), ("TZ", "UTC")];
+    let mock = start_with(MockConfig {
+        server_env: env
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .into(),
+        ..MockConfig::default()
+    })
+    .await;
+    for path in [
+        "/api/server/environment",
+        "/api/server/environment?all=true",
+    ] {
+        let (status, body) = get(&mock, path).await;
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(
+            body,
+            json!({ "WHATSAPP_DEFAULT_ENGINE": "GOWS", "TZ": "UTC" }),
+            "{path}"
+        );
+    }
+    let (_, body) = get(&start().await, "/api/server/environment").await;
+    assert_eq!(body, json!({}), "none by default");
+    let (status, _) = get_with_key(&mock, "/api/server/environment", None).await;
+    assert_eq!(status, 401);
+}

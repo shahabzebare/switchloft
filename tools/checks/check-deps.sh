@@ -25,9 +25,14 @@ allowed() {
 # server against a real socket) and M3-03 (AC4 and AC5: the merge param and the
 # LID lookups, read from the mock's request log). Neither crate links the mock
 # itself, so a normal edge to waha-mock still fails.
+# waha-mock needs waha-api for spec M2-01 (AC5): the real client reads every
+# session and pairing answer of the mock, so the two can't drift apart. The
+# test sits in the mock because waha-api's own tests use wiremock; the mock
+# itself never links the client.
 allowed_dev() {
   case "$1" in
     waha-ws|switchloft-core) echo "waha-mock" ;;
+    waha-mock)               echo "waha-api" ;;
     *)                       echo "" ;;
   esac
 }

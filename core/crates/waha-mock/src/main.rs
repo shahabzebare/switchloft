@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use waha_mock::{MockConfig, MockServer};
+use waha_mock::{MockConfig, MockServer, seed};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -41,6 +41,17 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Before the URL is out, so whoever reads it finds the scenario running.
+    if let Some(scenario) = options.scenario {
+        if let Err(error) = mock.start_scenario(seed::SESSION, scenario) {
+            eprintln!("waha-mock: {error}");
+            return ExitCode::FAILURE;
+        }
+        eprintln!(
+            "scenario {scenario} runs on the session {:?}",
+            seed::SESSION
+        );
+    }
     // The only stdout line: tests and scripts read the URL from it. Request
     // logs go to stderr, so a reader may stop reading stdout after this.
     println!(

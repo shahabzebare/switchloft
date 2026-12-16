@@ -192,3 +192,46 @@ fn a_bad_flag_exits_with_usage() {
     assert!(stderr.contains("chrome"), "{stderr}");
     assert!(stderr.contains("--port"), "usage is printed: {stderr}");
 }
+
+/// Spec M2-01, R13: `--scenario` plays on the seeded session at startup, and
+/// the control routes move the clock.
+#[tokio::test]
+async fn the_scenario_flag_starts_a_scenario() {
+    let args = ["--port", "0", "--scenario", "qr_expire"].map(str::to_owned);
+    // Re-raise a failed start as is, so the binary's stderr prints readably.
+    let (_running, base) = tokio::task::spawn_blocking(move || spawn(&args))
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
+    let qr = "/api/default/auth/qr?format=raw";
+    let (_, code) = get(&base, qr, "dev-key").await;
+    assert_eq!(code["value"], "qr-1");
+    let advanced = client()
+        .post(format!("{base}/__mock/advance"))
+        .header("X-Api-Key", "dev-key")
+        .body(r#"{"ms":60000}"#)
+        .send()
+        .await
+        .expect("the request completes");
+    assert_eq!(advanced.status(), StatusCode::OK);
+    let (_, code) = get(&base, qr, "dev-key").await;
+    assert_eq!(code["value"], "qr-2");
+}
+
+#[test]
+fn a_scenario_the_mock_cannot_play_exits_with_an_error() {
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_waha-mock"))
+            .args(["--port", "0"])
+            .args(args)
+            .output()
+            .expect("the binary runs");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.code(), stderr)
+    };
+    let (code, stderr) = run(&["--scenario", "qr_expired"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("qr_expire"), "lists the names: {stderr}");
+    let (code, stderr) = run(&["--scenario", "passkey", "--engine", "NOWEB"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("GOWS"), "{stderr}");
+}
