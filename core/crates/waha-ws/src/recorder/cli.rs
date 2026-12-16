@@ -27,7 +27,7 @@ event and message kind, and stops when you press Enter. See docs/fixtures.md.
   --rest             at the end, also record the REST responses
   --session NAME     save only this session's events (default: every session)
   --block-list FILE  your own list of phone numbers, one per line, each with
-                     its country code (+964 750 ...), kept outside the
+                     its country code (+964 750 ...), kept outside every Git
                      repository. A file that contains one is not written, also
                      if the country code is missing there
   --out DIR          write to DIR/<engine>/ instead

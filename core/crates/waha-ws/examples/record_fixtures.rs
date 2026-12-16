@@ -94,7 +94,7 @@ fn config(args: Args) -> Result<RecorderConfig, String> {
         .ok_or_else(|| format!("put the API key in the environment variable {KEY_VARIABLE}"))?;
     let out = args.out.unwrap_or_else(repository_fixtures);
     let block_list = match args.block_list {
-        Some(path) => BlockList::read(&path, &out).map_err(|error| error.to_string())?,
+        Some(path) => BlockList::read(&path).map_err(|error| error.to_string())?,
         None => BlockList::default(),
     };
     Ok(RecorderConfig {

@@ -11,9 +11,15 @@ pub struct BlockList(Vec<String>);
 /// Why a block list can't be used. No message repeats a number.
 #[derive(Debug, thiserror::Error)]
 pub enum BlockListError {
-    /// The list is inside the repository, where it could be committed.
-    #[error("the block list is inside the repository: keep it somewhere else")]
-    InsideRepository,
+    /// The list is inside a Git working tree, where it could be committed.
+    #[error(
+        "the block list is inside the Git working tree {repository}, where it could be \
+         committed: keep it outside every repository"
+    )]
+    InsideRepository {
+        /// The top folder of that working tree.
+        repository: PathBuf,
+    },
     /// The file can't be read.
     #[error("can't read the block list {path}: {source}")]
     Read {
@@ -46,21 +52,23 @@ impl std::fmt::Debug for BlockList {
 }
 
 impl BlockList {
-    /// Reads the list at `path`, which must be outside the repository that
-    /// holds `out`.
+    /// Reads the list at `path`, which must be outside every Git working tree.
     ///
     /// # Errors
     ///
     /// [`BlockListError`].
-    pub fn read(path: &Path, out: &Path) -> Result<Self, BlockListError> {
+    pub fn read(path: &Path) -> Result<Self, BlockListError> {
         let read_error = |source| BlockListError::Read {
             path: path.to_owned(),
             source,
         };
-        // Both without links and `..`, so that the comparison holds.
         let real = path.canonicalize().map_err(read_error)?;
-        if repository_of(out).is_some_and(|repository| real.starts_with(repository)) {
-            return Err(BlockListError::InsideRepository);
+        // `path` can be a link: neither it nor the list may be in a tree.
+        let mut folder = std::path::absolute(path).map_err(read_error)?;
+        folder.pop();
+        let folder = folder.canonicalize().map_err(read_error)?;
+        if let Some(repository) = working_tree_of(&real).or_else(|| working_tree_of(&folder)) {
+            return Err(BlockListError::InsideRepository { repository });
         }
         Self::parse(&std::fs::read_to_string(&real).map_err(read_error)?)
     }
@@ -152,17 +160,12 @@ fn is_separator(c: char) -> bool {
     matches!(c, '+' | ' ' | '.' | '-' | '(' | ')' | '/')
 }
 
-/// The root of the Git repository or worktree that holds `path`, which may
-/// not exist yet.
-fn repository_of(path: &Path) -> Option<PathBuf> {
-    let absolute = std::path::absolute(path).ok()?;
-    let existing = absolute
-        .ancestors()
-        .find_map(|folder| folder.canonicalize().ok())?;
-    let root = existing
-        .ancestors()
-        .find(|folder| folder.join(".git").exists())?;
-    Some(root.to_owned())
+/// The top folder of the Git repository or linked worktree that holds `path`,
+/// which has no links and no `..` in it: the folder with a `.git`.
+fn working_tree_of(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|folder| folder.join(".git").symlink_metadata().is_ok())
+        .map(Path::to_owned)
 }
 
 #[cfg(test)]
@@ -271,7 +274,7 @@ mod tests {
     }
 
     /// R5: the list is kept outside the repository, and outside any other one
-    /// too: whatever `--out` is, a list in a working tree can be committed.
+    /// too: a list in a working tree can be committed.
     #[test]
     fn a_list_inside_any_git_working_tree_is_refused() {
         let root =
@@ -281,7 +284,7 @@ mod tests {
         std::fs::create_dir_all(root.join("repo/.git")).expect("the folders");
         std::fs::create_dir_all(root.join("repo/notes/private")).expect("the folders");
         std::fs::create_dir_all(root.join("worktree")).expect("the folders");
-        std::fs::create_dir_all(root.join("plain/out")).expect("the folders");
+        std::fs::create_dir_all(root.join("plain")).expect("the folders");
         std::fs::write(root.join("worktree/.git"), "gitdir: elsewhere\n").expect("the file");
         let inside = [
             "repo/numbers.txt",
@@ -291,16 +294,15 @@ mod tests {
         for path in inside.iter().chain(&["plain/numbers.txt"]) {
             std::fs::write(root.join(path), LIST).expect("the list");
         }
-        let out = root.join("plain/out");
-        let refused = inside.map(|path| BlockList::read(&root.join(path), &out));
-        let accepted = BlockList::read(&root.join("plain/numbers.txt"), &out);
-        let missing = BlockList::read(&root.join("plain/missing.txt"), &out);
+        let refused = inside.map(|path| BlockList::read(&root.join(path)));
+        let accepted = BlockList::read(&root.join("plain/numbers.txt"));
+        let missing = BlockList::read(&root.join("plain/missing.txt"));
         #[cfg(unix)]
         let links = {
             let link = |from: &str, to: &str| {
                 let from = root.join(from);
                 std::os::unix::fs::symlink(root.join(to), &from).expect("a link");
-                BlockList::read(&from, &out)
+                BlockList::read(&from)
             };
             [
                 link("plain/link.txt", "repo/numbers.txt"),
