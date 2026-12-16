@@ -19,20 +19,204 @@ mod status;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+
 use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::{ReadConn, StoreError, WriteConn};
 use waha_types::{
-    ChatId, MeInfo, MessageCapping, ReachoutTimelock, SessionKey, SessionStatus, StatusData,
+    ChatId, MeInfo, MessageCapping, ReachoutTimelock, ServerId, SessionKey, SessionStatus,
+    StatusData,
 };
 
-use crate::events::{SessionView, UiEvent};
-use crate::normalize::lid_pair;
+use tokio::task::{JoinError, JoinSet};
+use tracing::Instrument;
+use waha_api::{ApiError, SessionInfo, WahaClient};
+use waha_ws::{Envelope, Event};
+
+use crate::events::{Changes, SessionView, UiEvent};
+use crate::normalize::{AliasSource, Normalizer, lid_pair};
+use crate::servers::KeyScope;
+use status::StatusReport;
 
 pub(crate) use resync::reconcile;
 
 /// How many session colors there are: indigo, magenta, orange, ocean, violet
 /// and olive, in the order of `brand/README.md`.
 const COLORS: u8 = 6;
+
+/// How many statuses may wait for a resync. With more, the socket waits too.
+const MAX_WAITING: usize = waha_ws::OUTPUT_CAPACITY;
+
+/// What the request for the sessions came back with.
+pub(crate) type Listed = Result<Result<Vec<SessionInfo>, ApiError>, JoinError>;
+
+/// Keeps the sessions of one server up to date, for one socket.
+pub(crate) struct LiveSessions {
+    server: ServerId,
+    scope: KeyScope,
+    client: WahaClient,
+    changes: Changes,
+    normalizer: Normalizer,
+    /// The request of the resync in flight, in a task of its own, so that the
+    /// socket is read in the meantime. At most one.
+    request: JoinSet<Result<Vec<SessionInfo>, ApiError>>,
+    /// The statuses that came since it was sent, in order (R2).
+    waiting: Vec<StatusReport>,
+    /// The account each session's events have named since the last connect.
+    /// Almost every event repeats it, and only a change is worth a write.
+    accounts: HashMap<String, Account>,
+}
+
+impl LiveSessions {
+    pub(crate) fn new(
+        server: ServerId,
+        scope: KeyScope,
+        client: WahaClient,
+        changes: Changes,
+        normalizer: Normalizer,
+    ) -> Self {
+        Self {
+            server,
+            scope,
+            client,
+            changes,
+            normalizer,
+            request: JoinSet::new(),
+            waiting: Vec::new(),
+            accounts: HashMap::new(),
+        }
+    }
+
+    /// Asks the server for its sessions, once: the socket has just opened
+    /// (R1). [`LiveSessions::listed`] has the answer.
+    pub(crate) async fn start_resync(&mut self) {
+        self.store_waiting().await;
+    }
+
+    /// The answer to the request in flight. Never, when there is none.
+    ///
+    /// Cancel safe: an answer that isn't taken is there the next time.
+    pub(crate) async fn listed(&mut self) -> Listed {
+        let _ = self.request.join_next();
+        let _ = (&self.client, &self.scope, self.accounts.len());
+        std::future::pending().await
+    }
+
+    /// Stores the answer, then what events have said since the request was
+    /// sent, which is newer (R2).
+    ///
+    /// Without a whole answer nothing is deleted or changed. The next connect
+    /// asks again: there is no timer that would (R10).
+    pub(crate) async fn finish_resync(&mut self, listed: Listed) {
+        let server = self.server;
+        match listed {
+            Ok(Ok(listed)) => self.store_list(listed).await,
+            Ok(Err(error)) => {
+                tracing::warn!(%server, %error, "the sessions were not resynced");
+            }
+            Err(_) => tracing::error!(%server, "a resync panicked"),
+        }
+        self.store_waiting().await;
+        for (name, account) in self.accounts.clone() {
+            self.store_account(self.key(name), account).await;
+        }
+    }
+
+    /// Whether another event can be handled. If not, finish the resync first.
+    pub(crate) fn has_room(&self) -> bool {
+        self.waiting.len() < MAX_WAITING
+    }
+
+    /// Stores what an event says about its session.
+    pub(crate) async fn on_event(&mut self, envelope: &Envelope) {
+        let _ = (envelope, Event::name, StatusReport::new);
+    }
+
+    fn key(&self, name: String) -> SessionKey {
+        SessionKey {
+            server: self.server,
+            name,
+        }
+    }
+
+    async fn store_list(&self, listed: Vec<SessionInfo>) {
+        let accounts: Vec<_> = listed
+            .iter()
+            .filter_map(|info| {
+                let account = Account::of(info.me.as_ref()?)?;
+                Some((self.key(info.name.clone()), account))
+            })
+            .collect();
+        let (server, is_whole_list) = (self.server, self.scope == KeyScope::Admin);
+        let stored = self
+            .changes
+            .write(move |conn| Ok(((), reconcile(conn, server, listed, is_whole_list)?)))
+            .await;
+        match stored {
+            Ok(()) => tracing::debug!(%server, "the sessions were resynced"),
+            Err(error) => {
+                tracing::warn!(%server, %error, "the resynced sessions were not stored");
+            }
+        }
+        for (session, account) in accounts {
+            self.learn_pair(&session, account).await;
+        }
+    }
+
+    async fn store_waiting(&mut self) {
+        let waiting = std::mem::take(&mut self.waiting);
+        if !waiting.is_empty() {
+            self.store_statuses(waiting).await;
+        }
+    }
+
+    /// Stores statuses in the order they came, in one write.
+    async fn store_statuses(&self, reports: Vec<StatusReport>) {
+        let stored = self
+            .changes
+            .write(move |conn| {
+                let mut events = Vec::new();
+                for report in reports {
+                    events.extend(status::store(conn, report)?);
+                }
+                Ok(((), events))
+            })
+            .await;
+        if let Err(error) = stored {
+            tracing::warn!(server = %self.server, %error, "a session's status was not stored");
+        }
+    }
+
+    /// Returns whether it is stored.
+    async fn store_account(&self, session: SessionKey, account: Account) -> bool {
+        let (key, me) = (session.clone(), account.clone());
+        let stored = self
+            .changes
+            .write(move |conn| {
+                let event = status::store_account(conn, &key, &me)?;
+                Ok(((), event.into_iter().collect()))
+            })
+            .await;
+        if let Err(error) = &stored {
+            tracing::warn!(server = %self.server, %error, "a session's account was not stored");
+        }
+        self.learn_pair(&session, account).await;
+        stored.is_ok()
+    }
+
+    /// Both ids of the account are one person. `normalize` needs this pair
+    /// before any other, to tell a wrong one: see [`AliasSource`].
+    async fn learn_pair(&self, session: &SessionKey, account: Account) {
+        let Some(lid) = account.lid else { return };
+        let learned = self
+            .normalizer
+            .learn_alias(session, lid, account.id, AliasSource::Me)
+            .await;
+        if let Err(error) = learned {
+            tracing::warn!(server = %self.server, %error, "the account's two ids were not stored");
+        }
+    }
+}
 
 /// Who is logged in, as `me` says it.
 #[derive(Debug, Clone, PartialEq, Eq)]

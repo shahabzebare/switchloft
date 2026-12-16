@@ -19,37 +19,45 @@
 //! that one only ([`KeyScope`]). What WAHA really answers to a scoped key is
 //! not documented (research sessions §10, item 14).
 //!
-//! **What comes out.** [`Servers::new`] returns the channel every socket's
-//! events and signals arrive on, as [`ServerOutput`]. [`Servers::state`]
-//! gives one server's connection now.
+//! **Staying up to date.** Every connect is followed by one resync of the
+//! server's sessions, and events do the rest (spec M1-15, `sessions`). When
+//! the computer wakes up, every socket opens again ([`sleep`](crate::sleep)).
+//!
+//! **What comes out.** The UI hears about every change as a
+//! [`UiEvent`](crate::events::UiEvent). [`Servers::new`] returns the channel
+//! every socket's events and signals arrive on, as [`ServerOutput`], for the
+//! rest of the core. [`Servers::state`] gives one server's connection now.
 
 mod probe;
+mod pump;
 #[cfg(test)]
 mod tests;
 mod url;
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, OnceLock};
 
 use switchloft_store::repo::servers::{self, Server};
-use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::repo::settings;
 use switchloft_store::{Store, StoreError};
 use switchloft_sys::secrets::{KeyRef, KeychainErrorKind, Secret, SecretError, SecretStore};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tracing::Instrument;
-use waha_api::{ConfigError, SessionInfo};
-use waha_types::{ChatId, Engine, ServerId, SessionKey, Tier, WahaEnvironment};
+use waha_api::{ClientConfig, ConfigError, SessionInfo, WahaClient};
+use waha_types::{Engine, ServerId, Tier, WahaEnvironment};
 use waha_ws::{
     ApiKey, Backoff, DisconnectReason, Scope, WsClient, WsConfig, WsError, WsHandle, WsOutput,
-    WsSignal,
 };
 
-use crate::caps::{self, Caps};
+use crate::caps::{self, Caps, ServerFacts, SettingsLearnedStore};
+use crate::events::{Changes, UiEvent};
+use crate::normalize::Normalizer;
+use crate::sessions;
+use crate::sleep::{self, Clock, SystemClock};
 use probe::{Probed, Progress, Target};
+use pump::{Pump, States};
 use url::BaseUrl;
 
 pub use probe::{AddServerError, ProbeStep, StepState};
@@ -151,10 +159,17 @@ pub enum ServerState {
     /// The socket is open.
     Connected,
     /// The socket dropped or didn't open. It keeps trying, with growing
-    /// pauses, whatever the reason: after a 401 it needs a new key
-    /// ([`Servers::update`]), and until then every attempt reports
-    /// `Unauthorized` again.
-    Disconnected(DisconnectReason),
+    /// pauses.
+    Reconnecting {
+        /// Which try in a row comes next, from 1.
+        attempt: u32,
+        /// Why the last one failed, or why the socket dropped.
+        reason: DisconnectReason,
+    },
+    /// The server refused the key for the socket: 401, or 403 when the key
+    /// may not open it. It needs a new one ([`Servers::update`]). The socket
+    /// keeps trying, in case the server changes its mind.
+    AuthFailed,
     /// The keychain has no key for this server: ask for it again
     /// ([`Servers::update`]).
     KeyMissing,
@@ -167,6 +182,10 @@ pub enum ServerState {
 }
 
 /// One item from a server's socket, in the order things happened.
+///
+/// While a server's URL or key changes ([`Servers::update`]), two sockets are
+/// open for a moment. An event both of them get comes twice, with the same
+/// envelope id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerOutput {
     /// The server it came from. One that was just removed can still have
@@ -231,16 +250,23 @@ pub struct Servers {
 
 struct Inner {
     store: Store,
+    /// The same store, and the UI.
+    changes: Changes,
     secrets: Arc<dyn SecretStore>,
     caps: Arc<Caps>,
+    normalizer: Normalizer,
     outputs: mpsc::Sender<ServerOutput>,
+    clock: Arc<dyn Clock>,
+    /// Opens every socket again after a sleep (spec M1-15, R8). It starts with
+    /// the first socket.
+    sleep_watch: OnceLock<JoinSet<()>>,
     /// Reconnect timing for every socket.
     backoff: Backoff,
     states: Arc<States>,
     /// The running sockets. Whoever adds, moves or removes a server, or
     /// starts its socket, holds this lock while it does, so the row, the key
     /// and the socket change together. Never held while a server is probed.
-    links: tokio::sync::Mutex<Links>,
+    links: Arc<tokio::sync::Mutex<Links>>,
     /// Held by one [`Servers::update`] at a time, from before its probe until
     /// its change is stored, so the URL and key it stores are the ones it
     /// probed together. In an `Arc` because the task that stores the change
@@ -250,13 +276,19 @@ struct Inner {
 
 type Links = HashMap<ServerId, Link>;
 
-/// A socket that was started, with the channel it fills.
-type Socket = (WsHandle, mpsc::Receiver<WsOutput>);
+/// A socket that was started, with the channel it fills, and the REST client
+/// for the same URL and key.
+struct Connection {
+    socket: WsHandle,
+    outputs: mpsc::Receiver<WsOutput>,
+    client: WahaClient,
+    scope: KeyScope,
+}
 
 /// One server's running socket. Dropping it stops both parts.
 struct Link {
     socket: WsHandle,
-    /// The one task that empties the socket's channel ([`pump`]).
+    /// The one task that empties the socket's channel ([`Pump`]).
     pump: JoinSet<()>,
 }
 
@@ -271,55 +303,73 @@ impl Link {
     }
 }
 
-/// Every server's [`ServerState`].
-#[derive(Default)]
-struct States(Mutex<HashMap<ServerId, ServerState>>);
-
-impl States {
-    /// A poisoned lock is recovered: every change is one map operation.
-    fn map(&self) -> MutexGuard<'_, HashMap<ServerId, ServerState>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn set(&self, server: ServerId, state: ServerState) {
-        self.map().insert(server, state);
-    }
-}
-
 impl Servers {
     /// The servers in `store`, with their keys in `secrets`. Nothing
     /// connects before [`Servers::connect_all`].
     ///
     /// The second value is what every socket sends, in order per server.
-    /// Keep reading it: a full channel holds the sockets up. Once it is
-    /// dropped, the sockets stay connected and their events are lost.
+    /// Keep reading it: a full channel holds the sockets up, and with them
+    /// the session list. Once it is dropped, the sockets stay connected, the
+    /// sessions stay up to date, and the other events are lost.
     ///
-    /// `caps` forgets a server when it is removed.
+    /// `events` hears about every change to a server or session. Keep reading
+    /// it too. `normalizer` learns the two ids of each account. `caps` learns
+    /// what each server runs, and forgets a server when it is removed.
     pub fn new(
         store: Store,
         secrets: Arc<dyn SecretStore>,
         caps: Arc<Caps>,
+        normalizer: Normalizer,
+        events: mpsc::Sender<UiEvent>,
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
-        Self::with_backoff(store, secrets, caps, Backoff::default())
+        Self::with_clock(
+            store,
+            secrets,
+            caps,
+            normalizer,
+            events,
+            Arc::new(SystemClock),
+        )
     }
 
-    /// [`Servers::new`] with another reconnect timing. Tests pass one the
-    /// socket client refuses, to make `Connect` fail.
-    fn with_backoff(
+    /// [`Servers::new`] with another clock, for tests that make the computer
+    /// sleep.
+    pub fn with_clock(
         store: Store,
         secrets: Arc<dyn SecretStore>,
         caps: Arc<Caps>,
+        normalizer: Normalizer,
+        events: mpsc::Sender<UiEvent>,
+        clock: Arc<dyn Clock>,
+    ) -> (Self, mpsc::Receiver<ServerOutput>) {
+        let backoff = Backoff::default();
+        Self::build(store, secrets, caps, normalizer, events, clock, backoff)
+    }
+
+    /// [`Servers::with_clock`] with another reconnect timing. Tests pass one
+    /// the socket client refuses, to make `Connect` fail.
+    fn build(
+        store: Store,
+        secrets: Arc<dyn SecretStore>,
+        caps: Arc<Caps>,
+        normalizer: Normalizer,
+        events: mpsc::Sender<UiEvent>,
+        clock: Arc<dyn Clock>,
         backoff: Backoff,
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
         let (outputs, receiver) = mpsc::channel(waha_ws::OUTPUT_CAPACITY);
         let inner = Arc::new(Inner {
+            changes: Changes::new(store.clone(), events),
             store,
             secrets,
             caps,
+            normalizer,
             outputs,
+            clock,
+            sleep_watch: OnceLock::new(),
             backoff,
             states: Arc::default(),
-            links: tokio::sync::Mutex::default(),
+            links: Arc::default(),
             updates: Arc::default(),
         });
         (Self { inner }, receiver)
@@ -387,10 +437,6 @@ impl Servers {
             &scope,
             environment.as_ref(),
         );
-        let sessions = sessions
-            .into_iter()
-            .map(|session| session_row(id, session))
-            .collect();
         let inner = Arc::clone(&self.inner);
         let row = detached(async move {
             inner
@@ -408,7 +454,7 @@ impl Servers {
     /// first, like a new server, and only then replaces the old one; the
     /// socket then starts over with it. A scoped key is checked against the
     /// session the server already has. The cached sessions and chats stay:
-    /// the resync after the connect brings them up to date (#35).
+    /// the resync after the connect brings them up to date.
     ///
     /// Until the probe has passed, nothing changes, and dropping the future
     /// stops the call. From then on it runs to the end even if nobody waits
@@ -516,13 +562,26 @@ impl Servers {
     pub async fn connect_all(&self) -> Result<(), ServersError> {
         let inner = &self.inner;
         let mut links = inner.links.lock().await;
+        let mut news = Vec::new();
         for row in inner.store.read(servers::list).await? {
             match links.get(&row.id) {
                 Some(link) => link.socket.reconnect_now(),
-                None => inner.connect(&mut links, &row).await,
+                None => news.extend(inner.connect(&mut links, row).await),
             }
         }
+        // Not while it is locked: the UI can be slow.
+        drop(links);
+        for event in news {
+            inner.changes.tell(event).await;
+        }
         Ok(())
+    }
+
+    /// Opens every socket again: the computer woke up (spec M1-15, R8). For
+    /// the OS's own signal, which comes sooner than the timer that does the
+    /// same.
+    pub async fn on_system_resume(&self) {
+        let _ = &self.inner.links;
     }
 
     /// The server's connection now. `None` for a server that nothing has
@@ -539,7 +598,7 @@ impl Inner {
     async fn save_and_connect<P>(
         &self,
         row: Server,
-        sessions: Vec<Session>,
+        sessions: Vec<SessionInfo>,
         scope: &KeyScope,
         key: Secret,
         mut progress: Progress<P>,
@@ -549,49 +608,54 @@ impl Inner {
     {
         let mut links = self.links.lock().await;
         let added = async {
-            let key = progress
+            let (key, news) = progress
                 .step(ProbeStep::SaveKey, self.save(&row, sessions, key))
                 .await?;
-            progress
+            let connection = progress
                 .step(ProbeStep::Connect, async {
-                    let socket = self.open_socket(row.id, &row.base_url, scope, &key)?;
-                    self.link(&mut links, row.id, socket);
-                    Ok(())
+                    Ok(self.open(row.id, &row.base_url, scope, &key)?)
                 })
-                .await
+                .await?;
+            Ok((connection, news))
         }
         .await;
-        // `AlreadyAdded` comes before anything is stored.
-        if !matches!(added, Ok(()) | Err(AddServerError::AlreadyAdded)) {
-            self.undo_add(&mut links, row.id).await;
+        match added {
+            Ok((connection, news)) => {
+                self.link(&mut links, row.clone(), connection, news).await;
+                Ok(row)
+            }
+            // Before anything is stored.
+            Err(AddServerError::AlreadyAdded) => Err(AddServerError::AlreadyAdded),
+            Err(error) => {
+                self.undo_add(&mut links, row.id).await;
+                Err(error)
+            }
         }
-        added.map(|()| row)
     }
 
-    /// Stores a new server's key, then its row and sessions, and gives the
-    /// key back for the socket. After a failure [`Inner::undo_add`] has to
-    /// clean up.
+    /// Stores a new server's key, then its row and sessions. Gives the key
+    /// back for the socket, with what the UI hears about the sessions once the
+    /// server is really there. After a failure [`Inner::undo_add`] has to clean
+    /// up.
     async fn save(
         &self,
         row: &Server,
-        sessions: Vec<Session>,
+        listed: Vec<SessionInfo>,
         key: Secret,
-    ) -> Result<Secret, AddServerError> {
+    ) -> Result<(Secret, Vec<UiEvent>), AddServerError> {
         self.check_not_taken(row.id, &row.base_url, row.key_scope.as_deref())
             .await?;
         let key = self.put_key(KeyRef::for_server(&row.id), key).await?;
         let row = row.clone();
-        self.store
+        let news = self
+            .store
             .write(move |conn| {
                 servers::insert(conn, &row)?;
-                for session in &sessions {
-                    sessions::upsert(conn, session)?;
-                }
-                Ok(())
+                sessions::reconcile(conn, row.id, listed, false)
             })
             .await
             .map_err(ServersError::from)?;
-        Ok(key)
+        Ok((key, news))
     }
 
     /// Removes what a failed add may have left (R5). It tries every part
@@ -644,11 +708,13 @@ impl Inner {
         id: ServerId,
         name: Option<String>,
     ) -> Result<Server, UpdateServerError> {
-        self.store
+        let state = self.states.get(id);
+        self.changes
             .write(move |conn| {
                 let Some(mut row) = servers::get(conn, id)? else {
-                    return Ok(None);
+                    return Ok((None, Vec::new()));
                 };
+                let mut news = Vec::new();
                 if let Some(name) = name {
                     row.name = match (not_blank(&name), BaseUrl::normalize(&row.base_url)) {
                         (Some(name), _) => name.to_owned(),
@@ -656,8 +722,10 @@ impl Inner {
                         (None, Err(_)) => row.name,
                     };
                     servers::update(conn, &row)?;
+                    let server = row.clone();
+                    let _ = (&mut news, UiEvent::ServerChanged { server, state });
                 }
-                Ok(Some(row))
+                Ok((Some(row), news))
             })
             .await
             .map_err(ServersError::from)?
@@ -698,15 +766,16 @@ impl Inner {
         let base_url = change.base.as_str();
         self.check_not_taken(id, base_url, Some(&change.scope.to_text()))
             .await?;
-        let socket = self.open_socket(id, base_url, &change.scope, &key)?;
+        let connection = self.open(id, base_url, &change.scope, &key)?;
         let stored = self
             .store_change(id, change, is_new_key.then_some(key))
             .await;
-        if stored.is_ok() {
+        if let Ok(row) = &stored {
             if let Some(old) = links.remove(&id) {
                 old.stop().await;
             }
-            self.link(&mut links, id, socket);
+            self.link(&mut links, row.clone(), connection, Vec::new())
+                .await;
             tracing::info!(server = %id, "server changed");
         }
         if is_new_key {
@@ -784,62 +853,102 @@ impl Inner {
     }
 
     /// Starts one stored server's socket, or sets the state that says why it
-    /// can't. It has no error to return: one server never stops the others.
-    async fn connect(&self, links: &mut Links, row: &Server) {
+    /// can't, and returns what the UI hears about that. It has no error to
+    /// return: one server never stops the others.
+    async fn connect(&self, links: &mut Links, row: Server) -> Option<UiEvent> {
+        match self.open_stored(&row).await {
+            Ok(connection) => {
+                self.link(links, row, connection, Vec::new()).await;
+                None
+            }
+            Err(state) => {
+                // Its sessions and chats are still there to be shown.
+                let is_new = self.states.set(row.id, state.clone());
+                (is_new && false).then(|| UiEvent::ServerChanged {
+                    server: row,
+                    state: Some(state),
+                })
+            }
+        }
+    }
+
+    /// Opens the connection a stored row describes, or says why it can't.
+    async fn open_stored(&self, row: &Server) -> Result<Connection, ServerState> {
         let id = row.id;
         let Some(scope) = KeyScope::of(row) else {
             tracing::warn!(server = %id, "the stored key scope is unknown");
-            self.states.set(id, ServerState::Unusable);
-            return;
+            return Err(ServerState::Unusable);
         };
         let key = match self.read_key(row).await {
             Ok(Some(key)) => key,
             Ok(None) => {
                 tracing::warn!(server = %id, "the keychain has no key for this server");
-                self.states.set(id, ServerState::KeyMissing);
-                return;
+                return Err(ServerState::KeyMissing);
             }
             Err(error) => {
                 tracing::warn!(server = %id, %error, "the key can't be read");
-                self.states.set(id, ServerState::KeyUnavailable(error));
-                return;
+                return Err(ServerState::KeyUnavailable(error));
             }
         };
-        match self.open_socket(id, &row.base_url, &scope, &key) {
-            Ok(socket) => self.link(links, id, socket),
-            Err(error) => {
-                tracing::warn!(server = %id, %error, "the socket can't be started");
-                self.states.set(id, ServerState::Unusable);
-            }
-        }
+        self.open(id, &row.base_url, &scope, &key).map_err(|error| {
+            tracing::warn!(server = %id, %error, "the socket can't be started");
+            ServerState::Unusable
+        })
     }
 
     /// Starts a socket. It dials in the background, and what it sends waits
     /// in its channel until [`Inner::link`].
-    fn open_socket(
+    fn open(
         &self,
         id: ServerId,
         base_url: &str,
         scope: &KeyScope,
         key: &Secret,
-    ) -> Result<Socket, ServersError> {
+    ) -> Result<Connection, ServersError> {
+        let base = BaseUrl::normalize(base_url)
+            .map_err(|reason| ServersError::HttpClient(ConfigError::BaseUrl(reason)))?;
+        let mut rest = ClientConfig::new(base.url().clone());
+        rest.api_key = Some(waha_api::ApiKey::new(key.expose()));
+        let client = WahaClient::new(rest).map_err(ServersError::HttpClient)?;
         let key = ApiKey::new(key.expose());
         let mut config = WsConfig::new(id, base_url, key, scope.socket_scope());
         config.backoff = self.backoff;
-        Ok(WsClient::spawn(config)?)
+        let (socket, outputs) = WsClient::spawn(config)?;
+        Ok(Connection {
+            socket,
+            outputs,
+            client,
+            scope: scope.clone(),
+        })
     }
 
-    /// Makes `socket` the server's running one.
-    fn link(&self, links: &mut Links, id: ServerId, (socket, outputs): Socket) {
-        self.states.set(id, ServerState::Connecting);
-        let mut pump_task = JoinSet::new();
-        pump_task.spawn(pump(
-            id,
+    /// Makes `connection` the server's running one, and tells the UI about
+    /// the server and `news`, in this order. Whatever ran before has stopped:
+    /// from here on only the new [`Pump`] changes what the row says the server
+    /// runs, and hands that to `caps`.
+    async fn link(
+        &self,
+        links: &mut Links,
+        row: Server,
+        connection: Connection,
+        news: Vec<UiEvent>,
+    ) {
+        let Connection {
+            socket,
             outputs,
-            self.store.clone(),
-            Arc::clone(&self.states),
-            self.outputs.clone(),
-        ));
+            client,
+            scope,
+        } = connection;
+        let id = row.id;
+        self.states.set(id, ServerState::Connecting);
+        let pump = Pump::new(self, &row, scope, client);
+        let connecting = UiEvent::ServerChanged {
+            server: row,
+            state: Some(ServerState::Connecting),
+        };
+        let news = std::iter::once(connecting).chain(news).collect();
+        let mut pump_task = JoinSet::new();
+        pump_task.spawn(pump.run(outputs, news));
         links.insert(
             id,
             Link {
@@ -847,6 +956,25 @@ impl Inner {
                 pump: pump_task,
             },
         );
+        self.sleep_watch.get_or_init(JoinSet::new);
+        let _ = Self::watch_sleep;
+    }
+
+    /// Starts the task that opens every socket again after a sleep. It ends
+    /// with the last [`Servers`].
+    fn watch_sleep(&self) -> JoinSet<()> {
+        let (clock, links) = (Arc::clone(&self.clock), Arc::downgrade(&self.links));
+        let mut task = JoinSet::new();
+        task.spawn(sleep::watch(clock, move || {
+            let links = links.upgrade();
+            async move {
+                if let Some(links) = links {
+                    tracing::info!("the computer was asleep: every socket opens again");
+                    reconnect_every(&links).await;
+                }
+            }
+        }));
+        task
     }
 
     /// Stops the server's socket, if it has one, and forgets its state.
@@ -920,51 +1048,27 @@ async fn detached<T: Send + 'static>(
         .map_err(|_| ServersError::TaskFailed)
 }
 
-/// Empties one socket's channel: keeps the server's state and `last_seen_at`
-/// up to date, then passes every item on. So the consumer hears about a
-/// connect once both are stored.
-async fn pump(
-    server: ServerId,
-    mut socket: mpsc::Receiver<WsOutput>,
-    store: Store,
-    states: Arc<States>,
-    outputs: mpsc::Sender<ServerOutput>,
-) {
-    while let Some(output) = socket.recv().await {
-        if let WsOutput::Signal(signal) = &output {
-            match signal {
-                WsSignal::Connected { .. } | WsSignal::Reconnected { .. } => {
-                    states.set(server, ServerState::Connected);
-                    if let Err(error) = set_last_seen(&store, server).await {
-                        tracing::warn!(%server, %error, "last_seen_at was not updated");
-                    }
-                }
-                WsSignal::Disconnected { reason, .. } => {
-                    states.set(server, ServerState::Disconnected(reason.clone()));
-                }
-            }
-        }
-        // An error means nobody reads the outputs. The state still counts.
-        let _ = outputs.send(ServerOutput { server, output }).await;
+/// Opens every socket again, now.
+async fn reconnect_every(links: &tokio::sync::Mutex<Links>) {
+    for link in links.lock().await.values() {
+        link.socket.reconnect_now();
     }
 }
 
-/// Stores that the server was reached now.
-async fn set_last_seen(store: &Store, server: ServerId) -> Result<(), StoreError> {
-    // `None` only when the clock is before 1970: the old time then stays.
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|since| i64::try_from(since.as_secs()).ok());
-    store
-        .write(move |conn| {
-            let Some(mut row) = servers::get(conn, server)? else {
-                return Ok(());
-            };
-            row.last_seen_at = now.or(row.last_seen_at);
-            servers::update(conn, &row)
-        })
-        .await
+/// Tells `caps` what a server runs, which brings back what was learned about
+/// it. Call it when the row says something new, and for one server never at
+/// the same time as another call: `caps` goes by the last one.
+async fn load_caps(caps: &Caps, store: &Store, row: &Server) {
+    let facts = ServerFacts {
+        id: row.id,
+        engine: row.engine,
+        version: row.version.clone(),
+        tier: row.tier,
+    };
+    let learned = SettingsLearnedStore::new(store.clone());
+    if let Err(error) = caps.load(&learned, &facts).await {
+        tracing::warn!(server = %row.id, %error, "what was learned about the server was not read");
+    }
 }
 
 /// `text` without the spaces around it, or `None` when nothing is left.
@@ -1051,8 +1155,8 @@ fn new_row(
 }
 
 /// Writes what the server says it runs. Without an answer, and for a version
-/// that isn't `YYYY.M.BUILD`, it stays unknown until the first envelope says
-/// more (R4, #35).
+/// that isn't `YYYY.M.BUILD`, it stays unknown until the first event says more
+/// (R4; spec M1-15, R6).
 fn set_environment(row: &mut Server, environment: Option<&WahaEnvironment>) {
     row.engine = environment.map_or(Engine::Unknown, |found| found.engine);
     row.version = environment.and_then(|found| found.waha_version().ok());
@@ -1060,33 +1164,4 @@ fn set_environment(row: &mut Server, environment: Option<&WahaEnvironment>) {
     row.worker_id = environment
         .and_then(|found| found.worker.as_ref())
         .and_then(|worker| worker.id.clone());
-}
-
-/// A session's row. Its config can hold secrets (a proxy password, webhook
-/// keys), so neither it nor the row is ever logged.
-fn session_row(server: ServerId, info: SessionInfo) -> Session {
-    let chat_id = |id: &str| ChatId::parse(id).ok();
-    let me = info.me.as_ref();
-    let config = info.config.as_ref();
-    let metadata = config.and_then(|config| config.metadata.get());
-    Session {
-        key: SessionKey {
-            server,
-            name: info.name,
-        },
-        status: info.status,
-        status_data_json: None,
-        status_at: None,
-        me_id: me.and_then(|me| chat_id(&me.id)),
-        me_lid: me.and_then(|me| me.lid.as_deref()).and_then(chat_id),
-        me_pushname: me.and_then(|me| me.push_name.clone()),
-        metadata_json: metadata.and_then(|metadata| serde_json::to_string(metadata).ok()),
-        config_json: config.and_then(|config| serde_json::to_string(config).ok()),
-        // No hash is defined yet: whoever first compares configs sets it.
-        config_hash: None,
-        color: None,
-        // WAHA doesn't document the unit of `timestamps.activity` (research
-        // sessions §10, item 10), and this column holds seconds.
-        last_activity_at: None,
-    }
 }

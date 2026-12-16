@@ -116,7 +116,10 @@ pub(crate) mod tests {
 
         /// Returns once somebody waits for the timer, and for how long.
         pub(crate) async fn waiting(&mut self) -> Duration {
-            self.asleep.recv().await.expect("the clock is in use")
+            tokio::time::timeout(Duration::from_secs(10), self.asleep.recv())
+                .await
+                .expect("somebody waits for the timer")
+                .expect("the clock is in use")
         }
     }
 
