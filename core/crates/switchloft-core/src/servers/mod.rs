@@ -261,6 +261,7 @@ struct Inner {
     caps: Arc<Caps>,
     normalizer: Normalizer,
     outputs: mpsc::Sender<ServerOutput>,
+    /// Shared by the sleep watch and the OS's signal.
     wakes: Arc<Wakes>,
     /// Opens every socket again after a sleep (spec M1-15, R8). It starts with
     /// the first socket.
@@ -598,9 +599,17 @@ impl Servers {
 
     /// Opens every socket again: the computer woke up (spec M1-15, R8). For
     /// the OS's own signal, which comes sooner than the timer that does the
-    /// same.
+    /// same. One wake-up counts once, also when the timer was first or the OS
+    /// says it twice (spec M1-15b, R4).
     pub async fn on_system_resume(&self) {
-        reconnect_every(&self.inner.links).await;
+        let Inner { wakes, links, .. } = &*self.inner;
+        let at = wakes.now();
+        let links = links.lock().await;
+        // Nothing waits from here on. Otherwise a caller that gives up could
+        // leave a wake-up that counts as handled, and the old sockets.
+        if wakes.resume(at) {
+            reconnect_every(&links);
+        }
     }
 
     /// The server's connection now. `None` for a server that nothing has
@@ -995,7 +1004,7 @@ impl Inner {
             async move {
                 if let Some(links) = links {
                     tracing::info!("the computer was asleep: every socket opens again");
-                    reconnect_every(&links).await;
+                    reconnect_every(&*links.lock().await);
                 }
             }
         }));
@@ -1074,8 +1083,8 @@ async fn detached<T: Send + 'static>(
 }
 
 /// Opens every socket again, now.
-async fn reconnect_every(links: &tokio::sync::Mutex<Links>) {
-    for link in links.lock().await.values() {
+fn reconnect_every(links: &Links) {
+    for link in links.values() {
         link.socket.reconnect_now();
     }
 }

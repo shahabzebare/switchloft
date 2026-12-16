@@ -5,6 +5,9 @@
 //! the wall clock doesn't, so a timer that ticks too late by the wall clock
 //! says that it slept. [`Servers`](crate::servers::Servers) then opens every
 //! socket again.
+//!
+//! The OS can say it too. Both go through `Wakes`, so that one wake-up
+//! counts once, whoever notices it first (spec M1-15b, R4).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -15,7 +18,8 @@ use std::time::{Duration, SystemTime};
 const TICK: Duration = Duration::from_secs(5);
 
 /// The longest time between two ticks that isn't a sleep: a busy computer
-/// can run a timer late.
+/// can run a timer late. Within the same time, the timer and the OS speak of
+/// the same wake-up.
 const MAX_GAP: Duration = Duration::from_secs(15);
 
 /// The time, so that tests can make a computer sleep.
@@ -41,17 +45,30 @@ impl Clock for SystemClock {
     }
 }
 
-/// When the computer was awake, by the wall clock.
+/// Tells each wake-up of the computer once.
 pub(crate) struct Wakes {
     clock: Arc<dyn Clock>,
-    /// When the timer last looked.
-    looked: Mutex<SystemTime>,
+    seen: Mutex<Seen>,
+}
+
+/// What is known so far, by the wall clock.
+struct Seen {
+    /// When the computer was last seen awake. A gap after it is a sleep.
+    awake: SystemTime,
+    /// The last wake-up.
+    woke: Option<SystemTime>,
 }
 
 impl Wakes {
     pub(crate) fn new(clock: Arc<dyn Clock>) -> Self {
-        let looked = Mutex::new(clock.now());
-        Self { clock, looked }
+        let seen = Seen {
+            awake: clock.now(),
+            woke: None,
+        };
+        Self {
+            clock,
+            seen: Mutex::new(seen),
+        }
     }
 
     /// The wall-clock time now.
@@ -59,28 +76,49 @@ impl Wakes {
         self.clock.now()
     }
 
-    /// A poisoned lock is recovered: every change is one assignment.
-    fn looked(&self) -> MutexGuard<'_, SystemTime> {
-        self.looked.lock().unwrap_or_else(PoisonError::into_inner)
+    /// A poisoned lock is recovered: nothing panics while it is held.
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The timer starts now: the time before says nothing.
     fn start(&self) {
-        *self.looked() = self.now();
+        let now = self.now();
+        self.seen().awake = now;
     }
 
-    /// The timer ticked. Returns whether the computer slept since it last
-    /// looked.
+    /// The timer ticked. Returns whether the computer slept since it was last
+    /// seen awake, by the timer or by [`Wakes::resume`].
     fn tick(&self) -> bool {
         let now = self.now();
-        let last = std::mem::replace(&mut *self.looked(), now);
+        let mut seen = self.seen();
         // An error means that the clock was set back.
-        now.duration_since(last).is_ok_and(|gap| gap > MAX_GAP)
+        let gap = now.duration_since(seen.awake);
+        let is_sleep = gap.is_ok_and(|gap| gap > MAX_GAP);
+        seen.awake = now;
+        if is_sleep {
+            seen.woke = Some(now);
+        }
+        is_sleep
     }
 
-    /// The OS said at `at` that the computer woke up.
-    pub(crate) fn resume(&self, _at: SystemTime) -> bool {
-        true
+    /// The OS said at `at`, a time from [`Wakes::now`], that the computer woke
+    /// up. Returns whether that is news. The timer doesn't notice the same
+    /// wake-up any more.
+    pub(crate) fn resume(&self, at: SystemTime) -> bool {
+        let mut seen = self.seen();
+        // The caller may have waited since `at`, so it can be the earlier one.
+        let is_known = seen.woke.is_some_and(|woke| {
+            let apart = at
+                .duration_since(woke)
+                .unwrap_or_else(|error| error.duration());
+            apart <= MAX_GAP
+        });
+        seen.awake = seen.awake.max(at);
+        if !is_known {
+            seen.woke = Some(at);
+        }
+        !is_known
     }
 }
 
