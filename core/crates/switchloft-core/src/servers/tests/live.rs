@@ -381,7 +381,7 @@ async fn a_status_from_before_a_reconnect_never_beats_the_new_list() {
         .emit(SESSION, "session.status", status("STOPPED"))
         .expect("emit");
     app.handled(&id).await;
-    app.servers.connect_all().await.expect("reconnects");
+    app.reconnect(server.id).await;
     release_list(&mock).await;
     let mut told = Vec::new();
     while statuses(&told).last().map(String::as_str) != Some("WORKING") {

@@ -581,7 +581,7 @@ impl Servers {
     /// the OS's own signal, which comes sooner than the timer that does the
     /// same.
     pub async fn on_system_resume(&self) {
-        let _ = &self.inner.links;
+        reconnect_every(&self.inner.links).await;
     }
 
     /// The server's connection now. `None` for a server that nothing has
@@ -723,7 +723,7 @@ impl Inner {
                     };
                     servers::update(conn, &row)?;
                     let server = row.clone();
-                    let _ = (&mut news, UiEvent::ServerChanged { server, state });
+                    news.push(UiEvent::ServerChanged { server, state });
                 }
                 Ok((Some(row), news))
             })
@@ -863,8 +863,9 @@ impl Inner {
             }
             Err(state) => {
                 // Its sessions and chats are still there to be shown.
+                load_caps(&self.caps, &self.store, &row).await;
                 let is_new = self.states.set(row.id, state.clone());
-                (is_new && false).then(|| UiEvent::ServerChanged {
+                is_new.then_some(UiEvent::ServerChanged {
                     server: row,
                     state: Some(state),
                 })
@@ -940,6 +941,7 @@ impl Inner {
             scope,
         } = connection;
         let id = row.id;
+        load_caps(&self.caps, &self.store, &row).await;
         self.states.set(id, ServerState::Connecting);
         let pump = Pump::new(self, &row, scope, client);
         let connecting = UiEvent::ServerChanged {
@@ -956,8 +958,7 @@ impl Inner {
                 pump: pump_task,
             },
         );
-        self.sleep_watch.get_or_init(JoinSet::new);
-        let _ = Self::watch_sleep;
+        self.sleep_watch.get_or_init(|| self.watch_sleep());
     }
 
     /// Starts the task that opens every socket again after a sleep. It ends

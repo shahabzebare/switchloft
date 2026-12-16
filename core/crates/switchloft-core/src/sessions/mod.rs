@@ -90,16 +90,33 @@ impl LiveSessions {
     /// Asks the server for its sessions, once: the socket has just opened
     /// (R1). [`LiveSessions::listed`] has the answer.
     pub(crate) async fn start_resync(&mut self) {
+        // An answer that is still on its way is out of date. What waits for it
+        // came on the last socket, so it is older than the new answer.
+        self.request = JoinSet::new();
         self.store_waiting().await;
+        self.accounts.clear();
+        let (client, scope) = (self.client.clone(), self.scope.clone());
+        let request = async move {
+            match scope {
+                KeyScope::Admin => client.list_sessions(false).await,
+                KeyScope::Session(name) => {
+                    let session = client.get_session(&name, false).await?;
+                    Ok(vec![session])
+                }
+            }
+        };
+        let span = tracing::info_span!("resync", server = %self.server);
+        self.request.spawn(request.instrument(span));
     }
 
     /// The answer to the request in flight. Never, when there is none.
     ///
     /// Cancel safe: an answer that isn't taken is there the next time.
     pub(crate) async fn listed(&mut self) -> Listed {
-        let _ = self.request.join_next();
-        let _ = (&self.client, &self.scope, self.accounts.len());
-        std::future::pending().await
+        match self.request.join_next().await {
+            Some(listed) => listed,
+            None => std::future::pending().await,
+        }
     }
 
     /// Stores the answer, then what events have said since the request was
@@ -129,7 +146,22 @@ impl LiveSessions {
 
     /// Stores what an event says about its session.
     pub(crate) async fn on_event(&mut self, envelope: &Envelope) {
-        let _ = (envelope, Event::name, StatusReport::new);
+        let key = self.key(envelope.session.clone());
+        let me = envelope.me.as_ref();
+        if let Some(account) = me.and_then(Account::of)
+            && self.accounts.get(&key.name) != Some(&account)
+            && self.store_account(key.clone(), account.clone()).await
+        {
+            self.accounts.insert(key.name.clone(), account);
+        }
+        if let Event::SessionStatus(body) = &envelope.payload {
+            let report = StatusReport::new(key, envelope.timestamp, body, me);
+            if self.request.is_empty() {
+                self.store_statuses(vec![report]).await;
+            } else {
+                self.waiting.push(report);
+            }
+        }
     }
 
     fn key(&self, name: String) -> SessionKey {

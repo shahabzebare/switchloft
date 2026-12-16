@@ -63,6 +63,7 @@ impl Pump {
     /// `scope`.
     pub(super) fn new(inner: &Inner, row: &Server, scope: KeyScope, client: WahaClient) -> Self {
         // What the client may ask depends on it.
+        client.set_server_version(row.version.clone());
         let sessions = LiveSessions::new(
             row.id,
             scope,
@@ -86,7 +87,9 @@ impl Pump {
 
     /// Sends `news`, then works until the socket's channel closes.
     pub(super) async fn run(mut self, mut socket: mpsc::Receiver<WsOutput>, news: Vec<UiEvent>) {
-        drop(news);
+        for event in news {
+            self.changes.tell(event).await;
+        }
         loop {
             tokio::select! {
                 biased;
@@ -139,10 +142,18 @@ impl Pump {
     }
 
     async fn on_drop(&mut self, reason: &DisconnectReason) {
-        let attempt = self.failures;
-        let reason = reason.clone();
-        self.states
-            .set(self.server, ServerState::Reconnecting { attempt, reason });
+        self.failures = self.failures.saturating_add(1);
+        let state = match reason {
+            DisconnectReason::Unauthorized | DisconnectReason::Forbidden => ServerState::AuthFailed,
+            reason => ServerState::Reconnecting {
+                attempt: self.failures,
+                reason: reason.clone(),
+            },
+        };
+        // The socket reports a refused key again with every try.
+        if self.states.set(self.server, state) {
+            self.tell_server().await;
+        }
     }
 
     /// Stores that the server was reached now, and tells the UI about it and
@@ -161,8 +172,7 @@ impl Pump {
                 };
                 server.last_seen_at = now.or(server.last_seen_at);
                 servers::update(conn, &server)?;
-                let _ = state;
-                Ok(((), Vec::new()))
+                Ok(((), vec![UiEvent::ServerChanged { server, state }]))
             })
             .await
     }
@@ -194,16 +204,44 @@ impl Pump {
     /// are new, and passes them on to whoever decides by them (spec M1-15,
     /// R6).
     async fn learn_runs(&mut self, envelope: &Envelope) {
-        let _ = (
-            envelope,
-            Runs::of,
-            Runs::are_in,
-            Runs::apply_to,
-            &self.base_url,
-            &self.client,
-            &self.caps,
-            &self.runs,
-        );
+        if self.runs.as_ref().is_some_and(|runs| runs.are_in(envelope)) {
+            return;
+        }
+        let runs = Runs::of(envelope);
+        let (id, state) = (self.server, self.states.get(self.server));
+        let (base_url, now) = (self.base_url.clone(), runs.clone());
+        let stored = self
+            .changes
+            .write(move |conn| {
+                let Some(row) = servers::get(conn, id)?.filter(|row| row.base_url == base_url)
+                else {
+                    return Ok((None, Vec::new()));
+                };
+                let server = now.apply_to(row.clone());
+                if server == row {
+                    return Ok((None, Vec::new()));
+                }
+                servers::update(conn, &server)?;
+                let event = UiEvent::ServerChanged {
+                    server: server.clone(),
+                    state,
+                };
+                Ok((Some(server), vec![event]))
+            })
+            .await;
+        match stored {
+            Ok(Some(server)) => {
+                self.client.set_server_version(server.version.clone());
+                load_caps(&self.caps, &self.changes.store, &server).await;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                // The next event tries again.
+                tracing::warn!(server = %id, %error, "what the server runs was not updated");
+                return;
+            }
+        }
+        self.runs = Some(runs);
     }
 }
 
