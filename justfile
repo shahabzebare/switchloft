@@ -15,9 +15,9 @@ default:
 setup:
     @sh tools/toolchain/check.sh
 
-# Regenerate the flutter_rust_bridge bindings
+# Regenerate the flutter_rust_bridge bindings, then their freezed classes
 codegen:
-    @if [ -f app/flutter_rust_bridge.yaml ]; then cd app && flutter_rust_bridge_codegen generate; else echo "skipped: codegen config arrives with P0-05 (#6)"; fi
+    @if [ -f app/flutter_rust_bridge.yaml ]; then cd app && flutter pub get && flutter_rust_bridge_codegen generate && dart run build_runner build; else echo "skipped: codegen config arrives with P0-05 (#6)"; fi
 
 # Run the mock WAHA server (defaults, or flags such as `--seed tenk` or `--scenario qr_expire`; see `--help`)
 dev-mock *ARGS:

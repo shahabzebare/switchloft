@@ -8,12 +8,21 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:switchloft/core/bridge/app_folders.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
 
 import 'temporary_config.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  test('in the macOS sandbox, the app keeps its files in its container', () {
+    const container = '/Library/Containers/app.switchloft.Switchloft/Data/';
+    final config = initConfigOfThisComputer();
+    for (final folder in [config.appDataDir, config.cacheDir, config.logsDir]) {
+      expect(folder, contains(container));
+    }
+  }, skip: !Platform.isMacOS);
 
   test('the core starts, lists no servers and sends a batch', () async {
     const CoreApi core = RustCoreApi();
