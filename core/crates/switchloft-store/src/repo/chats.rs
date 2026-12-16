@@ -4,6 +4,7 @@
 use rusqlite::{OptionalExtension, Row, ToSql};
 use waha_types::{ChatId, SessionKey};
 
+use crate::repo::accounts::of_a_current_account;
 use crate::repo::messages::MessagePk;
 use crate::repo::{Page, corrupt, fetch_limit, into_page, page_limit};
 use crate::{ReadConn, StoreError, WriteConn};
@@ -81,7 +82,9 @@ pub struct ChatCursor {
 /// Which chats a page lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatFilter {
-    /// Every session's chats: the unified inbox (Plan §5.3).
+    /// Every session's chats: the unified inbox (Plan §5.3). What is kept
+    /// apart of an earlier account ([`accounts`](crate::repo::accounts)) is
+    /// left out.
     All,
     /// One session's chats.
     Session(SessionKey),
@@ -140,13 +143,17 @@ const GET: &str = concat!(
 pub(crate) const PAGE_ALL_FIRST: &str = concat!(
     "SELECT ",
     chat_columns!(),
-    " FROM chats ORDER BY last_ts DESC, pk DESC LIMIT ?1"
+    " FROM chats WHERE ",
+    of_a_current_account!("session"),
+    " ORDER BY last_ts DESC, pk DESC LIMIT ?1"
 );
 
 pub(crate) const PAGE_ALL_AFTER: &str = concat!(
     "SELECT ",
     chat_columns!(),
-    " FROM chats WHERE (last_ts, pk) < (?1, ?2) ORDER BY last_ts DESC, pk DESC LIMIT ?3"
+    " FROM chats WHERE (last_ts, pk) < (?1, ?2) AND ",
+    of_a_current_account!("session"),
+    " ORDER BY last_ts DESC, pk DESC LIMIT ?3"
 );
 
 pub(crate) const PAGE_SESSION_FIRST: &str = concat!(

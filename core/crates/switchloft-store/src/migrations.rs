@@ -10,6 +10,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/002_search.sql")),
     M::up(include_str!("migrations/003_server_insecure_http.sql")),
     M::up(include_str!("migrations/004_session_status_at.sql")),
+    M::up(include_str!("migrations/005_session_accounts.sql")),
 ];
 
 /// The migration set.

@@ -1,8 +1,24 @@
-//! Whose chats are stored under a session's name (spec M1-15b, R2).
+//! Whose rows are stored under a session's name (spec M1-15b, R2).
+//!
+//! Chats, messages, aliases, contacts, groups, labels, queued sends and sync
+//! positions are stored by server and session name. They outlive the session's
+//! row, and a session can be logged in as someone else later, so the name
+//! alone doesn't say whose they are. The `session_accounts` table does, also
+//! for a session that is gone.
+//!
+//! [`claim`] says who a session is logged in as. When that is another account
+//! than before, every row of the old one moves to a name of its own, and what
+//! was kept of the new one moves back. Nothing is deleted.
+//!
+//! So a query for one session finds only the rows of the account it has now,
+//! without knowing about any of this. A query over more than one session must
+//! leave out what is kept apart, with `of_a_current_account!`.
 
+use rusqlite::Row;
 use waha_types::{ChatId, SessionKey};
 
-use crate::{StoreError, WriteConn};
+use crate::repo::{aliases, corrupt};
+use crate::{ReadConn, StoreError, WriteConn};
 
 /// Every table whose rows belong to a session, and with it to its account.
 /// Their `session` column holds the session's name.
@@ -17,18 +33,233 @@ const TABLES: [&str; 8] = [
     "sync_state",
 ];
 
-/// Makes everything stored for `session` the rows of this account.
+/// What the name starts with that the rows of an earlier account are kept
+/// under. No session is named like that: WAHA limits the characters of a name
+/// (research sessions §1), though it doesn't document which it allows. A
+/// server that did it anyway would find only rows that came from itself.
+const KEPT_APART: char = '\u{1}';
+
+/// SQL that is true when a row with this `session` column belongs to the
+/// account its session has now. Every query over more than one session needs
+/// it.
+macro_rules! of_a_current_account {
+    ($session:literal) => {
+        concat!("substr(", $session, ", 1, 1) <> char(1)")
+    };
+}
+pub(crate) use of_a_current_account;
+
+/// The accounts a session has had, the newest first.
+const LIST: &str = "SELECT pk, session, pn, lid FROM session_accounts \
+     WHERE server_id = ?1 AND name = ?2 ORDER BY pk DESC";
+
+const INSERT: &str = "INSERT INTO session_accounts (server_id, name, session, pn, lid) \
+     VALUES (?1, ?2, ?2, ?3, ?4)";
+
+const SET_IDS: &str = "UPDATE session_accounts SET pn = ?2, lid = ?3 WHERE pk = ?1";
+
+/// Says that the session is logged in as `id`, the `@c.us` id of its `me` or,
+/// when `me` has no other, the `@lid`. From then on only what belongs to this
+/// account is stored under the session's name. Returns whether that is
+/// something else than before: the session's chats are other ones now, so
+/// whoever shows them has to read them again.
+///
+/// Call it in the write operation that stores the account, and before anything
+/// that came with the account is stored. The first account of a session gets
+/// what is there already.
+///
+/// The ids must come without a device number. Two accounts are compared by
+/// their phone number, and by their LID while one has no phone number, also
+/// when a stored alias doesn't tell it. When neither can be compared, it isn't
+/// certain that the account is another one, and nothing changes. Nothing
+/// changes either when `id` isn't a person's.
+///
+/// It takes longer the more the two accounts have stored, and no other write
+/// runs meanwhile. That is rare: somebody has to log in as someone else.
 ///
 /// # Errors
 ///
-/// Any SQLite error.
+/// A foreign key violation when the server doesn't exist,
+/// [`StoreError::Corrupt`] when a stored id doesn't decode, or any SQLite
+/// error.
 pub fn claim(
-    _conn: &WriteConn<'_>,
-    _session: &SessionKey,
-    _id: &ChatId,
-    _lid: Option<&ChatId>,
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    id: &ChatId,
+    lid: Option<&ChatId>,
 ) -> Result<bool, StoreError> {
-    Ok(false)
+    let Some(ids) = Ids::new(id, lid) else {
+        return Ok(false);
+    };
+    let ids = ids.with_phone_id(conn, session)?;
+    let known = list(conn, session)?;
+    let Some(current) = known.iter().find(|known| known.stored_as == session.name) else {
+        insert(conn, session, &ids)?;
+        return Ok(false);
+    };
+    match current.ids.is_same(&ids) {
+        None => return Ok(false),
+        Some(true) => {
+            current.learn(conn, ids)?;
+            return Ok(false);
+        }
+        Some(false) => {}
+    }
+    let apart = format!("{KEPT_APART}{}", current.pk);
+    move_rows(conn, session, &session.name, &apart)?;
+    let returning = known
+        .iter()
+        .find(|known| known.pk != current.pk && known.ids.is_same(&ids) == Some(true));
+    match returning {
+        Some(returning) => {
+            move_rows(conn, session, &returning.stored_as, &session.name)?;
+            returning.learn(conn, ids)?;
+        }
+        None => insert(conn, session, &ids)?,
+    }
+    Ok(true)
+}
+
+/// The ids of one account. At least one is known.
+#[derive(Clone, PartialEq, Eq)]
+struct Ids {
+    pn: Option<ChatId>,
+    lid: Option<ChatId>,
+}
+
+impl Ids {
+    /// `None` when `id` isn't a person's.
+    fn new(id: &ChatId, lid: Option<&ChatId>) -> Option<Self> {
+        let is_lid = |id: &&ChatId| matches!(id, ChatId::Lid(_));
+        match id {
+            ChatId::Contact(_) => Some(Self {
+                pn: Some(id.clone()),
+                lid: lid.filter(is_lid).cloned(),
+            }),
+            ChatId::Lid(_) => Some(Self {
+                pn: None,
+                lid: Some(id.clone()),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The ids with the phone number of the LID, when only an alias of the
+    /// session has it.
+    fn with_phone_id(
+        mut self,
+        conn: &ReadConn<'_>,
+        session: &SessionKey,
+    ) -> Result<Self, StoreError> {
+        if let (None, Some(lid)) = (&self.pn, &self.lid) {
+            let known = aliases::canonical(conn, session, lid)?;
+            self.pn = Some(known).filter(|id| matches!(id, ChatId::Contact(_)));
+        }
+        Ok(self)
+    }
+
+    /// Whether these are the ids of one account, or `None` when that can't be
+    /// told: one side has only a phone number, and the other only a LID.
+    fn is_same(&self, other: &Self) -> Option<bool> {
+        let compare =
+            |one: &Option<ChatId>, other: &Option<ChatId>| Some(one.as_ref()? == other.as_ref()?);
+        compare(&self.pn, &other.pn).or_else(|| compare(&self.lid, &other.lid))
+    }
+}
+
+/// One account a session has had.
+struct Known {
+    pk: i64,
+    /// What the `session` column of its rows holds: the session's name when
+    /// the session has it now.
+    stored_as: String,
+    ids: Ids,
+}
+
+impl Known {
+    /// Stores what is new in `ids`, the same account's.
+    fn learn(&self, conn: &WriteConn<'_>, ids: Ids) -> Result<(), StoreError> {
+        let ids = Ids {
+            pn: ids.pn.or_else(|| self.ids.pn.clone()),
+            lid: ids.lid.or_else(|| self.ids.lid.clone()),
+        };
+        if ids != self.ids {
+            let (pn, lid) = (text(&ids.pn), text(&ids.lid));
+            conn.inner
+                .prepare_cached(SET_IDS)?
+                .execute(rusqlite::params![self.pk, pn, lid])?;
+        }
+        Ok(())
+    }
+}
+
+fn list(conn: &ReadConn<'_>, session: &SessionKey) -> Result<Vec<Known>, StoreError> {
+    type Raw = (i64, String, Option<String>, Option<String>);
+    let raw = conn
+        .inner
+        .prepare_cached(LIST)?
+        .query_map(
+            rusqlite::params![session.server.to_string(), session.name],
+            |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?
+        .collect::<Result<Vec<Raw>, _>>()?;
+    let decode = |id: Option<String>, column| {
+        id.map(|id| ChatId::parse(&id).map_err(|_| corrupt("session_accounts", column)))
+            .transpose()
+    };
+    raw.into_iter()
+        .map(|(pk, stored_as, pn, lid)| {
+            let ids = Ids {
+                pn: decode(pn, "pn")?,
+                lid: decode(lid, "lid")?,
+            };
+            let rows = SessionKey {
+                server: session.server,
+                name: stored_as.clone(),
+            };
+            Ok(Known {
+                pk,
+                stored_as,
+                ids: ids.with_phone_id(conn, &rows)?,
+            })
+        })
+        .collect()
+}
+
+fn insert(conn: &WriteConn<'_>, session: &SessionKey, ids: &Ids) -> Result<(), StoreError> {
+    conn.inner
+        .prepare_cached(INSERT)?
+        .execute(rusqlite::params![
+            session.server.to_string(),
+            session.name,
+            text(&ids.pn),
+            text(&ids.lid)
+        ])?;
+    Ok(())
+}
+
+fn text(id: &Option<ChatId>) -> Option<String> {
+    id.as_ref().map(ToString::to_string)
+}
+
+/// Moves everything stored as `from`, the account's own row included, to `to`,
+/// where nothing is. What hangs off a chat, a message, a group or a label goes
+/// by its pk, which stays.
+fn move_rows(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    from: &str,
+    to: &str,
+) -> Result<(), StoreError> {
+    let server = session.server.to_string();
+    for table in TABLES.into_iter().chain(["session_accounts"]) {
+        // Not cached: it is rare, and the cache is for what runs often.
+        conn.inner.execute(
+            &format!("UPDATE {table} SET session = ?3 WHERE server_id = ?1 AND session = ?2"),
+            [server.as_str(), from, to],
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
