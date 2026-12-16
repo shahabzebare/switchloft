@@ -3,10 +3,10 @@
 //! form, because names repeat: a contact's "about" text is a `status` too.
 //!
 //! The names and values come from `docs/research/` (receiving §2 to §5,
-//! sessions §4, contacts §4). `type`, `subtype` and `messageStubType` are the
-//! exceptions: engines mark stickers, polls and system messages with values
-//! nobody has documented yet, which is what the captures are for. They keep
-//! any value that looks like an enum name, such as `poll_creation`.
+//! sessions §4, contacts §4). The [`MARKERS`] are the exceptions: engines mark
+//! stickers, polls and system messages with values nobody has documented yet,
+//! which is what the captures are for. They keep any value that looks like an
+//! enum name, such as `poll_creation`.
 
 use serde_json::Number;
 use waha_types::WahaVersion;
@@ -32,17 +32,15 @@ const TIMES: [&str; 8] = [
 const TIME_RANGE: std::ops::RangeInclusive<f64> = 1.230_768e9..=2.0e9;
 
 /// Fields that hold an enum or a small count.
-const SMALL_NUMBERS: [&str; 7] = [
-    "ack",
-    "type",
-    "color",
-    "messageStubType",
-    "totalQuota",
-    "usedQuota",
-    "extraGuestCount",
-];
+const SMALL_NUMBERS: [&str; 5] = ["ack", "color", "totalQuota", "usedQuota", "extraGuestCount"];
 
-/// The largest number kept under [`SMALL_NUMBERS`], in either direction.
+/// Where engines may put what marks a sticker, a poll or a system message
+/// (R6), as an enum name or its number. Their case doesn't count: GOWS is
+/// written in Go, which starts field names with a capital.
+const MARKERS: [&str; 4] = ["type", "subtype", "messageStubType", "mediaType"];
+
+/// The largest number kept under [`SMALL_NUMBERS`] and [`MARKERS`], in either
+/// direction.
 const SMALL: i64 = 99_999;
 
 /// Whether `number` may stay under `field`.
@@ -52,7 +50,7 @@ pub(super) fn number(field: &str, number: &Number) -> bool {
             .as_f64()
             .is_some_and(|n| TIME_RANGE.contains(&n) || TIME_RANGE.contains(&(n / 1000.0)));
     }
-    SMALL_NUMBERS.contains(&field)
+    (SMALL_NUMBERS.contains(&field) || is_marker(field))
         && number
             .as_i64()
             .is_some_and(|n| (-SMALL..=SMALL).contains(&n))
@@ -93,9 +91,15 @@ pub(super) fn text(field: &str, text: &str) -> bool {
             text.len() <= 40 && text.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
         }
         "mimetype" | "mimeType" => is_mimetype(text),
-        "type" | "subtype" | "messageStubType" => is_enum_name(text),
-        _ => false,
+        _ => is_marker(field) && is_enum_name(text),
     }
+}
+
+/// Whether `field` is one of the [`MARKERS`].
+fn is_marker(field: &str) -> bool {
+    MARKERS
+        .iter()
+        .any(|marker| marker.eq_ignore_ascii_case(field))
 }
 
 /// `2026.10.1`: a year, a month and a build number.

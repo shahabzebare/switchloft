@@ -111,7 +111,7 @@ The scrubber and the checks can't know what a person would recognise. Read every
 3. Read for:
    - names, words or numbers you recognise;
    - **object keys.** Field names are kept on purpose. A map keyed by a single plain word, such as `{"Alice": 1}`, would keep that word;
-   - `type`, `subtype` and `messageStubType`: any value that looks like an enum name (`poll_creation`) is kept there.
+   - `type`, `mediaType`, `subtype` and `messageStubType`, in any case (`Type`): a value that looks like an enum name, such as `poll_creation`, is kept there.
 4. If you find something, don't commit the file. Open an issue that says **which field** it was, never the value.
 5. Fill in the table below, and commit the folder.
 
