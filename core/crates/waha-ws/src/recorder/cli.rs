@@ -225,6 +225,8 @@ mod tests {
             "--block-list",
             "--out",
             KEY_VARIABLE,
+            // Without them a listed number is not found in an id.
+            "country code",
         ] {
             assert!(USAGE.contains(part), "{part}");
         }

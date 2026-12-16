@@ -167,6 +167,45 @@ mod tests {
         assert!(!BlockList::default().matches("12025550143"));
     }
 
+    /// People type a number as it is dialled at home, so a list with country
+    /// codes has to find that too. (+44 20 7946 0xxx is kept for fiction.)
+    #[test]
+    fn a_number_listed_with_its_country_code_is_found_in_its_local_forms() {
+        let cases: [(&str, &[&str]); 3] = [
+            ("+1 (202) 555-0143", &["202 555 0143", "(202) 555-0143"]),
+            (
+                "+964 750 123 4567",
+                &["0750 123 4567", "07501234567", "750.123.4567"],
+            ),
+            (
+                "0044 20 7946 0958",
+                &["020 7946 0958", "+44 (0)20 7946 0958", "442079460958"],
+            ),
+        ];
+        for (listed, forms) in cases {
+            let list = BlockList::parse(listed).expect("a good list");
+            for form in forms {
+                assert!(list.matches(&format!("\"call {form}\"")), "{form}");
+            }
+        }
+    }
+
+    /// Without its country code a short number would match by chance.
+    #[test]
+    fn a_short_number_is_found_only_with_its_country_code() {
+        let list = BlockList::parse("+376 312 345").expect("a good list");
+        assert!(list.matches("+376 312 345"));
+        assert!(!list.matches("312345"));
+    }
+
+    /// Listed as dialled at home: the leading 0 is not part of an id.
+    #[test]
+    fn a_number_listed_with_a_leading_0_is_found_in_an_id() {
+        let list = BlockList::parse("0750 123 4567").expect("a good list");
+        assert!(list.matches("\"9647501234567@c.us\""));
+        assert!(list.matches("0750 123 4567"));
+    }
+
     #[test]
     fn a_bad_list_is_refused_and_the_error_names_only_the_line() {
         let cases = [
@@ -177,6 +216,7 @@ mod tests {
             ),
             ("# x\n٠٧٥٠١٢٣٤٥٦٧\n", "line 2", "not a phone number"),
             ("12 34\n", "line 1", "too short"),
+            ("000 000 12\n", "line 1", "too short"),
             ("# nothing\n\n", "no numbers", ""),
             ("", "no numbers", ""),
         ];
