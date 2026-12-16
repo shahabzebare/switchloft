@@ -270,27 +270,64 @@ mod tests {
         assert_eq!(format!("{:?}", list()), "BlockList(2 numbers)");
     }
 
-    /// R5: the list is kept outside the repository.
+    /// R5: the list is kept outside the repository, and outside any other one
+    /// too: whatever `--out` is, a list in a working tree can be committed.
     #[test]
-    fn a_list_inside_the_repository_is_refused() {
+    fn a_list_inside_any_git_working_tree_is_refused() {
         let root =
             std::env::temp_dir().join(format!("switchloft-block-list-{}", std::process::id()));
-        let out = root.join("repo/tools/fixtures");
-        std::fs::create_dir_all(&out).expect("the folders");
+        let _ = std::fs::remove_dir_all(&root);
+        // A repository, a linked worktree (its `.git` is a file) and neither.
         std::fs::create_dir_all(root.join("repo/.git")).expect("the folders");
-        let inside = root.join("repo/numbers.txt");
-        let outside = root.join("numbers.txt");
-        for path in [&inside, &outside] {
-            std::fs::write(path, LIST).expect("the list");
+        std::fs::create_dir_all(root.join("repo/notes/private")).expect("the folders");
+        std::fs::create_dir_all(root.join("worktree")).expect("the folders");
+        std::fs::create_dir_all(root.join("plain/out")).expect("the folders");
+        std::fs::write(root.join("worktree/.git"), "gitdir: elsewhere\n").expect("the file");
+        let inside = [
+            "repo/numbers.txt",
+            "repo/notes/private/numbers.txt",
+            "worktree/numbers.txt",
+        ];
+        for path in inside.iter().chain(&["plain/numbers.txt"]) {
+            std::fs::write(root.join(path), LIST).expect("the list");
         }
-        let results = (
-            BlockList::read(&inside, &out),
-            BlockList::read(&outside, &out),
-            BlockList::read(&root.join("missing.txt"), &out),
-        );
+        let out = root.join("plain/out");
+        let refused = inside.map(|path| BlockList::read(&root.join(path), &out));
+        let accepted = BlockList::read(&root.join("plain/numbers.txt"), &out);
+        let missing = BlockList::read(&root.join("plain/missing.txt"), &out);
+        #[cfg(unix)]
+        let links = {
+            let link = |from: &str, to: &str| {
+                let from = root.join(from);
+                std::os::unix::fs::symlink(root.join(to), &from).expect("a link");
+                BlockList::read(&from, &out)
+            };
+            [
+                link("plain/link.txt", "repo/numbers.txt"),
+                link("repo/link.txt", "plain/numbers.txt"),
+            ]
+        };
         std::fs::remove_dir_all(&root).expect("clean up");
-        assert!(matches!(results.0, Err(BlockListError::InsideRepository)));
-        assert_eq!(results.1.expect("a good list"), list());
-        assert!(matches!(results.2, Err(BlockListError::Read { .. })));
+
+        assert_eq!(accepted.expect("a good list"), list());
+        assert!(matches!(missing, Err(BlockListError::Read { .. })));
+        let refused = refused.into_iter();
+        #[cfg(unix)]
+        let refused = refused.chain(links);
+        for result in refused {
+            let error = result.expect_err("refused");
+            assert!(
+                matches!(error, BlockListError::InsideRepository { .. }),
+                "{error}"
+            );
+            let message = error.to_string();
+            assert!(
+                message.contains("Git") && message.contains("outside"),
+                "{message}"
+            );
+            for number in ["555-0143", "5550199"] {
+                assert!(!message.contains(number), "{message}");
+            }
+        }
     }
 }
