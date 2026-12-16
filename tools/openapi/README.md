@@ -2,7 +2,7 @@
 
 `2026.11.1.json` is the OpenAPI 3.1 document of WAHA 2026.11.1. It is WAHA's own file, byte for byte. Never edit it.
 
-The research and the plan were written for 2026.10.1. Each research file says at the top what 2026.11.1 changed for it.
+The research and the plan were written for 2026.10.1. Each research file that names that version says at the top what 2026.11.1 changed for it.
 
 | | |
 |---|---|
