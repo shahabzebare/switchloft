@@ -4,6 +4,8 @@
 >
 > Sources (all read in full): `docs/apps/*` (about, chatwoot, mcp, phone-numbers, phone-numbers-brazil/-mexico/-argentina, reject-calls), `docs/integrations/*` (about, chatwoot, n8n, typebot, uptime-kuma, live-helper-chat, go, python), `docs/overview/changelog`, all blog release posts 2024.4 → 2026.10, `blog/waha-passkey`, `blog/waha-scaling-how-to-handle-500-sessions`. Cross-checked against OpenAPI **WAHA 2026.10.1** (`openapi.json`), plus short targeted reads of `how-to/sessions` (Apps section), `how-to/development` (Apps SDK), `how-to/calls`, `how-to/security` (scoped keys), `how-to/observability` (version), `how-to/engines` (namespaces), `how-to/swagger` (OpenAPI URL), `how-to/dashboard`.
 >
+> **Checked against WAHA 2026.11.1** on 2026-12-16: the OpenAPI document and the changelog. New for this slice: `conversations.markAsReadOnPhoneReply` (default `true`) in the Chatwoot config. Nothing was removed. The release history below still ends at 2026.10.1.
+>
 > Conventions: **[DOC]** = stated in docs; **[SPEC]** = from OpenAPI 2026.10.1; **[INFER]** = my inference, verify before relying on it; **[UNCLEAR]** = docs are ambiguous or silent.
 
 ---
