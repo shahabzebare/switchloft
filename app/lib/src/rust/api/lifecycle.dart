@@ -29,9 +29,10 @@ Future<AppInfo> init({required InitConfig cfg}) =>
 /// nobody listened come with the first batch.
 ///
 /// # Errors
-/// None: before [`init`] the stream itself gets `NotInitialized`. The
-/// generated Dart function doesn't wait for this result, so an error here
-/// would be an uncaught one.
+/// None: before [`init`] has finished, the stream gets one batch with a
+/// `UiEvent::Error` that says `NotInitialized`, and ends. The generated Dart
+/// function doesn't wait for this result, so an error here would be an
+/// uncaught one.
 Stream<UiEventBatch> uiEvents() =>
     RustLib.instance.api.crateApiLifecycleUiEvents();
 

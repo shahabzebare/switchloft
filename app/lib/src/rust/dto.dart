@@ -1104,7 +1104,7 @@ sealed class UiEvent with _$UiEvent {
     required ProbeStateDto state,
   }) = UiEvent_ProbeProgress;
 
-  /// Something went wrong in the background.
+  /// Something went wrong in the background, or `init` hasn't finished yet.
   const factory UiEvent.error(BridgeError field0) = UiEvent_Error;
 }
 

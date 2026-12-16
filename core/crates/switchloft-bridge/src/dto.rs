@@ -667,7 +667,7 @@ pub enum UiEvent {
         /// How far it got.
         state: ProbeStateDto,
     },
-    /// Something went wrong in the background.
+    /// Something went wrong in the background, or `init` hasn't finished yet.
     Error(BridgeError),
 }
 

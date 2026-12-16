@@ -24,6 +24,9 @@ abstract class CoreApi {
   Future<AppInfo> init(InitConfig config);
 
   /// Everything that changes, in batches. A new call ends the stream before.
+  ///
+  /// What goes wrong comes as a [UiEvent_Error]. Before [init] has finished,
+  /// that is all that comes: [ErrorCode.notInitialized], and the stream ends.
   Stream<UiEventBatch> uiEvents();
 
   /// Says whether the window is on screen, and which chat the user looks at.

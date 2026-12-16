@@ -12,8 +12,8 @@ use waha_types::{Engine, ServerId, SessionKey, SessionStatus, StatusData, Tier};
 
 use super::*;
 use crate::dto::{
-    ConnectionDto, EngineDto, ErrorCode, KeyScopeDto, ProbeStateDto, ProbeStepDto, ServerDto,
-    SessionDto, SessionStatusDto, StatusDataDto, TierDto,
+    BridgeError, ConnectionDto, EngineDto, ErrorCode, KeyScopeDto, ProbeStateDto, ProbeStepDto,
+    ServerDto, SessionDto, SessionStatusDto, StatusDataDto, TierDto,
 };
 
 const MS: Duration = Duration::from_millis(1);
@@ -31,10 +31,6 @@ impl BatchSink for Recorder {
     fn send(&self, batch: UiEventBatch) -> bool {
         let _ = self.batches.send((self.start.elapsed(), batch));
         self.is_open.load(Ordering::SeqCst)
-    }
-
-    fn send_error(&self, _error: BridgeError) -> bool {
-        true
     }
 }
 

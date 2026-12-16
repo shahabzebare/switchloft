@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::convert;
-use crate::dto::{BridgeError, SessionRef, UiEvent, UiEventBatch};
+use crate::dto::{SessionRef, UiEvent, UiEventBatch};
 
 /// How long an event waits for others while the window is visible.
 pub(crate) const VISIBLE_INTERVAL: Duration = Duration::from_millis(16);
@@ -34,20 +34,18 @@ pub(crate) const VISIBLE_INTERVAL: Duration = Duration::from_millis(16);
 pub(crate) const HIDDEN_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Where the batches go: Dart's stream.
+///
+/// It has no way to send an error but as a [`UiEvent::Error`]. The generated
+/// Dart code reads a stream's own errors as text, whatever type they have here,
+/// so a [`BridgeError`](crate::dto::BridgeError) would arrive garbled.
 pub(crate) trait BatchSink: Send + 'static {
     /// Returns `false` once nobody listens any more.
     fn send(&self, batch: UiEventBatch) -> bool;
-    /// Tells the listener that something is wrong with the stream.
-    fn send_error(&self, error: BridgeError) -> bool;
 }
 
 impl BatchSink for crate::frb_generated::StreamSink<UiEventBatch> {
     fn send(&self, batch: UiEventBatch) -> bool {
         self.add(batch).is_ok()
-    }
-
-    fn send_error(&self, error: BridgeError) -> bool {
-        self.add_error(error).is_ok()
     }
 }
 

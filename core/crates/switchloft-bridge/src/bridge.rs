@@ -16,7 +16,7 @@ use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
     AddServerInput, AppInfo, BridgeError, CapsDto, ChatRef, ErrorCode, InitConfig, ServerDto,
-    ServerPatchInput, SessionDto, SessionFilter, SessionRef, SettingDto, UiEvent,
+    ServerPatchInput, SessionDto, SessionFilter, SessionRef, SettingDto, UiEvent, UiEventBatch,
 };
 
 /// The core of this process.
@@ -58,8 +58,11 @@ impl Bridge {
     pub(crate) fn ui_events(&self, sink: impl BatchSink) {
         match self.core() {
             Ok(core) => core.events.subscribe(sink),
+            // The stream ends after this: the sink is dropped.
             Err(error) => {
-                sink.send_error(error);
+                sink.send(UiEventBatch {
+                    events: vec![UiEvent::Error(error)],
+                });
             }
         }
     }

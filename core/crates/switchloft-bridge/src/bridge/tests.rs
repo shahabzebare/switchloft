@@ -13,7 +13,7 @@ use waha_mock::{DEFAULT_API_KEY, MockConfig, MockHandle, MockServer};
 use super::*;
 use crate::dto::{
     ActionDto, CapabilityDto, ConnectionDto, EngineDto, KeyProblemDto, ProbeStateDto, ProbeStepDto,
-    SessionStatusDto, SupportDto, UiEventBatch,
+    SessionStatusDto, SupportDto,
 };
 
 /// Upper bound for one wait, so a bug fails the test instead of hanging it.
@@ -86,19 +86,15 @@ async fn started(dir: &TempDir, keys: Keys) -> Bridge {
 
 /// What Dart's stream gets.
 #[derive(Clone)]
-struct Dart(mpsc::UnboundedSender<Result<UiEventBatch, BridgeError>>);
+struct Dart(mpsc::UnboundedSender<UiEventBatch>);
 
 impl BatchSink for Dart {
     fn send(&self, batch: UiEventBatch) -> bool {
-        self.0.send(Ok(batch)).is_ok()
-    }
-
-    fn send_error(&self, error: BridgeError) -> bool {
-        self.0.send(Err(error)).is_ok()
+        self.0.send(batch).is_ok()
     }
 }
 
-struct Stream(mpsc::UnboundedReceiver<Result<UiEventBatch, BridgeError>>);
+struct Stream(mpsc::UnboundedReceiver<UiEventBatch>);
 
 impl Stream {
     fn of(bridge: &Bridge) -> Self {
@@ -113,9 +109,8 @@ impl Stream {
         within(what, async {
             loop {
                 let batch = self.0.recv().await.expect("the stream is open");
-                let events = batch.expect("no error").events;
-                let is_last = events.iter().any(&last);
-                seen.extend(events);
+                let is_last = batch.events.iter().any(&last);
+                seen.extend(batch.events);
                 if is_last {
                     return;
                 }
@@ -284,7 +279,7 @@ async fn before_init_everything_says_that_it_is_not_initialized() {
     let told = UiEventBatch {
         events: vec![UiEvent::Error(error)],
     };
-    assert_eq!(stream.0.recv().await, Some(Ok(told)));
+    assert_eq!(stream.0.recv().await, Some(told));
     assert_eq!(stream.0.recv().await, None, "the stream ends after it");
 }
 
@@ -407,14 +402,14 @@ async fn a_server_is_added_changed_and_removed() {
         gone
     };
     while let Ok(batch) = stream.0.try_recv() {
-        count(batch.expect("no error"), false);
+        count(batch, false);
     }
     within("both sessions go", async {
         let empty = UiEventBatch { events: Vec::new() };
         let mut gone = count(empty, false);
         while gone < 2 {
             let batch = stream.0.recv().await.expect("the stream is open");
-            gone = count(batch.expect("no error"), true);
+            gone = count(batch, true);
         }
     })
     .await;

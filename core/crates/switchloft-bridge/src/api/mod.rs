@@ -3,7 +3,7 @@
 //! secret, everything paged.
 //!
 //! Every function but `init` fails with `NotInitialized` before `init` has
-//! finished.
+//! finished. `ui_events` says it in its stream.
 
 pub mod caps;
 pub mod lifecycle;
