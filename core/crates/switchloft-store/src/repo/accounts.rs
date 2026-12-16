@@ -13,6 +13,11 @@
 //! So a query for one session finds only the rows of the account it has now,
 //! without knowing about any of this. A query over more than one session must
 //! leave out what is kept apart, with `of_a_current_account!`.
+//!
+//! What was received under one account and is stored later, such as a message
+//! that waited in a channel or the answer to a sync, can come after the change.
+//! Whoever stores it must check in the same write that the session still has
+//! that account.
 
 use rusqlite::Row;
 use waha_types::{ChatId, SessionKey};
@@ -69,10 +74,10 @@ const SET_IDS: &str = "UPDATE session_accounts SET pn = ?2, lid = ?3 WHERE pk = 
 /// what is there already.
 ///
 /// The ids must come without a device number. Two accounts are compared by
-/// their phone number, and by their LID while one has no phone number, also
-/// when a stored alias doesn't tell it. When neither can be compared, it isn't
-/// certain that the account is another one, and nothing changes. Nothing
-/// changes either when `id` isn't a person's.
+/// their phone numbers. A missing one is looked up in the aliases of the
+/// session, and when it isn't there, the LIDs are compared. When those can't be
+/// compared either, it isn't certain that the account is another one, and
+/// nothing changes. Nothing changes either when `id` isn't a person's.
 ///
 /// It takes longer the more the two accounts have stored, and no other write
 /// runs meanwhile. That is rare: somebody has to log in as someone else.
