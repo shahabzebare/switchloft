@@ -133,6 +133,7 @@ fn a_finding_prints_its_check_as_the_file_spells_it() {
         "query",
         "request-field",
         "request-required",
+        "response",
         "response-field",
         "webhook",
         "payload-field",

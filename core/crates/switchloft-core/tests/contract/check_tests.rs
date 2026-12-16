@@ -271,6 +271,50 @@ fn a_response_without_a_schema_fails_a_typed_model() {
     assert_eq!(check_endpoint(&document, &typed), [finding]);
 }
 
+/// Without a model, nothing compares the answer with the document. So an
+/// endpoint may lack one only while the document names no field.
+#[test]
+fn an_answer_with_fields_in_the_document_needs_a_model() {
+    let thing = json!({ "type": "object", "properties": { "id": {} } });
+    let schemas = [
+        (json!({}), false),
+        (json!({ "type": "object" }), false),
+        (
+            json!({ "type": "array", "items": { "type": "object" } }),
+            false,
+        ),
+        (thing.clone(), true),
+        (json!({ "type": "array", "items": thing }), true),
+        (json!({ "oneOf": [{ "type": "string" }, thing] }), true),
+    ];
+    let untyped: [Option<ShapeOf>; 3] = [
+        None,
+        Some(|| Shape::Leaf),
+        Some(|| Shape::List(Box::new(Shape::Leaf))),
+    ];
+    for (schema, has_fields) in schemas {
+        let document = Document::new(json!({ "paths": { "/thing": { "get": {
+            "responses": { "200": { "content": { "application/json": { "schema": schema } } } }
+        } } } }));
+        for response in untyped {
+            let spec = EndpointSpec {
+                method: Method::GET,
+                path_template: "/thing",
+                query: &[],
+                request: None,
+                response,
+            };
+            let finding = Finding {
+                subject: Subject::Endpoint("GET /thing".to_owned()),
+                check: Check::Response,
+                field: String::new(),
+            };
+            let expected: Vec<Finding> = has_fields.then_some(finding).into_iter().collect();
+            assert_eq!(check_endpoint(&document, &spec), expected, "{schema}");
+        }
+    }
+}
+
 // ---- events -------------------------------------------------------------------
 
 /// `in.envelope` posts an envelope with the payload in it, `alone` only the

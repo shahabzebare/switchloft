@@ -43,6 +43,8 @@ pub enum Check {
     RequestField,
     /// Every request has the field that the schema requires.
     RequestRequired,
+    /// The list names a model for an answer whose fields the document gives.
+    Response,
     /// The response schema has the field that isn't an `Option`.
     ResponseField,
     /// The document describes the event.
@@ -61,6 +63,7 @@ impl fmt::Display for Check {
             Check::Query => "query",
             Check::RequestField => "request-field",
             Check::RequestRequired => "request-required",
+            Check::Response => "response",
             Check::ResponseField => "response-field",
             Check::Webhook => "webhook",
             Check::PayloadField => "payload-field",

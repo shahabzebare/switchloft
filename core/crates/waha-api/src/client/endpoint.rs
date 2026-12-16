@@ -273,6 +273,28 @@ mod tests {
         }
     }
 
+    /// The contract test checks the listed model, so it must be the one that
+    /// is decoded.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    #[should_panic(expected = "GET /api/server/version: decoded as another model than it lists")]
+    async fn decoding_another_model_than_the_listed_one_panics() {
+        let version = listed(Method::GET, "/api/server/version");
+        let client = client();
+        let call = client.call(version, Scope::Server, &[]);
+        let _ = call.send::<serde_json::Value>().await;
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    #[should_panic(expected = "GET /api/{session}/groups: decoded as another model than it lists")]
+    async fn decoding_a_model_that_is_not_listed_panics() {
+        let groups = listed(Method::GET, "/api/{session}/groups");
+        let client = client();
+        let call = client.call(groups, Scope::Server, &["default"]);
+        let _ = call.send::<crate::Picture>().await;
+    }
+
     /// What the contract test checks is what can be sent.
     #[tokio::test]
     async fn a_call_that_does_not_fit_its_endpoint_is_not_sent() {
