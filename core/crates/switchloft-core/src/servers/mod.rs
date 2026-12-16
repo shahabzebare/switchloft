@@ -183,6 +183,9 @@ pub enum ServerState {
 
 /// One item from a server's socket, in the order things happened.
 ///
+/// A connect is passed on as soon as it is stored. The resync that follows it
+/// may still be waiting for the server's answer then.
+///
 /// While a server's URL or key changes ([`Servers::update`]), two sockets are
 /// open for a moment. An event both of them get comes twice, with the same
 /// envelope id.
