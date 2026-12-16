@@ -274,15 +274,31 @@ pub enum KeyProblem {
 }
 
 impl From<&SecretError> for KeyProblem {
-    fn from(_error: &SecretError) -> Self {
-        Self::Failed
+    fn from(error: &SecretError) -> Self {
+        match error {
+            // A wrong passphrase leaves the file locked.
+            SecretError::Locked | SecretError::WrongPassphrase => Self::Locked,
+            SecretError::Keychain {
+                kind: KeychainErrorKind::AccessDenied,
+                ..
+            } => Self::AccessDenied,
+            SecretError::Unavailable
+            | SecretError::Keychain {
+                kind: KeychainErrorKind::NoStore,
+                ..
+            } => Self::NoKeychain,
+            _ => Self::Failed,
+        }
     }
 }
 
 impl ServersError {
     /// What was wrong with the keychain, when that was the reason.
     pub fn key_problem(&self) -> Option<KeyProblem> {
-        None
+        match self {
+            Self::Secrets(error) => Some(error.into()),
+            _ => None,
+        }
     }
 }
 
@@ -624,6 +640,21 @@ impl Servers {
     pub async fn remove(&self, id: ServerId) -> Result<(), ServersError> {
         let inner = Arc::clone(&self.inner);
         detached(async move { inner.remove(id).await }).await?
+    }
+
+    /// Brings back what was learned about each server, for a start of the app.
+    /// [`Servers::connect_all`] does it too, but one server after the other,
+    /// and the keychain can make each of them wait for the user.
+    pub(crate) async fn load_caps(&self) {
+        let inner = &self.inner;
+        match inner.store.read(servers::list).await {
+            Ok(rows) => {
+                for row in rows {
+                    load_caps(&inner.caps, &inner.store, &row).await;
+                }
+            }
+            Err(error) => tracing::warn!(%error, "the servers were not read"),
+        }
     }
 
     /// Starts the socket of every server, with its stored key and without a
@@ -1196,12 +1227,7 @@ async fn reconnect_every(links: &tokio::sync::Mutex<Links>) {
 /// it. Call it when the row says something new, and for one server never at
 /// the same time as another call: `caps` goes by the last one.
 async fn load_caps(caps: &Caps, store: &Store, row: &Server) {
-    let facts = ServerFacts {
-        id: row.id,
-        engine: row.engine,
-        version: row.version.clone(),
-        tier: row.tier,
-    };
+    let facts = ServerFacts::of(row);
     let learned = SettingsLearnedStore::new(store.clone());
     if let Err(error) = caps.load(&learned, &facts).await {
         tracing::warn!(server = %row.id, %error, "what was learned about the server was not read");

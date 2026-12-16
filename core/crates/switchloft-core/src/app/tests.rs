@@ -15,7 +15,7 @@ use switchloft_sys::secrets::MemoryStore;
 use tokio::time::timeout;
 use waha_mock::seed::{SESSION, STOPPED_SESSION};
 use waha_mock::{DEFAULT_API_KEY, MockConfig, MockHandle, MockServer};
-use waha_types::{Engine, SessionStatus, StatusData, Tier};
+use waha_types::{Engine, SessionStatus, Tier};
 
 use super::*;
 use crate::caps::{Learned, LearnedSet, LearnedStore, Reason, ServerFacts, SettingsLearnedStore};
@@ -371,22 +371,20 @@ async fn events_that_nothing_uses_yet_hold_no_socket_up() {
     })
     .await;
 
-    let status = |used: usize| {
-        let capping = json!({
-            "cappingStatus": "NONE", "totalQuota": -1, "usedQuota": used });
-        json!({ "status": "WORKING", "data": { "messageCapping": capping } })
-    };
-    let last = waha_ws::OUTPUT_CAPACITY + 50;
-    for round in 1..=last {
-        mock.emit(SESSION, "session.status", status(round))
+    // Nothing is stored for these, so each one goes straight to the channel.
+    for _ in 0..waha_ws::OUTPUT_CAPACITY + 50 {
+        mock.emit(SESSION, "presence.update", json!({}))
             .expect("emits");
-        until("each status", &|event| {
-            matches!(event, UiEvent::SessionStatus { data: StatusData::Working {
-                    message_capping: Some(capping), .. }, .. }
-                if usize::try_from(capping.used_quota) == Ok(round))
-        })
-        .await;
+        // Lets the mock send it: it drops what a slow socket doesn't take.
+        tokio::task::yield_now().await;
     }
+    mock.emit(SESSION, "session.status", json!({ "status": "STARTING" }))
+        .expect("emits");
+    until("the status after them", &|event| {
+        matches!(event, UiEvent::SessionStatus { status, .. }
+            if *status == SessionStatus::Starting)
+    })
+    .await;
     let sessions = app.sessions(None).await.expect("lists");
     let names: Vec<_> = sessions.iter().map(|session| &session.key.name).collect();
     assert_eq!(names, [SESSION, STOPPED_SESSION]);

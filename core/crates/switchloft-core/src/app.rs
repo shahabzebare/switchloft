@@ -13,15 +13,17 @@
 mod tests;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
+use switchloft_store::repo::{servers, sessions, settings};
+use switchloft_store::search::NORMALIZE_SETTINGS_KEY;
 use switchloft_store::{Store, StoreError};
 use switchloft_sys::secrets::{KeyRef, Secret, SecretError, SecretStore};
 use tokio::sync::{mpsc, watch};
 use waha_types::{ServerId, SessionKey};
 
-use crate::caps::{Action, Capability, Caps};
+use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX, ServerFacts, SessionFacts};
 use crate::events::{ChatRef, SessionView, UiEvent};
 use crate::normalize::Normalizer;
 use crate::servers::Servers;
@@ -53,22 +55,30 @@ impl Keys {
 }
 
 /// A key store that is opened by the first call that needs it.
-struct OpenLater<F> {
+///
+/// [`SecretStore`] is only called from threads that may block, so opening it
+/// there is fine too. An error holds for the rest of the run, as it does for
+/// `secrets::open` itself.
+struct OpenLater<S, F> {
     open: F,
+    opened: OnceLock<Result<S, SecretError>>,
 }
 
-impl<S, F: Fn() -> Result<S, SecretError>> OpenLater<F> {
+impl<S, F: Fn() -> Result<S, SecretError>> OpenLater<S, F> {
     fn new(open: F) -> Self {
-        let _ = open();
-        Self { open }
+        Self {
+            open,
+            opened: OnceLock::new(),
+        }
     }
 
-    fn store(&self) -> Result<S, SecretError> {
-        (self.open)()
+    fn store(&self) -> Result<&S, SecretError> {
+        let opened = self.opened.get_or_init(&self.open);
+        opened.as_ref().map_err(SecretError::clone)
     }
 }
 
-impl<S, F> SecretStore for OpenLater<F>
+impl<S, F> SecretStore for OpenLater<S, F>
 where
     S: SecretStore,
     F: Fn() -> Result<S, SecretError> + Send + Sync,
@@ -145,8 +155,13 @@ impl App {
         let caps = Arc::new(Caps::new());
         let (sender, events) = mpsc::channel(EVENT_CAPACITY);
         let normalizer = Normalizer::new(store.clone(), sender.clone());
-        let (servers, _outputs) =
+        let (servers, outputs) =
             Servers::new(store.clone(), keys.0, Arc::clone(&caps), normalizer, sender);
+        // Nothing uses the messages of the sockets yet. Without a receiver
+        // they are dropped once the sessions have been updated, and a full
+        // channel can't hold the sockets up.
+        drop(outputs);
+        servers.load_caps().await;
         let app = Self {
             store,
             servers,
@@ -166,11 +181,21 @@ impl App {
     /// # Errors
     ///
     /// [`StoreError`] when the database can't be read.
-    pub async fn sessions(
-        &self,
-        _server: Option<ServerId>,
-    ) -> Result<Vec<SessionView>, StoreError> {
-        Ok(Vec::new())
+    pub async fn sessions(&self, server: Option<ServerId>) -> Result<Vec<SessionView>, StoreError> {
+        self.store
+            .read(move |conn| {
+                let servers = match server {
+                    Some(server) => vec![server],
+                    None => servers::list(conn)?.into_iter().map(|row| row.id).collect(),
+                };
+                let mut views = Vec::new();
+                for server in servers {
+                    let rows = sessions::list_by_server(conn, server)?;
+                    views.extend(rows.iter().map(SessionView::of));
+                }
+                Ok(views)
+            })
+            .await
     }
 
     /// What can be done with a session, for every [`Action`] in the order of
@@ -181,10 +206,24 @@ impl App {
     /// [`StoreError`] when the database can't be read.
     pub async fn capabilities(
         &self,
-        _session: SessionKey,
+        session: SessionKey,
     ) -> Result<Option<Vec<(Action, Capability)>>, StoreError> {
-        let _ = &self.caps;
-        Ok(None)
+        let facts = self.store.read(move |conn| {
+            let server = servers::get(conn, session.server)?;
+            let session = sessions::get(conn, &session)?;
+            Ok(server.zip(session).map(|(server, session)| {
+                let config = session.config_json.as_deref();
+                (
+                    ServerFacts::of(&server),
+                    SessionFacts::from_config_json(config),
+                )
+            }))
+        });
+        Ok(facts.await?.map(|(server, session)| {
+            Action::ALL
+                .map(|action| (action, self.caps.can(&server, Some(&session), action)))
+                .to_vec()
+        }))
     }
 
     /// Every setting of the user by key, with its value as JSON text. A value
@@ -194,8 +233,9 @@ impl App {
     ///
     /// [`StoreError`] when the database can't be read.
     pub async fn settings(&self) -> Result<Vec<(String, String)>, StoreError> {
-        let _ = &self.store;
-        Ok(Vec::new())
+        let mut settings = self.store.read(settings::list).await?;
+        settings.retain(|(key, _)| !is_reserved(key));
+        Ok(settings)
     }
 
     /// Stores a setting of the user.
@@ -203,15 +243,28 @@ impl App {
     /// # Errors
     ///
     /// [`SettingError`]. Nothing has changed then.
-    pub async fn set_setting(&self, _key: String, _value: Value) -> Result<(), SettingError> {
+    pub async fn set_setting(&self, key: String, value: Value) -> Result<(), SettingError> {
+        if is_reserved(&key) {
+            return Err(SettingError::Reserved);
+        }
+        self.store
+            .write(move |conn| settings::set(conn, &key, &value))
+            .await?;
         Ok(())
     }
 
     /// Says what the window shows now.
-    pub fn set_window(&self, _state: WindowState) {}
+    pub fn set_window(&self, state: WindowState) {
+        self.window.send_replace(state);
+    }
 
     /// What the window shows, now and after each change.
     pub fn window(&self) -> watch::Receiver<WindowState> {
         self.window.subscribe()
     }
+}
+
+/// Whether the core keeps a value of its own under `key`.
+fn is_reserved(key: &str) -> bool {
+    key == NORMALIZE_SETTINGS_KEY || key.starts_with(LEARNED_SETTINGS_PREFIX)
 }

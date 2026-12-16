@@ -25,12 +25,13 @@ use std::collections::HashMap;
 use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 
 use serde_json::Value;
+use switchloft_store::repo::servers::Server;
 use waha_types::{Engine, ServerId, Tier, WahaVersion};
 
-pub(crate) use learn::learned_settings_key;
 pub use learn::{
     CapsError, Learned, LearnedSet, LearnedStore, MemoryLearnedStore, SettingsLearnedStore,
 };
+pub(crate) use learn::{LEARNED_SETTINGS_PREFIX, learned_settings_key};
 
 /// What a server is known to run: the input to [`Caps::can`] for every
 /// action. The core fills it from `GET /api/server/version` or an event's
@@ -49,6 +50,16 @@ pub struct ServerFacts {
 }
 
 impl ServerFacts {
+    /// What a stored server is known to run.
+    pub(crate) fn of(row: &Server) -> Self {
+        Self {
+            id: row.id,
+            engine: row.engine,
+            version: row.version.clone(),
+            tier: row.tier,
+        }
+    }
+
     /// Whether the engine and version are both known, so learned answers
     /// can be tagged with them and saved.
     fn is_fully_known(&self) -> bool {
