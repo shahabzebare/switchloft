@@ -55,6 +55,13 @@ fn keys(value: &Value) -> Vec<String> {
     map.keys().cloned().collect()
 }
 
+/// Whether `key` is replaced even among known fields. What it becomes depends
+/// on what it looks like: a number in hex is a longer number.
+fn is_replaced_everywhere(key: &str) -> bool {
+    let scrubbed = scrub(among_known_fields(key));
+    scrubbed.get(key).is_none() && keys(&scrubbed).len() == 7
+}
+
 /// Whether `key` is a placeholder: no field can have that name.
 fn is_placeholder(key: &str) -> bool {
     key.strip_prefix("key-")
@@ -171,6 +178,10 @@ fn real_field_names_are_kept() {
             "mediaKeyTimestamp",
             "degreesLatitude",
             "isAnimated",
+            "isMyContact",
+            "isWAContact",
+            "lottieStickerMessage",
+            "documentWithCaptionMessage",
             "t",
             "0",
             "12",
@@ -318,12 +329,7 @@ fn an_encoded_number_or_name_is_not_kept_as_a_key() {
         "ليلى",
     ] {
         for key in encodings(text) {
-            let scrubbed = scrub(among_known_fields(&key));
-            assert_eq!(
-                scrubbed["key-A"],
-                json!(true),
-                "{text} as {key}: {scrubbed}"
-            );
+            assert!(is_replaced_everywhere(&key), "{text} as {key}");
         }
     }
 }
@@ -356,8 +362,7 @@ proptest! {
     fn no_encoded_number_survives_as_a_key(number in arb_phone(), plus in any::<bool>()) {
         let text = if plus { format!("+{number}") } else { number };
         for key in encodings(&text) {
-            let scrubbed = scrub(among_known_fields(&key));
-            prop_assert_eq!(&scrubbed["key-A"], &json!(true), "{} as {}: {}", text, key, scrubbed);
+            prop_assert!(is_replaced_everywhere(&key), "{} as {}", text, key);
         }
     }
 

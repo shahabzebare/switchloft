@@ -20,18 +20,20 @@
 //! order in which values were first seen is all a fake says.
 //!
 //! **Field names stay**, because finding them is what the captures are for.
-//! A key is a field name if it looks like one (`pollName`, `_data`,
-//! `user.id`); an id, a number or a sentence used as a key is replaced. So is
-//! every key in `metadata`, which the session's owner writes, and in JSON
-//! inside a string, which anyone may have typed. What this can't see is a map
-//! keyed by a single plain word, such as a first name: the owner's review has
-//! to (`docs/fixtures.md`).
+//! [`field_names`] says which keys are field names, and which names of people
+//! can still pass for one. Any other key is replaced: an id by its fake, the
+//! rest by `key-A`, which no field is called. So is every key in `metadata`,
+//! which the session's owner writes, and in JSON inside a string, which anyone
+//! may have typed.
 
 mod allowed;
+mod field_names;
 
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
+
+use field_names::FieldNames;
 
 pub(super) use allowed::is_version;
 
@@ -103,9 +105,6 @@ const MAX_NESTED: u8 = 3;
 /// The longest fake number or message id. Real ones are far shorter; text
 /// with more digits in a row than this is not a number.
 const MAX_ID_LEN: usize = 64;
-
-/// How many digits a field name may have, as `sha256` or `h264` do.
-const MAX_FIELD_NAME_DIGITS: usize = 4;
 
 /// Replaces personal data, the same way for everything one value scrubs: use
 /// one for a whole run. It holds what it replaced in memory, so `Debug`
@@ -182,38 +181,48 @@ impl Scrubber {
             return (0..kept).map(|n| (n.to_string(), json!(0))).collect();
         }
         let own_words = place.own_words || place.field == Some("metadata");
+        let field_names = (!own_words).then(|| FieldNames::of(map.keys()));
         let in_s3 = place.field == Some("s3");
-        map.into_iter()
-            .map(|(key, item)| {
-                let inner = Place {
-                    field: (!own_words).then_some(key.as_str()),
-                    own_words,
-                    nested: place.nested,
-                };
-                let scrubbed = if in_s3 && item.is_string() {
-                    json!(S3)
-                } else if key.eq_ignore_ascii_case("x-api-key") && !item.is_null() {
-                    json!(waha_types::redact::REDACTED)
-                } else {
-                    self.value(inner, item)
-                };
-                (self.key(&key, own_words), scrubbed)
-            })
-            .collect()
+        let mut out = Map::new();
+        for (key, item) in map {
+            let inner = Place {
+                field: (!own_words).then_some(key.as_str()),
+                own_words,
+                nested: place.nested,
+            };
+            let scrubbed = if in_s3 && item.is_string() {
+                json!(S3)
+            } else if is_key_header(&key) && !item.is_null() {
+                json!(waha_types::redact::REDACTED)
+            } else {
+                self.value(inner, item)
+            };
+            let mut name = self.key(&key, field_names.as_ref());
+            // Ids of a few digits can share a fake; no entry may get lost.
+            if out.contains_key(&name) {
+                name = self.placeholder_key(&key);
+            }
+            out.insert(name, scrubbed);
+        }
+        out
     }
 
     /// An object's key: a field name as it is, an id mapped, anything else a
-    /// placeholder.
-    fn key(&mut self, key: &str, own_words: bool) -> String {
-        let is_index = key.len() <= 3 && is_digits(key);
-        if !own_words && (is_index || is_field_name(key)) {
+    /// placeholder. `field_names` is `None` where keys are someone's own words.
+    fn key(&mut self, key: &str, field_names: Option<&FieldNames>) -> String {
+        if field_names.is_some_and(|names| names.contains(key) || is_key_header(key)) {
             return key.to_owned();
         }
         let short_number = is_digits(key) && key.len() < MIN_NUMBER_DIGITS;
         if !short_number && let Some(id) = self.id(key) {
             return id;
         }
-        format!("key{}", letters(self.keys.index(key)))
+        self.placeholder_key(key)
+    }
+
+    /// One per key. Its dash keeps it apart from every field name.
+    fn placeholder_key(&mut self, key: &str) -> String {
+        format!("key-{}", letters(self.keys.index(key)))
     }
 
     /// A string by its form. The order matters: the more specific forms come
@@ -563,16 +572,9 @@ fn jid_tail(rest: &str) -> &str {
         .map_or("", |suffix| &rest[..device + 1 + suffix.len()])
 }
 
-/// A name a programmer would give a field: too few digits for a number, even
-/// spread out, and not a message id.
-fn is_field_name(key: &str) -> bool {
-    key.len() <= 64
-        && key.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '$'))
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_$.-".contains(&b))
-        && count_digits(key) <= MAX_FIELD_NAME_DIGITS
-        && !is_hex_message_id(key)
+/// The header with the API key, in any spelling of its name.
+fn is_key_header(key: &str) -> bool {
+    key.eq_ignore_ascii_case("x-api-key")
 }
 
 /// `3EB0C767D097B7C7C030`: how WhatsApp's own message and call ids look.

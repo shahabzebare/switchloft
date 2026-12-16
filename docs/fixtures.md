@@ -25,7 +25,7 @@ Every file is scrubbed before it is written, and scrubbing is the default: a val
 | `https://example.invalid/file` | A link |
 | `AAAA`, `/9j/AAAA`, `00000000` | Base64, a JPEG in base64, hex |
 | `0`, `0.0`, `"0.0"` | Any other number, coordinates included |
-| `keyA` | An object key that is not a field name |
+| `key-A` | An object key that the recorder doesn't take for a field name. The same key has the same placeholder everywhere in one capture |
 
 **What stays as it was:** field names, `true`, `false`, `null`, message times, ack and status names, MIME types, engine `type` values, the WAHA version, and how many digits a number has.
 
@@ -110,14 +110,14 @@ The scrubber and the checks can't know what a person would recognise. Read every
    ```
 3. Read for:
    - names, words or numbers you recognise;
-   - **object keys.** Field names are kept on purpose. A map keyed by a single plain word, such as `{"Alice": 1}`, would keep that word;
+   - **object keys.** Field names are kept on purpose, and a person's name can look like one. Two kinds can stay: a name that is also a technical word (`Page`), and a name among mostly known fields (`{"id": …, "name": …, "alice": …}`). In a map of its own, such as `{"Alice": 1}`, a name is replaced;
    - `type`, `mediaType`, `subtype` and `messageStubType`, in any case (`Type`): a value that looks like an enum name, such as `poll_creation`, is kept there.
 4. If you find something, don't commit the file. Open an issue that says **which field** it was, never the value.
 5. Fill in the table below, and commit the folder.
 
 ## Where each engine keeps it
 
-What the adapters need and no document describes. Fill in the path inside `payload._data` and the file that shows it, for example "`_data.…`, in `events/message.any/012.json`". The captured values are placeholders; the table of placeholders above says what each one stands for. For `selectedOptions`, `textA` means the option's name, `00000000` a hex hash and `AAAA` a base64 hash.
+What the adapters need and no document describes. Fill in the path inside `payload._data` and the file that shows it, for example "`_data.…`, in `events/message.any/012.json`". If the field you need is called `key-A` there, the recorder doesn't know its name: add the words of the real name to `WORDS` in `core/crates/waha-ws/src/recorder/scrub/field_names.rs` (never a first name) and record again. The captured values are placeholders; the table of placeholders above says what each one stands for. For `selectedOptions`, `textA` means the option's name, `00000000` a hex hash and `AAAA` a base64 hash.
 
 | What | WEBJS | NOWEB | GOWS |
 |---|---|---|---|
