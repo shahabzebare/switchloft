@@ -14,7 +14,7 @@ use crate::{ReadConn, StoreError, WriteConn};
 macro_rules! session_columns {
     () => {
         "server_id, name, status, status_data_json, me_id, me_lid, me_pushname, metadata_json, \
-         config_json, config_hash, color, last_activity_at"
+         config_json, config_hash, color, last_activity_at, status_at"
     };
 }
 
@@ -23,16 +23,21 @@ macro_rules! session_columns {
 const UPSERT: &str = concat!(
     "INSERT INTO sessions (",
     session_columns!(),
-    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
      ON CONFLICT (server_id, name) DO UPDATE SET \
      status = excluded.status, status_data_json = excluded.status_data_json, \
      me_id = excluded.me_id, me_lid = excluded.me_lid, me_pushname = excluded.me_pushname, \
      metadata_json = excluded.metadata_json, config_json = excluded.config_json, \
      config_hash = excluded.config_hash, \
-     last_activity_at = excluded.last_activity_at"
+     last_activity_at = excluded.last_activity_at, status_at = excluded.status_at"
 );
 
 const SET_COLOR: &str = "UPDATE sessions SET color = ?3 WHERE server_id = ?1 AND name = ?2";
+
+/// SQLite gives a new row the highest rowid of the table, and an update keeps
+/// the one a row has.
+const NEWEST_COLOR: &str =
+    "SELECT color FROM sessions WHERE color IS NOT NULL ORDER BY rowid DESC LIMIT 1";
 
 const DELETE: &str = "DELETE FROM sessions WHERE server_id = ?1 AND name = ?2";
 
@@ -47,6 +52,8 @@ const LIST_BY_SERVER: &str = concat!(
     session_columns!(),
     " FROM sessions WHERE server_id = ?1 ORDER BY name"
 );
+
+const KEYS_BY_SERVER: &str = "SELECT name FROM sessions WHERE server_id = ?1 ORDER BY name";
 
 /// A session row.
 ///
@@ -64,6 +71,10 @@ pub struct Session {
     /// `status.data`, as JSON text. It can hold passkey challenge data:
     /// never log it.
     pub status_data_json: Option<String>,
+    /// When WAHA sent the status, by the server's clock, in Unix
+    /// **milliseconds**, the unit of an event's `timestamp`. `None` when that
+    /// isn't known.
+    pub status_at: Option<i64>,
     /// The account's `@c.us` id.
     pub me_id: Option<ChatId>,
     /// The account's `@lid` id.
@@ -92,6 +103,7 @@ impl fmt::Debug for Session {
             key,
             status,
             status_data_json,
+            status_at,
             me_id,
             me_lid,
             me_pushname,
@@ -105,6 +117,7 @@ impl fmt::Debug for Session {
             .field("key", key)
             .field("status", status)
             .field("status_data_json", &JsonLength(status_data_json))
+            .field("status_at", status_at)
             .field("me_id", me_id)
             .field("me_lid", me_lid)
             .field("me_pushname", me_pushname)
@@ -155,6 +168,7 @@ pub fn upsert(conn: &WriteConn<'_>, session: &Session) -> Result<(), StoreError>
             session.config_hash,
             session.color,
             session.last_activity_at,
+            session.status_at,
         ])?;
     Ok(())
 }
@@ -179,6 +193,22 @@ pub fn set_color(
         0 => Err(StoreError::NotFound),
         _ => Ok(()),
     }
+}
+
+/// The color of the session that was added last, whatever its server. `None`
+/// when no session has a color.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when the stored color doesn't decode, or any
+/// SQLite error.
+pub fn newest_color(conn: &ReadConn<'_>) -> Result<Option<u8>, StoreError> {
+    conn.inner
+        .prepare_cached(NEWEST_COLOR)?
+        .query_row([], |row| row.get(0))
+        .optional()?
+        .map(color)
+        .transpose()
 }
 
 /// Deletes the session row. Returns whether one was deleted.
@@ -230,6 +260,34 @@ pub fn list_by_server(conn: &ReadConn<'_>, server: ServerId) -> Result<Vec<Sessi
     raw.into_iter().map(RawSession::decode).collect()
 }
 
+/// The keys of the server's sessions, by name.
+///
+/// It reads nothing else of a row, so one that doesn't decode is there too. Use
+/// it to say what goes when the server is deleted.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn keys_by_server(
+    conn: &ReadConn<'_>,
+    server: ServerId,
+) -> Result<Vec<SessionKey>, StoreError> {
+    let names = conn
+        .inner
+        .prepare_cached(KEYS_BY_SERVER)?
+        .query_map([server.to_string()], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names
+        .into_iter()
+        .map(|name| SessionKey { server, name })
+        .collect())
+}
+
+/// A stored color.
+fn color(stored: i64) -> Result<u8, StoreError> {
+    u8::try_from(stored).map_err(|_| corrupt("sessions", "color"))
+}
+
 /// A session row as SQLite returns it, before decoding.
 struct RawSession {
     server_id: String,
@@ -244,6 +302,7 @@ struct RawSession {
     config_hash: Option<String>,
     color: Option<i64>,
     last_activity_at: Option<i64>,
+    status_at: Option<i64>,
 }
 
 impl RawSession {
@@ -261,6 +320,7 @@ impl RawSession {
             config_hash: row.get(9)?,
             color: row.get(10)?,
             last_activity_at: row.get(11)?,
+            status_at: row.get(12)?,
         })
     }
 
@@ -279,16 +339,14 @@ impl RawSession {
             },
             status: SessionStatus::from_wire(&self.status),
             status_data_json: self.status_data_json,
+            status_at: self.status_at,
             me_id: chat(self.me_id, "me_id")?,
             me_lid: chat(self.me_lid, "me_lid")?,
             me_pushname: self.me_pushname,
             metadata_json: self.metadata_json,
             config_json: self.config_json,
             config_hash: self.config_hash,
-            color: self
-                .color
-                .map(|c| u8::try_from(c).map_err(|_| corrupt("sessions", "color")))
-                .transpose()?,
+            color: self.color.map(color).transpose()?,
             last_activity_at: self.last_activity_at,
         })
     }
@@ -307,6 +365,7 @@ mod tests {
             key,
             status: SessionStatus::Working,
             status_data_json: Some(r#"{"qr":null}"#.to_owned()),
+            status_at: Some(1_767_225_647_123),
             me_id: Some(support::chat_id("15550001111")),
             me_lid: Some(ChatId::parse("100000000000001@lid").expect("valid")),
             me_pushname: Some("Me".to_owned()),
@@ -428,6 +487,39 @@ mod tests {
         ));
     }
 
+    /// M1-15 R11: the next color goes on from the session that was added
+    /// last, not from the one that changed last or sorts last by name.
+    #[test]
+    fn the_newest_color_is_the_one_of_the_session_added_last() {
+        let dir = TempDir::new("session-newest-color");
+        let conn = support::migrated_conn(&dir);
+        let newest = || newest_color(&ReadConn::new(&conn)).expect("reads");
+        assert_eq!(newest(), None, "no session yet");
+        let w = WriteConn::new(&conn);
+        for n in [1, 2] {
+            servers::insert(&w, &support::server(n)).expect("inserts");
+        }
+        let add = |server: u8, name: &str, color: Option<u8>| {
+            let key = support::session_key(support::server_id(server), name);
+            let session = Session {
+                color,
+                ..support::session(key)
+            };
+            upsert(&w, &session).expect("upserts");
+        };
+        add(1, "work", Some(4));
+        assert_eq!(newest(), Some(4));
+        add(2, "default", Some(5));
+        assert_eq!(newest(), Some(5), "another server's");
+        add(1, "work", Some(4));
+        assert_eq!(newest(), Some(5), "an update adds nothing");
+        add(1, "zeta", None);
+        assert_eq!(newest(), Some(5), "one without a color doesn't count");
+        let key = support::session_key(support::server_id(2), "default");
+        delete(&w, &key).expect("deletes");
+        assert_eq!(newest(), Some(4), "its color is free again");
+    }
+
     /// `Debug` never prints the JSON columns: the config can hold a proxy
     /// password and webhook HMAC keys (research engines-config-infra.md,
     /// gotcha 14), and status data can hold a passkey challenge.
@@ -546,6 +638,40 @@ mod tests {
         assert_eq!(names, ["default", "work", "zeta"]);
         assert_eq!(
             list_by_server(&ReadConn::new(&conn), support::server_id(3)).expect("lists"),
+            []
+        );
+    }
+
+    /// M1-15 R9: a server can be deleted whatever its session rows hold, and
+    /// each of them is named then.
+    #[test]
+    fn session_keys_by_server_include_a_row_that_does_not_decode() {
+        let dir = TempDir::new("session-keys");
+        let conn = support::migrated_conn(&dir);
+        let w = WriteConn::new(&conn);
+        for (n, names) in [(1, &["work", "default"][..]), (2, &["alpha"])] {
+            servers::insert(&w, &support::server(n)).expect("inserts");
+            for name in names {
+                let key = support::session_key(support::server_id(n), name);
+                upsert(&w, &support::session(key)).expect("inserts");
+            }
+        }
+        conn.execute(
+            "UPDATE sessions SET me_id = 'nobody' WHERE name = 'work'",
+            [],
+        )
+        .expect("updates");
+
+        let r = ReadConn::new(&conn);
+        let one = support::server_id(1);
+        let error = list_by_server(&r, one).expect_err("the row doesn't decode");
+        assert!(matches!(error, StoreError::Corrupt { .. }), "{error:?}");
+        assert_eq!(
+            keys_by_server(&r, one).expect("reads"),
+            ["default", "work"].map(|name| support::session_key(one, name))
+        );
+        assert_eq!(
+            keys_by_server(&r, support::server_id(3)).expect("reads"),
             []
         );
     }

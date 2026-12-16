@@ -3,9 +3,23 @@
 //! Only the variants something sends so far. The bridge maps them to its
 //! DTOs and coalesces them into batches (#36); each later task adds the
 //! variants it needs.
+//!
+//! One channel carries them all: whoever starts the core makes it, gives its
+//! sender to [`Servers`](crate::servers::Servers) and
+//! [`Normalizer`](crate::normalize::Normalizer), and reads the other end.
+
+use std::fmt;
+use std::sync::Arc;
 
 use switchloft_store::repo::chats::StoredChat;
-use waha_types::{ChatId, SessionKey};
+use switchloft_store::repo::servers::Server;
+use switchloft_store::repo::sessions::Session;
+use switchloft_store::{Store, StoreError, WriteConn};
+use tokio::sync::{RwLock, mpsc};
+use tracing::Instrument;
+use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
+
+use crate::servers::ServerState;
 
 /// One chat of one session. A chat id alone doesn't name a chat: two
 /// sessions can talk to the same person.
@@ -23,10 +37,45 @@ pub struct ChatRef {
 /// A change the UI shows. It is sent after the change is committed, so a
 /// listener that reads the store finds it there.
 ///
+/// No variant holds a secret: not a key, not a session's config, and not
+/// what a passkey is signed with.
+///
 /// **Privacy:** it holds phone numbers, names and drafts. Never log its
 /// `Debug` output at `info` or above.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiEvent {
+    /// This server is new, or its row or its connection changed.
+    ServerChanged {
+        /// The server as it is stored now.
+        server: Server,
+        /// Its connection now. `None` when nothing has tried to connect it
+        /// in this run.
+        state: Option<ServerState>,
+    },
+    /// This session is new, or more than its status changed.
+    SessionUpsert {
+        /// The session as it is stored now, its status included.
+        session: SessionView,
+    },
+    /// This session has a new status or new data for it, and nothing else
+    /// changed. The same status again is not a reconnect: WAHA repeats
+    /// `WORKING` when a restriction changes (spec M1-15, R4).
+    SessionStatus {
+        /// The session.
+        session: SessionKey,
+        /// Its status.
+        status: SessionStatus,
+        /// What comes with it, like [`SessionView::data`].
+        data: StatusData,
+        /// When WAHA sent it, like [`SessionView::status_at`].
+        status_at: Option<i64>,
+    },
+    /// This session is gone from its server, or went with it when the server
+    /// was removed.
+    SessionRemoved {
+        /// The session that is gone.
+        session: SessionKey,
+    },
     /// These chats are new or changed.
     ChatsUpsert {
         /// The chats as they are stored now.
@@ -40,4 +89,162 @@ pub enum UiEvent {
         /// that shows the old one switches to it.
         merged_into: Option<ChatRef>,
     },
+}
+
+/// A session for the UI: its stored row without the config, which can hold a
+/// proxy password and webhook keys.
+///
+/// **Privacy:** it identifies the account, and `metadata_json` is free-form
+/// user data, which `Debug` prints only as its length. Never log it at
+/// `info` or above.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionView {
+    /// The server and session name.
+    pub key: SessionKey,
+    /// The last status WAHA reported.
+    pub status: SessionStatus,
+    /// What comes with the status: a restriction, why it failed, or the code
+    /// to compare with the phone. [`StatusData::None`] for a passkey
+    /// challenge, which never leaves Rust, and for data this build can't
+    /// type, because it can be anything. The stored row has both.
+    pub data: StatusData,
+    /// When WAHA sent the status, by the server's clock, in Unix
+    /// **milliseconds**. `None` when that isn't known.
+    pub status_at: Option<i64>,
+    /// The account's `@c.us` id, also while the session is stopped.
+    pub me_id: Option<ChatId>,
+    /// The account's `@lid` id.
+    pub me_lid: Option<ChatId>,
+    /// The account's display name.
+    pub me_pushname: Option<String>,
+    /// The session's metadata, as JSON text.
+    pub metadata_json: Option<String>,
+    /// The session's color: an index into the six session colors.
+    pub color: Option<u8>,
+    /// The last activity, in Unix seconds.
+    pub last_activity_at: Option<i64>,
+}
+
+impl SessionView {
+    /// What the UI may see of a stored session.
+    pub(crate) fn of(row: &Session) -> Self {
+        Self {
+            key: row.key.clone(),
+            status: row.status.clone(),
+            data: shown_data(row),
+            status_at: row.status_at,
+            me_id: row.me_id.clone(),
+            me_lid: row.me_lid.clone(),
+            me_pushname: row.me_pushname.clone(),
+            metadata_json: row.metadata_json.clone(),
+            color: row.color,
+            last_activity_at: row.last_activity_at,
+        }
+    }
+}
+
+/// The data of the row's status, as far as the UI may have it: see
+/// [`SessionView::data`].
+fn shown_data(row: &Session) -> StatusData {
+    let json = row.status_data_json.as_deref();
+    let stored = json.and_then(|json| serde_json::from_str(json).ok());
+    match StatusData::from_parts(&row.status, stored) {
+        StatusData::PasskeyChallenge(_) | StatusData::Raw(_) => StatusData::None,
+        data => data,
+    }
+}
+
+impl fmt::Debug for SessionView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured, so a new field can't be left out by accident.
+        let Self {
+            key,
+            status,
+            data,
+            status_at,
+            me_id,
+            me_lid,
+            me_pushname,
+            metadata_json,
+            color,
+            last_activity_at,
+        } = self;
+        f.debug_struct("SessionView")
+            .field("key", key)
+            .field("status", status)
+            .field("data", data)
+            .field("status_at", status_at)
+            .field("me_id", me_id)
+            .field("me_lid", me_lid)
+            .field("me_pushname", me_pushname)
+            .field("metadata_bytes", &metadata_json.as_ref().map(String::len))
+            .field("color", color)
+            .field("last_activity_at", last_activity_at)
+            .finish()
+    }
+}
+
+/// The store, and the channel that hears about every change in it.
+#[derive(Clone)]
+pub(crate) struct Changes {
+    pub(crate) store: Store,
+    events: mpsc::Sender<UiEvent>,
+    /// Every [`Changes::write`] shares it until its events are sent, so
+    /// [`Changes::tell_after`] can wait for them.
+    telling: Arc<RwLock<()>>,
+}
+
+impl Changes {
+    pub(crate) fn new(store: Store, events: mpsc::Sender<UiEvent>) -> Self {
+        Self {
+            store,
+            events,
+            telling: Arc::default(),
+        }
+    }
+
+    /// Runs `op`, and sends the events it returns once its writes are
+    /// committed. Both happen even when the caller stops waiting: the write
+    /// does anyway ([`Store::write`]), and the UI must hear about it.
+    pub(crate) async fn write<T, F>(&self, op: F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&WriteConn<'_>) -> Result<(T, Vec<UiEvent>), StoreError> + Send + 'static,
+    {
+        let this = self.clone();
+        let task = async move {
+            let _telling = this.telling.read().await;
+            let (value, events) = this.store.write(op).await?;
+            for event in events {
+                this.tell(event).await;
+            }
+            Ok(value)
+        };
+        tokio::spawn(task.in_current_span())
+            .await
+            .unwrap_or(Err(StoreError::TaskFailed))
+    }
+
+    /// Sends the events of a change that is committed, for a caller that can't
+    /// wait for a slow UI: it returns at once. They come after the events of
+    /// every [`Changes::write`] that was committed before.
+    pub(crate) fn tell_after(&self, events: Vec<UiEvent>) {
+        let this = self.clone();
+        let task = async move {
+            // Whoever wrote before has told everything once this is free. A
+            // later write finds the change.
+            drop(this.telling.write().await);
+            for event in events {
+                this.tell(event).await;
+            }
+        };
+        tokio::spawn(task.in_current_span());
+    }
+
+    /// Sends one event, for what isn't stored. It waits while the channel is
+    /// full.
+    pub(crate) async fn tell(&self, event: UiEvent) {
+        // Nobody listens any more: the app is shutting down.
+        let _ = self.events.send(event).await;
+    }
 }

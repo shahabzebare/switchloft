@@ -52,8 +52,10 @@ rusqlite_migration = { version = "=2.9.0", default-features = false }
 unicode-normalization = { version = "=0.1.26", default-features = false }
 # waha-mock only (Plan §4.11): HTTP + WebSocket server.
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
-# waha-mock fixtures (spec P0-08): JPEG generation and sha256 of generated files.
+# waha-mock fixtures (spec P0-08): JPEG generation.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+# waha-mock fixtures (spec P0-08): sha256 of generated files. switchloft-core:
+# sessions.config_hash (spec M1-15).
 sha2 = { version = "=0.11.2", default-features = false }
 # Structured logs (Plan §4.1).
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }

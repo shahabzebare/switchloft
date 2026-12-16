@@ -21,6 +21,8 @@ switchloft-sys.workspace = true
 # caps: reads session config_json (SessionFacts) and encodes learned
 # capabilities for the settings table.
 serde_json.workspace = true
+# sessions: config_hash, the SHA-256 of a session's config (spec M1-15).
+sha2.workspace = true
 # caps: CapsError. normalize: NormalizeError. servers: its error types.
 thiserror.workspace = true
 # servers: `rt` for the task behind each socket and for keychain calls, which
@@ -42,10 +44,11 @@ rusqlite.workspace = true
 # caps: property tests for the learned-set and session-config parsers.
 # servers: for the URL and key scope parsers.
 proptest.workspace = true
-# The contract test (spec M1-07): the pinned document's hash, and the known
-# gaps in tools/openapi/contract-exceptions.toml.
+# servers: reads the log, to check that no secret is in it (spec M1-15).
+tracing-subscriber.workspace = true
+# The contract test (spec M1-07): the known gaps in
+# tools/openapi/contract-exceptions.toml. It also uses sha2, listed above.
 serde.workspace = true
-sha2.workspace = true
 toml.workspace = true
 # servers: `net` and `io-util` for a web server that isn't WAHA.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time", "test-util"] }
