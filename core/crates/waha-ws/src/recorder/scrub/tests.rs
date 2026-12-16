@@ -4,6 +4,8 @@
 //! The numbers here are made up: the docs' style (`11111111111`), or US
 //! numbers from the 555-01xx range kept for fiction.
 
+mod keys;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +23,7 @@ fn scrub(value: Value) -> Value {
 
 /// `value` scrubbed under a field name no allow-list knows.
 fn unknown(value: Value) -> Value {
-    scrub(json!({ "somethingNew": value }))["somethingNew"].clone()
+    scrub(json!({ "newField": value }))["newField"].clone()
 }
 
 /// Every JSON string and object key in `value`.
@@ -785,6 +787,7 @@ fn object_keys_are_scrubbed_unless_they_are_field_names() {
     let scrubbed = scrub(json!({
         format!("{PHONE}@c.us"): 1, PHONE: 2, "Alice Smith": 3, "ليلى": 4, "3EB0C767D097B7C7C030": 5,
         "a12025550143": 6, "pollCreationMessageV3": {}, "_data": {}, "user.id": 0, "x-api-key": "k3y",
+        "alice": 7,
     }));
     let keys: Vec<String> = scrubbed
         .as_object()
@@ -793,13 +796,13 @@ fn object_keys_are_scrubbed_unless_they_are_field_names() {
         .cloned()
         .collect();
     let text = keys.join(" ");
-    for leak in ["202", "Alice", "ليلى", "3EB0"] {
+    for leak in ["202", "lice", "ليلى", "3EB0", "user"] {
         assert!(!text.contains(leak), "{leak}: {text}");
     }
-    for kept in ["pollCreationMessageV3", "_data", "user.id", "x-api-key"] {
+    for kept in ["pollCreationMessageV3", "_data", "x-api-key"] {
         assert!(keys.iter().any(|key| key == kept), "{kept}: {text}");
     }
-    assert_eq!(keys.len(), 10, "no two keys fell together: {text}");
+    assert_eq!(keys.len(), 11, "no two keys fell together: {text}");
     assert_eq!(scrubbed["x-api-key"], json!("***"));
 }
 
@@ -812,7 +815,7 @@ fn a_number_spread_over_an_object_key_is_gone() {
         "t2.0.2.5.5.5.0.1.4.3",
     ] {
         let scrubbed = scrub(json!({ key: true }));
-        assert_eq!(scrubbed, json!({ "keyA": true }), "{key}");
+        assert_eq!(scrubbed, json!({ "key-A": true }), "{key}");
     }
 }
 
@@ -903,7 +906,6 @@ fn is_placeholder_word(word: &str) -> bool {
     WORDS.contains(&word)
         || word
             .strip_prefix("text")
-            .or_else(|| word.strip_prefix("key"))
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_uppercase()))
         || (!word.is_empty() && word.bytes().all(|b| b == b'A'))
         || [
@@ -1016,6 +1018,18 @@ fn arb_text() -> impl Strategy<Value = String> {
     })
 }
 
+/// Field names that stay wherever they are and allow no value.
+const FIELD_NAMES: [&str; 8] = [
+    "Info",
+    "_data",
+    "contextInfo",
+    "fileSha256",
+    "newField",
+    "pollName",
+    "SenderAlt",
+    "sticker_message",
+];
+
 /// Any JSON under field names the allow-lists don't know.
 fn arb_unknown_json() -> impl Strategy<Value = Value> {
     let leaf = prop_oneof![
@@ -1029,10 +1043,16 @@ fn arb_unknown_json() -> impl Strategy<Value = Value> {
     leaf.prop_recursive(4, 24, 5, |inner| {
         prop_oneof![
             prop::collection::vec(inner.clone(), 0..5).prop_map(Value::from),
-            prop::collection::vec((prop_oneof!["x[A-Z][a-z]{2,8}", arb_text()], inner), 0..5)
+            prop::collection::vec((arb_key(), inner), 0..5)
                 .prop_map(|fields| Value::Object(fields.into_iter().collect())),
         ]
     })
+}
+
+/// A field name, or anything else somebody used as a key.
+fn arb_key() -> impl Strategy<Value = String> {
+    let field = prop::sample::select(&FIELD_NAMES[..]).prop_map(str::to_owned);
+    prop_oneof![field, arb_text()]
 }
 
 fn same_type(before: &Value, after: &Value) -> bool {
@@ -1058,34 +1078,53 @@ fn check_unknown(value: &Value) -> Result<(), String> {
         },
         Value::Array(items) => items.iter().try_for_each(check_unknown),
         Value::Object(map) => map.iter().try_for_each(|(key, item)| {
-            // A plain field name is kept on purpose: see the module docs.
-            let field = key.starts_with(|c: char| c.is_ascii_alphabetic() || "_$".contains(c))
-                && key.len() <= 64
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_$.-".contains(&b))
-                && count_digits(key) <= MAX_FIELD_NAME_DIGITS;
-            if !field && let Some(part) = unsafe_part(key) {
-                return Err(format!("{part:?} in the key {key:?}"));
+            if !may_be_kept_as_a_key(key) {
+                return Err(format!("the key {key:?}"));
             }
             check_unknown(item)
         }),
     }
 }
 
-/// The property tests below must draw the line where the scrubber does: at four
-/// digits, whether they stand together or apart.
+/// What the property tests accept as a key: a placeholder, an index, an id of
+/// placeholders, or the form of a field name. Which of those stay where is
+/// what the tests in `keys` are about.
+fn may_be_kept_as_a_key(key: &str) -> bool {
+    let is_placeholder = key
+        .strip_prefix("key-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_uppercase()));
+    let has_the_form = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && key.len() <= 40
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && key.bytes().filter(u8::is_ascii_digit).count() <= 3
+        && !is_hex_message_id(key);
+    is_placeholder || has_the_form || unsafe_part(key).is_none()
+}
+
 #[test]
-fn the_property_checks_count_a_keys_digits_as_the_scrubber_does() {
-    for key in ["a4355", "a8166", "c3835e", "h264-1"] {
-        let scrubbed = unknown(json!([{ key: 3_656_955_286_744_584_730_i64 }]));
-        assert_eq!(scrubbed, json!([{ key: 0 }]));
-        assert_eq!(check_unknown(&scrubbed), Ok(()));
+fn the_property_checks_know_a_key_that_should_be_gone() {
+    for key in [
+        "key-A",
+        "key-QZ",
+        "12",
+        "contextInfo",
+        "fileSha256",
+        "00000000001@c.us",
+    ] {
+        assert_eq!(check_unknown(&json!([{ key: 0 }])), Ok(()), "{key}");
     }
-    for key in ["a43551", "c3835e1", "tel-202-55"] {
-        assert_eq!(unknown(json!([{ key: 1 }])), json!([{ "keyA": 0 }]));
-        let kept = json!([{ key: 0 }]);
-        assert!(check_unknown(&kept).is_err(), "{key} would pass");
+    for key in [
+        "a4355",
+        "tel-202-55",
+        "ABCDEFABCDEF",
+        "a.b",
+        "Alice Smith",
+        "12025550143",
+    ] {
+        assert!(
+            check_unknown(&json!([{ key: 0 }])).is_err(),
+            "{key} would pass"
+        );
     }
 }
 
@@ -1096,8 +1135,8 @@ proptest! {
     /// placeholders comes out, for any JSON at all.
     #[test]
     fn an_unknown_field_holds_only_placeholders(value in arb_unknown_json()) {
-        let scrubbed = scrub(json!({ "xUnknown": value }));
-        if let Err(leak) = check_unknown(&scrubbed["xUnknown"]) {
+        let scrubbed = scrub(json!({ "newField": value }));
+        if let Err(leak) = check_unknown(&scrubbed["newField"]) {
             prop_assert!(false, "{} in {}", leak, scrubbed);
         }
     }
@@ -1169,8 +1208,12 @@ proptest! {
     /// The shape of a payload survives: same types, same number of items, and
     /// plain field names.
     #[test]
-    fn the_structure_survives(fields in prop::collection::btree_map("x[A-Z][a-z]{2,8}", arb_unknown_json(), 0..6)) {
-        let before = Value::Object(fields.into_iter().collect());
+    fn the_structure_survives(
+        fields in prop::collection::btree_map(prop::sample::select(&FIELD_NAMES[..]), arb_unknown_json(), 0..6),
+    ) {
+        let before: Map<String, Value> =
+            fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect();
+        let before = Value::Object(before);
         let after = scrub(before.clone());
         let (before, after) = (before.as_object().expect("an object"), after.as_object().expect("an object"));
         prop_assert_eq!(before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>());
