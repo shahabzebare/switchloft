@@ -57,7 +57,7 @@ use crate::caps::{self, Caps, ServerFacts, SettingsLearnedStore};
 use crate::events::{Changes, UiEvent};
 use crate::normalize::Normalizer;
 use crate::sessions;
-use crate::sleep::{self, Clock, SystemClock};
+use crate::sleep::{self, Clock, SystemClock, Wakes};
 use probe::{Probed, Progress, Target};
 use pump::{Pump, States};
 use url::BaseUrl;
@@ -261,7 +261,7 @@ struct Inner {
     caps: Arc<Caps>,
     normalizer: Normalizer,
     outputs: mpsc::Sender<ServerOutput>,
-    clock: Arc<dyn Clock>,
+    wakes: Arc<Wakes>,
     /// Opens every socket again after a sleep (spec M1-15, R8). It starts with
     /// the first socket.
     sleep_watch: OnceLock<JoinSet<()>>,
@@ -373,7 +373,7 @@ impl Servers {
             caps,
             normalizer,
             outputs,
-            clock,
+            wakes: Arc::new(Wakes::new(clock)),
             sleep_watch: OnceLock::new(),
             backoff,
             states: Arc::default(),
@@ -988,9 +988,9 @@ impl Inner {
     /// Starts the task that opens every socket again after a sleep. It ends
     /// with the last [`Servers`].
     fn watch_sleep(&self) -> JoinSet<()> {
-        let (clock, links) = (Arc::clone(&self.clock), Arc::downgrade(&self.links));
+        let (wakes, links) = (Arc::clone(&self.wakes), Arc::downgrade(&self.links));
         let mut task = JoinSet::new();
-        task.spawn(sleep::watch(clock, move || {
+        task.spawn(sleep::watch(wakes, move || {
             let links = links.upgrade();
             async move {
                 if let Some(links) = links {
