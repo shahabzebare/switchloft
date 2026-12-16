@@ -18,7 +18,8 @@ endpoints! {
         .query(&["phone", "session"])
         .response::<NumberStatus>();
     CONTACTS = EndpointSpec::new(Method::GET, "/api/contacts/all")
-        .query(&["session", "limit", "offset", "sortBy", "sortOrder"]);
+        .query(&["session", "limit", "offset", "sortBy", "sortOrder"])
+        .response::<Vec<Value>>();
     LIDS = EndpointSpec::new(Method::GET, "/api/{session}/lids")
         .query(&["limit", "offset"])
         .response::<Vec<LidPair>>();
@@ -36,7 +37,8 @@ endpoints! {
         .query(&["refresh"])
         .response::<Picture>();
     CONTACT_PICTURE = EndpointSpec::new(Method::GET, "/api/contacts/profile-picture")
-        .query(&["contactId", "session", "refresh"]);
+        .query(&["contactId", "session", "refresh"])
+        .response::<ContactPicture>();
     GROUP_PICTURE = EndpointSpec::new(Method::GET, "/api/{session}/groups/{id}/picture")
         .query(&["refresh"])
         .response::<Picture>();

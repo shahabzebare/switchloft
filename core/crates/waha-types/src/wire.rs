@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use serde::de::value::Error;
-use serde::de::{DeserializeOwned, Error as _, Visitor};
+use serde::de::{DeserializeOwned, Error as _, IgnoredAny, Visitor};
 use serde::{Deserializer, forward_to_deserialize_any};
 use serde_json::{Map, Number, Value};
 
@@ -33,7 +33,7 @@ pub trait WireType {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
     /// Nothing to compare: a string, a number, a bool, an enum, or JSON that
-    /// the app keeps untyped.
+    /// the app keeps untyped or doesn't read.
     Leaf,
     /// An object.
     Object(Model),
@@ -270,6 +270,7 @@ wire_leaf!(
     Value,
     Map<String, Value>,
     BTreeMap<String, String>,
+    IgnoredAny,
 );
 
 impl<T: WireType + ?Sized> WireType for &T {

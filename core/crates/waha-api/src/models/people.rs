@@ -57,6 +57,8 @@ pub struct ContactPicture {
     pub profile_picture_url: Option<String>,
 }
 
+wire_model!(response ContactPicture { profile_picture_url = "profilePictureURL" });
+
 /// The answer of `GET /api/{s}/lids/count`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct LidCount {

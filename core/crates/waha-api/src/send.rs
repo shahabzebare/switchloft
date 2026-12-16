@@ -322,7 +322,7 @@ impl WahaClient {
     }
 
     /// A request to an endpoint that takes the session in its body.
-    async fn send_in_session<B: Serialize, T: DeserializeOwned>(
+    async fn send_in_session<B: Serialize, T: DeserializeOwned + WireType>(
         &self,
         endpoint: &'static EndpointSpec,
         session: &str,

@@ -5,7 +5,7 @@ use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use waha_types::{PasskeyChallenge, wire_leaf, wire_model};
+use waha_types::{PasskeyChallenge, WireType, wire_leaf, wire_model};
 
 use crate::client::ResponseRule;
 use crate::client::endpoint::endpoints;
@@ -74,6 +74,8 @@ pub struct PairingCode {
     /// WAHA's spec declares no schema for it. Offer the QR code then.
     pub code: Option<String>,
 }
+
+wire_leaf!(PairingCode);
 
 impl From<Value> for PairingCode {
     fn from(body: Value) -> Self {
@@ -197,7 +199,7 @@ impl WahaClient {
     }
 
     /// A `GET` that WAHA answers with 422 when nothing is pending.
-    async fn pending<T: DeserializeOwned>(
+    async fn pending<T: DeserializeOwned + WireType>(
         &self,
         endpoint: &'static EndpointSpec,
         session: &str,

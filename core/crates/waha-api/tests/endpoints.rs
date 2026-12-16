@@ -344,7 +344,9 @@ fn is_sent(bodies: &[Value], path: &str) -> bool {
 }
 
 /// Calls every endpoint function, with everything set and with as little as
-/// possible, and compares the requests with the list.
+/// possible, and compares the requests with the list. `Call::send` compares
+/// the response models: it panics when a function decodes one that its
+/// endpoint doesn't list.
 #[tokio::test]
 async fn every_endpoint_lists_exactly_what_its_functions_send() {
     let server = server_with(reply(404, &json!({ "message": "no such route" }))).await;

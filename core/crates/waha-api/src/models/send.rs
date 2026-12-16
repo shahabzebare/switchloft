@@ -329,6 +329,8 @@ pub struct SendResult {
     pub raw: Option<Value>,
 }
 
+wire_leaf!(SendResult);
+
 impl<'de> Deserialize<'de> for SendResult {
     /// Any JSON decodes: the message is already sent, so an odd body must not
     /// look like a failure.

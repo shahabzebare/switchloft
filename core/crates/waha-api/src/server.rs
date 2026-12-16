@@ -86,6 +86,7 @@ pub struct ServerEnvironment(
     pub BTreeMap<String, String>,
 );
 
+wire_leaf!(ServerEnvironment);
 opaque_debug!(ServerEnvironment);
 
 impl WahaClient {

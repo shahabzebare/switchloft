@@ -4,7 +4,7 @@
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use waha_types::{MeInfo, MessageCapping, ReachoutTimelock, WahaVersion, wire_model};
+use waha_types::{MeInfo, MessageCapping, ReachoutTimelock, WahaVersion, WireType, wire_model};
 
 use crate::client::ResponseRule;
 use crate::client::endpoint::{Call, endpoints};
@@ -265,7 +265,7 @@ impl WahaClient {
     /// A request to one of the two restriction routes, which exist since
     /// 2026.8.1 (research sessions §7.4). It is sent once: each request asks
     /// WhatsApp (research sessions §10, item 3).
-    async fn restriction<T: DeserializeOwned>(
+    async fn restriction<T: DeserializeOwned + WireType>(
         &self,
         endpoint: &'static EndpointSpec,
         session: &str,

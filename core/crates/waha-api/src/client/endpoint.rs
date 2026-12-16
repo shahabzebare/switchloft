@@ -36,8 +36,8 @@ pub struct EndpointSpec {
     pub query: &'static [&'static str],
     /// The JSON body. `None` when no request has one.
     pub request: Option<fn() -> Shape>,
-    /// The model of a successful answer. `None` when WAHA's document gives no
-    /// schema for it, or this crate doesn't read it.
+    /// The model of a successful answer. `None` when this crate keeps the
+    /// answer untyped or doesn't read it.
     pub response: Option<fn() -> Shape>,
 }
 
@@ -69,6 +69,11 @@ impl EndpointSpec {
     pub(crate) const fn response<T: WireType>(mut self) -> Self {
         self.response = Some(T::shape);
         self
+    }
+
+    /// Whether `T` is the listed model. Without one, `T` must be untyped.
+    fn answers_with<T: WireType>(&self) -> bool {
+        self.response.map_or(Shape::Leaf, |shape| shape()) == T::shape()
     }
 
     /// The path with `values` for its `{…}` parts, in order, each escaped.
@@ -189,7 +194,18 @@ impl Call<'_> {
 
     /// Sends the request and decodes the answer. Only a `GET` is ever
     /// retried.
-    pub(crate) async fn send<T: DeserializeOwned>(self) -> Result<T, ApiError> {
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, when `T` isn't the model that the endpoint lists: the
+    /// contract test checks only that one.
+    pub(crate) async fn send<T: DeserializeOwned + WireType>(self) -> Result<T, ApiError> {
+        debug_assert!(
+            self.endpoint.answers_with::<T>(),
+            "{} {}: decoded as another model than it lists",
+            self.endpoint.method,
+            self.endpoint.path_template
+        );
         if let Some(reason) = self.problem {
             return Err(ApiError::InvalidRequest { reason });
         }
@@ -206,7 +222,7 @@ impl Call<'_> {
     }
 
     /// [`Self::send`] for an endpoint whose 2xx means that it worked,
-    /// whatever the body: WAHA documents none.
+    /// whatever the body: WAHA documents none, or none that this crate needs.
     pub(crate) async fn send_ignoring_body(self) -> Result<(), ApiError> {
         match self.send().await {
             // `Decode` only comes from a 2xx, here one that isn't JSON.
@@ -309,7 +325,7 @@ mod tests {
             call(&["default"]).query(unlisted),
             call(&["default"]).body(&not_json),
         ] {
-            let result: Result<serde_json::Value, ApiError> = call.send().await;
+            let result: Result<Vec<crate::LidPair>, ApiError> = call.send().await;
             assert!(
                 matches!(result, Err(ApiError::InvalidRequest { .. })),
                 "{result:?}"
