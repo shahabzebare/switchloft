@@ -20,7 +20,6 @@
 mod chats;
 mod client;
 mod compat;
-mod endpoint;
 mod error;
 mod models;
 mod pairing;
@@ -33,8 +32,8 @@ mod send;
 mod server;
 mod sessions;
 
+pub use client::endpoint::{ENDPOINTS, EndpointSpec};
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
-pub use endpoint::{ENDPOINTS, EndpointSpec};
 pub use error::{ApiError, ConfigError, NetworkKind};
 pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};
 pub use models::people::{ContactPicture, ContactsSortBy, LidPair, NumberStatus, Picture};

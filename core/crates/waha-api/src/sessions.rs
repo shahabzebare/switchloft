@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use waha_types::{MeInfo, MessageCapping, ReachoutTimelock, WahaVersion, wire_model};
 
 use crate::client::ResponseRule;
-use crate::endpoint::{Call, endpoints};
+use crate::client::endpoint::{Call, endpoints};
 use crate::models::session::{SessionCreateRequest, SessionDto, SessionInfo, SessionUpdateRequest};
 use crate::{ApiError, EndpointSpec, Scope, WahaClient};
 

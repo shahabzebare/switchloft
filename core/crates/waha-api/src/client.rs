@@ -17,6 +17,9 @@ use crate::path;
 use crate::ratelimit::{Limiters, RateLimit};
 use crate::retry::{self, RetryPolicy};
 
+// A child module, because only `client` can use `WahaClient::execute`.
+pub(crate) mod endpoint;
+
 /// The header WAHA reads the API key from.
 const API_KEY_HEADER: &str = "x-api-key";
 
@@ -272,9 +275,10 @@ impl WahaClient {
             .clone()
     }
 
-    /// Sends one request, retried as the policy says. Endpoint functions
-    /// build it with [`WahaClient::call`].
-    pub(crate) async fn execute<T: DeserializeOwned>(
+    /// Sends one request, retried as the policy says. Private, so that other
+    /// modules can only send what [`WahaClient::call`] builds from a listed
+    /// endpoint.
+    async fn execute<T: DeserializeOwned>(
         &self,
         scope: Scope,
         method: Method,

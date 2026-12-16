@@ -5,7 +5,7 @@ use reqwest::Method;
 use serde_json::Value;
 use waha_types::{ChatId, GroupParticipant};
 
-use crate::endpoint::{Call, Param, endpoints};
+use crate::client::endpoint::{Call, Param, endpoints};
 use crate::models::people::{
     ContactPicture, ContactsSortBy, LidCount, LidPair, NumberStatus, Picture,
 };

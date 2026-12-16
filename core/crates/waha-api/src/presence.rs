@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde::de::IgnoredAny;
 use waha_types::{ChatId, Field, Model, Shape, WireType};
 
-use crate::endpoint::endpoints;
+use crate::client::endpoint::endpoints;
 use crate::models::send::chat_id;
 use crate::sessions::session_scope;
 use crate::{ApiError, EndpointSpec, WahaClient};

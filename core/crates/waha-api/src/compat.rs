@@ -11,7 +11,7 @@ use serde::Serialize;
 use waha_types::wire_model;
 
 use crate::client::ResponseRule;
-use crate::endpoint::endpoints;
+use crate::client::endpoint::endpoints;
 use crate::sessions::session_scope;
 use crate::{ApiError, EndpointSpec, WahaClient};
 

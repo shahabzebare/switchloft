@@ -8,7 +8,7 @@ use serde_json::Value;
 use waha_types::{PasskeyChallenge, wire_leaf, wire_model};
 
 use crate::client::ResponseRule;
-use crate::endpoint::endpoints;
+use crate::client::endpoint::endpoints;
 use crate::models::session::opaque_debug;
 use crate::sessions::session_scope;
 use crate::{ApiError, EndpointSpec, WahaClient};

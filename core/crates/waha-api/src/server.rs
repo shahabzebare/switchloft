@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use waha_types::{WahaEnvironment, WorkerInfo, wire_leaf, wire_model};
 
 use crate::client::ResponseRule;
-use crate::endpoint::endpoints;
+use crate::client::endpoint::endpoints;
 use crate::models::session::opaque_debug;
 use crate::{ApiError, EndpointSpec, Scope, WahaClient};
 

@@ -11,7 +11,7 @@
 use reqwest::Method;
 use waha_types::{ChatId, MessageId, WaMessage, WahaVersion};
 
-use crate::endpoint::{Param, endpoints};
+use crate::client::endpoint::{Param, endpoints};
 use crate::models::chat::{ChatSummary, MessagesQuery, ReadMessages};
 use crate::sessions::session_scope;
 use crate::{ApiError, EndpointSpec, WahaClient};

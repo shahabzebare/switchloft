@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use waha_types::{ChatId, Field, MessageId, Shape, WaMessage, WahaVersion, WireType, wire_model};
 
-use crate::endpoint::endpoints;
+use crate::client::endpoint::endpoints;
 use crate::models::send::{
     EditMessageRequest, NewMessageId, SeenMessages, SendFileRequest, SendResult, SendTextRequest,
     SendVideoRequest, SendVoiceRequest,

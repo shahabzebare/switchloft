@@ -2,9 +2,12 @@
 //! them (spec M1-07, R2).
 //!
 //! Each endpoint module declares its endpoints with [`endpoints!`] and sends
-//! every request with [`WahaClient::call`], so no request can have a method,
-//! path or query name that [`ENDPOINTS`] doesn't list.
+//! every request with [`WahaClient::call`]. No request can have a method, path
+//! or query name that [`ENDPOINTS`] doesn't list: `call` sends nothing for an
+//! endpoint that isn't in it, and `WahaClient::execute`, which takes any method
+//! and path, is private to the parent module.
 
+use std::ptr;
 use std::sync::LazyLock;
 
 use reqwest::Method;
@@ -12,7 +15,7 @@ use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use waha_types::{Shape, WireType};
 
-use crate::client::ResponseRule;
+use super::ResponseRule;
 use crate::path::segment;
 use crate::{ApiError, Scope, WahaClient};
 
@@ -117,10 +120,8 @@ pub static ENDPOINTS: LazyLock<Vec<&'static EndpointSpec>> = LazyLock::new(|| {
 pub(crate) struct Call<'a> {
     client: &'a WahaClient,
     scope: Scope,
-    method: Method,
+    endpoint: &'static EndpointSpec,
     path: String,
-    /// The query names that the endpoint lists.
-    listed: &'static [&'static str],
     query: Vec<Param>,
     body: Option<Vec<u8>>,
     rule: ResponseRule,
@@ -138,18 +139,22 @@ impl WahaClient {
         values: &[&str],
     ) -> Call<'_> {
         let path = endpoint.path(values);
+        let problem = if !ENDPOINTS.iter().any(|listed| ptr::eq(*listed, endpoint)) {
+            Some("the endpoint isn't in the list")
+        } else if path.is_none() {
+            Some("the endpoint's path takes another number of values")
+        } else {
+            None
+        };
         Call {
             client: self,
             scope,
-            method: endpoint.method.clone(),
-            problem: path
-                .is_none()
-                .then_some("the endpoint's path takes another number of values"),
+            endpoint,
             path: path.unwrap_or_default(),
-            listed: endpoint.query,
             query: Vec::new(),
             body: None,
             rule: ResponseRule::Usual,
+            problem,
         }
     }
 }
@@ -161,7 +166,7 @@ impl Call<'_> {
         if self
             .query
             .iter()
-            .any(|(name, _)| !self.listed.contains(name))
+            .any(|(name, _)| !self.endpoint.query.contains(name))
         {
             self.problem = Some("the endpoint doesn't list one of the query params");
         }
@@ -191,7 +196,7 @@ impl Call<'_> {
         self.client
             .execute(
                 self.scope,
-                self.method,
+                self.endpoint.method.clone(),
                 &self.path,
                 &self.query,
                 self.body,
@@ -211,63 +216,10 @@ impl Call<'_> {
     }
 }
 
-/// Requests by path, for the client's own tests. The endpoint functions can't
-/// use them: all of theirs come from an [`EndpointSpec`].
-#[cfg(test)]
-impl WahaClient {
-    fn raw(&self, scope: Scope, method: Method, path: &str) -> Call<'_> {
-        Call {
-            client: self,
-            scope,
-            method,
-            path: path.to_owned(),
-            listed: &[],
-            query: Vec::new(),
-            body: None,
-            rule: ResponseRule::Usual,
-            problem: None,
-        }
-    }
-
-    pub(crate) async fn get<T: DeserializeOwned>(
-        &self,
-        scope: Scope,
-        path: &str,
-        query: &[Param],
-    ) -> Result<T, ApiError> {
-        self.send_query(scope, Method::GET, path, query).await
-    }
-
-    pub(crate) async fn send_query<T: DeserializeOwned>(
-        &self,
-        scope: Scope,
-        method: Method,
-        path: &str,
-        query: &[Param],
-    ) -> Result<T, ApiError> {
-        let mut call = self.raw(scope, method, path);
-        call.query = query.to_vec();
-        call.send().await
-    }
-
-    pub(crate) async fn send<B: Serialize + ?Sized, T: DeserializeOwned>(
-        &self,
-        scope: Scope,
-        method: Method,
-        path: &str,
-        body: Option<&B>,
-    ) -> Result<T, ApiError> {
-        let call = self.raw(scope, method, path);
-        let call = match body {
-            Some(body) => call.body(body),
-            None => call,
-        };
-        call.send().await
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     static LIDS: EndpointSpec =
@@ -328,7 +280,13 @@ mod tests {
         let lids = listed(Method::GET, "/api/{session}/lids");
         let call = |values| client.call(lids, Scope::Server, values);
         let unlisted = [("limit", "1".to_owned()), ("page", "0".to_owned())];
-        for call in [call(&[]), call(&["default"]).query(unlisted)] {
+        // JSON map keys must be strings.
+        let not_json = BTreeMap::from([(vec![1], 1)]);
+        for call in [
+            call(&[]),
+            call(&["default"]).query(unlisted),
+            call(&["default"]).body(&not_json),
+        ] {
             let result: Result<serde_json::Value, ApiError> = call.send().await;
             assert!(
                 matches!(result, Err(ApiError::InvalidRequest { .. })),
