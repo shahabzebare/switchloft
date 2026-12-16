@@ -148,3 +148,27 @@ fn is_enum_name(text: &str) -> bool {
             && count_digits(text) <= 2
             && (one_case(u8::is_ascii_lowercase) || one_case(u8::is_ascii_uppercase)))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use super::*;
+
+    /// `just check-fixtures` accepts a Unix time in the fields where the
+    /// scrubber keeps one, and in no other.
+    #[test]
+    fn the_scrub_check_knows_the_same_time_fields() {
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/checks/check-fixtures.sh");
+        let script = std::fs::read_to_string(script).expect("the script");
+        let fields: BTreeSet<&str> = script
+            .lines()
+            .find_map(|line| line.strip_prefix("time_fields='")?.strip_suffix('\''))
+            .expect("the line with the time fields")
+            .split('|')
+            .collect();
+        assert_eq!(fields, BTreeSet::from(TIMES));
+    }
+}
