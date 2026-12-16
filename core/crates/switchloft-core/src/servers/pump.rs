@@ -18,14 +18,19 @@ use crate::caps::Caps;
 use crate::events::{Changes, UiEvent};
 use crate::sessions::LiveSessions;
 
-/// Every server's [`ServerState`].
+/// Every server's [`ServerState`], and the one way to tell the UI about a
+/// server.
 #[derive(Default)]
-pub(super) struct States(Mutex<HashMap<ServerId, ServerState>>);
+pub(super) struct States {
+    states: Mutex<HashMap<ServerId, ServerState>>,
+    /// Held by one [`States::tell`] at a time.
+    telling: tokio::sync::Mutex<()>,
+}
 
 impl States {
     /// A poisoned lock is recovered: every change is one map operation.
     pub(super) fn map(&self) -> MutexGuard<'_, HashMap<ServerId, ServerState>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.states.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn get(&self, server: ServerId) -> Option<ServerState> {
@@ -35,6 +40,27 @@ impl States {
     /// Returns whether that is a change.
     pub(super) fn set(&self, server: ServerId, state: ServerState) -> bool {
         self.map().insert(server, state.clone()) != Some(state)
+    }
+
+    /// Tells the UI how a server is now. Call it after each change to its row
+    /// or its state.
+    ///
+    /// Two changes can happen at once, and what the UI hears last must be the
+    /// newest. So nobody passes in what to tell: each call reads it when its
+    /// turn comes.
+    pub(super) async fn tell(&self, changes: &Changes, id: ServerId) {
+        let _turn = self.telling.lock().await;
+        match changes.store.read(move |conn| servers::get(conn, id)).await {
+            Ok(Some(server)) => {
+                let state = self.get(id);
+                changes.tell(UiEvent::ServerChanged { server, state }).await;
+            }
+            // It was removed.
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(server = %id, %error, "the UI was not told about a server");
+            }
+        }
     }
 }
 
@@ -85,8 +111,10 @@ impl Pump {
         }
     }
 
-    /// Sends `news`, then works until the socket's channel closes.
+    /// Tells the UI about the server, then `news`, and then works until the
+    /// socket's channel closes.
     pub(super) async fn run(mut self, mut socket: mpsc::Receiver<WsOutput>, news: Vec<UiEvent>) {
+        self.tell().await;
         for event in news {
             self.changes.tell(event).await;
         }
@@ -136,8 +164,8 @@ impl Pump {
         self.states.set(self.server, ServerState::Connected);
         if let Err(error) = self.set_last_seen().await {
             tracing::warn!(server = %self.server, %error, "last_seen_at was not updated");
-            self.tell_server().await;
         }
+        self.tell().await;
         self.sessions.start_resync().await;
     }
 
@@ -152,52 +180,32 @@ impl Pump {
         };
         // The socket reports a refused key again with every try.
         if self.states.set(self.server, state) {
-            self.tell_server().await;
+            self.tell().await;
         }
     }
 
-    /// Stores that the server was reached now, and tells the UI about it and
-    /// the new state.
+    async fn tell(&self) {
+        self.states.tell(&self.changes, self.server).await;
+    }
+
+    /// Stores that the server was reached now.
     async fn set_last_seen(&self) -> Result<(), StoreError> {
         // `None` only when the clock is before 1970: the old time then stays.
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|since| i64::try_from(since.as_secs()).ok());
-        let (id, state) = (self.server, self.states.get(self.server));
+        let id = self.server;
         self.changes
+            .store
             .write(move |conn| {
                 let Some(mut server) = servers::get(conn, id)? else {
-                    return Ok(((), Vec::new()));
+                    return Ok(());
                 };
                 server.last_seen_at = now.or(server.last_seen_at);
-                servers::update(conn, &server)?;
-                Ok(((), vec![UiEvent::ServerChanged { server, state }]))
+                servers::update(conn, &server)
             })
             .await
-    }
-
-    /// Tells the UI about a new state.
-    async fn tell_server(&self) {
-        let id = self.server;
-        match self
-            .changes
-            .store
-            .read(move |conn| servers::get(conn, id))
-            .await
-        {
-            Ok(Some(server)) => {
-                let state = self.states.get(id);
-                self.changes
-                    .tell(UiEvent::ServerChanged { server, state })
-                    .await;
-            }
-            // It is being removed.
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(server = %id, %error, "the UI was not told about a new state");
-            }
-        }
     }
 
     /// Stores the engine, version, tier and worker an event names when they
@@ -208,31 +216,29 @@ impl Pump {
             return;
         }
         let runs = Runs::of(envelope);
-        let (id, state) = (self.server, self.states.get(self.server));
+        let id = self.server;
         let (base_url, now) = (self.base_url.clone(), runs.clone());
         let stored = self
             .changes
+            .store
             .write(move |conn| {
                 let Some(row) = servers::get(conn, id)?.filter(|row| row.base_url == base_url)
                 else {
-                    return Ok((None, Vec::new()));
+                    return Ok(None);
                 };
                 let server = now.apply_to(row.clone());
                 if server == row {
-                    return Ok((None, Vec::new()));
+                    return Ok(None);
                 }
                 servers::update(conn, &server)?;
-                let event = UiEvent::ServerChanged {
-                    server: server.clone(),
-                    state,
-                };
-                Ok((Some(server), vec![event]))
+                Ok(Some(server))
             })
             .await;
         match stored {
             Ok(Some(server)) => {
                 self.client.set_server_version(server.version.clone());
                 load_caps(&self.caps, &self.changes.store, &server).await;
+                self.tell().await;
             }
             Ok(None) => {}
             Err(error) => {

@@ -562,17 +562,22 @@ impl Servers {
     pub async fn connect_all(&self) -> Result<(), ServersError> {
         let inner = &self.inner;
         let mut links = inner.links.lock().await;
-        let mut news = Vec::new();
+        let mut stuck = Vec::new();
         for row in inner.store.read(servers::list).await? {
-            match links.get(&row.id) {
+            let id = row.id;
+            match links.get(&id) {
                 Some(link) => link.socket.reconnect_now(),
-                None => news.extend(inner.connect(&mut links, row).await),
+                None => {
+                    if inner.connect(&mut links, row).await {
+                        stuck.push(id);
+                    }
+                }
             }
         }
         // Not while it is locked: the UI can be slow.
         drop(links);
-        for event in news {
-            inner.changes.tell(event).await;
+        for id in stuck {
+            inner.states.tell(&inner.changes, id).await;
         }
         Ok(())
     }
@@ -702,32 +707,37 @@ impl Inner {
         Ok(self.store.read(move |conn| servers::get(conn, id)).await?)
     }
 
-    /// Stores a new name, or nothing when it is `None`.
+    /// Stores a new name, or nothing when it is `None`. The UI hears about it
+    /// even if the caller stops waiting.
     async fn rename(
-        &self,
+        self: &Arc<Self>,
         id: ServerId,
         name: Option<String>,
     ) -> Result<Server, UpdateServerError> {
-        let state = self.states.get(id);
-        self.changes
-            .write(move |conn| {
-                let Some(mut row) = servers::get(conn, id)? else {
-                    return Ok((None, Vec::new()));
-                };
-                let mut news = Vec::new();
-                if let Some(name) = name {
-                    row.name = match (not_blank(&name), BaseUrl::normalize(&row.base_url)) {
-                        (Some(name), _) => name.to_owned(),
-                        (None, Ok(base)) => base.host().to_owned(),
-                        (None, Err(_)) => row.name,
+        let inner = Arc::clone(self);
+        let renaming = async move {
+            let renamed = inner
+                .store
+                .write(move |conn| {
+                    let Some(mut row) = servers::get(conn, id)? else {
+                        return Ok(None);
                     };
-                    servers::update(conn, &row)?;
-                    let server = row.clone();
-                    news.push(UiEvent::ServerChanged { server, state });
-                }
-                Ok((Some(row), news))
-            })
-            .await
+                    if let Some(name) = name {
+                        row.name = match (not_blank(&name), BaseUrl::normalize(&row.base_url)) {
+                            (Some(name), _) => name.to_owned(),
+                            (None, Ok(base)) => base.host().to_owned(),
+                            (None, Err(_)) => row.name,
+                        };
+                        servers::update(conn, &row)?;
+                    }
+                    Ok(Some(row))
+                })
+                .await;
+            inner.states.tell(&inner.changes, id).await;
+            renamed
+        };
+        detached(renaming)
+            .await?
             .map_err(ServersError::from)?
             .ok_or(UpdateServerError::UnknownServer)
     }
@@ -853,22 +863,19 @@ impl Inner {
     }
 
     /// Starts one stored server's socket, or sets the state that says why it
-    /// can't, and returns what the UI hears about that. It has no error to
-    /// return: one server never stops the others.
-    async fn connect(&self, links: &mut Links, row: Server) -> Option<UiEvent> {
+    /// can't. It has no error to return: one server never stops the others.
+    /// Returns whether the UI has to be told about a new state. A socket does
+    /// that itself.
+    async fn connect(&self, links: &mut Links, row: Server) -> bool {
         match self.open_stored(&row).await {
             Ok(connection) => {
                 self.link(links, row, connection, Vec::new()).await;
-                None
+                false
             }
             Err(state) => {
                 // Its sessions and chats are still there to be shown.
                 load_caps(&self.caps, &self.store, &row).await;
-                let is_new = self.states.set(row.id, state.clone());
-                is_new.then_some(UiEvent::ServerChanged {
-                    server: row,
-                    state: Some(state),
-                })
+                self.states.set(row.id, state)
             }
         }
     }
@@ -923,10 +930,10 @@ impl Inner {
         })
     }
 
-    /// Makes `connection` the server's running one, and tells the UI about
-    /// the server and `news`, in this order. Whatever ran before has stopped:
-    /// from here on only the new [`Pump`] changes what the row says the server
-    /// runs, and hands that to `caps`.
+    /// Makes `connection` the server's running one. The UI hears about the
+    /// server, then `news`. Whatever ran before has stopped: from here on only
+    /// the new [`Pump`] changes what the row says the server runs, and hands
+    /// that to `caps`.
     async fn link(
         &self,
         links: &mut Links,
@@ -944,11 +951,6 @@ impl Inner {
         load_caps(&self.caps, &self.store, &row).await;
         self.states.set(id, ServerState::Connecting);
         let pump = Pump::new(self, &row, scope, client);
-        let connecting = UiEvent::ServerChanged {
-            server: row,
-            state: Some(ServerState::Connecting),
-        };
-        let news = std::iter::once(connecting).chain(news).collect();
         let mut pump_task = JoinSet::new();
         pump_task.spawn(pump.run(outputs, news));
         links.insert(
