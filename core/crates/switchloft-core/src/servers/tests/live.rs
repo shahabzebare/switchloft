@@ -916,6 +916,36 @@ async fn the_ui_hears_about_a_rename_and_a_missing_key() {
     }
 }
 
+/// The row and the state come from two places, and two changes can happen at
+/// once. The last event the UI gets says how it is in the end.
+#[tokio::test]
+async fn the_last_event_has_the_newest_name_and_state() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let (server, mut pump, _) = by_hand(&app, &mock).await;
+    let id = server.id;
+    pump.handle(WsOutput::Signal(WsSignal::Connected { server: id }))
+        .await;
+    let refused = WsOutput::Signal(WsSignal::Disconnected {
+        server: id,
+        reason: DisconnectReason::Unauthorized,
+    });
+    let rename = ServerPatch {
+        name: Some("Office".to_owned()),
+        ..ServerPatch::default()
+    };
+    let (renamed, ()) = tokio::join!(app.servers.update(id, rename), pump.handle(refused));
+    renamed.expect("renames");
+    assert_eq!(
+        app.told().pop(),
+        Some(UiEvent::ServerChanged {
+            server: app.row(id).await,
+            state: Some(ServerState::AuthFailed)
+        })
+    );
+    assert_eq!(app.row(id).await.name, "Office");
+}
+
 /// While the UI is slow, removing a server still works: nothing waits for the
 /// UI with the list of sockets locked.
 #[tokio::test]
