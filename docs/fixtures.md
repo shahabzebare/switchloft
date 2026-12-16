@@ -1,0 +1,130 @@
+# Recorded fixtures
+
+Real payloads from WEBJS, NOWEB and GOWS servers, scrubbed of personal data, in `tools/fixtures/<engine>/` (spec M3-01, [#64](https://github.com/shahabzebare/switchloft/issues/64)). The read path (#67, #70, #79) is built against them.
+
+**Status: nothing is captured yet.** The recorder and the checks are ready. The captures need the owner's servers and phones.
+
+## What a capture holds
+
+`just record-fixtures` writes these files. `<engine>` is `webjs`, `noweb` or `gows`.
+
+| File | What |
+|---|---|
+| `<engine>/manifest.json` | Engine, WAHA version, tier and capture date |
+| `<engine>/events/<event>/<NNN>.json` | Whole event envelopes from `/ws`, at most 5 per event and message kind |
+| `<engine>/rest/*.json` | With `--rest`: the chats overview, the messages of the newest direct chat and the newest group, that group and its members, contacts and LIDs, 20 items each |
+
+Every file is scrubbed before it is written, and scrubbing is the default: a value stays only if the recorder knows both its field and its form. The rest becomes a placeholder:
+
+| Placeholder | What it stands for |
+|---|---|
+| `00000000012@c.us`, `@000000000000003` | A phone number or LID. The same number is the same fake everywhere in one capture, so `@lid`/`@c.us` pairs and mentions still match |
+| `textA lorem ipsum` | Text: a message, a name, a subject. Equal texts have equal placeholders. `*`, `_`, `~`, backticks, quotes, lists and mentions stay |
+| `AAAAAAAAAAAAAAA00007` | A message id, as long as the real one |
+| `textB.pdf` | A file name |
+| `https://example.invalid/file` | A link |
+| `AAAA`, `/9j/AAAA`, `00000000` | Base64, a JPEG in base64, hex |
+| `0`, `0.0`, `"0.0"` | Any other number, coordinates included |
+| `keyA` | An object key that is not a field name |
+
+**What stays as it was:** field names, `true`, `false`, `null`, message times, ack and status names, MIME types, engine `type` values, the WAHA version, and how many digits a number has.
+
+Media is never downloaded.
+
+## Before you start
+
+- [ ] The server runs WAHA **2026.3.1 or newer**, and a real phone is paired.
+- [ ] **WEBJS:** the session has `config.webjs.tagsEventsOn: true`. Without it there are no acks and no presence events.
+- [ ] **NOWEB:** the session has `config.noweb.store.enabled: true`. Without it the REST calls return nothing.
+- [ ] You have a second phone, or a helper, and a small test group with that phone in it. At least one member must show up as `@lid`.
+- [ ] Optional but recommended: a text file **outside this repository** with the phone numbers that must never appear, one per line, for example `~/switchloft-numbers.txt`. Put in your own number, the helper's and your family's. A file that contains one is not written.
+
+Use a session with as few private chats as you can: the recorder sees everything that arrives while it runs.
+
+## Record
+
+Run this once per engine, from the repository's root. The API key goes in an environment variable. Never put it in the command: the shell keeps commands in its history.
+
+macOS and Linux:
+
+```sh
+read -rs WAHA_API_KEY && export WAHA_API_KEY    # paste the key, then press Enter; nothing is shown
+just record-fixtures --server https://YOUR-SERVER --engine GOWS --session YOUR-SESSION --rest --block-list ~/switchloft-numbers.txt
+unset WAHA_API_KEY                              # when all captures are done
+```
+
+Windows (Git Bash, the shell `just` needs): the same commands.
+
+1. Wait for `connected`.
+2. Do everything in the checklist below. Each saved file is listed as it is written.
+3. Press Enter. With `--rest`, the recorder now fetches the REST responses.
+
+`--session` keeps other sessions on the same server out of the capture. Leave it out to record every session.
+
+A folder is recorded in one go, because only one run maps every number the same way. To record again, delete `tools/fixtures/<engine>/` first.
+
+### Capture checklist
+
+Do all of this while the recorder is connected. "Both chats" means the direct chat with the second phone and the test group.
+
+From the second phone, in both chats:
+- [ ] formatted text: `*bold* _italic_ ~strike~`, a code block, a quote and a list
+- [ ] a message that mentions you, and in the group one that mentions an `@lid` member
+- [ ] a reply to a message of yours
+- [ ] an image with a caption
+- [ ] a video
+- [ ] a voice note
+- [ ] a document
+- [ ] a sticker
+- [ ] a location
+- [ ] a contact card (vCard)
+- [ ] a link with a preview
+- [ ] a poll with two or more options, with a vote from each phone; change one vote
+- [ ] a reaction, then remove it
+- [ ] edit a message
+- [ ] delete a message for everyone
+
+In the group:
+- [ ] a member joins, or is added
+- [ ] a member leaves, or is removed
+- [ ] a member is made admin
+
+From your own phone:
+- [ ] send one text to each chat
+- [ ] open the chat and read a message, so that acks arrive
+
+## Review before you commit
+
+The scrubber and the checks can't know what a person would recognise. Read every file before it is committed.
+
+1. Run the check. CI runs it too, and it must say `OK`:
+
+   ```sh
+   just check-fixtures
+   ```
+2. Look at all of it:
+
+   ```sh
+   git add --intent-to-add tools/fixtures/gows
+   git diff tools/fixtures/gows
+   ```
+3. Read for:
+   - names, words or numbers you recognise;
+   - **object keys.** Field names are kept on purpose. A map keyed by a single plain word, such as `{"Alice": 1}`, would keep that word;
+   - `type`, `subtype` and `messageStubType`: any value that looks like an enum name (`poll_creation`) is kept there.
+4. If you find something, don't commit the file. Open an issue that says **which field** it was, never the value.
+5. Fill in the table below, and commit the folder.
+
+## Where each engine keeps it
+
+What the adapters need and no document describes. Fill in the path inside `payload._data` and the file that shows it, for example "`_data.…`, in `events/message.any/012.json`". The captured values are placeholders; the table of placeholders above says what each one stands for. For `selectedOptions`, `textA` means the option's name, `00000000` a hex hash and `AAAA` a base64 hash.
+
+| What | WEBJS | NOWEB | GOWS |
+|---|---|---|---|
+| Mentioned ids | not captured yet | not captured yet | not captured yet |
+| Poll question | not captured yet | not captured yet | not captured yet |
+| Poll options | not captured yet | not captured yet | not captured yet |
+| Format of `selectedOptions` in `poll.vote` | not captured yet | not captured yet | not captured yet |
+| What marks a sticker | not captured yet | not captured yet | not captured yet |
+| What marks a system message | not captured yet | not captured yet | not captured yet |
+| Video thumbnail | not captured yet | not captured yet | not captured yet |

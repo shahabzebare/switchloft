@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use tokio::sync::oneshot;
+use tokio::sync::mpsc;
 use waha_ws::ApiKey;
 use waha_ws::recorder::cli::{self, Args, KEY_VARIABLE};
 use waha_ws::recorder::{BlockList, Progress, RecorderConfig, Summary, record};
@@ -39,23 +39,29 @@ async fn main() -> ExitCode {
         eprintln!("warning: {warning}");
     }
     let folder = config.out.clone();
-    let (stop, stopped) = oneshot::channel::<()>();
-    let stopped = async {
-        let _ = stopped.await;
-    };
-    let run = record(config, stopped, print_step);
+    let (stop, mut stopped) = mpsc::channel::<()>(1);
+    stop_on_enter(stop.clone());
+    let run = record(
+        config,
+        async move {
+            // `stop` is never dropped before `run` ends.
+            stopped.recv().await;
+        },
+        print_step,
+    );
     tokio::pin!(run);
-    let mut stop = Some(stop);
+    let mut interrupted = false;
     let result = loop {
         tokio::select! {
             result = &mut run => break result,
-            signal = tokio::signal::ctrl_c() => match (signal, stop.take()) {
-                (Ok(()), Some(stop)) => {
-                    println!("stopping (Ctrl-C again to quit at once)");
-                    let _ = stop.send(());
+            _ = tokio::signal::ctrl_c() => {
+                if interrupted {
+                    return ExitCode::from(INTERRUPTED);
                 }
-                _ => return ExitCode::from(INTERRUPTED),
-            },
+                interrupted = true;
+                println!("stopping (Ctrl-C again to quit at once)");
+                let _ = stop.try_send(());
+            }
         }
     };
     match result {
@@ -65,6 +71,18 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Sends on `stop` when the user presses Enter. A closed standard input, as
+/// in a script, is not an Enter. The thread ends with the program.
+fn stop_on_enter(stop: mpsc::Sender<()>) {
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
+            println!("stopping");
+            let _ = stop.blocking_send(());
+        }
+    });
 }
 
 /// The settings from the command line, the key from the environment and the
@@ -104,11 +122,12 @@ fn repository_fixtures() -> PathBuf {
 fn print_step(step: Progress) {
     match step {
         Progress::Connected => {
-            println!("connected: send the messages of docs/fixtures.md now, then press Ctrl-C");
+            println!("connected: send the messages of docs/fixtures.md now, then press Enter");
         }
         Progress::Disconnected { reason } => println!("disconnected ({reason}), reconnecting"),
         Progress::OtherEngine { engine } => println!(
-            "events of another engine ({engine:?}) arrive and are not saved: check --engine"
+            "events of another engine ({}) arrive and are not saved: check --engine",
+            format!("{engine:?}").to_uppercase()
         ),
         Progress::Saved { file } => println!("saved {file}"),
         Progress::Refused { file, why } => eprintln!("NOT SAVED {file}: {why}"),

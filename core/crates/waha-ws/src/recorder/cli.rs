@@ -17,7 +17,7 @@ Usage: record_fixtures --server URL --engine ENGINE [--rest] [--session NAME]
 
 Records scrubbed test fixtures from a real WAHA server into
 tools/fixtures/<engine>/. It connects, saves at most five samples of each
-event and message kind, and stops at Ctrl-C. See docs/fixtures.md.
+event and message kind, and stops when you press Enter. See docs/fixtures.md.
 
   --server URL       the server's base URL, with its subpath if it has one
   --engine ENGINE    WEBJS, NOWEB, GOWS or WPP: what the server runs

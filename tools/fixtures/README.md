@@ -5,6 +5,7 @@ Shared test data for decode tests, the Phase 0 spikes and perf runs (spec P0-08,
 | Folder | What | How it's made |
 |---|---|---|
 | `events/` | WAHA event envelopes per engine: `<engine>/<event>/<case>.json` | `python3 tools/fixtures/events/make_synthetic.py`. Synthetic for now; sources in `events/MANIFEST.md` |
+| `webjs/`, `noweb/`, `gows/` | Real payloads, scrubbed. **Not captured yet** | `just record-fixtures`, by the owner: see [`docs/fixtures.md`](../../docs/fixtures.md). `just check-fixtures` checks them |
 | `voice/` | Ogg/Opus tones (1 s, 5 s, 30 s, 150 s) used as voice notes | `tools/fixtures/voice/make-tones.sh` (needs ffmpeg) |
 | `generated/` | The 10k-message Arabic/English group chat: `tenk/messages.jsonl`, `chat.json`, `manifest.json`, `media/*.jpg`. **Git-ignored** | `just fixtures` |
 
