@@ -93,7 +93,8 @@ impl LiveSessions {
         // An answer that is still on its way is out of date. What waits for it
         // came on the last socket, so it is older than the new answer.
         self.request = JoinSet::new();
-        self.store_waiting().await;
+        let waiting = std::mem::take(&mut self.waiting);
+        self.store_said(waiting, Vec::new()).await;
         self.accounts.clear();
         let (client, scope) = (self.client.clone(), self.scope.clone());
         let request = async move {
@@ -133,10 +134,10 @@ impl LiveSessions {
             }
             Err(_) => tracing::error!(%server, "a resync panicked"),
         }
-        self.store_waiting().await;
-        for (name, account) in self.accounts.clone() {
-            self.store_account(self.key(name), account).await;
-        }
+        let waiting = std::mem::take(&mut self.waiting);
+        let accounts = self.accounts.iter();
+        let accounts = accounts.map(|(name, account)| (self.key(name.clone()), account.clone()));
+        self.store_said(waiting, accounts.collect()).await;
     }
 
     /// Whether another event can be handled. If not, finish the resync first.
@@ -150,14 +151,17 @@ impl LiveSessions {
         let me = envelope.me.as_ref();
         if let Some(account) = me.and_then(Account::of)
             && self.accounts.get(&key.name) != Some(&account)
-            && self.store_account(key.clone(), account.clone()).await
+            && self
+                .store_said(Vec::new(), vec![(key.clone(), account.clone())])
+                .await
         {
+            self.learn_pair(&key, &account).await;
             self.accounts.insert(key.name.clone(), account);
         }
         if let Event::SessionStatus(body) = &envelope.payload {
             let report = StatusReport::new(key, envelope.timestamp, body, me);
             if self.request.is_empty() {
-                self.store_statuses(vec![report]).await;
+                self.store_said(vec![report], Vec::new()).await;
             } else {
                 self.waiting.push(report);
             }
@@ -191,58 +195,48 @@ impl LiveSessions {
             }
         }
         for (session, account) in accounts {
-            self.learn_pair(&session, account).await;
+            self.learn_pair(&session, &account).await;
         }
     }
 
-    async fn store_waiting(&mut self) {
-        let waiting = std::mem::take(&mut self.waiting);
-        if !waiting.is_empty() {
-            self.store_statuses(waiting).await;
+    /// Stores what events have said, in one write: the statuses in the order
+    /// they came, then the accounts. Returns whether it is stored.
+    async fn store_said(
+        &self,
+        statuses: Vec<StatusReport>,
+        accounts: Vec<(SessionKey, Account)>,
+    ) -> bool {
+        if statuses.is_empty() && accounts.is_empty() {
+            return true;
         }
-    }
-
-    /// Stores statuses in the order they came, in one write.
-    async fn store_statuses(&self, reports: Vec<StatusReport>) {
         let stored = self
             .changes
             .write(move |conn| {
                 let mut events = Vec::new();
-                for report in reports {
+                for report in statuses {
                     events.extend(status::store(conn, report)?);
+                }
+                for (key, account) in &accounts {
+                    events.extend(status::store_account(conn, key, account)?);
                 }
                 Ok(((), events))
             })
             .await;
-        if let Err(error) = stored {
-            tracing::warn!(server = %self.server, %error, "a session's status was not stored");
-        }
-    }
-
-    /// Returns whether it is stored.
-    async fn store_account(&self, session: SessionKey, account: Account) -> bool {
-        let (key, me) = (session.clone(), account.clone());
-        let stored = self
-            .changes
-            .write(move |conn| {
-                let event = status::store_account(conn, &key, &me)?;
-                Ok(((), event.into_iter().collect()))
-            })
-            .await;
         if let Err(error) = &stored {
-            tracing::warn!(server = %self.server, %error, "a session's account was not stored");
+            tracing::warn!(server = %self.server, %error, "what an event said was not stored");
         }
-        self.learn_pair(&session, account).await;
         stored.is_ok()
     }
 
     /// Both ids of the account are one person. `normalize` needs this pair
     /// before any other, to tell a wrong one: see [`AliasSource`].
-    async fn learn_pair(&self, session: &SessionKey, account: Account) {
-        let Some(lid) = account.lid else { return };
+    async fn learn_pair(&self, session: &SessionKey, account: &Account) {
+        let Some(lid) = account.lid.clone() else {
+            return;
+        };
         let learned = self
             .normalizer
-            .learn_alias(session, lid, account.id, AliasSource::Me)
+            .learn_alias(session, lid, account.id.clone(), AliasSource::Me)
             .await;
         if let Err(error) = learned {
             tracing::warn!(server = %self.server, %error, "the account's two ids were not stored");
@@ -250,7 +244,7 @@ impl LiveSessions {
     }
 }
 
-/// Who is logged in, as `me` says it.
+/// Who is logged in, as `me` says it. It holds a phone number: never log it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Account {
     id: ChatId,

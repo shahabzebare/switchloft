@@ -44,5 +44,7 @@ rusqlite.workspace = true
 # caps: property tests for the learned-set and session-config parsers.
 # servers: for the URL and key scope parsers.
 proptest.workspace = true
+# servers: reads the log, to check that no secret is in it (spec M1-15).
+tracing-subscriber.workspace = true
 # servers: `net` and `io-util` for a web server that isn't WAHA.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time", "test-util"] }

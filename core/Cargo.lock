@@ -2619,6 +2619,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "waha-api",
  "waha-mock",
  "waha-types",

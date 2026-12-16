@@ -2,6 +2,10 @@
 //! with events made by hand (spec M1-15, test plan). What a list or an event
 //! does to the table is in `sessions/tests.rs`.
 
+use std::cell::RefCell;
+use std::io;
+use std::sync::Once;
+
 use waha_types::{ChatId, WorkerInfo};
 use waha_ws::{Envelope, Event};
 
@@ -807,7 +811,7 @@ async fn an_add_that_fails_tells_the_ui_nothing() {
     }
 }
 
-/// R9: changes the user makes reach every window, and so does a server that
+/// R9: what the user changes reaches every window, and so does a server that
 /// can't connect.
 #[tokio::test]
 async fn the_ui_hears_about_a_rename_and_a_missing_key() {
@@ -831,8 +835,28 @@ async fn the_ui_hears_about_a_rename_and_a_missing_key() {
             state: Some(ServerState::Connected)
         }]
     );
+    let new_key = ServerPatch {
+        api_key: Some(secret(DEFAULT_API_KEY)),
+        ..ServerPatch::default()
+    };
+    let moved = app
+        .servers
+        .update(server.id, new_key)
+        .await
+        .expect("takes the key");
+    assert_eq!(
+        app.server_changed(server.id).await,
+        (moved.clone(), Some(ServerState::Connecting))
+    );
+    let (_, state) = app.server_changed(server.id).await;
+    assert_eq!(state, Some(ServerState::Connected));
+    app.settle(&mock, server.id).await;
+
+    let key_ref = KeyRef::all_for_server(&server.id)
+        .into_iter()
+        .find(|key_ref| Some(key_ref.as_str()) == moved.key_ref.as_deref());
     app.secrets
-        .delete(&KeyRef::for_server(&server.id))
+        .delete(&key_ref.expect("a key"))
         .expect("deletes");
     let mut app = app.restart();
     for expected in [1, 0] {
@@ -869,6 +893,105 @@ async fn a_remove_does_not_wait_for_a_slow_ui() {
         .await
         .expect("removes");
     app.assert_nothing_stored("after the remove").await;
+}
+
+// ---- Secrets (R9) --------------------------------------------------------------------
+
+thread_local! {
+    /// What this thread has logged since [`capture_log`]. A test and the tasks
+    /// it spawns run on one thread.
+    static LOG: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
+struct ThreadLog;
+
+impl io::Write for ThreadLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        LOG.with_borrow_mut(|log| log.iter_mut().for_each(|log| log.extend(bytes)));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Keeps every line this thread logs from now on, at every level.
+fn capture_log() {
+    static SUBSCRIBER: Once = Once::new();
+    // One for all tests: `tracing` remembers process-wide who listens.
+    SUBSCRIBER.call_once(|| {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(|| ThreadLog)
+            .init();
+    });
+    LOG.set(Some(Vec::new()));
+}
+
+fn captured_log() -> String {
+    String::from_utf8(LOG.take().expect("a capture")).expect("UTF-8")
+}
+
+/// A config holds a proxy password and webhook keys, and a status a passkey
+/// challenge. None of it is logged at any level, whatever goes wrong, and a
+/// phone number only below `info`.
+#[tokio::test]
+async fn no_secret_of_a_session_is_ever_logged() {
+    const LIST: &str = r#"[{ "name": "default", "status": "WORKING",
+        "me": { "id": "11111111111@c.us", "lid": "100000000000001@lid" },
+        "config": {
+            "metadata": { "note": "METADATA-SECRET" },
+            "proxy": { "server": "proxy:1", "password": "PROXY-SECRET" },
+            "webhooks": [{ "url": "https://h", "hmac": { "key": "HMAC-SECRET" } }] } }]"#;
+    const BROKEN: &str =
+        r#"[{ "name": 5, "config": { "proxy": { "password": "PROXY-SECRET" } } }]"#;
+    let mock = mock().await;
+    let app = App::start().await;
+    let (row, _, _) = by_hand(&app, &mock).await;
+    capture_log();
+    for body in [LIST, BROKEN] {
+        let url = other_web_server(body).await;
+        let client = WahaClient::new(ClientConfig::new(url.parse().expect("a URL")));
+        let client = client.expect("a client");
+        let mut pump = Pump::new(&app.servers.inner, &row, KeyScope::Admin, client);
+        within("the resync ends", pump.resync()).await;
+        let challenge = json!({ "status": "PASSKEY_REQUIRED",
+                                "data": { "challenge": "CHALLENGE-SECRET" } });
+        let event = || Envelope {
+            me: serde_json::from_value(json!({ "id": ME, "pushName": "Me" })).expect("a me"),
+            payload: Event::SessionStatus(
+                serde_json::from_value(challenge.clone()).expect("a payload"),
+            ),
+            ..envelope()
+        };
+        pump.handle(WsOutput::Event(Box::new(event()))).await;
+        // The next time, nothing can be stored.
+        app.change(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON sessions
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        );
+        within("the resync ends", pump.resync()).await;
+        let later = Envelope {
+            timestamp: envelope().timestamp + 1,
+            ..event()
+        };
+        pump.handle(WsOutput::Event(Box::new(later))).await;
+        app.change("DROP TRIGGER refuse");
+    }
+    let log = captured_log();
+    for line in [
+        "the resynced sessions were not stored",
+        "the sessions were not resynced",
+        "what an event said was not stored",
+    ] {
+        assert!(log.contains(line), "{line}: {log}");
+    }
+    assert!(!log.contains("SECRET"), "{log}");
+    for line in log.lines() {
+        let is_private = line.contains("TRACE") || line.contains("DEBUG");
+        assert!(is_private || !line.contains("1111111"), "{line}");
+    }
 }
 
 // ---- Sleep (R8) ------------------------------------------------------------------------

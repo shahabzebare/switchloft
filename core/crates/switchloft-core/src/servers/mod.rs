@@ -21,12 +21,12 @@
 //!
 //! **Staying up to date.** Every connect is followed by one resync of the
 //! server's sessions, and events do the rest (spec M1-15, `sessions`). When
-//! the computer wakes up, every socket opens again ([`sleep`](crate::sleep)).
+//! the computer wakes up, every socket opens again ([`crate::sleep`]).
 //!
-//! **What comes out.** The UI hears about every change as a
-//! [`UiEvent`](crate::events::UiEvent). [`Servers::new`] returns the channel
-//! every socket's events and signals arrive on, as [`ServerOutput`], for the
-//! rest of the core. [`Servers::state`] gives one server's connection now.
+//! **What comes out.** The UI hears about every change as a [`UiEvent`].
+//! [`Servers::new`] returns the channel every socket's events and signals
+//! arrive on, as [`ServerOutput`], for the rest of the core.
+//! [`Servers::state`] gives one server's connection now.
 
 mod probe;
 mod pump;
