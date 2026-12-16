@@ -264,6 +264,22 @@ pub(crate) fn fill_every_child_table(conn: &Connection, server: ServerId) {
         )
         .expect("fills message_search");
     }
+    // Schema v5 (spec M1-15b) adds session_accounts.
+    let has_accounts: bool = conn
+        .query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE name = 'session_accounts'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("reads the schema");
+    if has_accounts {
+        conn.execute(
+            "INSERT INTO session_accounts (server_id, name, session, pn) \
+             VALUES (?1, 'old', 'old', '1@c.us')",
+            [&id],
+        )
+        .expect("fills session_accounts");
+    }
 }
 
 /// `EXPLAIN QUERY PLAN` for `sql`, one step per line.
