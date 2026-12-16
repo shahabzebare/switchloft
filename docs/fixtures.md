@@ -110,7 +110,7 @@ The scrubber and the checks can't know what a person would recognise. Read every
    ```
 3. Read for:
    - names, words or numbers you recognise;
-   - **object keys.** Field names are kept on purpose, and a person's name can look like one. Two kinds can stay: a name that is also a technical word (`Page`), and a name among mostly known fields (`{"id": …, "name": …, "alice": …}`). In a map of its own, such as `{"Alice": 1}`, a name is replaced;
+   - **object keys.** Field names are kept on purpose, and a person's name can look like one. Two kinds can stay: a name that is also a technical word (`Page`), and a name among mostly known fields that starts as they do, with a capital or without (`{"id": …, "name": …, "alice": …}`). In a map of its own, such as `{"Alice": 1}`, a name is replaced;
    - `type`, `mediaType`, `subtype` and `messageStubType`, in any case (`Type`): a value that looks like an enum name, such as `poll_creation`, is kept there.
 4. If you find something, don't commit the file. Open an issue that says **which field** it was, never the value.
 5. Fill in the table below, and commit the folder.

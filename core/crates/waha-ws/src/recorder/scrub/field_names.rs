@@ -7,8 +7,9 @@
 //! - it is **known**: each of its words is in [`WORDS`]. `pollCreationMessage`
 //!   stays wherever it is;
 //! - it is unknown, but **most fields of the same object are known**, at least
-//!   two. In a message, `wobbleMode` is a field nobody has documented; in a
-//!   map of its own, it could be anybody.
+//!   two, and it starts as they do, with a capital or without. In a message,
+//!   `wobbleMode` is a field nobody has documented; in a map of its own, it
+//!   could be anybody.
 //!
 //! So two kinds of names can stay: one that is also a technical word (`Page`),
 //! and one among mostly known fields (`{"id": …, "name": …, "alice": …}`). The
@@ -103,8 +104,9 @@ static KNOWN_WORDS: LazyLock<HashSet<&str>> = LazyLock::new(|| WORDS.split_white
 
 /// Which keys of one object are field names.
 pub(super) struct FieldNames {
-    /// Its known fields vouch for the unknown ones.
-    keeps_unknown: bool,
+    /// If its known fields vouch for unknown ones: whether those have to start
+    /// with a capital.
+    unknown: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,15 +119,18 @@ enum Kind {
 impl FieldNames {
     /// The field names of an object with these keys.
     pub(super) fn of<'a>(keys: impl Iterator<Item = &'a String>) -> Self {
-        let (mut known, mut others) = (0, 0);
+        let (mut known, mut capitals, mut others) = (0, 0, 0);
         for key in keys.filter(|key| !is_index(key)) {
             match kind(key) {
-                Kind::Known => known += 1,
+                Kind::Known => {
+                    known += 1;
+                    capitals += usize::from(starts_with_capital(key));
+                }
                 Kind::Unknown | Kind::NotAFieldName => others += 1,
             }
         }
         Self {
-            keeps_unknown: known >= MIN_KNOWN && known > others,
+            unknown: (known >= MIN_KNOWN && known > others).then_some(capitals * 2 > known),
         }
     }
 
@@ -134,7 +139,7 @@ impl FieldNames {
         is_index(key)
             || match kind(key) {
                 Kind::Known => true,
-                Kind::Unknown => self.keeps_unknown,
+                Kind::Unknown => self.unknown == Some(starts_with_capital(key)),
                 Kind::NotAFieldName => false,
             }
     }
@@ -143,6 +148,12 @@ impl FieldNames {
 /// `0` to `999`: an item's place in a list written as an object.
 fn is_index(key: &str) -> bool {
     key.len() <= 3 && is_digits(key)
+}
+
+/// Whether the first letter of `key`, behind any `_`, is a capital.
+fn starts_with_capital(key: &str) -> bool {
+    key.trim_start_matches('_')
+        .starts_with(|c: char| c.is_ascii_uppercase())
 }
 
 fn kind(key: &str) -> Kind {
