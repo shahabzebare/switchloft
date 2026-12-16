@@ -614,6 +614,37 @@ async fn other_web_server(body: &'static str) -> String {
     format!("http://{addr}")
 }
 
+// ---- Keychain errors for the UI (spec M1-16) -------------------------------
+
+/// The UI is told what to do about it, and never the name of the entry.
+#[test]
+fn a_keychain_error_for_the_ui_says_why_without_the_entry() {
+    let key_ref = KeyRef::for_server(&ServerId::new());
+    let keychain = |kind| SecretError::Keychain {
+        key_ref: key_ref.clone(),
+        kind,
+    };
+    for (error, expected) in [
+        (SecretError::Locked, KeyProblem::Locked),
+        (SecretError::WrongPassphrase, KeyProblem::Locked),
+        (
+            keychain(KeychainErrorKind::AccessDenied),
+            KeyProblem::AccessDenied,
+        ),
+        (SecretError::Unavailable, KeyProblem::NoKeychain),
+        (keychain(KeychainErrorKind::NoStore), KeyProblem::NoKeychain),
+        (keychain(KeychainErrorKind::Platform), KeyProblem::Failed),
+        (SecretError::Corrupt, KeyProblem::Failed),
+        (SecretError::TooLarge, KeyProblem::Failed),
+    ] {
+        let problem = ServersError::from(error.clone()).key_problem();
+        assert_eq!(problem, Some(expected), "{error:?}");
+        let text = expected.to_string();
+        assert!(!text.contains("waha-api-key"), "{text}");
+    }
+    assert_eq!(ServersError::TaskFailed.key_problem(), None);
+}
+
 // ---- Adding ----------------------------------------------------------------
 
 /// AC1 (R1, R9): the six steps in order, then one row, one key, the sessions

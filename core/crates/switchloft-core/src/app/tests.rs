@@ -1,0 +1,455 @@
+//! The running core against `waha-mock`, a real `store.db` and keys in memory
+//! (spec M1-16). Nothing here touches the OS keychain, and nothing sleeps.
+
+use std::sync::PoisonError;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc as std_mpsc;
+use std::time::Duration;
+
+use serde_json::json;
+use switchloft_store::repo::servers::{self as servers_repo, Server};
+use switchloft_store::repo::sessions::{self as sessions_repo, Session};
+use switchloft_store::repo::settings;
+use switchloft_store::search::NORMALIZE_SETTINGS_KEY;
+use switchloft_sys::secrets::MemoryStore;
+use tokio::time::timeout;
+use waha_mock::seed::{SESSION, STOPPED_SESSION};
+use waha_mock::{DEFAULT_API_KEY, MockConfig, MockHandle, MockServer};
+use waha_types::{Engine, SessionStatus, StatusData, Tier};
+
+use super::*;
+use crate::caps::{Learned, LearnedSet, LearnedStore, Reason, ServerFacts, SettingsLearnedStore};
+use crate::servers::{AddServer, ServerPatch, ServerState};
+
+/// Upper bound for one wait, so a bug fails the test instead of hanging it.
+const WAIT: Duration = Duration::from_secs(10);
+
+async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+    timeout(WAIT, future)
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"))
+}
+
+static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+
+/// A fresh folder under the system temp folder, removed on drop. Removal
+/// errors are ignored: on Windows the store's writer thread can hold the files
+/// for a moment after the store is dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "switchloft-core-app-{}-{}",
+            std::process::id(),
+            FOLDERS.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("creates the temp folder");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn mock() -> MockHandle {
+    MockServer::start(MockConfig::default())
+        .await
+        .expect("the mock starts")
+}
+
+async fn start(dir: &TempDir) -> (App, mpsc::Receiver<UiEvent>) {
+    start_with(dir, Keys::in_memory()).await
+}
+
+async fn start_with(dir: &TempDir, keys: Keys) -> (App, mpsc::Receiver<UiEvent>) {
+    within("the core starts", App::start(&dir.0, keys))
+        .await
+        .expect("opens the store")
+}
+
+fn add(mock: &MockHandle) -> AddServer {
+    AddServer::new(
+        "req-1".to_owned(),
+        None,
+        mock.base_url().to_owned(),
+        DEFAULT_API_KEY.to_owned(),
+        None,
+    )
+}
+
+fn server(n: u64) -> Server {
+    Server {
+        id: format!("{n:026}").parse().expect("a ULID"),
+        name: format!("server {n}"),
+        base_url: format!("http://127.0.0.1:{n}"),
+        engine: Engine::Noweb,
+        version: Some("2026.10.1".parse().expect("a version")),
+        tier: Tier::Plus,
+        worker_id: None,
+        key_ref: None,
+        key_scope: Some("admin".to_owned()),
+        tls_mode: None,
+        insecure_http: false,
+        ssh_profile_id: None,
+        last_seen_at: None,
+    }
+}
+
+fn session(server: ServerId, name: &str, config: Option<Value>) -> Session {
+    Session {
+        key: SessionKey {
+            server,
+            name: name.to_owned(),
+        },
+        status: SessionStatus::Working,
+        status_data_json: None,
+        status_at: None,
+        me_id: None,
+        me_lid: None,
+        me_pushname: None,
+        metadata_json: None,
+        config_json: config.map(|config| config.to_string()),
+        config_hash: None,
+        color: None,
+        last_activity_at: None,
+    }
+}
+
+/// A database with these rows, closed again.
+async fn seeded(servers: Vec<Server>, sessions: Vec<Session>) -> TempDir {
+    let dir = TempDir::new();
+    let store = Store::open(&dir.0).await.expect("opens");
+    store
+        .write(move |conn| {
+            for server in &servers {
+                servers_repo::insert(conn, server)?;
+            }
+            for session in &sessions {
+                sessions_repo::upsert(conn, session)?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("stores");
+    dir
+}
+
+// ---- The keychain ------------------------------------------------------------
+
+/// The real keychain must never be opened without a reason: an app without a
+/// server has none. That is what keeps tests of the whole app away from it.
+#[tokio::test]
+async fn the_keychain_is_opened_for_the_first_key_and_only_once() {
+    let opened = Arc::new(AtomicUsize::new(0));
+    let opens = Arc::clone(&opened);
+    let keys = Keys(Arc::new(OpenLater::new(move || {
+        opens.fetch_add(1, Ordering::SeqCst);
+        Ok(MemoryStore::default())
+    })));
+    let dir = TempDir::new();
+    let (app, _events) = start_with(&dir, keys).await;
+    app.servers().connect_all().await.expect("no server");
+    assert_eq!(app.servers().list().await.expect("lists"), []);
+    let bad_url = AddServer::new(
+        "req-1".to_owned(),
+        None,
+        "http://".to_owned(),
+        "key".to_owned(),
+        None,
+    );
+    app.servers()
+        .add(bad_url, |_, _| {})
+        .await
+        .expect_err("not a URL");
+    assert_eq!(opened.load(Ordering::SeqCst), 0, "there is no key to keep");
+
+    let mock = mock().await;
+    let added = within("the add", app.servers().add(add(&mock), |_, _| {}))
+        .await
+        .expect("adds");
+    app.servers().remove(added.id).await.expect("removes");
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+}
+
+/// The bridge has the key as text for a moment, and hands it over here.
+#[tokio::test]
+async fn a_key_given_as_text_is_stored_in_the_keychain() {
+    let store = Arc::new(MemoryStore::default());
+    let stored = |id: &ServerId| {
+        KeyRef::all_for_server(id)
+            .iter()
+            .filter_map(|key_ref| store.get(key_ref).expect("reads"))
+            .map(|key| key.expose().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let dir = TempDir::new();
+    let (app, _events) = start_with(&dir, Keys(Arc::clone(&store) as Arc<dyn SecretStore>)).await;
+    let mock = mock().await;
+    let added = within("the add", app.servers().add(add(&mock), |_, _| {}))
+        .await
+        .expect("adds");
+    assert_eq!(stored(&added.id), [DEFAULT_API_KEY]);
+
+    let patch = ServerPatch::new(
+        Some("Office".to_owned()),
+        None,
+        Some(format!(" {DEFAULT_API_KEY}\n")),
+    );
+    let changed = within("the update", app.servers().update(added.id, patch))
+        .await
+        .expect("updates");
+    assert_eq!(changed.name, "Office");
+    assert_ne!(changed.key_ref, added.key_ref, "it is stored again");
+    assert_eq!(stored(&added.id), [DEFAULT_API_KEY]);
+}
+
+// ---- Starting ------------------------------------------------------------------
+
+/// R2: what is stored is there at once, also without a network. A session's
+/// config stays inside: it can hold a proxy password.
+#[tokio::test]
+async fn the_stored_servers_and_sessions_are_there_after_a_start() {
+    let (one, two) = (server(1), server(2));
+    let config = json!({ "proxy": { "password": "PROXY-PASSWORD" } });
+    let dir = seeded(
+        vec![two.clone(), one.clone()],
+        vec![
+            session(one.id, "work", Some(config)),
+            session(one.id, "default", None),
+            session(two.id, "default", None),
+        ],
+    )
+    .await;
+    let (app, _events) = start(&dir).await;
+
+    let listed = app.servers().list().await.expect("lists");
+    let listed: Vec<_> = listed
+        .into_iter()
+        .map(|view| (view.server, view.state, view.session_count))
+        .collect();
+    assert_eq!(listed, [(one.clone(), None, 2), (two.clone(), None, 1)]);
+
+    let names = async |server| {
+        let sessions = app.sessions(server).await.expect("lists");
+        assert!(!format!("{sessions:?}").contains("PROXY-PASSWORD"));
+        sessions
+            .into_iter()
+            .map(|session| (session.key.server, session.key.name))
+            .collect::<Vec<_>>()
+    };
+    let expected = [(one.id, "default"), (one.id, "work"), (two.id, "default")];
+    let expected = expected.map(|(server, name)| (server, name.to_owned()));
+    assert_eq!(names(None).await, expected);
+    assert_eq!(names(Some(one.id)).await, expected[..2]);
+    assert_eq!(names(Some(server(3).id)).await, []);
+}
+
+/// A keychain can ask the user for access and wait for the answer. What was
+/// learned about a server counts before that.
+#[tokio::test]
+async fn what_was_learned_is_known_before_any_key_is_read() {
+    struct Waits(std::sync::Mutex<std_mpsc::Receiver<()>>);
+    impl SecretStore for Waits {
+        fn put(&self, _: &KeyRef, _: &Secret) -> Result<(), SecretError> {
+            Ok(())
+        }
+        fn get(&self, _: &KeyRef) -> Result<Option<Secret>, SecretError> {
+            let answer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = answer.recv_timeout(WAIT);
+            Ok(None)
+        }
+        fn delete(&self, _: &KeyRef) -> Result<(), SecretError> {
+            Ok(())
+        }
+    }
+
+    let row = Server {
+        key_ref: Some(KeyRef::for_server(&server(1).id).to_string()),
+        ..server(1)
+    };
+    let facts = ServerFacts {
+        id: row.id,
+        engine: row.engine,
+        version: row.version.clone(),
+        tier: row.tier,
+    };
+    let dir = seeded(vec![row.clone()], vec![session(row.id, "default", None)]).await;
+    let mut learned = LearnedSet::new(&facts);
+    learned.insert(Action::PinMessage, Learned::Unsupported);
+    let store = Store::open(&dir.0).await.expect("opens");
+    SettingsLearnedStore::new(store)
+        .save(row.id, learned)
+        .await
+        .expect("saves");
+
+    let (answer, waits) = std_mpsc::channel();
+    let keys = Keys(Arc::new(Waits(std::sync::Mutex::new(waits))));
+    let (app, _events) = start_with(&dir, keys).await;
+    let key = SessionKey {
+        server: row.id,
+        name: "default".to_owned(),
+    };
+    let asked = async {
+        let caps = app.capabilities(key).await.expect("reads");
+        // Lets the keychain answer.
+        drop(answer);
+        caps.expect("the session is there")
+    };
+    let (connected, caps) = tokio::join!(app.servers().connect_all(), asked);
+    connected.expect("a key that is missing stops nothing");
+    assert!(
+        caps.contains(&(
+            Action::PinMessage,
+            Capability::No(Reason::LearnedUnsupported)
+        )),
+        "{caps:?}"
+    );
+    assert_eq!(app.servers().state(row.id), Some(ServerState::KeyMissing));
+}
+
+/// R1: one answer per action, by the server and by the session's own config.
+#[tokio::test]
+async fn capabilities_go_by_the_server_and_the_sessions_config() {
+    let row = server(1);
+    let with_store = json!({ "noweb": { "store": { "enabled": true } } });
+    let dir = seeded(
+        vec![row.clone()],
+        vec![
+            session(row.id, "with store", Some(with_store)),
+            session(row.id, "without", Some(json!({}))),
+        ],
+    )
+    .await;
+    let (app, _events) = start(&dir).await;
+    let caps = async |name: &str| {
+        let key = SessionKey {
+            server: row.id,
+            name: name.to_owned(),
+        };
+        app.capabilities(key).await.expect("reads")
+    };
+
+    let with_store = caps("with store").await.expect("the session is there");
+    let actions: Vec<_> = with_store.iter().map(|(action, _)| *action).collect();
+    assert_eq!(actions, Action::ALL);
+    assert_eq!(with_store[0], (Action::ChatsApi, Capability::Yes));
+    let without = caps("without").await.expect("the session is there");
+    assert_eq!(
+        without[0],
+        (Action::ChatsApi, Capability::No(Reason::SessionConfig))
+    );
+    assert_eq!(caps("gone").await, None);
+}
+
+// ---- Events --------------------------------------------------------------------
+
+/// Nothing uses the messages of a socket yet, and a full channel would hold
+/// the socket up, and with it the sessions. So more events than the channel
+/// holds go through, and the last one still counts.
+#[tokio::test]
+async fn events_that_nothing_uses_yet_hold_no_socket_up() {
+    let dir = TempDir::new();
+    let (app, mut events) = start(&dir).await;
+    let mock = mock().await;
+    within("the add", app.servers().add(add(&mock), |_, _| {}))
+        .await
+        .expect("adds");
+    let mut until = async |what: &str, found: &dyn Fn(&UiEvent) -> bool| {
+        within(what, async {
+            while !found(&events.recv().await.expect("the core runs")) {}
+        })
+        .await;
+    };
+    until("the socket opens", &|event| {
+        matches!(event, UiEvent::ServerChanged { server }
+            if server.state == Some(ServerState::Connected))
+    })
+    .await;
+
+    let status = |used: usize| {
+        let capping = json!({
+            "cappingStatus": "NONE", "totalQuota": -1, "usedQuota": used });
+        json!({ "status": "WORKING", "data": { "messageCapping": capping } })
+    };
+    let last = waha_ws::OUTPUT_CAPACITY + 50;
+    for round in 1..=last {
+        mock.emit(SESSION, "session.status", status(round))
+            .expect("emits");
+        until("each status", &|event| {
+            matches!(event, UiEvent::SessionStatus { data: StatusData::Working {
+                    message_capping: Some(capping), .. }, .. }
+                if usize::try_from(capping.used_quota) == Ok(round))
+        })
+        .await;
+    }
+    let sessions = app.sessions(None).await.expect("lists");
+    let names: Vec<_> = sessions.iter().map(|session| &session.key.name).collect();
+    assert_eq!(names, [SESSION, STOPPED_SESSION]);
+}
+
+// ---- Settings -------------------------------------------------------------------
+
+/// R1: the user's settings. What the core keeps in the same table can't be
+/// seen or changed.
+#[tokio::test]
+async fn settings_are_the_users_and_never_the_cores() {
+    let dir = TempDir::new();
+    let (app, _events) = start(&dir).await;
+    assert_eq!(app.settings().await.expect("reads"), []);
+    for value in ["light", "dark"] {
+        app.set_setting("appearance.theme".to_owned(), json!(value))
+            .await
+            .expect("stores");
+    }
+    let learned = format!("caps.learned.{}", server(1).id);
+    let key = learned.clone();
+    app.store
+        .write(move |conn| settings::set(conn, &key, &json!({ "v": 1 })))
+        .await
+        .expect("stores");
+    let theirs = [("appearance.theme".to_owned(), "\"dark\"".to_owned())];
+    assert_eq!(app.settings().await.expect("reads"), theirs);
+
+    for key in [NORMALIZE_SETTINGS_KEY, &learned] {
+        let error = app
+            .set_setting(key.to_owned(), json!(null))
+            .await
+            .expect_err("it belongs to the core");
+        assert!(matches!(error, SettingError::Reserved), "{error:?}");
+        let key = key.to_owned();
+        let kept = app
+            .store
+            .read(move |conn| settings::get(conn, &key))
+            .await
+            .expect("reads");
+        assert!(kept.is_some_and(|value| !value.is_null()));
+    }
+}
+
+// ---- The window ----------------------------------------------------------------
+
+#[tokio::test]
+async fn whoever_watches_the_window_sees_each_change() {
+    let dir = TempDir::new();
+    let (app, _events) = start(&dir).await;
+    let mut window = app.window();
+    assert!(window.borrow_and_update().visible, "it starts on screen");
+    let chat = ChatRef {
+        session: session(server(1).id, "default", None).key,
+        chat_id: "15550001111@c.us".parse().expect("an id"),
+    };
+    app.set_window(WindowState {
+        visible: false,
+        focused_chat: Some(chat.clone()),
+    });
+    within("the change", window.changed())
+        .await
+        .expect("the core runs");
+    let now = window.borrow_and_update().clone();
+    assert_eq!((now.visible, now.focused_chat), (false, Some(chat)));
+}

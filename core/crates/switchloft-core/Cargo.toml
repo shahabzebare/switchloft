@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `app::Keys::in_memory`, for tests (spec M1-16). Other crates turn it on only
+# in their [dev-dependencies], so the app itself can never use it.
+test-util = ["switchloft-sys/test-util"]
+
 [dependencies]
 waha-types.workspace = true
 waha-api.workspace = true
