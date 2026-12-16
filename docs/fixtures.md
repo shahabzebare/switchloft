@@ -36,8 +36,12 @@ Media is never downloaded.
 - [ ] The server runs WAHA **2026.3.1 or newer**, and a real phone is paired.
 - [ ] **WEBJS:** the session has `config.webjs.tagsEventsOn: true`. Without it there are no acks and no presence events.
 - [ ] **NOWEB:** the session has `config.noweb.store.enabled: true`. Without it the REST calls return nothing.
+  - **Set it before you scan the QR code, and don't change it afterwards.** A later change can lose chat history ([research](research/engines-config-infra.md), §2.5 and §9, item 20). The same goes for `store.fullSync`.
+  - If the session you have was paired without the store, leave it as it is: create a new test session with the store on, and scan the QR code there.
 - [ ] You have a second phone, or a helper, and a small test group with that phone in it. At least one member must show up as `@lid`.
-- [ ] Optional but recommended: a text file **outside this and every other Git repository** (the recorder refuses one inside) with the phone numbers that must never appear, one per line, for example `~/switchloft-numbers.txt`. Put in your own number, the helper's and your family's, **each with its country code**: `+964 750 123 4567`, not `0750 123 4567`. A file that contains one is not written. The number is also found as it is dialled at home (`0750 123 4567`, `750 123 4567`), if it has at least 7 digits without the country code.
+- [ ] Optional but recommended: a **block list**, a text file with the phone numbers that must never appear, one per line. Put in your own number, the helper's and your family's. A file that contains one is not written.
+  - Write each number **with its country code**: `+964 750 123 4567`, not `0750 123 4567`. It is then also found as it is dialled at home, if it has at least 7 digits without the country code.
+  - Keep it **outside this and every other Git repository**, for example in `~/switchloft-numbers.txt`. The recorder refuses a list inside one.
 
 Use a session with as few private chats as you can: the recorder sees everything that arrives while it runs.
 
