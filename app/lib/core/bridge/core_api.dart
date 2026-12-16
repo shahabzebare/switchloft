@@ -58,45 +58,49 @@ abstract class CoreApi {
 
 /// The real core, in the Rust library that ships with the app.
 class RustCoreApi implements CoreApi {
-  /// The library is loaded by [init].
+  /// [init] loads the library, so nothing else works before it.
   const RustCoreApi();
 
   @override
-  Future<AppInfo> init(InitConfig config) => throw UnimplementedError();
+  Future<AppInfo> init(InitConfig config) async {
+    // A hot restart starts a new isolate, which has to load it again.
+    if (!RustLib.instance.initialized) await RustLib.init();
+    return rust.init(cfg: config);
+  }
 
   @override
-  Stream<UiEventBatch> uiEvents() => throw UnimplementedError();
+  Stream<UiEventBatch> uiEvents() => rust.uiEvents();
 
   @override
   Future<void> setWindowState({required bool visible, ChatRef? focusedChat}) =>
-      throw UnimplementedError();
+      rust.setWindowState(visible: visible, focusedChat: focusedChat);
 
   @override
   Future<ServerDto> addServer(AddServerInput input) =>
-      throw UnimplementedError();
+      rust.addServer(input: input);
 
   @override
   Future<ServerDto> updateServer(String id, ServerPatchInput patch) =>
-      throw UnimplementedError();
+      rust.updateServer(id: id, patch: patch);
 
   @override
-  Future<void> removeServer(String id) => throw UnimplementedError();
+  Future<void> removeServer(String id) => rust.removeServer(id: id);
 
   @override
-  Future<List<ServerDto>> listServers() => throw UnimplementedError();
+  Future<List<ServerDto>> listServers() => rust.listServers();
 
   @override
   Future<List<SessionDto>> listSessions({String? serverId}) =>
-      throw UnimplementedError();
+      rust.listSessions(filter: SessionFilter(serverId: serverId));
 
   @override
   Future<CapsDto> capabilities(SessionRef session) =>
-      throw UnimplementedError();
+      rust.capabilities(s: session);
 
   @override
-  Future<List<SettingDto>> getSettings() => throw UnimplementedError();
+  Future<List<SettingDto>> getSettings() => rust.getSettings();
 
   @override
   Future<void> setSetting(String key, String valueJson) =>
-      throw UnimplementedError();
+      rust.setSetting(key: key, valueJson: valueJson);
 }

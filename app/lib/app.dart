@@ -153,7 +153,77 @@ class CoreStatus extends StatefulWidget {
 }
 
 class _CoreStatusState extends State<CoreStatus> {
+  StreamSubscription<UiEventBatch>? _subscription;
+  final Map<String, ServerDto> _servers = {};
+  bool _isReady = false;
+  late Object? _error = widget.startError;
+
   @override
-  Widget build(BuildContext context) =>
-      const Text('', key: ValueKey<String>('core-status'));
+  void initState() {
+    super.initState();
+    if (_error != null) return;
+    // Listen first: a change while the list is read comes as an event.
+    _subscription = widget.core.uiEvents().listen(_onBatch, onError: _onError);
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    try {
+      final servers = await widget.core.listServers();
+      if (!mounted) return;
+      setState(() {
+        _servers.addAll({for (final server in servers) server.id: server});
+        _isReady = true;
+      });
+    } on BridgeError catch (error) {
+      _onError(error);
+    }
+  }
+
+  void _onBatch(UiEventBatch batch) {
+    setState(() {
+      for (final event in batch.events) {
+        switch (event) {
+          case UiEvent_ServerChanged(:final field0):
+            _servers[field0.id] = field0;
+          case UiEvent_Error(:final field0):
+            _error = field0;
+          default:
+        }
+      }
+    });
+  }
+
+  void _onError(Object error) {
+    if (mounted) setState(() => _error = error);
+  }
+
+  @override
+  void dispose() {
+    unawaited(_subscription?.cancel());
+    super.dispose();
+  }
+
+  String get _text => switch (_error) {
+    BridgeError(:final code, :final message) =>
+      'Core error: ${code.name} ($message)',
+    final Object error => 'Core error: $error',
+    null when !_isReady => 'Core starting',
+    null =>
+      'Core ready · ${_servers.length} server${_servers.length == 1 ? '' : 's'}',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Text(
+      _text,
+      key: const ValueKey<String>('core-status'),
+      style: TextStyle(
+        fontFamily: 'JetBrainsMono',
+        fontSize: 13,
+        color: _error == null ? colors.onSurfaceVariant : colors.error,
+      ),
+    );
+  }
 }

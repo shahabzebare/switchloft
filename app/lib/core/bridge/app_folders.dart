@@ -26,10 +26,54 @@ InitConfig initConfigFor({
   required String os,
   required Map<String, String> environment,
   required String locale,
-}) => InitConfig(
-  appDataDir: '',
-  cacheDir: '',
-  logsDir: '',
-  locale: locale,
-  platform: os,
-);
+}) {
+  final windows = os == 'windows';
+  // Windows paths use a backslash, also in a test on another OS.
+  String join(String folder, List<String> parts) =>
+      [folder, ...parts].join(windows ? r'\' : '/');
+
+  // Only an absolute path counts. The XDG rules say so, and a relative one
+  // would depend on where the app was started from.
+  String? folder(String name) {
+    final value = environment[name] ?? '';
+    final isAbsolute = windows
+        ? RegExp(r'^([A-Za-z]:)?\\').hasMatch(value)
+        : value.startsWith('/');
+    return isAbsolute ? value : null;
+  }
+
+  String required(String name) =>
+      folder(name) ??
+      (throw BridgeError(
+        code: ErrorCode.internal,
+        message: 'the system sets no folder for $name',
+      ));
+
+  String below(String? xdg, List<String> fallback) =>
+      join(xdg ?? join(required('HOME'), fallback), [kAppFolder]);
+
+  final (data, cache, logs) = switch (os) {
+    'windows' => (
+      join(required('LOCALAPPDATA'), [kAppFolder, 'data']),
+      join(required('LOCALAPPDATA'), [kAppFolder, 'cache']),
+      join(required('LOCALAPPDATA'), [kAppFolder, 'logs']),
+    ),
+    'macos' => (
+      below(null, ['Library', 'Application Support']),
+      below(null, ['Library', 'Caches']),
+      below(null, ['Library', 'Logs']),
+    ),
+    _ => (
+      below(folder('XDG_DATA_HOME'), ['.local', 'share']),
+      below(folder('XDG_CACHE_HOME'), ['.cache']),
+      below(folder('XDG_STATE_HOME'), ['.local', 'state']),
+    ),
+  };
+  return InitConfig(
+    appDataDir: data,
+    cacheDir: cache,
+    logsDir: logs,
+    locale: locale,
+    platform: os,
+  );
+}

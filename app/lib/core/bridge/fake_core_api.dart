@@ -46,45 +46,132 @@ class FakeCoreApi implements CoreApi {
   /// Replaces what [addServer] does, for example to push its steps first.
   Future<ServerDto> Function(AddServerInput input)? onAddServer;
 
+  /// The stream of the last [uiEvents] call. It keeps what is pushed until
+  /// somebody listens, and from then on delivers it at once: one `pump` after
+  /// a [push] shows what it did.
+  StreamController<UiEventBatch> _events = StreamController(sync: true);
+  bool _isTaken = false;
+
   /// Sends a batch to whoever listens. Before anybody does, it waits.
-  void push(List<UiEvent> events) {}
+  void push(List<UiEvent> events) => _events.add(UiEventBatch(events: events));
+
+  void _failOnce() {
+    final error = nextError;
+    nextError = null;
+    if (error != null) throw error;
+  }
 
   @override
-  Future<AppInfo> init(InitConfig config) async => appInfo;
+  Future<AppInfo> init(InitConfig config) async {
+    _failOnce();
+    return appInfo;
+  }
 
   @override
-  Stream<UiEventBatch> uiEvents() => const Stream.empty();
+  Stream<UiEventBatch> uiEvents() {
+    if (_isTaken) {
+      unawaited(_events.close());
+      _events = StreamController(sync: true);
+    }
+    _isTaken = true;
+    return _events.stream;
+  }
 
   @override
   Future<void> setWindowState({
     required bool visible,
     ChatRef? focusedChat,
-  }) async {}
+  }) async {
+    _failOnce();
+    windowStates.add((visible: visible, focusedChat: focusedChat));
+  }
 
   @override
-  Future<ServerDto> addServer(AddServerInput input) async => fakeServer();
+  Future<ServerDto> addServer(AddServerInput input) async {
+    _failOnce();
+    final onAddServer = this.onAddServer;
+    if (onAddServer != null) return onAddServer(input);
+    final added = fakeServer(
+      id: 'added-${++_added}',
+      name: input.name ?? Uri.parse(input.baseUrl).host,
+      baseUrl: input.baseUrl,
+      sessionCount: 0,
+    );
+    servers.add(added);
+    return added;
+  }
+
+  int _added = 0;
 
   @override
-  Future<ServerDto> updateServer(String id, ServerPatchInput patch) async =>
-      fakeServer();
+  Future<ServerDto> updateServer(String id, ServerPatchInput patch) async {
+    _failOnce();
+    final index = servers.indexWhere((server) => server.id == id);
+    if (index < 0) {
+      throw const BridgeError(
+        code: ErrorCode.notFound,
+        message: 'no such server',
+      );
+    }
+    final old = servers[index];
+    return servers[index] = ServerDto(
+      id: old.id,
+      name: patch.name ?? old.name,
+      baseUrl: patch.baseUrl ?? old.baseUrl,
+      engine: old.engine,
+      version: old.version,
+      tier: old.tier,
+      workerId: old.workerId,
+      keyScope: old.keyScope,
+      connection: old.connection,
+      insecureHttp: old.insecureHttp,
+      sessionCount: old.sessionCount,
+      lastSeenAt: old.lastSeenAt,
+    );
+  }
 
   @override
-  Future<void> removeServer(String id) async {}
+  Future<void> removeServer(String id) async {
+    _failOnce();
+    servers.removeWhere((server) => server.id == id);
+    sessions.removeWhere((session) => session.serverId == id);
+  }
 
   @override
-  Future<List<ServerDto>> listServers() async => [];
+  Future<List<ServerDto>> listServers() async {
+    _failOnce();
+    return [...servers];
+  }
 
   @override
-  Future<List<SessionDto>> listSessions({String? serverId}) async => [];
+  Future<List<SessionDto>> listSessions({String? serverId}) async {
+    _failOnce();
+    return [
+      for (final session in sessions)
+        if (serverId == null || session.serverId == serverId) session,
+    ];
+  }
 
   @override
-  Future<CapsDto> capabilities(SessionRef session) async => caps;
+  Future<CapsDto> capabilities(SessionRef session) async {
+    _failOnce();
+    return caps;
+  }
 
   @override
-  Future<List<SettingDto>> getSettings() async => [];
+  Future<List<SettingDto>> getSettings() async {
+    _failOnce();
+    return [
+      for (final MapEntry(:key, :value) in settings.entries)
+        SettingDto(name: key, valueJson: value),
+    ];
+  }
 
   @override
-  Future<void> setSetting(String key, String valueJson) async {}
+  Future<void> setSetting(String key, String valueJson) async {
+    _failOnce();
+    settings[key] = valueJson;
+  }
 }
 
 /// A server for a test: connected, with one session.
