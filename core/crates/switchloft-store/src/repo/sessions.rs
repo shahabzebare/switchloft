@@ -14,7 +14,7 @@ use crate::{ReadConn, StoreError, WriteConn};
 macro_rules! session_columns {
     () => {
         "server_id, name, status, status_data_json, me_id, me_lid, me_pushname, metadata_json, \
-         config_json, config_hash, color, last_activity_at"
+         config_json, config_hash, color, last_activity_at, status_at"
     };
 }
 
@@ -23,16 +23,21 @@ macro_rules! session_columns {
 const UPSERT: &str = concat!(
     "INSERT INTO sessions (",
     session_columns!(),
-    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
      ON CONFLICT (server_id, name) DO UPDATE SET \
      status = excluded.status, status_data_json = excluded.status_data_json, \
      me_id = excluded.me_id, me_lid = excluded.me_lid, me_pushname = excluded.me_pushname, \
      metadata_json = excluded.metadata_json, config_json = excluded.config_json, \
      config_hash = excluded.config_hash, \
-     last_activity_at = excluded.last_activity_at"
+     last_activity_at = excluded.last_activity_at, status_at = excluded.status_at"
 );
 
 const SET_COLOR: &str = "UPDATE sessions SET color = ?3 WHERE server_id = ?1 AND name = ?2";
+
+/// SQLite gives a new row the highest rowid of the table, and an update keeps
+/// the one a row has.
+const NEWEST_COLOR: &str =
+    "SELECT color FROM sessions WHERE color IS NOT NULL ORDER BY rowid DESC LIMIT 1";
 
 const DELETE: &str = "DELETE FROM sessions WHERE server_id = ?1 AND name = ?2";
 
@@ -161,6 +166,7 @@ pub fn upsert(conn: &WriteConn<'_>, session: &Session) -> Result<(), StoreError>
             session.config_hash,
             session.color,
             session.last_activity_at,
+            session.status_at,
         ])?;
     Ok(())
 }
@@ -194,8 +200,13 @@ pub fn set_color(
 ///
 /// [`StoreError::Corrupt`] when the stored color doesn't decode, or any
 /// SQLite error.
-pub fn newest_color(_conn: &ReadConn<'_>) -> Result<Option<u8>, StoreError> {
-    Ok(None)
+pub fn newest_color(conn: &ReadConn<'_>) -> Result<Option<u8>, StoreError> {
+    conn.inner
+        .prepare_cached(NEWEST_COLOR)?
+        .query_row([], |row| row.get(0))
+        .optional()?
+        .map(color)
+        .transpose()
 }
 
 /// Deletes the session row. Returns whether one was deleted.
@@ -247,6 +258,11 @@ pub fn list_by_server(conn: &ReadConn<'_>, server: ServerId) -> Result<Vec<Sessi
     raw.into_iter().map(RawSession::decode).collect()
 }
 
+/// A stored color.
+fn color(stored: i64) -> Result<u8, StoreError> {
+    u8::try_from(stored).map_err(|_| corrupt("sessions", "color"))
+}
+
 /// A session row as SQLite returns it, before decoding.
 struct RawSession {
     server_id: String,
@@ -261,6 +277,7 @@ struct RawSession {
     config_hash: Option<String>,
     color: Option<i64>,
     last_activity_at: Option<i64>,
+    status_at: Option<i64>,
 }
 
 impl RawSession {
@@ -278,6 +295,7 @@ impl RawSession {
             config_hash: row.get(9)?,
             color: row.get(10)?,
             last_activity_at: row.get(11)?,
+            status_at: row.get(12)?,
         })
     }
 
@@ -296,17 +314,14 @@ impl RawSession {
             },
             status: SessionStatus::from_wire(&self.status),
             status_data_json: self.status_data_json,
-            status_at: None,
+            status_at: self.status_at,
             me_id: chat(self.me_id, "me_id")?,
             me_lid: chat(self.me_lid, "me_lid")?,
             me_pushname: self.me_pushname,
             metadata_json: self.metadata_json,
             config_json: self.config_json,
             config_hash: self.config_hash,
-            color: self
-                .color
-                .map(|c| u8::try_from(c).map_err(|_| corrupt("sessions", "color")))
-                .transpose()?,
+            color: self.color.map(color).transpose()?,
             last_activity_at: self.last_activity_at,
         })
     }
