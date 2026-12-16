@@ -232,6 +232,27 @@ mod tests {
         assert!(!error(&["--engine", "s3cr3t", "--server", "x"]).contains("s3cr3t"));
     }
 
+    /// A key put in the URL is refused later, by the client. Until then no
+    /// `{:?}` may show it.
+    #[test]
+    fn debug_output_hides_a_key_in_the_server_url() {
+        for server in [
+            "https://h/?x-api-key=s3cr3t",
+            "https://h/waha?token=s3cr3t",
+            "https://s3cr3t@h",
+            "https://me:s3cr3t@h/waha",
+            "https://h/#s3cr3t",
+        ] {
+            let args = run(&["--server", server, "--engine", "GOWS", "--rest"]);
+            let printed = format!("{:?}", args.expect("parses").expect("not --help"));
+            assert!(!printed.contains("s3cr3t"), "{printed}");
+            assert!(
+                printed.contains("https://") && printed.contains("Gows"),
+                "the rest still shows: {printed}"
+            );
+        }
+    }
+
     #[test]
     fn missing_repeated_and_bad_values_are_refused() {
         for (args, part) in [
