@@ -146,7 +146,7 @@ switchloft/
 │  └─ integration_test/       # desktop E2E against waha-mock
 ├─ third_party/               # vendored forks if needed (e.g. media_kit)
 ├─ tools/
-│  ├─ openapi/2026.10.1.json  # pinned WAHA spec for contract checks
+│  ├─ openapi/2026.11.1.json  # pinned WAHA spec for contract checks
 │  ├─ fixtures/               # recorded payloads per engine, 10k-message perf seed
 │  └─ perf/                   # RAM / startup / frame-time scripts
 ├─ docs/  (research/, IMPLEMENTATION_PLAN.md, ARCHITECTURE.md, USER_GUIDE.md)

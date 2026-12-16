@@ -1,22 +1,24 @@
 # Pinned WAHA OpenAPI document
 
-`2026.10.1.json` is the OpenAPI 3.1 document of WAHA 2026.10.1, the version the research and the plan are based on. It is WAHA's own file, byte for byte. Never edit it.
+`2026.11.1.json` is the OpenAPI 3.1 document of WAHA 2026.11.1. It is WAHA's own file, byte for byte. Never edit it.
+
+The research and the plan were written for 2026.10.1. Each research file says at the top what 2026.11.1 changed for it.
 
 | | |
 |---|---|
-| `info.version` | `2026.10.1` |
-| Source | <https://raw.githubusercontent.com/devlikeapro/waha-docs/9b9300445eb1943dcf63cdd7b5ab055f59aae009/static/swagger/openapi.json> |
-| Downloaded | 2026-12-15, with a plain unauthenticated request |
-| Git blob in that repository | `918c504b71260ea430f9f858000b743bf6b69064` |
-| License | Apache-2.0: WAHA's server generates the document, and [WAHA 2026.10.1](https://github.com/devlikeapro/waha/blob/2026.10.1/LICENSE) has that license. The docs repository's own `LICENSE` is the MIT text of its site template. See `NOTICE` |
+| `info.version` | `2026.11.1` |
+| Source | <https://raw.githubusercontent.com/devlikeapro/waha-docs/d8082c090b5b4633bb9edd6678284faabab88a88/static/swagger/openapi.json> |
+| Downloaded | 2026-12-16, with a plain unauthenticated request |
+| Git blob in that repository | `78f3848689af044f5d7db24bb210434a63e8fbc7` |
+| License | Apache-2.0: WAHA's server generates the document, and [WAHA 2026.11.1](https://github.com/devlikeapro/waha/blob/2026.11.1/LICENSE) has that license. The docs repository's own `LICENSE` is the MIT text of its site template. See `NOTICE` |
 
-SHA-256, as `shasum -a 256 2026.10.1.json` prints it:
+SHA-256, as `shasum -a 256 2026.11.1.json` prints it:
 
 ```
-bde2b018c5f6f388234105d8bae6bcb1be3dca4b52ad17599836fd52879b2517  2026.10.1.json
+95b044a16e30f39ff40988faaab70d9e72054e7989a5ba556cac4a65c19e8131  2026.11.1.json
 ```
 
-WAHA publishes the document at <https://waha.devlike.pro/swagger/openapi.json>, but only for its newest version: on 2026-12-15 that was 2026.11.1. [`devlikeapro/waha-docs`](https://github.com/devlikeapro/waha-docs) is the source of that site and keeps the older ones. The commit in the link, `10.1` of 2026-10-28, held the published file until 2026-12-02, which covers the research date (2026-11-26).
+WAHA publishes the document at <https://waha.devlike.pro/swagger/openapi.json>, but only for its newest version. On 2026-12-16 that was the same file as this one, byte for byte. [`devlikeapro/waha-docs`](https://github.com/devlikeapro/waha-docs) is the source of that site and keeps the older ones: the commit in the link is `11.1` of 2026-12-02, and [`10.1` of 2026-10-28](https://github.com/devlikeapro/waha-docs/blob/9b9300445eb1943dcf63cdd7b5ab055f59aae009/static/swagger/openapi.json) has the 2026.10.1 document that was pinned before.
 
 ## The contract test
 
@@ -40,5 +42,5 @@ When it fails, check the research first. If the code is wrong, fix it. If it is 
 To move to a newer version:
 
 1. Download the document as WAHA publishes it. Don't edit it.
-2. Put it here as `<version>.json` instead of the old one, and update the table and the SHA-256 above, its row in `NOTICE`, `PINNED_VERSION` in `core/crates/switchloft-core/tests/contract.rs`, and `PINNED` in `nightly-contract.yml`.
+2. Put it here as `<version>.json` instead of the old one, and update the table and the SHA-256 above, its row in `NOTICE`, `PINNED_VERSION` in `core/crates/switchloft-core/tests/contract.rs`, `PINNED` in `nightly-contract.yml`, and the path in the plan (§3).
 3. Run the contract test, then fix the code or the exceptions.
