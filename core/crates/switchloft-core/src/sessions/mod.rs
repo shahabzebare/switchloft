@@ -8,6 +8,10 @@
 //!   session's status, and the account (`me`) on any event changes the
 //!   account ([`status`]).
 //!
+//! Chats and messages are stored by the session's name, and a session can be
+//! logged in as someone else later. So the account is stored together with
+//! whose chats those are ([`Account::log_in`]; spec M1-15b, R2).
+//!
 //! Nothing here asks WAHA on a timer (R10).
 //!
 //! [`LiveSessions`] does this for one socket. The task behind the socket in
@@ -21,6 +25,7 @@ pub(crate) mod tests;
 
 use std::collections::HashMap;
 
+use switchloft_store::repo::accounts;
 use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::{ReadConn, StoreError, WriteConn};
 use waha_types::{
@@ -34,7 +39,7 @@ use waha_api::{ApiError, SessionInfo, WahaClient};
 use waha_ws::{Envelope, Event};
 
 use crate::events::{Changes, SessionView, UiEvent};
-use crate::normalize::{AliasSource, Normalizer, lid_pair};
+use crate::normalize::{AliasSource, Normalizer, lid_pair, without_device};
 use crate::servers::KeyScope;
 use status::StatusReport;
 
@@ -64,7 +69,15 @@ pub(crate) struct LiveSessions {
     waiting: Vec<StatusReport>,
     /// The account each session's events have named since the last connect.
     /// Almost every event repeats it, and only a change is worth a write.
-    accounts: HashMap<String, Account>,
+    accounts: HashMap<String, Named>,
+}
+
+/// The account a session's events name.
+struct Named {
+    account: Account,
+    /// Whether its two ids are known as one person's. If not, the next event
+    /// tries again (spec M1-15b, R5).
+    is_paired: bool,
 }
 
 impl LiveSessions {
@@ -136,7 +149,8 @@ impl LiveSessions {
         }
         let waiting = std::mem::take(&mut self.waiting);
         let accounts = self.accounts.iter();
-        let accounts = accounts.map(|(name, account)| (self.key(name.clone()), account.clone()));
+        let accounts =
+            accounts.map(|(name, named)| (self.key(name.clone()), named.account.clone()));
         self.store_said(waiting, accounts.collect()).await;
     }
 
@@ -149,14 +163,8 @@ impl LiveSessions {
     pub(crate) async fn on_event(&mut self, envelope: &Envelope) {
         let key = self.key(envelope.session.clone());
         let me = envelope.me.as_ref();
-        if let Some(account) = me.and_then(Account::of)
-            && self.accounts.get(&key.name) != Some(&account)
-            && self
-                .store_said(Vec::new(), vec![(key.clone(), account.clone())])
-                .await
-        {
-            self.learn_pair(&key, &account).await;
-            self.accounts.insert(key.name.clone(), account);
+        if let Some(account) = me.and_then(Account::of) {
+            self.on_account(&key, account).await;
         }
         if let Event::SessionStatus(body) = &envelope.payload {
             let report = StatusReport::new(key, envelope.timestamp, body, me);
@@ -168,6 +176,21 @@ impl LiveSessions {
         }
     }
 
+    /// Stores the account an event names, unless it is the one the last event
+    /// named and all of it is stored.
+    async fn on_account(&mut self, key: &SessionKey, account: Account) {
+        let named = self.accounts.get(&key.name);
+        if named.is_some_and(|named| named.is_paired && named.account == account) {
+            return;
+        }
+        let accounts = vec![(key.clone(), account.clone())];
+        if self.store_said(Vec::new(), accounts).await {
+            let is_paired = self.learn_pair(key, &account).await;
+            let named = Named { account, is_paired };
+            self.accounts.insert(key.name.clone(), named);
+        }
+    }
+
     fn key(&self, name: String) -> SessionKey {
         SessionKey {
             server: self.server,
@@ -175,7 +198,16 @@ impl LiveSessions {
         }
     }
 
-    async fn store_list(&self, listed: Vec<SessionInfo>) {
+    async fn store_list(&self, mut listed: Vec<SessionInfo>) {
+        for info in &mut listed {
+            // An event has named another account since the request was sent.
+            // The old one must not come back, not even until the events are
+            // stored: what they brought may be stored at the same time.
+            if let Some(Named { account, .. }) = self.accounts.get(&info.name) {
+                let is_same = |me: &MeInfo| Account::of(me).is_some_and(|me| me.is_same(account));
+                info.me = info.me.take().filter(is_same);
+            }
+        }
         let accounts: Vec<_> = listed
             .iter()
             .filter_map(|info| {
@@ -229,18 +261,20 @@ impl LiveSessions {
     }
 
     /// Both ids of the account are one person. `normalize` needs this pair
-    /// before any other, to tell a wrong one: see [`AliasSource`].
-    async fn learn_pair(&self, session: &SessionKey, account: &Account) {
+    /// before any other, to tell a wrong one: see [`AliasSource`]. Returns
+    /// whether it is known now, also when there is no pair.
+    async fn learn_pair(&self, session: &SessionKey, account: &Account) -> bool {
         let Some(lid) = account.lid.clone() else {
-            return;
+            return true;
         };
         let learned = self
             .normalizer
             .learn_alias(session, lid, account.id.clone(), AliasSource::Me)
             .await;
-        if let Err(error) = learned {
+        if let Err(error) = &learned {
             tracing::warn!(server = %self.server, %error, "the account's two ids were not stored");
         }
+        learned.is_ok()
     }
 }
 
@@ -253,29 +287,72 @@ struct Account {
 }
 
 impl Account {
-    /// `None` when the id isn't a chat id. The ids come without a device
+    /// `None` when the id isn't a person's. The ids come without a device
     /// number, like the chat ids they are compared with.
     fn of(me: &MeInfo) -> Option<Self> {
         let pair = me.lid.as_deref().and_then(|lid| lid_pair(lid, &me.id));
         let (id, lid) = match pair {
             Some((lid, id)) => (id, Some(lid)),
-            None => (ChatId::parse(&me.id).ok()?, None),
+            None => (without_device(&ChatId::parse(&me.id).ok()?)?, None),
         };
-        Some(Self {
+        matches!(id, ChatId::Contact(_) | ChatId::Lid(_)).then(|| Self {
             id,
             lid,
             pushname: me.push_name.clone(),
         })
     }
 
-    /// Writes the account into a row. Some events leave the LID or the name
-    /// out: for the same account the stored ones still stand.
+    /// Whether both are known to be one account. `me` can name it by the phone
+    /// number, by both ids, or by the LID alone.
+    fn is_same(&self, other: &Self) -> bool {
+        self.id == other.id
+            || self.lid.as_ref() == Some(&other.id)
+            || other.lid.as_ref() == Some(&self.id)
+    }
+
+    /// The account in a row.
+    fn stored(row: &Session) -> Option<Self> {
+        Some(Self {
+            id: row.me_id.clone()?,
+            lid: row.me_lid.clone(),
+            pushname: row.me_pushname.clone(),
+        })
+    }
+
+    /// Makes what is stored under the session's name this account's: the chats
+    /// and messages of another one are kept apart from here on, and come back
+    /// with it (spec M1-15b, R2).
+    fn claim(&self, conn: &WriteConn<'_>, session: &SessionKey) -> Result<(), StoreError> {
+        if accounts::claim(conn, session, &self.id, self.lid.as_ref())? {
+            let server = session.server;
+            tracing::info!(%server, "a session has another account, the old one's chats are kept apart");
+        }
+        Ok(())
+    }
+
+    /// Writes the account into a row, and [claims](Self::claim) what is stored
+    /// for the session. Both are one write, so nobody sees one account with
+    /// the other's chats.
+    fn log_in(&self, conn: &WriteConn<'_>, row: &mut Session) -> Result<(), StoreError> {
+        self.claim(conn, &row.key)?;
+        self.apply_to(row);
+        Ok(())
+    }
+
+    /// Some events leave the LID, the phone number or the name out: for the
+    /// same account the stored ones still stand.
     fn apply_to(&self, row: &mut Session) {
-        let Self { id, lid, pushname } = self.clone();
-        let is_same = row.me_id.as_ref() == Some(&id);
-        row.me_id = Some(id);
-        row.me_lid = lid.or(row.me_lid.take().filter(|_| is_same));
-        row.me_pushname = pushname.or(row.me_pushname.take().filter(|_| is_same));
+        let mut account = self.clone();
+        if let Some(stored) = Self::stored(row).filter(|stored| stored.is_same(self)) {
+            if stored.lid.as_ref() == Some(&account.id) {
+                account.id = stored.id;
+            }
+            account.lid = account.lid.or(stored.lid);
+            account.pushname = account.pushname.or(stored.pushname);
+        }
+        row.me_id = Some(account.id);
+        row.me_lid = account.lid;
+        row.me_pushname = account.pushname;
     }
 }
 

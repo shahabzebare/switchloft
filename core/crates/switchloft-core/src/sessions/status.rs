@@ -65,22 +65,24 @@ pub(super) fn store(
     row.status_data_json = data_json;
     row.status_at = Some(at);
     if let Some(account) = account {
-        account.apply_to(&mut row);
+        account.log_in(conn, &mut row)?;
     }
     put(conn, stored.as_ref(), &row)
 }
 
 /// Stores the account an event names (R5). A session that isn't stored stays
-/// that way: its first `session.status` brings the account along.
+/// that way: its first `session.status` brings the account along. Chats are
+/// stored under its name even so, and they are this account's from now on.
 pub(super) fn store_account(
     conn: &WriteConn<'_>,
     key: &SessionKey,
     account: &Account,
 ) -> Result<Option<UiEvent>, StoreError> {
     let Some(stored) = sessions::get(conn, key)? else {
+        account.claim(conn, key)?;
         return Ok(None);
     };
     let mut row = stored.clone();
-    account.apply_to(&mut row);
+    account.log_in(conn, &mut row)?;
     put(conn, Some(&stored), &row)
 }

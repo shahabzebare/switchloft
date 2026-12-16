@@ -71,7 +71,7 @@ pub(super) fn person_pair(lid: &ChatId, pn: &ChatId) -> Option<(ChatId, ChatId)>
 
 /// `123@c.us` for `123:12@c.us`. A JID, such as the ones in engine data, can
 /// name a device of the person (research contacts §2); a chat never does.
-fn without_device(id: &ChatId) -> Option<ChatId> {
+pub(crate) fn without_device(id: &ChatId) -> Option<ChatId> {
     let text = id.to_string();
     let Some((user, device)) = text.split_once(':') else {
         return Some(id.clone());

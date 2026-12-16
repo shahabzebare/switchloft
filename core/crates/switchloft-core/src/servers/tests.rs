@@ -1937,7 +1937,14 @@ async fn a_remove_leaves_nothing_behind() {
         tables.sort();
         tables
     };
-    let full = ["chat_aliases", "chats", "servers", "sessions", "settings"];
+    let full = [
+        "chat_aliases",
+        "chats",
+        "servers",
+        "session_accounts",
+        "sessions",
+        "settings",
+    ];
     assert_eq!(tables(&doomed), full, "there is something to remove");
 
     within("the remove finishes", app.servers.remove(doomed.id))
