@@ -686,8 +686,8 @@ async fn passkey_data_from_before_a_lost_connection_is_dropped() {
         (
             REQUIRED,
             "PASSKEY_REQUIRED",
-            json!({ "challenge": "OLD" }),
-            json!({ "challenge": "NEW" }),
+            json!({ "challenge": "OLD", "allowCredentials": [] }),
+            json!({ "challenge": "NEW", "allowCredentials": [] }),
         ),
         (
             CONFIRMATION,

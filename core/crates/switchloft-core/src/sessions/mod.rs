@@ -116,6 +116,7 @@ impl LiveSessions {
         self.request = JoinSet::new();
         let waiting = std::mem::take(&mut self.waiting);
         self.store_said(waiting, Vec::new()).await;
+        self.drop_passkey_data().await;
         self.accounts.clear();
         self.removed.clear();
         let (client, scope) = (self.client.clone(), self.scope.clone());
@@ -296,6 +297,20 @@ impl LiveSessions {
             tracing::warn!(server = %self.server, %error, "what an event said was not stored");
         }
         stored.is_ok()
+    }
+
+    /// Forgets the passkey challenges and codes from before this connect: they
+    /// expire quickly (spec M1-15b, R6). A new one waits for the list like
+    /// every status, so this can't reach it.
+    async fn drop_passkey_data(&self) {
+        let server = self.server;
+        let dropped = self
+            .changes
+            .write(move |conn| Ok(((), status::drop_passkey_data(conn, server)?)))
+            .await;
+        if let Err(error) = dropped {
+            tracing::warn!(%server, %error, "old passkey data was not dropped");
+        }
     }
 
     /// Both ids of the account are one person. `normalize` needs this pair

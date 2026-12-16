@@ -1,9 +1,9 @@
 //! What one event says about its session (spec M1-15, R3 to R5). The functions
 //! here run inside a store operation.
 
-use switchloft_store::repo::sessions;
+use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::{StoreError, WriteConn};
-use waha_types::{MeInfo, SessionKey, SessionStatus, SessionStatusBody};
+use waha_types::{MeInfo, ServerId, SessionKey, SessionStatus, SessionStatusBody};
 
 use super::{Account, data_json, new_row, put};
 use crate::events::UiEvent;
@@ -85,4 +85,26 @@ pub(super) fn store_account(
     let mut row = stored.clone();
     account.log_in(conn, &mut row)?;
     put(conn, Some(&stored), &row)
+}
+
+/// Drops what came with a passkey status of the server's sessions. The status
+/// stays: only the server can say that it is over.
+pub(super) fn drop_passkey_data(
+    conn: &WriteConn<'_>,
+    server: ServerId,
+) -> Result<Vec<UiEvent>, StoreError> {
+    let mut events = Vec::new();
+    for stored in sessions::list_by_server(conn, server)? {
+        if matches!(
+            stored.status,
+            SessionStatus::PasskeyRequired | SessionStatus::PasskeyConfirmationRequired
+        ) {
+            let row = Session {
+                status_data_json: None,
+                ..stored.clone()
+            };
+            events.extend(put(conn, Some(&stored), &row)?);
+        }
+    }
+    Ok(events)
 }
