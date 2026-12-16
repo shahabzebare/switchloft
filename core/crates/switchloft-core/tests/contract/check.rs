@@ -114,15 +114,23 @@ pub fn check_endpoint(document: &Document, spec: &EndpointSpec) -> Vec<Finding> 
         Gap::NotInSchema(field) => finding(Check::RequestField, field),
         Gap::NotSent(field) => finding(Check::RequestRequired, field),
     }));
-    if let Some(shape) = spec.response {
-        let missing = compare.response(&shape(), document.response(operation), "");
-        findings.extend(
-            missing
-                .iter()
-                .map(|field| finding(Check::ResponseField, field)),
-        );
+    let read = spec.response.map_or(Shape::Leaf, |shape| shape());
+    let answer = document.response(operation);
+    if is_untyped(&read) && answer.is_some_and(|schema| document.has_fields(schema)) {
+        findings.push(finding(Check::Response, ""));
     }
+    let missing = compare.response(&read, answer, "").into_iter();
+    findings.extend(missing.map(|field| finding(Check::ResponseField, &field)));
     findings
+}
+
+/// Whether there is no field to compare.
+fn is_untyped(shape: &Shape) -> bool {
+    match shape {
+        Shape::Leaf => true,
+        Shape::List(item) => is_untyped(item),
+        Shape::Object(_) | Shape::OneOf(_) => false,
+    }
 }
 
 /// Every disagreement about one event. `envelope` is compared only when the

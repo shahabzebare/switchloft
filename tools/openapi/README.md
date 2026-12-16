@@ -24,9 +24,10 @@ WAHA publishes the document at <https://waha.devlike.pro/swagger/openapi.json>, 
 
 - `waha-api` uses a path, method or query param that the document doesn't have, or sends a field that the request schema lacks;
 - a request can leave out a field that the schema requires;
-- a response, event payload or envelope model has a field that isn't an `Option` and that the schema lacks.
+- a response, event payload or envelope model has a field that isn't an `Option` and that the schema lacks;
+- the schema of an answer has fields, but the endpoint lists no model for it.
 
-It compares the lists in the code: `waha_api::ENDPOINTS`, which every request is built from, and `waha_ws::EVENT_MODELS`.
+It compares the lists in the code: `waha_api::ENDPOINTS`, which every request is built from, and `waha_ws::EVENT_MODELS`. `cargo test -p waha-api --test endpoints` checks that `ENDPOINTS` is what the endpoint functions really send and decode.
 
 When it fails, check the research first. If the code is wrong, fix it. If it is right, add the gap to `contract-exceptions.toml` with a reason and the research section. An entry that no longer matches a gap fails the test too, so remove it.
 

@@ -247,8 +247,8 @@ fn check_items(item: Shape) -> Vec<String> {
         .collect()
 }
 
-/// A typed model can't be checked against a document without a schema, so it
-/// must become an exception or `None`.
+/// A field that isn't an `Option` can't be checked against a document without
+/// a schema, so it needs an exception.
 #[test]
 fn a_response_without_a_schema_fails_a_typed_model() {
     let document = Document::new(json!({ "paths": { "/ping": { "get": {

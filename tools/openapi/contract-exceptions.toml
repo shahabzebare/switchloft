@@ -9,10 +9,11 @@
 #                         query               the query param isn't declared
 #                         request-field       we can send it, the schema lacks it
 #                         request-required    the schema requires it, we don't always send it
+#                         response            the schema has fields, our list names no model
 #                         response-field      we need it, the schema lacks it
 #                         webhook             the document doesn't describe the event
 #                         payload-field, envelope-field   as response-field, for events
-#   fields              nested ones as "file.filename"; left out for path, method and webhook
+#   fields              nested ones as "file.filename"; left out for path, method, response and webhook
 #   reason              why our code is right, or why the gap is harmless
 #   research            a file in docs/research/ and its section
 
@@ -47,6 +48,12 @@ fields = [
 ]
 reason = "The PUT replaces the whole config, so a key that was missing when it was read must stay missing. Adding one would change a setting that the user didn't touch."
 research = "sessions-auth-dashboard.md §2.3"
+
+[[exception]]
+endpoint = "POST /api/sessions/start"
+check = "response"
+reason = "The deprecated start is only for servers that don't have POST /api/sessions/{session}/start. A 2xx means that it worked, so our code ignores the session in the answer, and an old server can't fail the call with another body."
+research = "sessions-auth-dashboard.md §3.1"
 
 [[exception]]
 endpoint = "POST /api/{session}/auth/passkey"

@@ -2,6 +2,7 @@
 //! `$ref`, `allOf`, `oneOf` and `anyOf` resolved.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 
 use serde_json::Value;
 
@@ -67,6 +68,16 @@ impl Document {
     /// The schema of the items, when `schema` is an array.
     pub fn items<'a>(&'a self, schema: &'a Value) -> Option<&'a Value> {
         self.resolve(schema).get("items")
+    }
+
+    /// Whether `schema` names a field of an object, or of the objects in a
+    /// list.
+    pub fn has_fields(&self, schema: &Value) -> bool {
+        let nested = iter::successors(Some(schema), |schema| self.items(schema));
+        let mut objects = nested
+            .take(MAX_DEPTH)
+            .flat_map(|schema| self.objects(schema));
+        objects.any(|object| !object.properties.is_empty())
     }
 
     /// Every object that `schema` accepts: one for each choice of `oneOf` and
