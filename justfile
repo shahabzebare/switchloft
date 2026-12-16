@@ -27,6 +27,10 @@ dev-mock *ARGS:
 fixtures:
     @if [ -f core/Cargo.toml ]; then cd core && cargo run --release -p waha-mock --bin gen-fixtures; else echo "skipped: the Cargo workspace arrives with P0-03 (#4)"; fi
 
+# Record scrubbed fixtures from a real WAHA server, e.g. `just record-fixtures --server URL --engine GOWS --rest`. The key comes from WAHA_API_KEY. See docs/fixtures.md
+record-fixtures *ARGS:
+    @cd core && cargo run --quiet -p waha-ws --features recorder --example record_fixtures -- "$@"
+
 # Run all tests (Rust, Flutter, then the CI scripts)
 test: test-rust test-app test-ci
 
@@ -50,9 +54,9 @@ test-ci:
 contract-diff OLD NEW *ARGS:
     @cargo run --quiet --manifest-path "{{justfile_directory()}}/core/Cargo.toml" -p switchloft-core --example contract_diff -- "$@"
 
-# (CI runs these three recipes as separate steps, not `just lint`.)
-# Run all linters (Rust, then Flutter), then check that secrets stay out of the bridge
-lint: lint-rust lint-app check-secrets
+# (CI runs these four recipes as separate steps, not `just lint`.)
+# Run all linters (Rust, then Flutter), then check that secrets stay out of the bridge and that recorded fixtures are scrubbed
+lint: lint-rust lint-app check-secrets check-fixtures
 
 # Check Rust formatting and run clippy with warnings as errors
 lint-rust:
@@ -75,6 +79,11 @@ check-deps:
 check-secrets:
     @sh tools/checks/check-secrets-selftest.sh
     @sh tools/checks/check-secrets.sh
+
+# Fail if a recorded fixture holds a real number or an API key (spec M3-01), after a self-test of the check
+check-fixtures:
+    @sh tools/checks/check-fixtures-selftest.sh
+    @sh tools/checks/check-fixtures.sh
 
 # Run the desktop app in debug mode on this OS
 run:

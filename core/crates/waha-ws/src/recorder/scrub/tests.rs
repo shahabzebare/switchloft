@@ -1034,7 +1034,14 @@ proptest! {
         walk(&fixture, String::new(), &mut pointers);
         let pointer = &pointers[place.index(pointers.len())];
         *fixture.pointer_mut(pointer).expect("a place") = planted;
-        let text = scrub(fixture).to_string();
+        let scrubbed = scrub(fixture);
+        let text = scrubbed.to_string();
+        // What `just check-fixtures` asks of every string.
+        for part in strings(&scrubbed) {
+            for run in digit_runs(&part).into_iter().filter(|run| run.len() >= 6) {
+                prop_assert!(run.starts_with("000"), "{} at {:?}: {}", run, pointer, text);
+            }
+        }
         prop_assert!(!text.contains(&phone), "{} at {:?}: {}", phone, pointer, text);
         prop_assert!(!text.contains(&phone[1..8]), "{} at {:?}: {}", phone, pointer, text);
         prop_assert!(!text.contains(&name), "{} at {:?}: {}", name, pointer, text);

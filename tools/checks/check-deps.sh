@@ -99,5 +99,19 @@ for crate in $internal; do
   done
 done
 
+# waha-ws's `recorder` feature writes WhatsApp messages to files (spec M3-01):
+# a developer tool that must never be built into the app. `--target all`
+# covers every OS; dev-dependencies are left out, since waha-ws turns the
+# feature on for its own tests.
+if ! app=$(cargo tree -p switchloft-bridge -e normal,build --target all --prefix none --format '{p} features:{f}' --quiet 2>&1); then
+  echo "FAIL  cargo tree -p switchloft-bridge failed: $app"; failed=1
+else
+  ws=$(printf '%s\n' "$app" | grep '^waha-ws ' | sort -u)
+  case "$ws" in
+    "") echo "FAIL  switchloft-bridge doesn't build waha-ws: this check looks at nothing"; failed=1 ;;
+    *features:*recorder*) echo "FAIL  switchloft-bridge builds waha-ws with its recorder feature (spec M3-01)"; failed=1 ;;
+  esac
+fi
+
 if [ "$failed" -ne 0 ]; then exit 1; fi
 echo "OK    crate dependency direction matches Plan §2"
