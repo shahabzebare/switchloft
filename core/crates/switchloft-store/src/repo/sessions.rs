@@ -53,6 +53,8 @@ const LIST_BY_SERVER: &str = concat!(
     " FROM sessions WHERE server_id = ?1 ORDER BY name"
 );
 
+const KEYS_BY_SERVER: &str = "SELECT name FROM sessions WHERE server_id = ?1 ORDER BY name";
+
 /// A session row.
 ///
 /// **Privacy:** `me_id`, `me_lid` and `me_pushname` identify the account:
@@ -256,6 +258,29 @@ pub fn list_by_server(conn: &ReadConn<'_>, server: ServerId) -> Result<Vec<Sessi
         .query_map([server.to_string()], RawSession::from_row)?
         .collect::<Result<Vec<_>, _>>()?;
     raw.into_iter().map(RawSession::decode).collect()
+}
+
+/// The keys of the server's sessions, by name.
+///
+/// It reads nothing else of a row, so one that doesn't decode is there too. Use
+/// it to say what goes when the server is deleted.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn keys_by_server(
+    conn: &ReadConn<'_>,
+    server: ServerId,
+) -> Result<Vec<SessionKey>, StoreError> {
+    let names = conn
+        .inner
+        .prepare_cached(KEYS_BY_SERVER)?
+        .query_map([server.to_string()], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names
+        .into_iter()
+        .map(|name| SessionKey { server, name })
+        .collect())
 }
 
 /// A stored color.
@@ -613,6 +638,40 @@ mod tests {
         assert_eq!(names, ["default", "work", "zeta"]);
         assert_eq!(
             list_by_server(&ReadConn::new(&conn), support::server_id(3)).expect("lists"),
+            []
+        );
+    }
+
+    /// M1-15 R9: a server can be deleted whatever its session rows hold, and
+    /// each of them is named then.
+    #[test]
+    fn session_keys_by_server_include_a_row_that_does_not_decode() {
+        let dir = TempDir::new("session-keys");
+        let conn = support::migrated_conn(&dir);
+        let w = WriteConn::new(&conn);
+        for (n, names) in [(1, &["work", "default"][..]), (2, &["alpha"])] {
+            servers::insert(&w, &support::server(n)).expect("inserts");
+            for name in names {
+                let key = support::session_key(support::server_id(n), name);
+                upsert(&w, &support::session(key)).expect("inserts");
+            }
+        }
+        conn.execute(
+            "UPDATE sessions SET me_id = 'nobody' WHERE name = 'work'",
+            [],
+        )
+        .expect("updates");
+
+        let r = ReadConn::new(&conn);
+        let one = support::server_id(1);
+        let error = list_by_server(&r, one).expect_err("the row doesn't decode");
+        assert!(matches!(error, StoreError::Corrupt { .. }), "{error:?}");
+        assert_eq!(
+            keys_by_server(&r, one).expect("reads"),
+            ["default", "work"].map(|name| support::session_key(one, name))
+        );
+        assert_eq!(
+            keys_by_server(&r, support::server_id(3)).expect("reads"),
             []
         );
     }
