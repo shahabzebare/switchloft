@@ -205,26 +205,49 @@ fn real_field_names_are_kept() {
 /// looks just like a new field. `docs/fixtures.md` says to look for it.
 #[test]
 fn an_unknown_field_is_kept_only_among_known_fields() {
-    for new in [
-        "wobbleMode",
-        "Wobble",
-        "wobble_count",
-        "WOBBLE",
-        "isWobbled",
-        "alice",
-    ] {
-        let scrubbed = scrub(among_known_fields(new));
-        assert_eq!(scrubbed[new], json!(true), "{new}: {scrubbed}");
-        for few in [
-            json!({ new: 1 }),
-            json!({ "id": null, new: 1 }),
-            json!({ "id": null, "name": null, new: 1, "gadget": 2 }),
-            json!({ "id": null, "name": null, new: 1, "12025550143@c.us": 2 }),
-        ] {
-            let scrubbed = scrub(few);
-            assert!(scrubbed.get(new).is_none(), "{new}: {scrubbed}");
+    let go_names = json!({ "ID": null, "Chat": null, "Sender": null, "PushName": null });
+    let records = [
+        (
+            among_known_fields(""),
+            ["wobbleMode", "wobble_count", "isWobbled", "alice"],
+        ),
+        (go_names, ["WobbleMode", "Wobble", "WOBBLE", "Alice"]),
+    ];
+    for (record, names) in records {
+        for new in names {
+            let mut record = record.clone();
+            record[new] = json!(true);
+            let scrubbed = scrub(record);
+            assert_eq!(scrubbed[new], json!(true), "{new}: {scrubbed}");
+            for few in [
+                json!({ new: 1 }),
+                json!({ "id": null, new: 1 }),
+                json!({ "id": null, "name": null, new: 1, "gadget": 2 }),
+                json!({ "id": null, "name": null, new: 1, "12025550143@c.us": 2 }),
+            ] {
+                let scrubbed = scrub(few);
+                assert!(scrubbed.get(new).is_none(), "{new}: {scrubbed}");
+            }
         }
     }
+}
+
+/// Names are mostly written with a capital, and the fields of one object
+/// mostly in one style. A word in the other one is not a field.
+#[test]
+fn a_capital_among_small_letters_is_no_field() {
+    for name in ["Alice", "ALICE", "AliceSmith", "Wobble", "_Alice"] {
+        assert!(is_replaced_everywhere(name), "{name}");
+    }
+    let go_names = json!({ "ID": null, "Chat": null, "Sender": null, "alice": 1 });
+    let scrubbed = scrub(go_names);
+    assert_eq!(
+        keys(&scrubbed),
+        ["Chat", "ID", "Sender", "key-A"],
+        "a small letter among capitals"
+    );
+    // A known field stays in any style.
+    assert!(!is_replaced_everywhere("MediaType"));
 }
 
 /// What has not the form of a field name goes even among known fields.
