@@ -1017,7 +1017,7 @@ fn check_unknown(value: &Value) -> Result<(), String> {
                 && key
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"_$.-".contains(&b))
-                && digit_runs(key).iter().all(|run| run.len() < 4);
+                && count_digits(key) <= MAX_FIELD_NAME_DIGITS;
             if !field && let Some(part) = unsafe_part(key) {
                 return Err(format!("{part:?} in the key {key:?}"));
             }
