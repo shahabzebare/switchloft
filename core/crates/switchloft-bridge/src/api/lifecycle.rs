@@ -6,6 +6,7 @@ use crate::bridge::BRIDGE;
 use crate::dto::{AppInfo, BridgeError, ChatRef, InitConfig, UiEventBatch};
 use crate::frb_generated::StreamSink;
 use crate::logs;
+use crate::runtime::RUNTIME;
 
 /// Starts the core: the log files, the database and everything stored in it.
 /// The servers connect in the background, so this doesn't wait for a network.
@@ -17,6 +18,8 @@ use crate::logs;
 /// `Store` when the database can't be opened, `InvalidInput` for a folder that
 /// isn't an absolute path, and `Internal` when the OS has no threads left.
 pub async fn init(cfg: InitConfig) -> Result<AppInfo, BridgeError> {
+    // This call runs on it already, unless it couldn't be started.
+    RUNTIME.get()?;
     let keys = Keys::of_this_computer(&cfg.app_data_dir);
     BRIDGE.init(cfg, keys, logs::start).await
 }

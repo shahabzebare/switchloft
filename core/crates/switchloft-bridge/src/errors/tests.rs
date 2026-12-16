@@ -1,7 +1,5 @@
 //! AC4: every error of the core and of the REST client has its code.
 
-use switchloft_core::servers::{NetworkKind, ProbeStep};
-
 use super::*;
 
 /// What a server can put in its error text.

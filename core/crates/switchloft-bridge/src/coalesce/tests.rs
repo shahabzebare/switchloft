@@ -13,7 +13,7 @@ use waha_types::{Engine, ServerId, SessionKey, SessionStatus, StatusData, Tier};
 use super::*;
 use crate::dto::{
     ConnectionDto, EngineDto, ErrorCode, KeyScopeDto, ProbeStateDto, ProbeStepDto, ServerDto,
-    SessionStatusDto, StatusDataDto, TierDto,
+    SessionDto, SessionStatusDto, StatusDataDto, TierDto,
 };
 
 const MS: Duration = Duration::from_millis(1);
@@ -422,6 +422,7 @@ async fn a_status_goes_into_the_session_that_waits_before_it() {
 async fn events_are_read_before_anybody_listens_and_come_first() {
     let harness = Harness::new();
     harness.events.push(error("the servers can't be read"));
+    sleep(MS).await;
     for at in 1..=1000 {
         harness.core(status(1, "default", at)).await;
     }
@@ -430,13 +431,14 @@ async fn events_are_read_before_anybody_listens_and_come_first() {
     sleep(HOUR).await;
     assert_eq!(harness.polls.load(Ordering::SeqCst), idle, "no timer");
 
+    let start = harness.start.elapsed().as_millis();
     let (_dart, mut batches) = harness.listen();
     sleep(HOUR).await;
     let told = so_far(&mut batches);
     assert_eq!(
         told,
         [(
-            (2 * HOUR).as_millis(),
+            start,
             vec![
                 error("the servers can't be read"),
                 status_dto(1, "default", 1000)

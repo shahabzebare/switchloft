@@ -1,6 +1,7 @@
 //! The whole bridge but for Dart: a real `store.db`, `waha-mock` as the server,
 //! and keys in memory. Nothing here touches the OS keychain.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use waha_mock::{DEFAULT_API_KEY, MockConfig, MockHandle, MockServer};
 use super::*;
 use crate::dto::{
     ActionDto, CapabilityDto, ConnectionDto, EngineDto, KeyProblemDto, ProbeStateDto, ProbeStepDto,
-    SessionStatusDto, SupportDto, UiEvent, UiEventBatch,
+    SessionStatusDto, SupportDto, UiEventBatch,
 };
 
 /// Upper bound for one wait, so a bug fails the test instead of hanging it.
@@ -334,14 +335,33 @@ async fn a_server_is_added_changed_and_removed() {
     within("the remove", core.remove_server(added.id.clone()))
         .await
         .expect("removes");
-    while stream.0.try_recv().is_ok() {}
-    let is_about_the_end = |event: &UiEvent| matches!(event, UiEvent::SessionRemoved(session) if session.name == STOPPED_SESSION);
-    let told = stream.until("the sessions go", is_about_the_end).await;
-    assert!(
-        told.iter()
-            .all(|event| matches!(event, UiEvent::SessionRemoved(_))),
-        "the server doesn't come back: {told:?}"
-    );
+    // What was sent before the result can be anything. After it, only the
+    // sessions may still go.
+    let mut gone = 0;
+    let mut count = |batch: UiEventBatch, is_late: bool| {
+        for event in batch.events {
+            match event {
+                UiEvent::SessionRemoved(session) => {
+                    assert_eq!(session.server_id, added.id);
+                    gone += 1;
+                }
+                other => assert!(!is_late, "the server comes back: {other:?}"),
+            }
+        }
+        gone
+    };
+    while let Ok(batch) = stream.0.try_recv() {
+        count(batch.expect("no error"), false);
+    }
+    within("both sessions go", async {
+        let empty = UiEventBatch { events: Vec::new() };
+        let mut gone = count(empty, false);
+        while gone < 2 {
+            let batch = stream.0.recv().await.expect("the stream is open");
+            gone = count(batch.expect("no error"), true);
+        }
+    })
+    .await;
     assert_eq!(core.list_servers().await, Ok(Vec::new()));
     let again = core.remove_server(added.id.clone()).await;
     assert_eq!(again, Ok(()), "there is nothing to remove");

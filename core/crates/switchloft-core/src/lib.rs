@@ -22,7 +22,7 @@ mod sessions;
 pub mod sleep;
 
 // For the bridge, which depends on this crate only (Plan §2).
-pub use switchloft_store::StoreError;
+pub use switchloft_store::{SCHEMA_VERSION, StoreError};
 pub use switchloft_sys::logging;
 
 /// This crate's version.

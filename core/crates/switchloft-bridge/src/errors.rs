@@ -9,7 +9,9 @@ mod tests;
 
 use switchloft_core::StoreError;
 use switchloft_core::app::SettingError;
-use switchloft_core::servers::{AddServerError, ApiError, ServersError, UpdateServerError};
+use switchloft_core::servers::{
+    AddServerError, ApiError, NetworkKind, ProbeStep, ServersError, UpdateServerError,
+};
 
 use crate::dto::{BridgeError, ErrorCode};
 
@@ -26,36 +28,112 @@ impl BridgeError {
 
 impl From<StoreError> for BridgeError {
     fn from(error: StoreError) -> Self {
-        Self::new(ErrorCode::Internal, error)
+        Self::new(ErrorCode::Store, error)
     }
 }
 
 impl From<SettingError> for BridgeError {
     fn from(error: SettingError) -> Self {
-        Self::new(ErrorCode::Internal, error)
+        match error {
+            SettingError::Store(error) => error.into(),
+            error => Self::new(ErrorCode::InvalidInput, error),
+        }
     }
 }
 
 impl From<ServersError> for BridgeError {
     fn from(error: ServersError) -> Self {
-        Self::new(ErrorCode::Internal, error)
+        // The error's own text names the keychain entry.
+        if let Some(problem) = error.key_problem() {
+            return Self::new(ErrorCode::Keychain, problem);
+        }
+        match error {
+            ServersError::Store(error) => error.into(),
+            error => Self::new(ErrorCode::Internal, error),
+        }
     }
 }
 
 impl From<ApiError> for BridgeError {
     fn from(error: ApiError) -> Self {
-        Self::new(ErrorCode::Internal, error)
+        Self {
+            trace_id: error.trace_id().map(str::to_owned),
+            ..Self::new(api_code(&error), error)
+        }
     }
 }
 
 impl From<AddServerError> for BridgeError {
     fn from(error: AddServerError) -> Self {
-        Self::new(ErrorCode::Internal, error)
+        let text = error.to_string();
+        let code = match error {
+            AddServerError::InvalidUrl(_) => ErrorCode::InvalidUrl,
+            AddServerError::InvalidKey => ErrorCode::InvalidKey,
+            AddServerError::Unreachable(_) => ErrorCode::Unreachable,
+            AddServerError::Tls => ErrorCode::Tls,
+            AddServerError::NotWaha => ErrorCode::NotWaha,
+            AddServerError::WrongKey => ErrorCode::WrongKey,
+            AddServerError::NeedsSessionName => ErrorCode::NeedsSessionName,
+            AddServerError::ScopedSessionNotFound => ErrorCode::ScopedSessionNotFound,
+            AddServerError::AlreadyAdded => ErrorCode::AlreadyAdded,
+            AddServerError::Api { step, source } => {
+                return Self {
+                    code: answer_code(step, &source),
+                    message: format!("{text}: {source}"),
+                    trace_id: source.trace_id().map(str::to_owned),
+                };
+            }
+            AddServerError::Local(error) => return error.into(),
+            // `AddServerError` can get more cases.
+            _ => ErrorCode::Internal,
+        };
+        Self::new(code, text)
     }
 }
 
 impl From<UpdateServerError> for BridgeError {
     fn from(error: UpdateServerError) -> Self {
-        Self::new(ErrorCode::Internal, error)
+        match error {
+            UpdateServerError::Rejected(error) => error.into(),
+            UpdateServerError::UnknownServer => Self::new(ErrorCode::NotFound, error),
+            UpdateServerError::KeyMissing => Self::new(ErrorCode::KeyMissing, error),
+            error => Self::new(ErrorCode::Internal, error),
+        }
+    }
+}
+
+/// What a failed request means.
+fn api_code(error: &ApiError) -> ErrorCode {
+    match error {
+        ApiError::Unauthorized { .. } => ErrorCode::WrongKey,
+        ApiError::Forbidden { .. } => ErrorCode::Forbidden,
+        ApiError::NotFound { .. } => ErrorCode::NotFound,
+        ApiError::Unsupported { .. } => ErrorCode::Unsupported,
+        ApiError::ReachoutTimelock { .. } => ErrorCode::ReachoutTimelock,
+        ApiError::MessageCapped { .. } => ErrorCode::MessageCapped,
+        ApiError::RateLimited { .. } => ErrorCode::RateLimited,
+        ApiError::Rejected { .. } | ApiError::Server { .. } | ApiError::Decode { .. } => {
+            ErrorCode::Server
+        }
+        ApiError::Network {
+            kind: NetworkKind::Tls,
+            ..
+        } => ErrorCode::Tls,
+        ApiError::Network { .. } => ErrorCode::Unreachable,
+        ApiError::InvalidRequest { .. } => ErrorCode::Internal,
+    }
+}
+
+/// What an answer to a step of adding a server means, when the core has no
+/// error of its own for it.
+fn answer_code(step: ProbeStep, source: &ApiError) -> ErrorCode {
+    match (step, source) {
+        // `/ping` gets no key, so this comes from something in front of WAHA.
+        (ProbeStep::Ping, ApiError::Unauthorized { .. } | ApiError::Forbidden { .. }) => {
+            ErrorCode::Server
+        }
+        // A WAHA before 2024.9.1 has no such route (`AddServerError::Api`).
+        (ProbeStep::Version, ApiError::NotFound { .. }) => ErrorCode::Unsupported,
+        (_, source) => api_code(source),
     }
 }

@@ -130,9 +130,18 @@ impl fmt::Debug for AddServerInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AddServerInput")
             .field("request_id", &self.request_id)
-            .field("base_url", &self.base_url)
-            .field("api_key", &self.api_key)
+            .field("base_url", &Hidden)
+            .field("api_key", &Hidden)
             .finish_non_exhaustive()
+    }
+}
+
+/// Stands in for what was typed, in `Debug` output.
+struct Hidden;
+
+impl fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("***")
     }
 }
 
@@ -151,8 +160,8 @@ impl fmt::Debug for ServerPatchInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerPatchInput")
             .field("name", &self.name)
-            .field("base_url", &self.base_url)
-            .field("api_key", &self.api_key)
+            .field("base_url", &self.base_url.as_ref().map(|_| Hidden))
+            .field("api_key", &self.api_key.as_ref().map(|_| Hidden))
             .finish()
     }
 }

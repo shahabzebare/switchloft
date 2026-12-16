@@ -91,13 +91,13 @@ where
     let runtime = Builder::new_current_thread()
         .build()
         .expect("a runtime without threads, timers and I/O asks the OS for nothing");
+    let call = runtime.spawn(future);
     runtime.block_on(async {
-        let call = tokio::spawn(future);
         while !call.is_finished() {
             tokio::task::yield_now().await;
         }
-        call
-    })
+    });
+    call
 }
 
 /// flutter_rust_bridge's own handler, but for the runtime.

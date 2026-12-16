@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::convert;
-use crate::dto::{BridgeError, SessionDto, SessionRef, UiEvent, UiEventBatch};
+use crate::dto::{BridgeError, SessionRef, UiEvent, UiEventBatch};
 
 /// How long an event waits for others while the window is visible.
 pub(crate) const VISIBLE_INTERVAL: Duration = Duration::from_millis(16);
@@ -56,7 +56,7 @@ enum Command {
     /// Dart listens.
     Subscribe(Box<dyn BatchSink>),
     /// An event that doesn't come from the core.
-    Push(UiEvent),
+    Push(Box<UiEvent>),
     /// This server is gone. The answer says that this is known.
     ServerRemoved(String, oneshot::Sender<()>),
 }
@@ -95,7 +95,7 @@ impl Events {
 
     /// Adds an event that doesn't come from the core.
     pub(crate) fn push(&self, event: UiEvent) {
-        self.tell(Command::Push(event));
+        self.tell(Command::Push(Box::new(event)));
     }
 
     /// Call it once a server is gone. No batch after this has a
@@ -115,33 +115,175 @@ impl Events {
 
 async fn run(
     mut core: mpsc::Receiver<CoreEvent>,
-    _window: watch::Receiver<WindowState>,
+    mut window: watch::Receiver<WindowState>,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) {
     let mut sink: Option<Box<dyn BatchSink>> = None;
-    let mut timer = tokio::time::interval(VISIBLE_INTERVAL);
+    let mut pending = Pending::default();
     loop {
-        let event = tokio::select! {
-            _ = timer.tick() => continue,
-            event = core.recv() => event.and_then(convert::event),
-            command = commands.recv() => match command {
-                None => return,
-                Some(Command::Subscribe(new)) => {
-                    sink = Some(new);
-                    None
-                }
-                Some(Command::Push(event)) => Some(event),
-                Some(Command::ServerRemoved(_, known)) => {
-                    let _ = known.send(());
-                    None
-                }
-            },
+        let interval = if window.borrow_and_update().visible {
+            VISIBLE_INTERVAL
+        } else {
+            HIDDEN_INTERVAL
         };
-        if let (Some(sink), Some(event)) = (&sink, event) {
-            sink.send(UiEventBatch {
-                events: vec![event],
-            });
+        // Without a listener the events wait, and nothing else does.
+        let due = pending.since.filter(|_| sink.is_some());
+        let timer = async {
+            match due {
+                Some(since) => sleep_until(since + interval).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            event = core.recv() => match event {
+                Some(event) => {
+                    if let Some(event) = convert::event(event) {
+                        pending.push(event);
+                    }
+                }
+                // The core has stopped: the app is shutting down.
+                None => return,
+            },
+            command = commands.recv() => match command {
+                Some(Command::Subscribe(new)) => sink = Some(new),
+                Some(Command::Push(event)) => pending.push(*event),
+                Some(Command::ServerRemoved(id, known)) => {
+                    pending.forget_server(id);
+                    let _ = known.send(());
+                }
+                None => return,
+            },
+            // Another interval counts for what waits already.
+            changed = window.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            () = timer => {
+                let batch = pending.take();
+                // Whoever listens next asks for the lists first, so it misses
+                // nothing of this batch.
+                if sink.as_ref().is_some_and(|sink| !sink.send(batch)) {
+                    sink = None;
+                }
+            }
         }
+    }
+}
+
+/// What an event is about. An error is about nothing.
+#[derive(PartialEq, Eq, Hash)]
+enum Key {
+    Server(String),
+    Session(SessionRef),
+    /// An `add_server` call.
+    Call(String),
+}
+
+impl Key {
+    fn of(event: &UiEvent) -> Option<Self> {
+        Some(match event {
+            UiEvent::ServerChanged(server) => Self::Server(server.id.clone()),
+            UiEvent::SessionUpsert(session) => Self::Session(SessionRef {
+                server_id: session.server_id.clone(),
+                name: session.name.clone(),
+            }),
+            UiEvent::SessionStatus { session, .. } | UiEvent::SessionRemoved(session) => {
+                Self::Session(session.clone())
+            }
+            UiEvent::ProbeProgress { request_id, .. } => Self::Call(request_id.clone()),
+            UiEvent::Error(_) => return None,
+        })
+    }
+
+    /// The server it belongs to.
+    fn server(&self) -> Option<&str> {
+        match self {
+            Self::Server(id) => Some(id),
+            Self::Session(session) => Some(&session.server_id),
+            Self::Call(_) => None,
+        }
+    }
+}
+
+/// The events that wait for the next batch.
+#[derive(Default)]
+struct Pending {
+    /// In the order their things first changed.
+    events: Vec<UiEvent>,
+    /// Where the event of each thing is in `events`.
+    places: HashMap<Key, usize>,
+    /// When the first of them came. `None` while there are none.
+    since: Option<Instant>,
+    /// The servers that were removed in this run. Ids are never used again.
+    removed: HashSet<String>,
+}
+
+impl Pending {
+    fn push(&mut self, event: UiEvent) {
+        let Some(key) = Key::of(&event) else {
+            if !self.events.contains(&event) {
+                self.add(event);
+            }
+            return;
+        };
+        // Of a removed server, Dart only hears that its sessions are gone.
+        let is_removed = key.server().is_some_and(|id| self.removed.contains(id));
+        if is_removed && !matches!(event, UiEvent::SessionRemoved(_)) {
+            return;
+        }
+        match self.places.get(&key) {
+            Some(&place) => merge(&mut self.events[place], event),
+            None => {
+                self.places.insert(key, self.events.len());
+                self.add(event);
+            }
+        }
+    }
+
+    fn add(&mut self, event: UiEvent) {
+        self.events.push(event);
+        self.since.get_or_insert_with(Instant::now);
+    }
+
+    /// Drops what waits about a server that is gone, and what still comes.
+    fn forget_server(&mut self, id: String) {
+        self.removed.insert(id);
+        let since = self.since;
+        let events = self.take().events;
+        for event in events {
+            self.push(event);
+        }
+        // What is left has waited since then.
+        self.since = since.filter(|_| !self.events.is_empty());
+    }
+
+    fn take(&mut self) -> UiEventBatch {
+        self.places.clear();
+        self.since = None;
+        UiEventBatch {
+            events: std::mem::take(&mut self.events),
+        }
+    }
+}
+
+/// Puts a newer event about the same thing over the one that waits.
+fn merge(before: &mut UiEvent, event: UiEvent) {
+    match (before, event) {
+        (
+            UiEvent::SessionUpsert(session),
+            UiEvent::SessionStatus {
+                session: _,
+                status,
+                status_data,
+                status_at,
+            },
+        ) => {
+            session.status = status;
+            session.status_data = status_data;
+            session.status_at = status_at;
+        }
+        (before, event) => *before = event,
     }
 }
 

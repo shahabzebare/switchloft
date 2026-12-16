@@ -1,15 +1,10 @@
 //! What Dart gets, and what it never gets (spec M1-16, R3 and R5).
 
 use serde_json::{Value, json};
-use switchloft_core::caps::Reason;
-use switchloft_core::events::{Server, StoredChat};
-use switchloft_core::servers::{DisconnectReason, ServerState};
-use waha_types::{ChatId, Engine, SessionStatus, StatusData, Tier};
+use switchloft_core::events::StoredChat;
 
 use super::*;
-use crate::dto::{
-    AppInfo, CapsDto, DisconnectReasonDto, SettingDto, UiEventBatch, UnsupportedReasonDto,
-};
+use crate::dto::{AppInfo, CapsDto, SettingDto, UiEventBatch};
 
 const SERVER: &str = "01JD2V6Q9ZKX3Y8B5N7M4P1R0T";
 const KEY_REF: &str = "waha-api-key/01JD2V6Q9ZKX3Y8B5N7M4P1R0T";
@@ -164,6 +159,19 @@ fn each_connection_state_keeps_what_the_ui_needs() {
     ] {
         let what = format!("{state:?}");
         assert_eq!(server(server_view(state)).connection, expected, "{what}");
+    }
+}
+
+/// `KeyUnavailable` itself is in `bridge/tests.rs`, where a keychain refuses.
+#[test]
+fn each_key_problem_has_its_dto() {
+    for (problem, expected) in [
+        (KeyProblem::Locked, KeyProblemDto::Locked),
+        (KeyProblem::AccessDenied, KeyProblemDto::AccessDenied),
+        (KeyProblem::NoKeychain, KeyProblemDto::NoKeychain),
+        (KeyProblem::Failed, KeyProblemDto::Failed),
+    ] {
+        assert_eq!(key_problem(problem), expected);
     }
 }
 
