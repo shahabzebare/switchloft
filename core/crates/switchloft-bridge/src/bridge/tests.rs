@@ -273,14 +273,19 @@ async fn an_error_in_the_background_is_an_event() {
 }
 
 /// Before `init` every call says so, and the stream too: the generated Dart
-/// function doesn't look at the result of `ui_events`.
+/// function doesn't look at the result of `ui_events`. It is an event like any
+/// other, because Dart can't read a `BridgeError` sent as the stream's error.
 #[tokio::test]
 async fn before_init_everything_says_that_it_is_not_initialized() {
     let bridge = Bridge::new();
     let error = bridge.core().err().expect("nothing runs");
     assert_eq!(error.code, ErrorCode::NotInitialized);
     let mut stream = Stream::of(&bridge);
-    assert_eq!(stream.0.recv().await, Some(Err(error)));
+    let told = UiEventBatch {
+        events: vec![UiEvent::Error(error)],
+    };
+    assert_eq!(stream.0.recv().await, Some(Ok(told)));
+    assert_eq!(stream.0.recv().await, None, "the stream ends after it");
 }
 
 /// R2: the stored servers connect on their own after `init`. A failure of one
