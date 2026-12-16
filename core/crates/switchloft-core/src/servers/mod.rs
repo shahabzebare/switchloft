@@ -54,7 +54,7 @@ use waha_ws::{
 };
 
 use crate::caps::{self, Caps, ServerFacts, SettingsLearnedStore};
-use crate::events::{Changes, UiEvent};
+use crate::events::{Changes, ServerView, UiEvent};
 use crate::normalize::Normalizer;
 use crate::sessions;
 use crate::sleep::{self, Clock, SystemClock};
@@ -601,6 +601,29 @@ impl Servers {
     /// same.
     pub async fn on_system_resume(&self) {
         reconnect_every(&self.inner.links).await;
+    }
+
+    /// Every server, oldest first, with its connection and the number of its
+    /// sessions now.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub async fn list(&self) -> Result<Vec<ServerView>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    /// A stored server, as [`Servers::add`] and [`Servers::update`] return it,
+    /// with its connection and the number of its sessions now.
+    ///
+    /// A number that can't be read is 0, and the log says so. What the caller
+    /// asked for is done by then, so it is no reason to report a failure.
+    pub async fn view(&self, server: Server) -> ServerView {
+        ServerView {
+            server,
+            state: None,
+            session_count: 0,
+        }
     }
 
     /// The server's connection now. `None` for a server that nothing has

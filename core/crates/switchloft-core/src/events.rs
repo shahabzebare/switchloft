@@ -12,12 +12,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use switchloft_store::repo::chats::StoredChat;
-use switchloft_store::repo::servers::Server;
 use switchloft_store::repo::sessions::Session;
 use switchloft_store::{Store, StoreError, WriteConn};
 use tokio::sync::{RwLock, mpsc};
 use tracing::Instrument;
 use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
+
+pub use switchloft_store::repo::servers::Server;
 
 use crate::servers::ServerState;
 
@@ -44,13 +45,11 @@ pub struct ChatRef {
 /// `Debug` output at `info` or above.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiEvent {
-    /// This server is new, or its row or its connection changed.
+    /// This server is new, or its row, its connection or the number of its
+    /// sessions changed.
     ServerChanged {
-        /// The server as it is stored now.
-        server: Server,
-        /// Its connection now. `None` when nothing has tried to connect it
-        /// in this run.
-        state: Option<ServerState>,
+        /// The server as it is now.
+        server: ServerView,
     },
     /// This session is new, or more than its status changed.
     SessionUpsert {
@@ -89,6 +88,21 @@ pub enum UiEvent {
         /// that shows the old one switches to it.
         merged_into: Option<ChatRef>,
     },
+}
+
+/// A server for the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerView {
+    /// The stored row.
+    ///
+    /// **Secrets:** its `key_ref` is for this process only. It never goes to
+    /// the UI (Plan §4.10).
+    pub server: Server,
+    /// Its connection. `None` when nothing has tried to connect it in this
+    /// run.
+    pub state: Option<ServerState>,
+    /// How many sessions it has.
+    pub session_count: u32,
 }
 
 /// A session for the UI: its stored row without the config, which can hold a

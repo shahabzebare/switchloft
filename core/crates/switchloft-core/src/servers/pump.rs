@@ -15,7 +15,7 @@ use waha_ws::{DisconnectReason, Envelope, WsOutput, WsSignal};
 
 use super::{Inner, KeyScope, ServerOutput, ServerState, load_caps};
 use crate::caps::Caps;
-use crate::events::{Changes, UiEvent};
+use crate::events::{Changes, ServerView, UiEvent};
 use crate::sessions::LiveSessions;
 
 /// Every server's [`ServerState`], and the one way to tell the UI about a
@@ -53,7 +53,12 @@ impl States {
         match changes.store.read(move |conn| servers::get(conn, id)).await {
             Ok(Some(server)) => {
                 let state = self.get(id);
-                changes.tell(UiEvent::ServerChanged { server, state }).await;
+                let server = ServerView {
+                    server,
+                    state,
+                    session_count: 0,
+                };
+                changes.tell(UiEvent::ServerChanged { server }).await;
             }
             // It was removed.
             Ok(None) => {}

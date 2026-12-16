@@ -46,12 +46,34 @@ impl App {
     /// The next [`UiEvent::ServerChanged`], for `server`: its row and state.
     async fn server_changed(&mut self, server: ServerId) -> (Server, Option<ServerState>) {
         loop {
-            if let UiEvent::ServerChanged { server: row, state } = self.event().await
-                && row.id == server
+            if let UiEvent::ServerChanged { server: view } = self.event().await
+                && view.server.id == server
             {
-                return (row, state);
+                return (view.server, view.state);
             }
         }
+    }
+
+    /// The session counts the UI has been told about and nobody has read. No
+    /// other event may come after the last one.
+    fn told_counts(&mut self) -> Vec<u32> {
+        let told = self.told();
+        if told
+            .iter()
+            .any(|event| matches!(event, UiEvent::ServerChanged { .. }))
+        {
+            let last = told.last();
+            assert!(
+                matches!(last, Some(UiEvent::ServerChanged { .. })),
+                "{last:?}"
+            );
+        }
+        told.into_iter()
+            .filter_map(|event| match event {
+                UiEvent::ServerChanged { server } => Some(server.session_count),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Opens every socket again, and returns once the one of `server` is open.
@@ -95,6 +117,15 @@ impl App {
     fn change(&self, sql: &str) {
         self.sql().execute_batch(sql).expect("runs");
     }
+}
+
+fn changed(server: Server, state: Option<ServerState>, session_count: u32) -> UiEvent {
+    let server = ServerView {
+        server,
+        state,
+        session_count,
+    };
+    UiEvent::ServerChanged { server }
 }
 
 /// How often the mock was asked for every session.
@@ -590,13 +621,7 @@ async fn a_new_version_updates_the_server_and_what_caps_goes_by() {
             ..server
         }
     );
-    assert_eq!(
-        app.told(),
-        [UiEvent::ServerChanged {
-            server: row,
-            state: None
-        }]
-    );
+    assert_eq!(app.told(), [changed(row, None, 0)]);
     assert_eq!(
         app.caps.can(&new, None, Action::CreateChannel),
         Capability::No(Reason::LearnedUnsupported),
@@ -798,9 +823,9 @@ async fn the_ui_hears_about_each_new_state_of_a_connection() {
             .told()
             .into_iter()
             .map(|event| match event {
-                UiEvent::ServerChanged { server, state } => {
-                    assert_eq!(server.id, id);
-                    state.expect("a state")
+                UiEvent::ServerChanged { server } => {
+                    assert_eq!(server.server.id, id);
+                    server.state.expect("a state")
                 }
                 other => panic!("{what}: {other:?}"),
             })
@@ -823,10 +848,7 @@ async fn adding_a_server_tells_the_ui_about_it_and_its_sessions() {
     let server = app.added(add_server(mock.base_url())).await;
     assert_eq!(
         app.event().await,
-        UiEvent::ServerChanged {
-            server: server.clone(),
-            state: Some(ServerState::Connecting)
-        }
+        changed(server.clone(), Some(ServerState::Connecting), 2)
     );
     for (name, color) in [(SESSION, 0), (STOPPED_SESSION, 1)] {
         let UiEvent::SessionUpsert { session } = app.event().await else {
@@ -889,10 +911,7 @@ async fn the_ui_hears_about_a_rename_and_a_missing_key() {
         .expect("renames");
     assert_eq!(
         app.told(),
-        [UiEvent::ServerChanged {
-            server: renamed.clone(),
-            state: Some(ServerState::Connected)
-        }]
+        [changed(renamed.clone(), Some(ServerState::Connected), 2)]
     );
     let new_key = ServerPatch {
         api_key: Some(secret(DEFAULT_API_KEY)),
@@ -923,11 +942,11 @@ async fn the_ui_hears_about_a_rename_and_a_missing_key() {
         let told = app.told();
         assert_eq!(told.len(), expected, "{told:?}");
         for event in told {
-            let UiEvent::ServerChanged { server, state } = event else {
+            let UiEvent::ServerChanged { server } = event else {
                 panic!("{event:?}");
             };
-            assert_eq!(state, Some(ServerState::KeyMissing));
-            assert_eq!(server.name, "Office");
+            assert_eq!(server.state, Some(ServerState::KeyMissing));
+            assert_eq!(server.server.name, "Office");
         }
     }
 }
@@ -954,12 +973,68 @@ async fn the_last_event_has_the_newest_name_and_state() {
     renamed.expect("renames");
     assert_eq!(
         app.told().pop(),
-        Some(UiEvent::ServerChanged {
-            server: app.row(id).await,
-            state: Some(ServerState::AuthFailed)
-        })
+        Some(changed(app.row(id).await, Some(ServerState::AuthFailed), 0))
     );
     assert_eq!(app.row(id).await.name, "Office");
+}
+
+// ---- How many sessions a server has (spec M1-16) -----------------------------
+
+/// `ServerDto.session_count` (spec M1-16): the UI hears it whenever it
+/// changes, after the sessions themselves, and not when it doesn't.
+#[tokio::test]
+async fn the_ui_hears_how_many_sessions_a_server_has_when_that_changes() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let (server, mut pump, _) = by_hand(&app, &mock).await;
+    resync(&mut pump, server.id).await;
+    assert_eq!(app.told_counts(), [0, 2], "the connect, then its list");
+
+    let event = |session: &str, at: i64, status: &str| {
+        let body = json!({ "status": status });
+        WsOutput::Event(Box::new(Envelope {
+            session: session.to_owned(),
+            timestamp: at,
+            payload: Event::SessionStatus(serde_json::from_value(body).expect("a status")),
+            ..envelope()
+        }))
+    };
+    pump.handle(event("new", 1, "STARTING")).await;
+    assert_eq!(app.told_counts(), [3], "a session nobody knew");
+    pump.handle(event("new", 2, "WORKING")).await;
+    assert_eq!(app.told_counts(), [0; 0], "only its status");
+
+    resync(&mut pump, server.id).await;
+    assert_eq!(app.told_counts(), [3, 2], "the list doesn't have it");
+}
+
+/// What the UI asks for has the same parts as what it is told.
+#[tokio::test]
+async fn the_list_has_each_server_with_its_connection_and_its_sessions() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    assert_eq!(app.servers.list().await.expect("lists"), []);
+    let connected = app.connected(&mock).await;
+    app.settle(&mock, connected.id).await;
+    let other = Server {
+        id: ServerId::new(),
+        ..connected.clone()
+    };
+    let stored = other.clone();
+    app.store
+        .write(move |conn| servers::insert(conn, &stored))
+        .await
+        .expect("stores");
+
+    let listed = app.servers.list().await.expect("lists");
+    let view = |server, state, session_count| ServerView {
+        server,
+        state,
+        session_count,
+    };
+    let first = view(app.row(connected.id).await, Some(ServerState::Connected), 2);
+    assert_eq!(listed, [first.clone(), view(other.clone(), None, 0)]);
+    assert_eq!(app.servers.view(first.server.clone()).await, first);
 }
 
 // ---- Removing a server (R9) ------------------------------------------------------------
@@ -997,7 +1072,7 @@ async fn a_remove_tells_the_ui_that_each_session_is_gone() {
     };
     let server = app.servers.update(kept.id, rename).await.expect("renames");
     let state = Some(ServerState::Connected);
-    assert_eq!(app.event().await, UiEvent::ServerChanged { server, state });
+    assert_eq!(app.event().await, changed(server, state, 2));
     assert_eq!(app.names(kept.id).await, [SESSION, STOPPED_SESSION]);
 }
 
