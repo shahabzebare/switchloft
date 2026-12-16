@@ -7,6 +7,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::error::Error as _;
+
 use switchloft_core::StoreError;
 use switchloft_core::app::SettingError;
 use switchloft_core::servers::{
@@ -27,8 +29,16 @@ impl BridgeError {
 }
 
 impl From<StoreError> for BridgeError {
+    /// With the cause, which the error's own text leaves out: a disk that is
+    /// full, or a database from a newer app. Neither repeats a stored value.
     fn from(error: StoreError) -> Self {
-        Self::new(ErrorCode::Store, error)
+        let mut message = error.to_string();
+        let mut cause = error.source();
+        while let Some(error) = cause {
+            message = format!("{message}: {error}");
+            cause = error.source();
+        }
+        Self::new(ErrorCode::Store, message)
     }
 }
 

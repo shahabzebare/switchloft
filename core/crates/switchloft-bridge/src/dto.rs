@@ -549,39 +549,66 @@ pub enum UnsupportedReasonDto {
     Learned,
 }
 
-/// What a session may be able to do. See `switchloft_core::caps::Action` for
+/// What a session may be able to do. `switchloft_core::caps::Action` says
 /// what each one needs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
-#[allow(missing_docs)]
 pub enum ActionDto {
+    /// The chat list, the history and the contacts.
     ChatsApi,
+    /// One chat for the two ids of a person, on the server.
     Merge,
+    /// Fill a gap in every chat with one request.
     GapFillAllMessages,
+    /// Give a message its id before it is sent.
     PregeneratedMessageId,
+    /// Hear about read receipts and who is typing.
     AckPresenceEvents,
+    /// Archive a chat, and take it back.
     ArchiveChat,
+    /// Delete a chat.
     DeleteChat,
+    /// Hear that a chat was archived elsewhere.
     ChatArchiveEvent,
+    /// Star a message.
     StarMessage,
+    /// Pin a message.
     PinMessage,
+    /// Forward a message.
     Forward,
+    /// Read a contact's About text.
     ContactAbout,
+    /// Block a contact.
     BlockContact,
+    /// Hear about changed labels.
     LabelEvents,
+    /// Pair with a passkey.
     PasskeyPairing,
+    /// Know that messages to new contacts are blocked.
     ReachoutTimelock,
+    /// Know the quota for new contacts.
     MessageCapping,
+    /// Answer requests to join a group.
     GroupJoinRequests,
+    /// Send a sticker.
     SendSticker,
+    /// Show and change the tags of group members.
     MemberTags,
+    /// Follow or mute a channel.
     FollowMuteChannel,
+    /// Create a channel.
     CreateChannel,
+    /// Pick who sees a status.
     StatusAudience,
+    /// Send an event and answer one.
     EventMessages,
+    /// See the session's browser.
     SessionScreenshot,
+    /// Make API keys that reach one session.
     ScopedApiKeys,
+    /// Have more than one session on the server.
     MultipleSessions,
+    /// Send images, files, voice notes and videos.
     SendMedia,
 }
 

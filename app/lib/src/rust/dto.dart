@@ -11,36 +11,91 @@ part 'dto.freezed.dart';
 
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`
 
-/// What a session may be able to do. See `switchloft_core::caps::Action` for
+/// What a session may be able to do. `switchloft_core::caps::Action` says
 /// what each one needs.
 enum ActionDto {
+  /// The chat list, the history and the contacts.
   chatsApi,
+
+  /// One chat for the two ids of a person, on the server.
   merge,
+
+  /// Fill a gap in every chat with one request.
   gapFillAllMessages,
+
+  /// Give a message its id before it is sent.
   pregeneratedMessageId,
+
+  /// Hear about read receipts and who is typing.
   ackPresenceEvents,
+
+  /// Archive a chat, and take it back.
   archiveChat,
+
+  /// Delete a chat.
   deleteChat,
+
+  /// Hear that a chat was archived elsewhere.
   chatArchiveEvent,
+
+  /// Star a message.
   starMessage,
+
+  /// Pin a message.
   pinMessage,
+
+  /// Forward a message.
   forward,
+
+  /// Read a contact's About text.
   contactAbout,
+
+  /// Block a contact.
   blockContact,
+
+  /// Hear about changed labels.
   labelEvents,
+
+  /// Pair with a passkey.
   passkeyPairing,
+
+  /// Know that messages to new contacts are blocked.
   reachoutTimelock,
+
+  /// Know the quota for new contacts.
   messageCapping,
+
+  /// Answer requests to join a group.
   groupJoinRequests,
+
+  /// Send a sticker.
   sendSticker,
+
+  /// Show and change the tags of group members.
   memberTags,
+
+  /// Follow or mute a channel.
   followMuteChannel,
+
+  /// Create a channel.
   createChannel,
+
+  /// Pick who sees a status.
   statusAudience,
+
+  /// Send an event and answer one.
   eventMessages,
+
+  /// See the session's browser.
   sessionScreenshot,
+
+  /// Make API keys that reach one session.
   scopedApiKeys,
+
+  /// Have more than one session on the server.
   multipleSessions,
+
+  /// Send images, files, voice notes and videos.
   sendMedia,
 }
 

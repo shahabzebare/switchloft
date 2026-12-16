@@ -120,7 +120,7 @@ pub(crate) fn server(view: ServerView) -> ServerDto {
         worker_id,
         key_ref: _,
         key_scope,
-        // There is only one so far, and no SSH tunnel yet.
+        // Always the same so far, and no screen shows them.
         tls_mode: _,
         ssh_profile_id: _,
         insecure_http,
