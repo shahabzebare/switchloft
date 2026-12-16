@@ -176,6 +176,13 @@ async fn by_hand(app: &App, mock: &MockHandle) -> (Server, Pump, WahaClient) {
     (row, pump, client)
 }
 
+/// What a connect does, from the signal to the stored list.
+async fn resync(pump: &mut Pump, server: ServerId) {
+    pump.handle(WsOutput::Signal(WsSignal::Connected { server }))
+        .await;
+    within("the resync ends", pump.finish_resync()).await;
+}
+
 // ---- Resyncs (R1, R10) -------------------------------------------------------
 
 /// AC1 (R1, R10): one request per connect, and none on a timer. The blocking
@@ -299,7 +306,7 @@ async fn an_answer_that_fails_or_does_not_decode_deletes_nothing() {
         let row = app.row(server.id).await;
         let mut pump = Pump::new(&app.servers.inner, &row, KeyScope::Admin, client);
         let before = app.sessions(server.id).await;
-        within("the resync ends", pump.resync()).await;
+        resync(&mut pump, server.id).await;
         assert_eq!(app.sessions(server.id).await, before, "{body:?}");
     }
 }
@@ -396,15 +403,16 @@ async fn a_status_from_before_a_reconnect_never_beats_the_new_list() {
     assert_eq!(app.session(server.id).await.status_at, None);
 }
 
-/// More events than may wait: the socket waits with them, and nothing is
-/// lost.
+/// More events than may wait: the socket waits with the rest, while another
+/// server goes on, and nothing is lost.
 #[tokio::test]
 async fn a_burst_during_a_slow_resync_loses_nothing() {
-    let mock = mock().await;
+    let (mock, other_mock) = (mock().await, self::mock().await);
     let (mut app, server) = App::second_run(&mock).await;
     hold_next_list(&mock);
     app.servers.connect_all().await.expect("starts");
     app.expect_connected(server.id).await;
+    let other = app.connected(&other_mock).await;
     const BURST: usize = waha_ws::OUTPUT_CAPACITY + 10;
     for n in 0..BURST {
         mock.emit(SESSION, "session.status", status(&format!("STATUS_{n}")))
@@ -413,13 +421,23 @@ async fn a_burst_during_a_slow_resync_loses_nothing() {
     for _ in 0..waha_ws::OUTPUT_CAPACITY {
         within("the first ones are passed on", app.outputs.recv()).await;
     }
+    app.expect_silence(&mock, &other_mock, other.id).await;
     release_list(&mock).await;
     let last = format!("STATUS_{}", BURST - 1);
     let mut told = Vec::new();
     let reading = async {
         while statuses(&told).last() != Some(&last) {
             tokio::select! {
-                Some(event) = app.events.recv() => told.push(event),
+                Some(event) = app.events.recv() => {
+                    let about = match &event {
+                        UiEvent::SessionUpsert { session } => session.key.server,
+                        UiEvent::SessionStatus { session, .. } => session.server,
+                        _ => continue,
+                    };
+                    if about == server.id {
+                        told.push(event);
+                    }
+                }
                 Some(_) = app.outputs.recv() => {}
             }
         }
@@ -473,13 +491,34 @@ async fn an_events_account_is_known_before_the_event_is_passed_on() {
     release_list(&mock).await;
 }
 
+/// R5 with R2: the list can be older than an event that arrives before it.
+#[tokio::test]
+async fn an_account_that_arrives_before_the_list_wins() {
+    let mock = mock().await;
+    let app = App::start().await;
+    let (server, mut pump, _) = by_hand(&app, &mock).await;
+    resync(&mut pump, server.id).await;
+    pump.handle(WsOutput::Signal(WsSignal::Connected { server: server.id }))
+        .await;
+    let new = json!({ "id": "22222222222@c.us", "pushName": "New" });
+    let event = Envelope {
+        me: serde_json::from_value(new).expect("a me"),
+        ..envelope()
+    };
+    pump.handle(WsOutput::Event(Box::new(event))).await;
+    within("the resync ends", pump.finish_resync()).await;
+    let row = app.session(server.id).await;
+    assert_eq!(row.me_id, ChatId::parse("22222222222@c.us").ok());
+    assert_eq!(row.me_pushname.as_deref(), Some("New"));
+}
+
 /// The same without any event: the list names the account too.
 #[tokio::test]
 async fn a_resync_learns_the_two_ids_of_each_account() {
     let mock = mock().await;
     let mut app = App::start().await;
     let (server, mut pump, _) = by_hand(&app, &mock).await;
-    within("the resync ends", pump.resync()).await;
+    resync(&mut pump, server.id).await;
     let session = app.session(server.id).await.key;
     let canonical = app
         .normalizer
@@ -488,8 +527,12 @@ async fn a_resync_learns_the_two_ids_of_each_account() {
         .expect("looks up");
     assert_eq!(canonical.to_string(), ME);
     app.told();
-    within("the resync ends", pump.resync()).await;
-    assert_eq!(app.told(), [], "and nothing is new the next time");
+    resync(&mut pump, server.id).await;
+    let told = app.told();
+    assert!(
+        matches!(&told[..], [UiEvent::ServerChanged { .. }]),
+        "the connect, and no session: {told:?}"
+    );
 }
 
 // ---- What the server runs (R6) ------------------------------------------------------
@@ -955,7 +998,7 @@ async fn no_secret_of_a_session_is_ever_logged() {
         let client = WahaClient::new(ClientConfig::new(url.parse().expect("a URL")));
         let client = client.expect("a client");
         let mut pump = Pump::new(&app.servers.inner, &row, KeyScope::Admin, client);
-        within("the resync ends", pump.resync()).await;
+        resync(&mut pump, row.id).await;
         let challenge = json!({ "status": "PASSKEY_REQUIRED",
                                 "data": { "challenge": "CHALLENGE-SECRET" } });
         let event = || Envelope {
@@ -971,7 +1014,7 @@ async fn no_secret_of_a_session_is_ever_logged() {
             "CREATE TRIGGER refuse BEFORE UPDATE ON sessions
              BEGIN SELECT RAISE(ABORT, 'refused'); END;",
         );
-        within("the resync ends", pump.resync()).await;
+        resync(&mut pump, row.id).await;
         let later = Envelope {
             timestamp: envelope().timestamp + 1,
             ..event()

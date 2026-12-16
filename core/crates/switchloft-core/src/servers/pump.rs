@@ -123,10 +123,10 @@ impl Pump {
         let _ = self.outputs.send(ServerOutput { server, output }).await;
     }
 
-    /// One whole resync, for a test without a socket.
+    /// Waits for the list and stores it, as [`Pump::run`] does, for a test
+    /// without a socket.
     #[cfg(test)]
-    pub(super) async fn resync(&mut self) {
-        self.sessions.start_resync().await;
+    pub(super) async fn finish_resync(&mut self) {
         let listed = self.sessions.listed().await;
         self.sessions.finish_resync(listed).await;
     }
