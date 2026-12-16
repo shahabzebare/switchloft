@@ -1,7 +1,7 @@
 //! Writing `message_search` (spec R3, R4), and rebuilding it when the
 //! normalization changes (R2).
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::repo::messages::MessagePk;
 use crate::repo::settings;
@@ -23,6 +23,11 @@ const UPSERT: &str = "INSERT INTO message_search (pk, sender_name, body_norm, se
      WHERE message_search.sender_name IS NOT excluded.sender_name \
      OR message_search.body_norm IS NOT excluded.body_norm \
      OR message_search.sender_norm IS NOT excluded.sender_norm";
+
+/// The sender name for a message that absorbed a second copy of itself: its
+/// own, or the copy's when it has none. No row when neither is indexed.
+const MERGED_SENDER: &str = "SELECT sender_name FROM message_search WHERE pk IN (?1, ?2) \
+     ORDER BY sender_name IS NULL, pk = ?2 LIMIT 1";
 
 /// The next rebuild chunk: messages after a row id, with the sender name
 /// stored for them (NULL when they have no search row yet).
@@ -59,6 +64,29 @@ pub fn index_message(
     sender_name: Option<&str>,
 ) -> Result<(), StoreError> {
     write_row(conn.inner, &conn.search, pk.get(), body, sender_name)
+}
+
+/// Indexes the message `kept` again after it absorbed `dropped`, a second
+/// copy of the same message: `body` is its text now, and the sender name is
+/// the copy's when it had none. Call it before `dropped` is deleted, which
+/// removes that row from the index.
+///
+/// When neither was indexed, `kept` stays unindexed.
+pub(crate) fn index_merged(
+    conn: &WriteConn<'_>,
+    kept: MessagePk,
+    dropped: MessagePk,
+    body: Option<&str>,
+) -> Result<(), StoreError> {
+    let sender: Option<Option<String>> = conn
+        .inner
+        .prepare_cached(MERGED_SENDER)?
+        .query_row([kept.get(), dropped.get()], |row| row.get(0))
+        .optional()?;
+    match sender {
+        Some(sender) => index_message(conn, kept, body, sender.as_deref()),
+        None => Ok(()),
+    }
 }
 
 /// Normalizes and writes one `message_search` row.
@@ -242,7 +270,6 @@ mod tests {
     type SearchRow = (Option<String>, String, String);
 
     fn search_row(conn: &Connection, pk: MessagePk) -> Option<SearchRow> {
-        use rusqlite::OptionalExtension;
         conn.query_row(
             "SELECT sender_name, body_norm, sender_norm FROM message_search WHERE pk = ?1",
             [pk.get()],

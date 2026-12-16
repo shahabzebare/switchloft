@@ -1,9 +1,11 @@
-//! The mock's HTTP and WebSocket routes (P0-07, R2; M1-14; M3-02, R1 to R8).
+//! The mock's HTTP and WebSocket routes (P0-07, R2; M1-14; M2-01, R1 to R7;
+//! M3-02, R1 to R8).
 
 mod auth;
 mod chats;
 mod control;
 pub(crate) mod media;
+mod pairing;
 mod people;
 mod presence;
 mod server;
@@ -19,19 +21,34 @@ use axum::body::Bytes;
 use axum::http::StatusCode;
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use serde_json::{Map, Value, json};
 
 pub(crate) use auth::{KEY_PARAM, access, query_key};
 
-use crate::state::{Session, State};
+use crate::state::{Session, State, version_at_least};
+
+/// The first WAHA version with per-session lifecycle routes (research apps
+/// §8.3). Older ones have only the deprecated routes.
+const LIFECYCLE_SINCE: (u32, u32, u32) = (2024, 9, 1);
+/// The first version that pairs with a passkey (research sessions §7.4).
+const PASSKEY_SINCE: (u32, u32, u32) = (2026, 7, 1);
+/// The first version with `GET …/timelock` and `…/capping` (same).
+const RESTRICTIONS_SINCE: (u32, u32, u32) = (2026, 8, 1);
 
 pub(crate) fn router(state: Arc<State>) -> Router {
     // axum 0.8 path syntax is `/{param}`; `Path` decodes `%40` to `@`.
-    let api = Router::new()
+    let mut api = Router::new()
         .route("/server/version", get(server::version))
+        .route("/server/environment", get(server::environment))
         .route("/sessions", get(sessions::list))
         .route("/sessions/{session}", get(sessions::one))
+        .route("/sessions/{session}/me", get(sessions::me))
+        .route("/sessions/start", post(sessions::deprecated_start))
+        .route("/sessions/stop", post(sessions::deprecated_stop))
+        .route("/sessions/logout", post(sessions::deprecated_logout))
+        .route("/{session}/auth/qr", get(pairing::qr))
+        .route("/{session}/auth/request-code", post(pairing::request_code))
         .route("/sendSeen", post(chats::send_seen))
         .route("/files/{*name}", get(media::file))
         .route("/contacts/all", get(people::contacts))
@@ -63,14 +80,54 @@ pub(crate) fn router(state: Arc<State>) -> Router {
         )
         .route("/{session}/lids", get(people::lids))
         .route("/{session}/lids/pn/{phone_number}", get(people::lid_by_pn))
-        .route("/{session}/lids/{lid}", get(people::pn_by_lid))
+        .route("/{session}/lids/{lid}", get(people::pn_by_lid));
+    // A route that the reported version doesn't have is a 404, like any
+    // unknown path (spec M2-01, R5). `/server/*` is as young as the lifecycle
+    // routes, but stays, so that a test can always read the version.
+    let has = |since| version_at_least(&state.version, since);
+    if has(LIFECYCLE_SINCE) {
+        api = api
+            .route("/sessions", post(sessions::create))
+            .route(
+                "/sessions/{session}",
+                put(sessions::update).delete(sessions::delete),
+            )
+            .route("/sessions/{session}/start", post(sessions::start))
+            .route("/sessions/{session}/stop", post(sessions::stop))
+            .route("/sessions/{session}/restart", post(sessions::restart))
+            .route("/sessions/{session}/logout", post(sessions::logout));
+    }
+    if has(PASSKEY_SINCE) {
+        api = api
+            .route("/{session}/auth/passkey", post(pairing::assert_passkey))
+            .route("/{session}/auth/passkey/challenge", get(pairing::challenge))
+            .route(
+                "/{session}/auth/passkey/confirmation",
+                get(pairing::confirmation),
+            )
+            .route(
+                "/{session}/auth/passkey/confirm",
+                post(pairing::confirm_passkey),
+            );
+    }
+    if has(RESTRICTIONS_SINCE) {
+        api = api
+            .route("/sessions/{session}/timelock", get(sessions::timelock))
+            .route("/sessions/{session}/capping", get(sessions::capping));
+    }
+    let api = api
         .fallback(not_found)
+        // Express, under WAHA, has no 405: no route for the method is a 404.
+        .method_not_allowed_fallback(not_found)
         // `layer`, not `route_layer`: unknown /api paths need a key too (R3).
         .layer(from_fn_with_state(Arc::clone(&state), auth::require_key));
     let control = Router::new()
         .route("/emit", post(control::emit))
         .route("/fault", post(control::fault))
         .route("/requests", get(control::requests))
+        .route("/scenario", post(control::scenario))
+        .route("/advance", post(control::advance))
+        .route("/errors", post(control::errors))
         .route("/redirect/{*path}", get(control::redirect))
         .fallback(not_found)
         .layer(from_fn_with_state(
@@ -83,7 +140,8 @@ pub(crate) fn router(state: Arc<State>) -> Router {
         .route("/ping", get(server::ping))
         .route("/ws", get(ws::upgrade))
         .nest("/api", api)
-        .nest("/_mock", control)
+        .nest(CONTROL[0], control.clone())
+        .nest(CONTROL[1], control)
         .layer(from_fn_with_state(Arc::clone(&state), crate::fault::inject))
         .layer(from_fn_with_state(
             Arc::clone(&state),
@@ -91,6 +149,19 @@ pub(crate) fn router(state: Arc<State>) -> Router {
         ))
         .layer(from_fn_with_state(Arc::clone(&state), crate::log::requests))
         .with_state(state)
+}
+
+/// Where the control routes are: each answers under both prefixes. The second
+/// is the one spec M2-01 names.
+const CONTROL: [&str; 2] = ["/_mock", "/__mock"];
+
+/// The name of the control route at `path`, such as `fault`, or `None` if
+/// `path` isn't under a control prefix.
+pub(crate) fn control_route(path: &str) -> Option<&str> {
+    CONTROL.iter().find_map(|prefix| {
+        let rest = path.strip_prefix(prefix)?;
+        rest.strip_prefix('/').or(rest.is_empty().then_some(rest))
+    })
 }
 
 /// WAHA's error body shape: `{"message": …, "statusCode": …}` (research §6.1).
@@ -137,7 +208,7 @@ pub(crate) fn unknown_session(name: &str) -> Response {
     no_such_session(name).into_response()
 }
 
-fn no_such_session(name: &str) -> Failure {
+pub(crate) fn no_such_session(name: &str) -> Failure {
     Failure::new(
         StatusCode::NOT_FOUND,
         format!("Session \"{name}\" does not exist"),
@@ -258,6 +329,20 @@ mod tests {
         assert!(params(&[("limit", "x")]).parse::<usize>("limit").is_err());
         assert!(params(&[("merge", "yes")]).flag("merge").is_err());
         assert!(params(&[("session", "")]).required("session").is_err());
+    }
+
+    #[test]
+    fn control_routes_have_two_prefixes() {
+        for (path, route) in [
+            ("/_mock/fault", Some("fault")),
+            ("/__mock/fault", Some("fault")),
+            ("/_mock/redirect/a/b", Some("redirect/a/b")),
+            ("/_mock", Some("")),
+            ("/_mocking/fault", None),
+            ("/api/_mock/fault", None),
+        ] {
+            assert_eq!(control_route(path), route, "{path}");
+        }
     }
 
     #[test]

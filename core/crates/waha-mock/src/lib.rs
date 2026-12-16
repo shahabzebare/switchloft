@@ -9,7 +9,10 @@
 //! WebSocket client (spec M1-09) it can cut every socket
 //! ([`MockHandle::drop_sockets`]) and stop answering pings
 //! ([`MockHandle::set_ignore_pings`]). For adding servers (spec M1-14) it
-//! takes a second key that reaches one session only ([`ScopedKey`]).
+//! takes a second key that reaches one session only ([`ScopedKey`]). For
+//! sessions and pairing (spec M2-01) it serves the session lifecycle and
+//! pairing routes, and plays named [`Scenario`]s on its clock
+//! ([`MockHandle::start_scenario`]).
 //!
 //! ```no_run
 //! # async fn demo() -> std::io::Result<()> {
@@ -29,7 +32,9 @@ mod log;
 mod percent;
 mod request_log;
 mod routes;
+mod scenarios;
 pub mod seed;
+mod sessions;
 mod state;
 
 use std::net::SocketAddr;
@@ -38,12 +43,13 @@ use std::time::Duration;
 
 pub use clock::CLOCK_START_MS;
 pub use config::{
-    DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Engine, LogSink, MockConfig,
-    ScopedKey, Seed, UnknownEngine, UnknownSeed,
+    DEFAULT_API_KEY, DEFAULT_FILES_LIFETIME, DEFAULT_VERSION, Duplicates, Engine, LogSink,
+    MockConfig, ScopedActions, ScopedKey, Seed, UnknownEngine, UnknownSeed,
 };
 pub use fault::Fault;
 pub use foreign::ForeignOrigin;
 pub use request_log::RequestRecord;
+pub use scenarios::{Failure, Scenario, UnknownScenario};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
@@ -58,10 +64,14 @@ pub enum MockError {
     #[error("message payload is missing {0}")]
     InvalidMessage(&'static str),
     /// A fault that can't be applied: a bad route pattern (or one with `?`
-    /// or `#`), a status outside 400 to 599, a count of 0, or a barrier
-    /// count that isn't a multiple of its size.
+    /// or `#`), a bad method, a status outside 400 to 599, a count of 0, a
+    /// barrier count that isn't a multiple of its size, or a body on anything
+    /// but a status.
     #[error("invalid fault: {0}")]
     InvalidFault(String),
+    /// A scenario that can't happen on this mock's engine.
+    #[error("invalid scenario: {0}")]
+    InvalidScenario(String),
 }
 
 /// Starts mock servers.
@@ -153,9 +163,43 @@ impl MockHandle {
         self.state.now_ms()
     }
 
-    /// Moves the mock clock forward. Nothing else moves it (R5).
+    /// Moves the mock clock forward. Nothing else moves it (R5). Scenario
+    /// steps on the way are taken one by one, each at its own time.
     pub fn advance_clock(&self, by: Duration) {
         self.state.advance_clock(by);
+    }
+
+    /// Starts `scenario` on a session at once, whatever the session was doing
+    /// (spec M2-01, R9). Each step sends `session.status`.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::UnknownSession`] if no session has this name, and
+    /// [`MockError::InvalidScenario`] for [`Scenario::Passkey`] on an engine
+    /// other than GOWS.
+    pub fn start_scenario(&self, session: &str, scenario: Scenario) -> Result<(), MockError> {
+        self.state.start_scenario(session, scenario)
+    }
+
+    /// Keeps `scenario` until a session called `session` starts, and plays it
+    /// then, once. The session may not exist yet, so a test can cover create,
+    /// start and pair (Plan §6.3) from the client's side alone.
+    ///
+    /// Without a scenario, a session that isn't logged in plays
+    /// [`Scenario::QrExpire`] when it starts, and one that is goes WORKING.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::InvalidScenario`] for [`Scenario::Passkey`] on an engine
+    /// other than GOWS.
+    pub fn scenario_on_start(&self, session: &str, scenario: Scenario) -> Result<(), MockError> {
+        self.state.scenario_on_start(session, scenario)
+    }
+
+    /// The sessions that were logged out with `{"apps": {"purge": true}}`,
+    /// in order (spec M2-01, R3).
+    pub fn purged_apps(&self) -> Vec<String> {
+        self.state.purged_apps()
     }
 
     /// Sends an event envelope to every subscribed socket and returns its id.
@@ -190,8 +234,8 @@ impl MockHandle {
 
     /// Every request so far, oldest first (R7). A request is recorded once
     /// it has an answer, or with no status once the mock notices that its
-    /// client went away. Requests to `/_mock/emit`, `/_mock/fault` and
-    /// `/_mock/requests` aren't recorded. The log keeps the latest 10,000.
+    /// client went away. Requests to the control routes aren't recorded,
+    /// except `/_mock/redirect/…`. The log keeps the latest 10,000.
     pub fn requests(&self) -> Vec<RequestRecord> {
         self.state.requests.records()
     }
@@ -208,16 +252,17 @@ impl MockHandle {
 
     /// Injects `fault` into the next calls whose path matches
     /// `route_pattern`, in axum's syntax (`/api/{session}/chats/overview`,
-    /// `/api/files/{*path}`), whatever the method (R8). Routes under
-    /// `/_mock/` are never faulted, and a call to `/api/…` or `/ws` without
-    /// a key the mock knows gets its 401 without using the fault up. When
-    /// several faults match, the oldest applies.
+    /// `/api/files/{*path}`), whatever the method unless [`Fault::method`]
+    /// names one (R8). The control routes are never faulted, and a call to
+    /// `/api/…` or `/ws` without a key the mock knows gets its 401 without
+    /// using the fault up. When several faults match, the oldest applies.
     ///
     /// # Errors
     ///
     /// [`MockError::InvalidFault`] for a bad pattern (or one with `?` or
     /// `#`), a status outside 400 to 599, a count of 0, or a barrier count
-    /// that isn't a multiple of its size.
+    /// that isn't a multiple of its size. Also for a method that isn't one,
+    /// and for a body on anything but a status.
     pub fn fault(&self, route_pattern: &str, fault: Fault) -> Result<(), MockError> {
         self.state.faults.add(route_pattern, &fault)
     }
