@@ -16,6 +16,7 @@ pub mod demo;
 pub mod events;
 pub mod normalize;
 pub mod servers;
+mod sessions;
 pub mod sleep;
 
 /// The crate's package name, used by the workspace smoke tests.
