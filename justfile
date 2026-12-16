@@ -28,8 +28,9 @@ fixtures:
     @if [ -f core/Cargo.toml ]; then cd core && cargo run --release -p waha-mock --bin gen-fixtures; else echo "skipped: the Cargo workspace arrives with P0-03 (#4)"; fi
 
 # Record scrubbed fixtures from a real WAHA server, e.g. `just record-fixtures --server URL --engine GOWS --rest`. The key comes from WAHA_API_KEY. See docs/fixtures.md
+[no-cd]
 record-fixtures *ARGS:
-    @cargo run --quiet --manifest-path core/Cargo.toml -p waha-ws --features recorder --example record_fixtures -- "$@"
+    @cargo run --quiet --manifest-path "{{justfile_directory()}}/core/Cargo.toml" -p waha-ws --features recorder --example record_fixtures -- "$@"
 
 # Run all tests (Rust, Flutter, then the CI scripts)
 test: test-rust test-app test-ci
