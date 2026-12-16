@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::io;
 use std::sync::Once;
 
-use waha_types::{ChatId, WorkerInfo};
+use waha_types::{ChatId, SessionKey, WorkerInfo};
 use waha_ws::{Envelope, Event};
 
 use super::*;
@@ -25,6 +25,22 @@ impl App {
         let server = app.connected(mock).await;
         app.settle(mock, server.id).await;
         (app.restart(), server)
+    }
+
+    /// A new app whose UI has room for one event, and reads it only when the
+    /// test does.
+    async fn with_a_slow_ui() -> Self {
+        let mut app = Self::start().await;
+        let (sender, events) = mpsc::channel(1);
+        let (servers, outputs) = Servers::new(
+            app.store.clone(),
+            Arc::clone(&app.secrets) as Arc<dyn SecretStore>,
+            Arc::clone(&app.caps),
+            app.normalizer.clone(),
+            sender,
+        );
+        (app.servers, app.outputs, app.events) = (servers, outputs, events);
+        app
     }
 
     /// The next [`UiEvent::ServerChanged`], for `server`: its row and state.
@@ -946,21 +962,128 @@ async fn the_last_event_has_the_newest_name_and_state() {
     assert_eq!(app.row(id).await.name, "Office");
 }
 
+// ---- Removing a server (R9) ------------------------------------------------------------
+
+fn removed(server: ServerId, name: &str) -> UiEvent {
+    let name = name.to_owned();
+    UiEvent::SessionRemoved {
+        session: SessionKey { server, name },
+    }
+}
+
+/// R9: the sessions go with their server, and the UI hears it about each one,
+/// once it is so. It hears nothing about another server, and nothing when
+/// there was nothing to remove.
+#[tokio::test]
+async fn a_remove_tells_the_ui_that_each_session_is_gone() {
+    let (doomed_mock, kept_mock) = (mock().await, mock().await);
+    let mut app = App::start().await;
+    let doomed = app.connected(&doomed_mock).await;
+    let kept = app.connected(&kept_mock).await;
+    app.settle(&doomed_mock, doomed.id).await;
+    app.settle(&kept_mock, kept.id).await;
+    assert_eq!(app.names(doomed.id).await, [SESSION, STOPPED_SESSION]);
+
+    app.servers.remove(doomed.id).await.expect("removes");
+    for name in [SESSION, STOPPED_SESSION] {
+        assert_eq!(app.event().await, removed(doomed.id, name));
+        assert_eq!(app.names(doomed.id).await, [""; 0], "it is committed");
+    }
+
+    app.servers.remove(doomed.id).await.expect("nothing to do");
+    let rename = ServerPatch {
+        name: Some("Office".to_owned()),
+        ..ServerPatch::default()
+    };
+    let server = app.servers.update(kept.id, rename).await.expect("renames");
+    let state = Some(ServerState::Connected);
+    assert_eq!(app.event().await, UiEvent::ServerChanged { server, state });
+    assert_eq!(app.names(kept.id).await, [SESSION, STOPPED_SESSION]);
+}
+
+/// What was stored just before the remove can still be on its way to a slow
+/// UI. If it came last, the UI would show a session that is gone.
+#[tokio::test]
+async fn the_last_event_about_a_session_says_that_it_went_with_its_server() {
+    let mock = mock().await;
+    let mut app = App::with_a_slow_ui().await;
+    let (server, _, client) = by_hand(&app, &mock).await;
+    let id = server.id;
+    let inner = &app.servers.inner;
+    inner.states.tell(&inner.changes, id).await;
+    // Not in the order of the names, which the remove goes by.
+    let mut listed = client.list_sessions(false).await.expect("lists");
+    listed.sort_by(|one, other| other.name.cmp(&one.name));
+    let changes = inner.changes.clone();
+    let storing = tokio::spawn(async move {
+        changes
+            .write(move |conn| Ok(((), sessions::reconcile(conn, id, listed, true)?)))
+            .await
+    });
+    within("the sessions are stored", async {
+        while app.names(id).await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+
+    within("the remove finishes", app.servers.remove(id))
+        .await
+        .expect("removes");
+    let mut told = Vec::new();
+    for _ in 0..5 {
+        told.push(match app.event().await {
+            UiEvent::ServerChanged { .. } => "the server".to_owned(),
+            UiEvent::SessionUpsert { session } => format!("{} is new", session.key.name),
+            UiEvent::SessionRemoved { session } => format!("{} is gone", session.name),
+            other => panic!("{other:?}"),
+        });
+    }
+    assert_eq!(
+        told,
+        [
+            "the server",
+            "sales is new",
+            "default is new",
+            "default is gone",
+            "sales is gone"
+        ]
+    );
+    within("the write ends", storing)
+        .await
+        .expect("no panic")
+        .expect("stores");
+}
+
+/// A stored session that can't be read must not keep its server in the list
+/// for good.
+#[tokio::test]
+async fn a_server_with_a_session_that_does_not_decode_can_be_removed() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let server = app.connected(&mock).await;
+    app.settle(&mock, server.id).await;
+    app.change("UPDATE sessions SET me_id = 'nobody' WHERE name = 'default'");
+    let id = server.id;
+    let list = app
+        .store
+        .read(move |conn| sessions_repo::list_by_server(conn, id));
+    let error = list.await.expect_err("the row doesn't decode");
+    assert!(matches!(error, StoreError::Corrupt { .. }), "{error:?}");
+
+    app.servers.remove(id).await.expect("removes");
+    for name in [SESSION, STOPPED_SESSION] {
+        assert_eq!(app.event().await, removed(id, name));
+    }
+    app.assert_nothing_stored("after the remove").await;
+}
+
 /// While the UI is slow, removing a server still works: nothing waits for the
 /// UI with the list of sockets locked.
 #[tokio::test]
 async fn a_remove_does_not_wait_for_a_slow_ui() {
     let mock = mock().await;
-    let mut app = App::start().await;
-    let (full, _unread) = mpsc::channel(1);
-    let (servers, _outputs) = Servers::new(
-        app.store.clone(),
-        Arc::clone(&app.secrets) as Arc<dyn SecretStore>,
-        Arc::clone(&app.caps),
-        app.normalizer.clone(),
-        full,
-    );
-    app.servers = servers;
+    let app = App::with_a_slow_ui().await;
     let server = app.added(add_server(mock.base_url())).await;
     within("the remove finishes", app.servers.remove(server.id))
         .await
