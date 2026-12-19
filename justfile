@@ -43,10 +43,11 @@ test-rust:
 test-app *ARGS:
     @if [ -f app/pubspec.yaml ]; then cd app && flutter test {{ARGS}}; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
 
-# Test the CI scripts in tools/ci against fake build folders
+# Test the CI scripts in tools/ci (the cargokit cache scripts against fake build folders, and the ci-ok check)
 test-ci:
     @sh tools/ci/cargokit-cache-report.test.sh
     @sh tools/ci/cargokit-cache-prune.test.sh
+    @sh tools/ci/ci-ok.test.sh
 
 # Exits with 1 when an endpoint or event we use changed, and 2 when a file can't
 # be read. `--full FILE` also writes every change to FILE.
