@@ -27,7 +27,7 @@ void main() {
 
   // It comes before the test that starts the core: there is one per process.
   test('before init, the stream says that the core is not running', () async {
-    await RustLib.init();
+    if (!RustLib.instance.initialized) await RustLib.init();
     const CoreApi core = RustCoreApi();
     final batches = await core.uiEvents().toList().timeout(
       const Duration(seconds: 10),
