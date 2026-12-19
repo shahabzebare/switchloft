@@ -40,9 +40,11 @@ const MAX_CONSONANTS: usize = 4;
 /// The words of known field names: those of the fixtures, of the pinned
 /// OpenAPI document and of `docs/research/`, and general words for what else
 /// WhatsApp's messages hold. A word here says nothing about what WAHA sends.
-/// It only says that the word itself identifies nobody. A word that is also a
-/// first name is here only where a field needs it (`page`, `star`); others,
-/// such as `mark`, `max` and `will`, stay out.
+/// It only says that the word itself identifies nobody. Some words are also
+/// names, such as `page`, `star`, `lottie`, `long`, `ping`, `blue`, `ai` and
+/// `banner`: they are here because a field needs them, and such a name stays
+/// as a key, also in JSON typed inside a string. Others, such as `mark`, `max`
+/// and `will`, stay out.
 ///
 /// If a capture shows `key-A` where a field name should be, add its words.
 const WORDS: &str = "
