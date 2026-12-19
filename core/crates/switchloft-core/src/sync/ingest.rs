@@ -601,25 +601,35 @@ impl Worker {
     }
 
     /// Learns the pairs of ids that payloads carry (#66, R3), before the
-    /// batch files anything under them.
+    /// batch files anything under them. All of a session's pairs go in one
+    /// call, so one read and at most one write: each write waits for the
+    /// store's batch window, and everything queued here waits with it.
     async fn learn_pairs(&self, works: &[Work]) {
-        let mut seen = HashSet::new();
+        let mut sessions: Vec<(&SessionKey, Vec<(ChatId, ChatId)>)> = Vec::new();
         for work in works {
             let What::Messages(messages) = &work.what else {
                 continue;
             };
-            for (lid, pn) in messages.iter().filter_map(|message| message.pair.as_ref()) {
-                if !seen.insert((&work.session, lid, pn)) {
-                    continue;
-                }
-                let learned = self
-                    .normalizer
-                    .learn_alias(&work.session, lid.clone(), pn.clone(), AliasSource::Payload)
-                    .await;
-                if let Err(error) = learned {
-                    let server = work.session.server;
-                    tracing::warn!(%server, %error, "a sender's two ids were not learned");
-                }
+            let pairs = messages.iter().filter_map(|message| message.pair.clone());
+            match sessions
+                .iter_mut()
+                .find(|(session, _)| *session == &work.session)
+            {
+                Some((_, known)) => known.extend(pairs),
+                None => sessions.push((&work.session, pairs.collect())),
+            }
+        }
+        for (session, pairs) in sessions {
+            if pairs.is_empty() {
+                continue;
+            }
+            let learned = self
+                .normalizer
+                .learn_aliases(session, pairs, AliasSource::Payload)
+                .await;
+            if let Err(error) = learned {
+                let server = session.server;
+                tracing::warn!(%server, %error, "senders' two ids were not learned");
             }
         }
     }

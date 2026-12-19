@@ -186,6 +186,34 @@ impl Normalizer {
         Ok(outcomes.pop())
     }
 
+    /// [`Normalizer::learn_alias`] for many pairs `(lid, phone id)` of one
+    /// session: one read, and at most one write, for all of them. Each write
+    /// waits for the store's batch window, so a caller with several pairs
+    /// passes them here together. A pair that isn't one `@lid` and one phone
+    /// id is left out, and so is a repeat. Returns the merges, in the order
+    /// of the pairs.
+    ///
+    /// # Errors
+    ///
+    /// As [`Normalizer::learn_alias`]. Nothing was learned then.
+    pub(crate) async fn learn_aliases(
+        &self,
+        session: &SessionKey,
+        pairs: Vec<(ChatId, ChatId)>,
+        source: AliasSource,
+    ) -> Result<Vec<MergeOutcome>, NormalizeError> {
+        let mut seen = HashSet::new();
+        let pairs: Vec<_> = pairs
+            .iter()
+            .filter_map(|(lid, pn)| aliases::person_pair(lid, pn))
+            .filter(|pair| seen.insert(pair.clone()))
+            .collect();
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.learn(session, pairs, source).await
+    }
+
     /// The canonical id, like [`Normalizer::canonical`], but asks the server
     /// for the phone number behind a `@lid` nobody has told us about:
     /// `GET /api/{session}/lids/{lid}` (R3). The `@lid` itself comes back
