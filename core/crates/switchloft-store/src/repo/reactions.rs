@@ -41,12 +41,15 @@ const LIST: &str = "SELECT sender_id, emoji, ts FROM reactions WHERE message_pk 
 ///
 /// A foreign key violation when no message has `pk`, or any SQLite error.
 pub fn set(conn: &WriteConn<'_>, pk: MessagePk, reaction: &Reaction) -> Result<bool, StoreError> {
-    let changed = conn.inner.prepare_cached(UPSERT)?.execute(rusqlite::params![
-        pk.get(),
-        reaction.sender_id.to_string(),
-        reaction.emoji,
-        reaction.ts
-    ])?;
+    let changed = conn
+        .inner
+        .prepare_cached(UPSERT)?
+        .execute(rusqlite::params![
+            pk.get(),
+            reaction.sender_id.to_string(),
+            reaction.emoji,
+            reaction.ts
+        ])?;
     Ok(changed > 0)
 }
 

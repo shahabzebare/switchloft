@@ -54,12 +54,14 @@ pub fn record(conn: &WriteConn<'_>, pk: MessagePk, receipt: &Receipt) -> Result<
     if stored == Some(ack) {
         return Ok(false);
     }
-    conn.inner.prepare_cached(UPSERT)?.execute(rusqlite::params![
-        pk.get(),
-        participant,
-        ack.code(),
-        receipt.ts
-    ])?;
+    conn.inner
+        .prepare_cached(UPSERT)?
+        .execute(rusqlite::params![
+            pk.get(),
+            participant,
+            ack.code(),
+            receipt.ts
+        ])?;
     Ok(true)
 }
 
