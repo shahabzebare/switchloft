@@ -11,7 +11,8 @@
 //! The request itself runs in the task behind the server's socket
 //! ([`LiveSessions`](super::LiveSessions)), which stores the answer in order
 //! with the events (R7, R8). A 403 teaches the registry that the server's key
-//! may not do the action (R6).
+//! may not do the action (R6). The action is recorded as started once that
+//! task has the request, and only then (R9).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -53,8 +54,8 @@ pub enum SessionAction {
 pub struct StartedAction {
     /// The action.
     pub action: SessionAction,
-    /// When its request was sent, by this computer's clock, in Unix
-    /// **milliseconds**.
+    /// When its request was handed to the task that sends it at once, by
+    /// this computer's clock, in Unix **milliseconds**.
     pub at_ms: i64,
 }
 
@@ -75,8 +76,9 @@ pub enum ActionError {
     #[error("the API key may not do this")]
     Forbidden(ApiError),
     /// The server has no running connection: its key is missing or can't be
-    /// read, or it was changed or removed while the request was out. In the
-    /// last case the server may have done it all the same.
+    /// read, and nothing was sent or recorded (R9). Or it was changed or
+    /// removed while the request was out: then the server may have done it
+    /// all the same, and the action is recorded as started.
     #[error("the server isn't connected")]
     NoConnection,
     /// The request failed in another way.
@@ -148,9 +150,7 @@ pub(crate) async fn action(
     }
     let routes = caps.can(&server, Some(&facts), Action::LifecycleRoutes);
     let call = Call::of(action, &routes);
-    servers.action_log().record(session, action);
-    tracing::info!(server = %session.server, ?call, "a session action starts");
-    match servers.call(session, call).await {
+    match servers.call(session, action, call).await {
         None => Err(ActionError::NoConnection),
         Some(Ok(())) => Ok(()),
         Some(Err(error @ ApiError::Forbidden { .. })) => Err(ActionError::Forbidden(error)),

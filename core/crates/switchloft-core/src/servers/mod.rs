@@ -54,7 +54,7 @@ use waha_ws::{ApiKey, Backoff, Scope, WsClient, WsConfig, WsError, WsHandle, WsO
 use crate::caps::{self, Caps, ServerFacts, SessionFacts, SettingsLearnedStore};
 use crate::events::{Changes, ServerView, UiEvent};
 use crate::normalize::Normalizer;
-use crate::sessions::{self, ActionLog, Call, CallRequest, StartedAction};
+use crate::sessions::{self, ActionLog, Call, CallRequest, SessionAction, StartedAction};
 use crate::sleep::{self, Clock, SystemClock, Wakes};
 use probe::{Probed, Progress, Target};
 use pump::{Pump, States};
@@ -775,11 +775,6 @@ impl Servers {
         self.inner.started.last(session)
     }
 
-    /// Where [`sessions::action`] records what it starts.
-    pub(crate) fn action_log(&self) -> &ActionLog {
-        &self.inner.started
-    }
-
     /// The capability registry.
     pub(crate) fn caps(&self) -> &Caps {
         &self.inner.caps
@@ -806,23 +801,35 @@ impl Servers {
         reading.await
     }
 
-    /// Sends a lifecycle request for `session` through the task behind its
-    /// server's socket, and waits until its answer is stored. `None` when the
-    /// server has no socket, or when it stopped before the answer: a server
-    /// that was changed or removed in the meantime.
+    /// Sends `call`, the request for `action`, for `session` through the task
+    /// behind its server's socket, and waits until its answer is stored.
+    ///
+    /// `action` is recorded as started once that task has the request, and
+    /// only then (spec M2-02, R9): an action that was never sent didn't
+    /// start.
+    ///
+    /// `None` when the server has no socket, and nothing was sent or
+    /// recorded. Also `None` when the task stopped before the answer: a
+    /// server that was changed or removed in the meantime.
     pub(crate) async fn call(
         &self,
         session: &SessionKey,
+        action: SessionAction,
         call: Call,
     ) -> Option<Result<(), ApiError>> {
         let calls = {
             let links = self.inner.links.lock().await;
             links.get(&session.server)?.calls.clone()
         };
+        // Room in the task's queue first. Handing the request over can't fail
+        // then, so the action is recorded only when it is handed over, and
+        // before the task can send it.
+        let permit = calls.reserve().await.ok()?;
+        self.inner.started.record(session, action);
+        tracing::info!(server = %session.server, ?call, "a session action starts");
         let (reply, outcome) = oneshot::channel();
         let name = session.name.clone();
-        let request = CallRequest { name, call, reply };
-        calls.send(request).await.ok()?;
+        permit.send(CallRequest { name, call, reply });
         outcome.await.ok()
     }
 }
