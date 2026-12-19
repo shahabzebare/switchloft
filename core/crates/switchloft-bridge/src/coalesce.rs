@@ -11,10 +11,12 @@
 //! the newest one is enough, but for these cases:
 //! - A status says nothing about the rest of its session. So a status that
 //!   comes after a whole session goes into it.
-//! - A removal stays. A status after it is dropped: the core sends one only
-//!   for a session it has stored. A whole session after it comes back, and
-//!   goes after the removal, so that Dart drops the old one first. If that one
-//!   goes again in the same batch, Dart hears the removal twice.
+//! - A removal stays. The core sends a session's events in the order it
+//!   stores them, and a status only for a session it has stored, so what comes
+//!   after a removal is a whole session. A status that comes after a removal
+//!   anyway is old, and is dropped. A whole session means that the session is
+//!   back: it goes after the removal, so that Dart drops the old one first. If
+//!   it goes again in the same batch, Dart may hear the removal twice.
 //! - Two errors are two things, unless they say the same.
 //!
 //! **A removed server.** What the core had already said about it can still be
@@ -212,9 +214,10 @@ impl Key {
 /// The events that wait for the next batch.
 #[derive(Default)]
 struct Pending {
-    /// In the order their things first changed.
+    /// In the order their things first changed. A session that came back is
+    /// where it came back, after its removal.
     events: Vec<UiEvent>,
-    /// Where the event of each thing is in `events`.
+    /// Where the newest event of each thing is in `events`.
     places: HashMap<Key, usize>,
     /// When the first of them came. `None` while there are none.
     since: Option<Instant>,
@@ -275,8 +278,11 @@ impl Pending {
     }
 }
 
-/// Puts a newer event about the same thing over the one that waits. Returns
-/// the event instead when it has to come after the one that waits.
+/// Puts a newer event about the same thing over the one that waits, or into
+/// it: a status into its whole session. Drops a status of a session that is
+/// gone. Returns the event instead when it has to come after the one that
+/// waits: a session that is back after its removal.
+#[must_use = "an event it returns goes after the one that waits"]
 fn merge(before: &mut UiEvent, event: UiEvent) -> Option<UiEvent> {
     match (before, event) {
         (

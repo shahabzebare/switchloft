@@ -1110,7 +1110,12 @@ sealed class UiEvent with _$UiEvent {
 
 /// What changed since the last batch.
 class UiEventBatch {
-  /// One event for each thing that changed, never none.
+  /// What changed, never none. Apply the events in this order.
+  ///
+  /// Mostly one event for each thing that changed. A session that went and
+  /// came back has its `SessionRemoved` first, then its `SessionUpsert`. One
+  /// that also went again may have `SessionRemoved` twice: a removal of a
+  /// session that is gone already changes nothing.
   final List<UiEvent> events;
 
   const UiEventBatch({required this.events});

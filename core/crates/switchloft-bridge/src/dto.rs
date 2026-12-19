@@ -630,12 +630,18 @@ pub struct SettingDto {
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub struct UiEventBatch {
-    /// One event for each thing that changed, never none.
+    /// What changed, never none. Apply the events in this order.
+    ///
+    /// Mostly one event for each thing that changed. A session that went and
+    /// came back has its `SessionRemoved` first, then its `SessionUpsert`. One
+    /// that also went again may have `SessionRemoved` twice: a removal of a
+    /// session that is gone already changes nothing.
     pub events: Vec<UiEvent>,
 }
 
 /// One change. Each event has everything there is to know about its thing, so
-/// the last one is enough.
+/// the last one is enough, but for a `SessionRemoved`: see
+/// [`UiEventBatch::events`].
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub enum UiEvent {
