@@ -1,0 +1,222 @@
+---
+source: crates/switchloft-core/src/sync/ingest/tests.rs
+expression: "render(&chats, &rows, &cases)"
+---
+chat 22222222222@c.us: name None, last_ts 1767225667, last message Some("reply-no-id")
+chat 120363000000000001@g.us: name None, last_ts 1767225625, last message Some("group-text")
+
+document:
+  msg_id: false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA5
+  short_id: AAAAAAAAAAAAAAAAAAA5
+  chat_id: 22222222222@c.us
+  sender_id: Some("22222222222@c.us")
+  from_me: false
+  ts: 1767225623
+  kind: document
+  body: Some("")
+  has_media: true
+  quoted_msg_id: None
+  quoted_body: None
+  ack: Some(Device)
+  edited_at: None
+  revoked: false
+  source: None
+  extra_json: None
+
+formatted-text:
+  msg_id: false_22222222222@c.us_AAAAAAAAAAAAAAAAAA12
+  short_id: AAAAAAAAAAAAAAAAAA12
+  chat_id: 22222222222@c.us
+  sender_id: Some("22222222222@c.us")
+  from_me: false
+  ts: 1767225663
+  kind: text
+  body: Some("*bold* _italic_ ~strike~ ```mono```")
+  has_media: false
+  quoted_msg_id: None
+  quoted_body: None
+  ack: Some(Device)
+  edited_at: None
+  revoked: false
+  source: None
+  extra_json: None
+
+group-text:
+  msg_id: false_120363000000000001@g.us_AAAAAAAAAAAAAAAAAAA6_100000000000099@lid
+  short_id: AAAAAAAAAAAAAAAAAAA6
+  chat_id: 120363000000000001@g.us
+  sender_id: Some("100000000000099@lid")
+  from_me: false
+  ts: 1767225625
+  kind: text
+  body: Some("Hello group")
+  has_media: false
+  quoted_msg_id: None
+  quoted_body: None
+  ack: Some(Device)
+  edited_at: None
+  revoked: false
+  source: None
+  extra_json: None
+
+image:
+  msg_id: false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA3
+  short_id: AAAAAAAAAAAAAAAAAAA3
+  chat_id: 22222222222@c.us
+  sender_id: Some("22222222222@c.us")
+  from_me: false
+  ts: 1767225621
+  kind: image
+  body: Some("Look at this")
+  has_media: true
+  quoted_msg_id: None
+  quoted_body: None
+  ack: Some(Device)
+  edited_at: None
+  revoked: false
+  source: None
+  extra_json: None
+
+location:
+  msg_id: false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA8
+  short_id: AAAAAAAAAAAAAAAAAAA8
+  chat_id: 22222222222@c.us
+  sender_id: Some("22222222222@c.us")
+  from_me: false
+  ts: 1767225665
+  kind: location
+  body: Some("")
+  has_media: false
+  quoted_msg_id: None
+  quoted_body: None
+  ack: Some(Device)
+  edited_at: None
+  revoked: false
+  source: None
+  extra_json: Some("{\"location\":{\"address\":null,\"description\":null,\"latitude\":\"38.89372\",\"live\":false,\"longitude\":\"-77.09697\",\"name\":\"Our office\",\"thumbnail\":null,\"url\":null}}")
+
+own-api:
+  msg_id: true_22222222222@c.us_AAAAAAAAAAAAAAAAAA10
+  short_id: AAAAAAAAAAAAAAAAAA10
+  chat_id: 22222222222@c.us
+  sender_id: None
+  from_me: true
+  ts: 1767225624
+  kind: text
+  body: Some("Sent from the API")
+  has_media: false
+  quoted_msg_id: None
+  quoted_body: None
+  ack: Some(Server)
+  edited_at: None
+  revoked: false
+  source: Some("api")
+  extra_json: None
+
+reply:
+  msg_id: false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA2
+  short_id: AAAAAAAAAAAAAAAAAAA2
+  chat_id: 22222222222@c.us
+  sender_id: Some("22222222222@c.us")
+  from_me: false
+  ts: 1767225620
+  kind: text
+  body: Some("Sounds good")
+  has_media: false
+  quoted_msg_id: Some("AAAAAAAAAAAAAAAAAAA9")
+  quoted_body: Some("Check this out!")
+  ack: Some(Device)
+  edited_at: None
+  revoked: false
+  source: None
+  extra_json: None
+
+reply-no-id:
+  msg_id: false_22222222222@c.us_AAAAAAAAAAAAAAAAAA14
+  short_id: AAAAAAAAAAAAAAAAAA14
+  chat_id: 22222222222@c.us
+  sender_id: Some("22222222222@c.us")
+  from_me: false
+  ts: 1767225667
+  kind: text
+  body: Some("Agreed")
+  has_media: false
+  quoted_msg_id: None
+  quoted_body: Some("Check this out!")
+  ack: Some(Device)
+  edited_at: None
+  revoked: false
+  source: None
+  extra_json: None
+
+text:
+  msg_id: false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA1
+  short_id: AAAAAAAAAAAAAAAAAAA1
+  chat_id: 22222222222@c.us
+  sender_id: Some("22222222222@c.us")
+  from_me: false
+  ts: 1767225619
+  kind: text
+  body: Some("Hi there!")
+  has_media: false
+  quoted_msg_id: None
+  quoted_body: None
+  ack: Some(Device)
+  edited_at: None
+  revoked: false
+  source: None
+  extra_json: None
+
+vcard:
+  msg_id: false_22222222222@c.us_AAAAAAAAAAAAAAAAAA13
+  short_id: AAAAAAAAAAAAAAAAAA13
+  chat_id: 22222222222@c.us
+  sender_id: Some("22222222222@c.us")
+  from_me: false
+  ts: 1767225666
+  kind: vcard
+  body: Some("")
+  has_media: false
+  quoted_msg_id: None
+  quoted_body: None
+  ack: Some(Device)
+  edited_at: None
+  revoked: false
+  source: None
+  extra_json: Some("{\"vCards\":[\"BEGIN:VCARD\\nVERSION:3.0\\nFN:Jane Doe\\nORG:Company Name;\\nTEL;type=CELL;type=VOICE;waid=22222222222:+22222222222\\nEND:VCARD\"]}")
+
+video:
+  msg_id: false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA7
+  short_id: AAAAAAAAAAAAAAAAAAA7
+  chat_id: 22222222222@c.us
+  sender_id: Some("22222222222@c.us")
+  from_me: false
+  ts: 1767225664
+  kind: video
+  body: Some("A clip")
+  has_media: true
+  quoted_msg_id: None
+  quoted_body: None
+  ack: Some(Device)
+  edited_at: None
+  revoked: false
+  source: None
+  extra_json: None
+
+voice:
+  msg_id: false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA4
+  short_id: AAAAAAAAAAAAAAAAAAA4
+  chat_id: 22222222222@c.us
+  sender_id: Some("22222222222@c.us")
+  from_me: false
+  ts: 1767225622
+  kind: voice
+  body: Some("")
+  has_media: true
+  quoted_msg_id: None
+  quoted_body: None
+  ack: Some(Device)
+  edited_at: None
+  revoked: false
+  source: None
+  extra_json: None

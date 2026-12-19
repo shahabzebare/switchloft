@@ -98,19 +98,63 @@ impl MessageKind {
 
 /// The kind of `message`, which `engine` sent. See the module docs.
 pub fn infer(engine: Engine, message: &WaMessage) -> MessageKind {
-    let _ = (engine, message);
-    MessageKind::Unknown
+    if message.has_media
+        && let Some(kind) = message.media.as_ref().and_then(media_kind)
+    {
+        return kind;
+    }
+    if message.location.is_some() {
+        return MessageKind::Location;
+    }
+    if message.v_cards.as_ref().is_some_and(|cards| !cards.is_empty()) {
+        return MessageKind::VCard;
+    }
+    if let Some(kind) = engine_kind(engine, &message.data) {
+        return kind;
+    }
+    let has_text = message.body.as_ref().is_some_and(|body| !body.is_empty());
+    if has_text && !message.has_media {
+        MessageKind::Text
+    } else {
+        MessageKind::Unknown
+    }
 }
 
-/// The kind a media's mimetype names.
+/// The kind a media's mimetype names: its type, before any parameter, in any
+/// case. `None` without a `type/subtype`.
 fn media_kind(media: &WaMedia) -> Option<MessageKind> {
-    let _ = media;
-    None
+    let mut parts = media.mimetype.as_deref()?.split(';');
+    let essence = parts.next()?.trim().to_ascii_lowercase();
+    let (top, _) = essence.split_once('/')?;
+    Some(match top {
+        "image" => MessageKind::Image,
+        "video" => MessageKind::Video,
+        "audio" if essence == "audio/ogg" && is_opus(parts) => MessageKind::Voice,
+        "audio" => MessageKind::Audio,
+        "" => return None,
+        _ => MessageKind::Document,
+    })
 }
 
-/// The kind an engine's `_data` marks. None is read: see the module docs.
-fn engine_kind(engine: Engine, data: &Value) -> Option<MessageKind> {
-    let _ = (engine, data, media_kind);
+/// Whether the mimetype's parameters name the Opus codec:
+/// `codecs=opus`, quoted or not, in any case.
+fn is_opus<'a>(mut parameters: impl Iterator<Item = &'a str>) -> bool {
+    parameters.any(|parameter| {
+        parameter.split_once('=').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("codecs")
+                && value
+                    .trim()
+                    .trim_matches('"')
+                    .split(',')
+                    .any(|codec| codec.trim().eq_ignore_ascii_case("opus"))
+        })
+    })
+}
+
+/// The kind an engine's `_data` marks. None is read yet: see the module
+/// docs. #210 adds one adapter per engine here, for the markers the real
+/// captures show.
+fn engine_kind(_engine: Engine, _data: &Value) -> Option<MessageKind> {
     None
 }
 

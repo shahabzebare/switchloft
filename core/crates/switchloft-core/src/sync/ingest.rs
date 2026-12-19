@@ -5,28 +5,73 @@
 //! `group.v2.participants`, with [`Origin::Live`]), and pages of messages
 //! from REST ([`Ingest::page`], tagged [`Origin::GapFill`],
 //! [`Origin::Initial`] or [`Origin::History`]).
+//!
+//! **A message** is filed under the chat its full id names (`fromMe ? to :
+//! from` when the id is only the bare id), and in a group under the sender
+//! that `participant`, else `author`, else the id names. Both go through
+//! #66's canonical ids, and a pair the payload carries (GOWS `SenderAlt`) is
+//! learned first. Its kind comes from [`kinds`](super::kinds). The row, the
+//! chat's last message and the search index are written together, keyed by
+//! `msg_id`: a message that comes again updates its row, but never lowers its
+//! ack, undoes a revoke, or puts back the text from before an edit (R4).
+//!
+//! **Groups.** `group.v2.join` adds the group's chat with its subject,
+//! `group.v2.update` renames it, and `group.v2.participants` writes one
+//! [`MessageKind::System`] row with the action and the members' ids. An exact
+//! repeat (WAHA can send one's own join or leave twice) is the same row.
+//!
+//! **Batches.** One task writes everything, in order. It takes what comes in
+//! the [`WINDOW`] after a batch's first item, up to [`MAX_MESSAGES`], and
+//! writes it in one operation, so in one writer transaction. Each event or
+//! page has a savepoint of its own: one that fails is rolled back alone, and
+//! a page that fails is stored not at all. The [`TxHook`]s run in that
+//! transaction after each message. Once it is committed, the UI hears
+//! [`UiEvent::MessagesUpsert`] and [`UiEvent::ChatsUpsert`] with each row
+//! once, by its pk, and every new or changed row is published as an
+//! [`Ingested`].
+//!
+//! **Accounts.** An event names the account it came for (`me`). One that is
+//! no longer the session's is not stored (spec M1-15b): its rows would land in
+//! the new account's chats. A page has no `me`; its caller fetched it for the
+//! account the session has.
+//!
+//! **Privacy:** what goes through here is message text and phone numbers. It
+//! is logged at `debug` at most, and never its content.
 
 #[cfg(test)]
 mod tests;
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use switchloft_store::repo::messages::MessagePk;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use switchloft_store::repo::aliases;
+use switchloft_store::repo::chats::{self, Chat, StoredChat};
+use switchloft_store::repo::messages::{self, Message, MessagePk};
+use switchloft_store::search;
 use switchloft_store::{StoreError, WriteConn};
 use tokio::sync::{broadcast, mpsc, oneshot};
-use waha_types::{Engine, ServerId, SessionKey, WaMessage};
-use waha_ws::Envelope;
+use tokio::time::{Instant, sleep_until};
+use waha_types::{
+    Ack, ChatId, Engine, GroupParticipant, MeInfo, MessageId, ServerId, SessionKey, WaMessage,
+    WahaEnvironment,
+};
+use waha_ws::{Envelope, Event, GroupParticipantsEvent, ParticipantsChange};
 
-use crate::events::{Changes, ChatRef, StoredMessage};
-use crate::normalize::Normalizer;
+use super::kinds::{self, MessageKind};
+use crate::events::{Changes, ChatRef, StoredMessage, UiEvent};
+use crate::normalize::{AliasSource, Normalizer, sender_lid_pair, without_device};
+use crate::sessions::is_current_account;
 
-/// How long a batch waits for more after its first item (CLAUDE.md, Plan
-/// §4.5): everything that comes for one chat in this time is one
-/// [`UiEvent::ChatsUpsert`](crate::events::UiEvent::ChatsUpsert).
+/// How long a batch waits for more after its first item (Plan §2,
+/// Threading; §4.5): everything that comes for one chat in this time is one
+/// [`UiEvent::ChatsUpsert`].
 pub const WINDOW: Duration = Duration::from_millis(16);
 
-/// The most messages one batch writes.
+/// The most messages one batch writes (Plan §4.5). A page counts with all
+/// of its messages, and is never split.
 pub const MAX_MESSAGES: usize = 500;
 
 /// How many items may wait for the task. With more, [`Ingest::event`] and
@@ -70,7 +115,8 @@ pub struct Ingested {
 /// (R7): unread counts (#70) and patches that waited for their message (#68).
 pub trait TxHook: Send + Sync {
     /// Called once for each message of a batch, in order, also for one that
-    /// changed nothing. An error rolls the batch back.
+    /// changed nothing. The message's chat is stored by then. An error rolls
+    /// back the event or page the message came with.
     ///
     /// # Errors
     ///
@@ -85,15 +131,21 @@ pub trait TxHook: Send + Sync {
 }
 
 /// Why a page wasn't stored.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum IngestError {
-    /// The database failed.
+    /// The database failed. It is shared by everything that was in the batch.
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(Arc<StoreError>),
     /// The app is shutting down.
     #[error("ingest has stopped")]
     Stopped,
+}
+
+impl From<StoreError> for IngestError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(Arc::new(error))
+    }
 }
 
 /// The ingest task's other end. Clones share it; once every clone is dropped,
@@ -104,30 +156,25 @@ pub struct Ingest {
     signals: broadcast::Sender<Ingested>,
 }
 
-/// One unit of work: an event, or a page.
-struct Item {
-    reply: Option<oneshot::Sender<Result<Vec<Ingested>, IngestError>>>,
-}
-
 impl Ingest {
     /// Starts the task. It writes through `changes`, so the UI hears about
-    /// every batch once it is committed, and runs `hooks` in each batch's
-    /// transaction, in this order.
+    /// every batch once it is committed, learns the pairs payloads carry with
+    /// `normalizer`, and runs `hooks` in each batch's transaction, in this
+    /// order.
     pub(crate) fn start(
         changes: Changes,
         normalizer: Normalizer,
         hooks: Vec<Arc<dyn TxHook>>,
     ) -> Self {
-        let (queue, mut items) = mpsc::channel::<Item>(QUEUE_CAPACITY);
+        let (queue, items) = mpsc::channel(QUEUE_CAPACITY);
         let (signals, _) = broadcast::channel(SIGNAL_CAPACITY);
-        let _ = (changes, normalizer, hooks);
-        tokio::spawn(async move {
-            while let Some(item) = items.recv().await {
-                if let Some(reply) = item.reply {
-                    let _ = reply.send(Ok(Vec::new()));
-                }
-            }
-        });
+        let worker = Worker {
+            changes,
+            normalizer,
+            hooks: hooks.into(),
+            signals: signals.clone(),
+        };
+        tokio::spawn(worker.run(items));
         Self { queue, signals }
     }
 
@@ -138,14 +185,68 @@ impl Ingest {
     }
 
     /// Queues an event from `server`'s socket ([`Origin::Live`]). Other events
-    /// are ignored. It waits while the queue is full.
+    /// are ignored, and so is a message without an id that can name it. It
+    /// waits while the queue is full.
     pub async fn event(&self, server: ServerId, envelope: Envelope) {
-        let _ = (server, envelope);
+        let Envelope {
+            timestamp,
+            session,
+            me,
+            engine,
+            environment,
+            payload,
+            ..
+        } = envelope;
+        let session = SessionKey {
+            server,
+            name: session,
+        };
+        let engine = engine_of(engine, environment.as_ref());
+        let what = match payload {
+            Event::MessageAny(message) => {
+                let messages = prepare(&session, engine, vec![*message]);
+                if messages.is_empty() {
+                    return;
+                }
+                What::Messages(messages)
+            }
+            Event::GroupJoin(join) => {
+                let Some(group) = group(&join.group.id, join.group.subject) else {
+                    return;
+                };
+                group
+            }
+            Event::GroupUpdate(update) => {
+                // Only a new subject changes what the chat shows.
+                let Some(subject) = update.group.subject else {
+                    return;
+                };
+                let Some(group) = group(&update.group.id, Some(subject)) else {
+                    return;
+                };
+                group
+            }
+            Event::GroupParticipants(change) => {
+                let Some(row) = system(change, timestamp.div_euclid(1000)) else {
+                    return;
+                };
+                What::Messages(vec![row])
+            }
+            _ => return,
+        };
+        let work = Work {
+            session,
+            origin: Origin::Live,
+            account: me,
+            what,
+        };
+        // An error means that the app is shutting down.
+        let _ = self.queue.send(Item { work, reply: None }).await;
     }
 
-    /// Stores a page of messages from REST, and returns once it is committed.
-    /// Every message goes in, from the oldest; an empty page waits for what
-    /// was queued before it.
+    /// Stores a page of messages from REST, and returns the rows that are new
+    /// or changed once it is committed. A message without an id that can name
+    /// it is left out; an empty page waits for what was queued before it.
     ///
     /// # Errors
     ///
@@ -157,13 +258,685 @@ impl Ingest {
         origin: Origin,
         messages: Vec<WaMessage>,
     ) -> Result<Vec<Ingested>, IngestError> {
-        let _ = (session, engine, origin, messages);
+        let messages = prepare(&session, engine, messages);
+        let work = Work {
+            session,
+            origin,
+            account: None,
+            what: What::Messages(messages),
+        };
         let (reply, answer) = oneshot::channel();
-        let item = Item { reply: Some(reply) };
+        let item = Item {
+            work,
+            reply: Some(reply),
+        };
         self.queue
             .send(item)
             .await
             .map_err(|_| IngestError::Stopped)?;
         answer.await.unwrap_or(Err(IngestError::Stopped))
+    }
+}
+
+/// The engine an envelope names: its environment's, else its own (like the
+/// server's row, `servers::pump`).
+fn engine_of(engine: Option<Engine>, environment: Option<&WahaEnvironment>) -> Engine {
+    environment
+        .map(|environment| environment.engine)
+        .filter(|engine| *engine != Engine::Unknown)
+        .or(engine)
+        .unwrap_or(Engine::Unknown)
+}
+
+// ---- What is queued ------------------------------------------------------------
+
+/// What [`Ingest::page`] waits for.
+type Reply = oneshot::Sender<Result<Vec<Ingested>, IngestError>>;
+
+/// One event or page, and who waits for it.
+struct Item {
+    work: Work,
+    reply: Option<Reply>,
+}
+
+/// One event or page, read and ready for the writer.
+struct Work {
+    session: SessionKey,
+    origin: Origin,
+    /// The account the event came for. `None` for a page.
+    account: Option<MeInfo>,
+    what: What,
+}
+
+impl Work {
+    /// How much of a batch it takes.
+    fn size(&self) -> usize {
+        match &self.what {
+            What::Messages(messages) => messages.len().max(1),
+            What::Group { .. } => 1,
+        }
+    }
+}
+
+enum What {
+    /// Messages, in the order they came.
+    Messages(Vec<Prepared>),
+    /// A group's chat, with its name when the event has one.
+    Group {
+        id: ChatId,
+        subject: Option<String>,
+    },
+}
+
+/// One message, read from its payload. The ids aren't canonical yet: that
+/// happens in the write, which sees the aliases as they are then.
+struct Prepared {
+    id: MessageId,
+    chat: ChatId,
+    sender: Option<ChatId>,
+    ts: i64,
+    kind: MessageKind,
+    body: Option<String>,
+    has_media: bool,
+    quoted_msg_id: Option<String>,
+    quoted_body: Option<String>,
+    ack: Option<Ack>,
+    source: Option<String>,
+    extra_json: Option<String>,
+    raw_json: Option<String>,
+    /// The sender's `@lid` and phone id, when the payload names both (#66).
+    pair: Option<(ChatId, ChatId)>,
+}
+
+/// The messages that have an id that can name them, in order.
+fn prepare(session: &SessionKey, engine: Engine, messages: Vec<WaMessage>) -> Vec<Prepared> {
+    let total = messages.len();
+    let prepared: Vec<Prepared> = messages
+        .into_iter()
+        .filter_map(|message| Prepared::of(engine, message))
+        .collect();
+    let skipped = total - prepared.len();
+    if skipped > 0 {
+        tracing::debug!(server = %session.server, skipped, "messages without a usable id were left out");
+    }
+    prepared
+}
+
+impl Prepared {
+    /// `None` when the message's id can't name it.
+    fn of(engine: Engine, message: WaMessage) -> Option<Self> {
+        let id = full_id(&message)?;
+        let chat = id.chat().clone();
+        let from_me = id.from_me();
+        // R2: the group sender is `participant`, else `author`, else the one
+        // the id names. An incoming direct message is the chat's own.
+        let named = [message.participant.as_deref(), message.author.as_deref()];
+        let group_sender = named
+            .into_iter()
+            .flatten()
+            .find_map(|sender| ChatId::parse(sender).ok())
+            .or_else(|| id.participant().cloned())
+            .and_then(|sender| without_device(&sender));
+        let sender = group_sender.or_else(|| (!from_me).then(|| chat.clone()));
+        let kind = kinds::infer(engine, &message);
+        let pair = sender_lid_pair(&message);
+        let extra_json = extra_json(&message);
+        // The payload as it was decoded: `_data` stays as sent.
+        let raw_json = serde_json::to_string(&message).ok();
+        // R5: the quoted message's bare id when there is one, and always its
+        // text, so the quote renders without it.
+        let (quoted_msg_id, quoted_body) = match message.reply_to {
+            Some(reply) => (reply.id.filter(|id| !id.is_empty()), reply.body),
+            None => (None, None),
+        };
+        Some(Self {
+            id,
+            chat,
+            sender,
+            ts: message.timestamp,
+            kind,
+            body: message.body,
+            has_media: message.has_media,
+            quoted_msg_id,
+            quoted_body,
+            ack: message.ack,
+            source: message.source,
+            extra_json,
+            raw_json,
+            pair,
+        })
+    }
+}
+
+/// The message's full id. When `id` is only the bare id, the chat is `to` for
+/// one's own message and `from` otherwise (R2).
+fn full_id(message: &WaMessage) -> Option<MessageId> {
+    if let Ok(id) = MessageId::parse(&message.id) {
+        return Some(id);
+    }
+    let from_me = message.from_me?;
+    let chat = if from_me { &message.to } else { &message.from };
+    let chat = ChatId::parse(chat.as_deref()?).ok()?;
+    MessageId::parse(&format!("{from_me}_{chat}_{}", message.id)).ok()
+}
+
+/// `location` and `vCards` as sent, for #79 to read.
+fn extra_json(message: &WaMessage) -> Option<String> {
+    let cards = message.v_cards.as_ref().filter(|cards| !cards.is_empty());
+    let extra = match (&message.location, cards) {
+        (None, None) => return None,
+        (Some(location), None) => json!({ "location": location }),
+        (None, Some(cards)) => json!({ "vCards": cards }),
+        (Some(location), Some(cards)) => json!({ "location": location, "vCards": cards }),
+    };
+    Some(sorted_json(extra))
+}
+
+/// JSON text with every object's keys sorted, so the same value is the same
+/// text whether or not a crate in the build turns serde_json's
+/// `preserve_order` on (as `sessions::resync` does).
+fn sorted_json(mut value: serde_json::Value) -> String {
+    value.sort_all_objects();
+    value.to_string()
+}
+
+/// A group's chat, by the event's group id.
+fn group(id: &str, subject: Option<String>) -> Option<What> {
+    let id = ChatId::parse(id).ok()?;
+    Some(What::Group { id, subject })
+}
+
+/// The system row for a change of a group's members (R6), or `None` for a
+/// change this build doesn't know. Its id comes from what it says, so an exact
+/// repeat is the same row.
+fn system(change: GroupParticipantsEvent, sent_at: i64) -> Option<Prepared> {
+    let action = match change.change {
+        ParticipantsChange::Join => "join",
+        ParticipantsChange::Leave => "leave",
+        ParticipantsChange::Promote => "promote",
+        ParticipantsChange::Demote => "demote",
+        ParticipantsChange::Unknown(_) => return None,
+    };
+    let group = ChatId::parse(&change.group.id).ok()?;
+    let ts = change.timestamp.unwrap_or(sent_at);
+    let id = system_id(&group, action, ts, &change.participants)?;
+    let participants: Vec<_> = change
+        .participants
+        .iter()
+        .map(|member| json!({ "id": member.id, "pn": member.pn }))
+        .collect();
+    let extra = json!({ "action": action, "participants": participants });
+    Some(Prepared {
+        id,
+        chat: group,
+        sender: None,
+        ts,
+        kind: MessageKind::System,
+        body: None,
+        has_media: false,
+        quoted_msg_id: None,
+        quoted_body: None,
+        ack: None,
+        source: None,
+        extra_json: Some(sorted_json(extra)),
+        raw_json: None,
+        pair: None,
+    })
+}
+
+/// `false_{group}_sl-{action}-{ts}-{digest}`: the digest is of the action,
+/// the time and the members' ids, sorted. Research shows WhatsApp's own ids
+/// as letters and digits (`3EB0…`), so the `sl-` and the dashes keep this one
+/// apart from theirs.
+fn system_id(
+    group: &ChatId,
+    action: &str,
+    ts: i64,
+    participants: &[GroupParticipant],
+) -> Option<MessageId> {
+    let mut ids: Vec<&str> = participants.iter().map(|member| member.id.as_str()).collect();
+    ids.sort_unstable();
+    let digest = Sha256::digest(format!("{action}\n{ts}\n{}", ids.join("\n")));
+    let digest: String = digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    MessageId::parse(&format!("false_{group}_sl-{action}-{ts}-{digest}")).ok()
+}
+
+// ---- The task ------------------------------------------------------------------
+
+struct Worker {
+    changes: Changes,
+    normalizer: Normalizer,
+    hooks: Arc<[Arc<dyn TxHook>]>,
+    signals: broadcast::Sender<Ingested>,
+}
+
+impl Worker {
+    async fn run(self, mut queue: mpsc::Receiver<Item>) {
+        while let Some(first) = queue.recv().await {
+            let mut size = first.work.size();
+            let mut batch = vec![first];
+            let window = sleep_until(Instant::now() + WINDOW);
+            tokio::pin!(window);
+            while size < MAX_MESSAGES {
+                tokio::select! {
+                    biased;
+                    item = queue.recv() => match item {
+                        Some(item) => {
+                            size += item.work.size();
+                            batch.push(item);
+                        }
+                        None => break,
+                    },
+                    () = &mut window => break,
+                }
+            }
+            self.ingest(batch).await;
+        }
+    }
+
+    /// Writes one batch, then publishes what it stored and answers whoever
+    /// waits.
+    async fn ingest(&self, batch: Vec<Item>) {
+        let (works, replies): (Vec<Work>, Vec<Option<Reply>>) = batch
+            .into_iter()
+            .map(|item| (item.work, item.reply))
+            .unzip();
+        self.learn_pairs(&works).await;
+        let hooks = Arc::clone(&self.hooks);
+        let stored = self
+            .changes
+            .write(move |conn| write_batch(conn, works, &hooks))
+            .await;
+        let results = match stored {
+            Ok(results) => results.into_iter().map(|result| result.map_err(IngestError::from)).collect(),
+            Err(error) => {
+                tracing::warn!(%error, "an ingest batch was not stored");
+                let error = IngestError::from(error);
+                vec![Err(error); replies.len()]
+            }
+        };
+        for (result, reply) in results.into_iter().zip(replies) {
+            match &result {
+                Ok(signals) => {
+                    for signal in signals {
+                        // Nobody may listen.
+                        let _ = self.signals.send(signal.clone());
+                    }
+                }
+                Err(error) if reply.is_none() => {
+                    tracing::warn!(%error, "an event was not stored");
+                }
+                Err(_) => {}
+            }
+            if let Some(reply) = reply {
+                // The caller may have stopped waiting.
+                let _ = reply.send(result);
+            }
+        }
+    }
+
+    /// Learns the pairs of ids that payloads carry (#66, R3), before the
+    /// batch files anything under them.
+    async fn learn_pairs(&self, works: &[Work]) {
+        let mut seen = HashSet::new();
+        for work in works {
+            let What::Messages(messages) = &work.what else {
+                continue;
+            };
+            for (lid, pn) in messages.iter().filter_map(|message| message.pair.as_ref()) {
+                if !seen.insert((&work.session, lid, pn)) {
+                    continue;
+                }
+                let learned = self
+                    .normalizer
+                    .learn_alias(&work.session, lid.clone(), pn.clone(), AliasSource::Payload)
+                    .await;
+                if let Err(error) = learned {
+                    let server = work.session.server;
+                    tracing::warn!(%server, %error, "a sender's two ids were not learned");
+                }
+            }
+        }
+    }
+}
+
+// ---- The write -----------------------------------------------------------------
+
+/// What one event or page stored.
+type Stored = Result<Vec<Ingested>, StoreError>;
+
+/// Stores a batch, each event or page in a savepoint of its own, and returns
+/// what each stored, with the UI's events.
+fn write_batch(
+    conn: &WriteConn<'_>,
+    works: Vec<Work>,
+    hooks: &[Arc<dyn TxHook>],
+) -> Result<(Vec<Stored>, Vec<UiEvent>), StoreError> {
+    let mut batch = Batch::default();
+    let mut results = Vec::with_capacity(works.len());
+    for work in works {
+        let mut part = Touched::default();
+        let stored = conn.savepoint(|conn| batch.store(conn, work, hooks, &mut part));
+        if stored.is_ok() {
+            batch.touched.add(part);
+        }
+        results.push(stored);
+    }
+    let events = batch.touched.events(conn)?;
+    Ok((results, events))
+}
+
+/// What a batch has seen so far.
+#[derive(Default)]
+struct Batch {
+    /// Whether an account is the session's, by session and account id.
+    accounts: HashMap<(SessionKey, String), bool>,
+    touched: Touched,
+}
+
+/// The rows the UI hears about, each once, in the order they were first
+/// touched.
+#[derive(Default)]
+struct Touched {
+    messages: Vec<(SessionKey, MessageId)>,
+    chats: Vec<ChatRef>,
+}
+
+impl Touched {
+    fn add(&mut self, other: Self) {
+        self.messages.extend(other.messages);
+        self.chats.extend(other.chats);
+    }
+
+    /// The rows as they are at the end of the batch, after the hooks.
+    fn events(self, conn: &WriteConn<'_>) -> Result<Vec<UiEvent>, StoreError> {
+        let mut seen = HashSet::new();
+        let mut messages = BTreeMap::new();
+        for (session, id) in self.messages {
+            if seen.insert((session.clone(), id.clone()))
+                && let Some(row) = messages::get(conn, &session, &id)?
+            {
+                messages.insert(row.pk, row);
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut chats: BTreeMap<_, StoredChat> = BTreeMap::new();
+        for chat in self.chats {
+            if seen.insert(chat.clone())
+                && let Some(row) = chats::get(conn, &chat.session, &chat.chat_id)?
+            {
+                chats.insert(row.pk, row);
+            }
+        }
+        let mut events = Vec::new();
+        if !messages.is_empty() {
+            let messages = messages.into_values().collect();
+            events.push(UiEvent::MessagesUpsert { messages });
+        }
+        if !chats.is_empty() {
+            let chats = chats.into_values().collect();
+            events.push(UiEvent::ChatsUpsert { chats });
+        }
+        Ok(events)
+    }
+}
+
+impl Batch {
+    /// Stores one event or page.
+    fn store(
+        &mut self,
+        conn: &WriteConn<'_>,
+        work: Work,
+        hooks: &[Arc<dyn TxHook>],
+        touched: &mut Touched,
+    ) -> Result<Vec<Ingested>, StoreError> {
+        let Work {
+            session,
+            origin,
+            account,
+            what,
+        } = work;
+        if let Some(me) = account
+            && !self.is_current(conn, &session, &me)?
+        {
+            let server = session.server;
+            tracing::debug!(%server, "an event of an earlier account of a session was left out");
+            return Ok(Vec::new());
+        }
+        match what {
+            What::Messages(messages) => {
+                let mut signals = Vec::new();
+                for prepared in messages {
+                    let row = new_row(conn, &session, prepared)?;
+                    signals.extend(store_message(conn, row, origin, hooks, touched)?);
+                }
+                Ok(signals)
+            }
+            What::Group { id, subject } => {
+                store_group(conn, &session, &id, subject, touched)?;
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    fn is_current(
+        &mut self,
+        conn: &WriteConn<'_>,
+        session: &SessionKey,
+        me: &MeInfo,
+    ) -> Result<bool, StoreError> {
+        let key = (session.clone(), me.id.clone());
+        if let Some(known) = self.accounts.get(&key) {
+            return Ok(*known);
+        }
+        let current = is_current_account(conn, session, me)?;
+        self.accounts.insert(key, current);
+        Ok(current)
+    }
+}
+
+/// The row a prepared message is, with its chat and sender canonical (R2).
+fn new_row(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    prepared: Prepared,
+) -> Result<Message, StoreError> {
+    let chat_id = aliases::canonical(conn, session, &prepared.chat)?;
+    let sender_id = prepared
+        .sender
+        .map(|sender| aliases::canonical(conn, session, &sender))
+        .transpose()?;
+    Ok(Message {
+        session: session.clone(),
+        chat_id,
+        id: prepared.id,
+        temp_id: None,
+        sender_id,
+        ts: prepared.ts,
+        kind: prepared.kind.as_str().to_owned(),
+        body: prepared.body,
+        has_media: prepared.has_media,
+        media_hash: None,
+        quoted_msg_id: prepared.quoted_msg_id,
+        quoted_body: prepared.quoted_body,
+        ack: prepared.ack,
+        edited_at: None,
+        revoked: false,
+        source: prepared.source,
+        extra_json: prepared.extra_json,
+        raw_json: prepared.raw_json,
+    })
+}
+
+/// Stores a message by its `msg_id`, with its chat's last message and its
+/// text in the search index, then runs the hooks. Returns its signal when the
+/// row is new or changed.
+fn store_message(
+    conn: &WriteConn<'_>,
+    new: Message,
+    origin: Origin,
+    hooks: &[Arc<dyn TxHook>],
+    touched: &mut Touched,
+) -> Result<Option<Ingested>, StoreError> {
+    let stored = messages::get(conn, &new.session, &new.id)?;
+    let (row, inserted, changed) = match stored {
+        None => {
+            let pk = messages::upsert(conn, &new)?;
+            search::index_body(conn, pk, new.body.as_deref())?;
+            let row = StoredMessage { pk, message: new };
+            (row, true, true)
+        }
+        Some(stored) => {
+            let merged = merge(&stored.message, new);
+            if merged == stored.message {
+                (stored, false, false)
+            } else {
+                let pk = messages::upsert(conn, &merged)?;
+                if merged.body != stored.message.body {
+                    search::index_body(conn, pk, merged.body.as_deref())?;
+                }
+                let row = StoredMessage { pk, message: merged };
+                (row, false, true)
+            }
+        }
+    };
+    let chat_changed = bump_chat(conn, &row)?;
+    for hook in hooks {
+        hook.after_upsert(conn, &row, inserted, origin)?;
+    }
+    let message = row.message;
+    let chat = ChatRef {
+        session: message.session.clone(),
+        chat_id: message.chat_id,
+    };
+    if chat_changed || changed {
+        touched.chats.push(chat.clone());
+    }
+    if !changed {
+        return Ok(None);
+    }
+    touched.messages.push((message.session, message.id));
+    Ok(Some(Ingested {
+        pk: row.pk,
+        chat,
+        inserted,
+        origin,
+    }))
+}
+
+/// A stored message as a new copy of it makes it (R4). The ack never goes
+/// down, a revoke stays, and so does an edit the app knows about, unless the
+/// copy is a newer edit. What the copy leaves out keeps its stored value, and
+/// so do the app's own columns.
+fn merge(stored: &Message, new: Message) -> Message {
+    let ack = match (stored.ack, new.ack) {
+        (Some(stored), Some(new)) => Some(stored.merge(new)),
+        (stored, new) => new.or(stored),
+    };
+    let unknown = new.kind == MessageKind::Unknown.as_str();
+    let mut merged = Message {
+        temp_id: stored.temp_id.clone(),
+        media_hash: stored.media_hash.clone(),
+        sender_id: new.sender_id.or_else(|| stored.sender_id.clone()),
+        kind: if unknown {
+            stored.kind.clone()
+        } else {
+            new.kind
+        },
+        has_media: new.has_media || stored.has_media,
+        quoted_msg_id: new.quoted_msg_id.or_else(|| stored.quoted_msg_id.clone()),
+        quoted_body: new.quoted_body.or_else(|| stored.quoted_body.clone()),
+        ack,
+        revoked: new.revoked || stored.revoked,
+        source: new.source.or_else(|| stored.source.clone()),
+        extra_json: new.extra_json.or_else(|| stored.extra_json.clone()),
+        raw_json: new.raw_json.or_else(|| stored.raw_json.clone()),
+        ..new
+    };
+    let keeps_edit = stored
+        .edited_at
+        .is_some_and(|edited| merged.edited_at.is_none_or(|new| new < edited));
+    if stored.revoked || keeps_edit {
+        merged.body = stored.body.clone();
+        merged.edited_at = stored.edited_at;
+    }
+    merged
+}
+
+/// Makes the message its chat's last one when it is the newest, by time and
+/// then by row, and adds the chat when there is none. Returns whether the chat
+/// changed.
+fn bump_chat(conn: &WriteConn<'_>, row: &StoredMessage) -> Result<bool, StoreError> {
+    let message = &row.message;
+    let chat = match chats::get(conn, &message.session, &message.chat_id)? {
+        None => Chat {
+            last_msg_pk: Some(row.pk),
+            last_ts: message.ts,
+            ..new_chat(&message.session, message.chat_id.clone())
+        },
+        Some(stored) => {
+            let last = stored.chat.last_msg_pk.map_or(i64::MIN, MessagePk::get);
+            if (message.ts, row.pk.get()) <= (stored.chat.last_ts, last) {
+                return Ok(false);
+            }
+            Chat {
+                last_msg_pk: Some(row.pk),
+                last_ts: message.ts,
+                ..stored.chat
+            }
+        }
+    };
+    chats::upsert(conn, &chat)?;
+    Ok(true)
+}
+
+/// Adds a group's chat, or gives it a new name (R6).
+fn store_group(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    id: &ChatId,
+    subject: Option<String>,
+    touched: &mut Touched,
+) -> Result<(), StoreError> {
+    let chat_id = aliases::canonical(conn, session, id)?;
+    let chat = match chats::get(conn, session, &chat_id)? {
+        None => Chat {
+            name: subject,
+            ..new_chat(session, chat_id.clone())
+        },
+        Some(stored) if subject.is_some() && subject != stored.chat.name => Chat {
+            name: subject,
+            ..stored.chat
+        },
+        Some(_) => return Ok(()),
+    };
+    chats::upsert(conn, &chat)?;
+    touched.chats.push(ChatRef {
+        session: session.clone(),
+        chat_id,
+    });
+    Ok(())
+}
+
+/// A chat without messages, name or anything the app keeps.
+fn new_chat(session: &SessionKey, chat_id: ChatId) -> Chat {
+    Chat {
+        session: session.clone(),
+        chat_id,
+        name: None,
+        avatar_media: None,
+        last_msg_pk: None,
+        last_ts: 0,
+        unread: 0,
+        unread_mentions: 0,
+        archived: false,
+        pinned: false,
+        muted_until: None,
+        draft: None,
+        raw_json: None,
     }
 }

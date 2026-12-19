@@ -145,10 +145,17 @@ impl Harness {
     /// Waits until everything queued so far is committed: an empty page goes
     /// after it.
     async fn settle(&self) {
+        within("the queue", self.settle_unguarded()).await;
+    }
+
+    /// [`Harness::settle`] without the guard, for a test on the paused clock:
+    /// while the runtime waits for the store's writer, which keeps real time,
+    /// the clock jumps to the guard's end.
+    async fn settle_unguarded(&self) {
         let page = self
             .ingest
             .page(self.session(), Engine::Gows, Origin::History, Vec::new());
-        within("the queue", page).await.expect("ingest runs");
+        page.await.expect("ingest runs");
     }
 
     async fn page(&self, origin: Origin, messages: Vec<WaMessage>) -> Vec<Ingested> {
@@ -908,7 +915,10 @@ async fn one_failing_event_does_not_take_its_batch_along() {
         .ingest
         .page(h.session(), Engine::Gows, Origin::History, vec![text("BAD", 101, "y")])
         .await;
-    assert!(matches!(page, Err(IngestError::Store(StoreError::NotFound))), "{page:?}");
+    assert!(
+        matches!(&page, Err(IngestError::Store(error)) if matches!(**error, StoreError::NotFound)),
+        "{page:?}"
+    );
 }
 
 /// R7: what a hook writes commits with the batch.
@@ -946,7 +956,7 @@ async fn a_burst_for_one_chat_within_the_window_is_one_chats_upsert() {
         // 300 events in 15 ms: the window is 16 ms from the first.
         tokio::time::advance(Duration::from_micros(50)).await;
     }
-    h.settle().await;
+    h.settle_unguarded().await;
     let (chats, messages) = upserts(h.events());
     assert_eq!(chats.len(), 1, "one ChatsUpsert");
     let ids: Vec<ChatId> = chats[0].iter().map(|chat| chat.chat.chat_id.clone()).collect();
@@ -957,7 +967,7 @@ async fn a_burst_for_one_chat_within_the_window_is_one_chats_upsert() {
 
     tokio::time::advance(WINDOW).await;
     h.live(any(text("LATER", 2_000, "after the window"))).await;
-    h.settle().await;
+    h.settle_unguarded().await;
     let (chats, messages) = upserts(h.events());
     assert_eq!((chats.len(), messages.len()), (1, 1), "the next batch");
 }
