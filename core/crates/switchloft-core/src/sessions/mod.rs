@@ -17,7 +17,13 @@
 //! [`LiveSessions`] does this for one socket. The task behind the socket in
 //! [`servers`](crate::servers) owns it, and hands it every connect and event
 //! in order.
+//!
+//! [`action`] starts, stops, restarts, logs out and deletes a session (spec
+//! M2-02). Its request goes through the same task, so that its answer is
+//! stored in order with the events.
 
+mod actions;
+mod calls;
 mod resync;
 mod status;
 #[cfg(test)]
@@ -43,8 +49,12 @@ use waha_ws::{Envelope, Event};
 use crate::events::{Changes, SessionView, UiEvent};
 use crate::normalize::{AliasSource, Normalizer, lid_pair, without_device};
 use crate::servers::KeyScope;
+use calls::Heard;
 use status::StatusReport;
 
+pub use actions::{ActionError, SessionAction, StartedAction};
+pub(crate) use actions::{ActionLog, action};
+pub(crate) use calls::{Call, CallRequest, Called};
 pub(crate) use resync::reconcile;
 
 /// How many session colors there are: indigo, magenta, orange, ocean, violet
@@ -96,9 +106,17 @@ pub(crate) struct LiveSessions {
     /// Whether an event has come since the last list was stored. The mark
     /// says so too, unless deleting it failed.
     event_since_list: bool,
-    /// The names of the sessions the last list removed, as long as nothing
-    /// says that there is one again (spec M1-15b, R3).
+    /// The names of the sessions the last list removed, or that were deleted
+    /// since (spec M2-02, R8), as long as nothing says that there is one
+    /// again (spec M1-15b, R3).
     removed: HashSet<String>,
+    /// How many `session.status` events of each session have come, and how
+    /// many answers to a Delete of it were stored, so that the answer to a
+    /// lifecycle request can tell what came after the request was taken
+    /// (spec M2-02). Never cleared, not even on a reconnect: a request can
+    /// be out for as long as this lives, and a count that starts again
+    /// would let an older one match.
+    heard: HashMap<String, Heard>,
 }
 
 /// The account a session's events name.
@@ -131,6 +149,7 @@ impl LiveSessions {
             saw_event: false,
             event_since_list: false,
             removed: HashSet::new(),
+            heard: HashMap::new(),
         }
     }
 
@@ -211,15 +230,12 @@ impl LiveSessions {
     pub(crate) async fn on_event(&mut self, envelope: &Envelope) {
         let key = self.key(envelope.session.clone());
         let me = envelope.me.as_ref();
-        self.saw_event = true;
-        self.event_since_list = true;
-        if self.may_be_marked {
-            self.may_be_marked = !self.unmark_empty().await;
-        }
+        self.shown().await;
         if let Some(account) = me.and_then(Account::of) {
             self.on_account(&key, account).await;
         }
         if let Event::SessionStatus(body) = &envelope.payload {
+            self.hear(&key.name);
             // It can come just after the list that removed the session.
             if body.status == SessionStatus::Stopped && self.removed.contains(&key.name) {
                 return;
@@ -231,6 +247,18 @@ impl LiveSessions {
             } else {
                 self.waiting.push(report);
             }
+        }
+    }
+
+    /// Something has shown that the server has a session: an event, or the
+    /// answer to a lifecycle request. A list that is on its way may be older,
+    /// so an empty one isn't the last word, and the mark of an empty list goes
+    /// (spec M1-15b, R1).
+    async fn shown(&mut self) {
+        self.saw_event = true;
+        self.event_since_list = true;
+        if self.may_be_marked {
+            self.may_be_marked = !self.unmark_empty().await;
         }
     }
 
@@ -287,6 +315,10 @@ impl LiveSessions {
         let is_empty = listed.is_empty();
         // An event that came in the meantime may be newer than the answer.
         let marks = is_empty && !self.saw_event;
+        // The sessions deleted since the request was sent (spec M2-02, R8):
+        // the answer can be older than that.
+        let deleted = self.removed.clone();
+        listed.retain(|info| !deleted.contains(&info.name));
         for info in &mut listed {
             // An event has named another account since the request was sent.
             // The old one must not come back, not even until the events are
@@ -327,6 +359,7 @@ impl LiveSessions {
         match stored {
             Ok((removed, is_first_empty)) => {
                 self.removed = removed;
+                self.removed.extend(deleted);
                 self.may_be_marked = marks;
                 self.event_since_list = false;
                 tracing::debug!(%server, is_first_empty, "the sessions were resynced");
@@ -413,6 +446,17 @@ impl LiveSessions {
         }
         learned.is_ok()
     }
+}
+
+/// Runs in the write that deletes a session's row after the server deleted
+/// the session (spec M2-02, R8), and returns what the UI hears about it. It
+/// does nothing yet: #46 deletes the session's status history here, and tells
+/// the UI.
+pub(crate) fn on_deleted(
+    _conn: &WriteConn<'_>,
+    _session: &SessionKey,
+) -> Result<Vec<UiEvent>, StoreError> {
+    Ok(Vec::new())
 }
 
 /// Whether the server's last list was empty, and nothing has shown a session

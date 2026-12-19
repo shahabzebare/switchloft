@@ -75,7 +75,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1543642516;
+  int get rustContentHash => -991572694;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -104,6 +104,11 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<void> crateApiServersRemoveServer({required String id});
+
+  Future<void> crateApiSessionsSessionAction({
+    required SessionRef s,
+    required SessionActionDto action,
+  });
 
   Future<void> crateApiSettingsSetSetting({
     required String key,
@@ -376,6 +381,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "remove_server", argNames: ["id"]);
 
   @override
+  Future<void> crateApiSessionsSessionAction({
+    required SessionRef s,
+    required SessionActionDto action,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_session_ref(s, serializer);
+          sse_encode_box_autoadd_session_action_dto(action, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 9,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiSessionsSessionActionConstMeta,
+        argValues: [s, action],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSessionsSessionActionConstMeta =>
+      const TaskConstMeta(
+        debugName: "session_action",
+        argNames: ["s", "action"],
+      );
+
+  @override
   Future<void> crateApiSettingsSetSetting({
     required String key,
     required String valueJson,
@@ -389,7 +429,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 10,
             port: port_,
           );
         },
@@ -423,7 +463,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 11,
             port: port_,
           );
         },
@@ -456,7 +496,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 12,
             port: port_,
           );
         },
@@ -491,7 +531,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 13,
             port: port_,
           );
         },
@@ -522,7 +562,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 14,
             port: port_,
           );
         },
@@ -554,7 +594,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 15,
             port: port_,
           );
         },
@@ -588,7 +628,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 16,
             port: port_,
           );
         },
@@ -621,7 +661,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 16,
+              funcId: 17,
               port: port_,
             );
           },
@@ -655,7 +695,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 18,
             port: port_,
           );
         },
@@ -810,6 +850,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ServerPatchInput dco_decode_box_autoadd_server_patch_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_server_patch_input(raw);
+  }
+
+  @protected
+  SessionActionDto dco_decode_box_autoadd_session_action_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_session_action_dto(raw);
   }
 
   @protected
@@ -1267,6 +1313,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SessionActionDto dco_decode_session_action_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    switch (raw[0]) {
+      case 0:
+        return SessionActionDto_Start();
+      case 1:
+        return SessionActionDto_Stop();
+      case 2:
+        return SessionActionDto_Restart();
+      case 3:
+        return SessionActionDto_Logout(purgeApps: dco_decode_bool(raw[1]));
+      case 4:
+        return SessionActionDto_Delete();
+      default:
+        throw Exception("unreachable");
+    }
+  }
+
+  @protected
   SessionDto dco_decode_session_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -1553,6 +1618,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return UnsupportedReasonDto_SessionConfig();
       case 4:
         return UnsupportedReasonDto_Learned();
+      case 5:
+        return UnsupportedReasonDto_KeyScope();
       default:
         throw Exception("unreachable");
     }
@@ -1709,6 +1776,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_server_patch_input(deserializer));
+  }
+
+  @protected
+  SessionActionDto sse_decode_box_autoadd_session_action_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_session_action_dto(deserializer));
   }
 
   @protected
@@ -2307,6 +2382,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SessionActionDto sse_decode_session_action_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var tag_ = sse_decode_i_32(deserializer);
+    switch (tag_) {
+      case 0:
+        return SessionActionDto_Start();
+      case 1:
+        return SessionActionDto_Stop();
+      case 2:
+        return SessionActionDto_Restart();
+      case 3:
+        var var_purgeApps = sse_decode_bool(deserializer);
+        return SessionActionDto_Logout(purgeApps: var_purgeApps);
+      case 4:
+        return SessionActionDto_Delete();
+      default:
+        throw UnimplementedError('');
+    }
+  }
+
+  @protected
   SessionDto sse_decode_session_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_serverId = sse_decode_String(deserializer);
@@ -2626,6 +2723,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return UnsupportedReasonDto_SessionConfig();
       case 4:
         return UnsupportedReasonDto_Learned();
+      case 5:
+        return UnsupportedReasonDto_KeyScope();
       default:
         throw UnimplementedError('');
     }
@@ -2799,6 +2898,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_server_patch_input(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_session_action_dto(
+    SessionActionDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_session_action_dto(self, serializer);
   }
 
   @protected
@@ -3342,6 +3450,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_session_action_dto(
+    SessionActionDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    switch (self) {
+      case SessionActionDto_Start():
+        sse_encode_i_32(0, serializer);
+      case SessionActionDto_Stop():
+        sse_encode_i_32(1, serializer);
+      case SessionActionDto_Restart():
+        sse_encode_i_32(2, serializer);
+      case SessionActionDto_Logout(purgeApps: final purgeApps):
+        sse_encode_i_32(3, serializer);
+        sse_encode_bool(purgeApps, serializer);
+      case SessionActionDto_Delete():
+        sse_encode_i_32(4, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_session_dto(SessionDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.serverId, serializer);
@@ -3607,6 +3736,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_i_32(3, serializer);
       case UnsupportedReasonDto_Learned():
         sse_encode_i_32(4, serializer);
+      case UnsupportedReasonDto_KeyScope():
+        sse_encode_i_32(5, serializer);
     }
   }
 }

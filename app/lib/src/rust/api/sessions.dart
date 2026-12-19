@@ -15,3 +15,20 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 /// `Store` when the database can't be read.
 Future<List<SessionDto>> listSessions({required SessionFilter filter}) =>
     RustLib.instance.api.crateApiSessionsListSessions(filter: filter);
+
+/// Starts, stops, restarts, logs out or deletes a session, and returns once
+/// the server's answer is stored. What changes later comes as events.
+///
+/// Ask `capabilities` first: an action it says No to fails here without a
+/// request.
+///
+/// # Errors
+/// Nothing was sent for these: `Unsupported` when the server, its engine or
+/// its version can't do it, `Forbidden` when its API key may not (as it said
+/// before), `NotFound` for a session that isn't stored, and `Unreachable` when
+/// the server isn't connected. Otherwise what the server answered, such as
+/// `Forbidden` for a key without the scope.
+Future<void> sessionAction({
+  required SessionRef s,
+  required SessionActionDto action,
+}) => RustLib.instance.api.crateApiSessionsSessionAction(s: s, action: action);

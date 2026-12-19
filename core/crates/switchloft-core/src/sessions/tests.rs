@@ -9,11 +9,13 @@ use serde_json::{Value, json};
 use switchloft_store::repo::chats::{self, Chat, ChatFilter};
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::{Store, StoreError};
-use tokio::sync::mpsc;
-use waha_api::ClientConfig;
-use waha_types::{Engine, ServerId, SessionStatusBody, Tier};
+use tokio::sync::{mpsc, oneshot};
+use waha_api::{ClientConfig, SessionDto};
+use waha_types::{Engine, ServerId, SessionStatusBody, Tier, WahaVersion};
 
+use super::calls::{Answer, Heard};
 use super::*;
+use crate::caps::{Capability, Reason};
 
 // ---- The harness -----------------------------------------------------------
 
@@ -977,4 +979,465 @@ async fn an_event_never_prints_the_config_or_the_metadata() {
         json!({ "note": "METADATA-SECRET" }),
         "the UI does get it"
     );
+}
+
+// ---- Lifecycle answers (spec M2-02) ------------------------------------------------
+
+impl Db {
+    /// What `live` does with the answer to `call` on `default`, sent when
+    /// `heard` had come about it ([`LiveSessions::heard`]).
+    async fn answer(
+        &self,
+        live: &mut LiveSessions,
+        call: Call,
+        heard: Heard,
+        answer: Result<Answer, ApiError>,
+    ) -> Result<(), ApiError> {
+        let (reply, _) = oneshot::channel();
+        let request = CallRequest {
+            name: "default".to_owned(),
+            call,
+            reply,
+        };
+        let called = Called {
+            request,
+            heard,
+            answer,
+        };
+        let (answered, _, result) = live.finish_call(called).await;
+        assert_eq!(answered, call);
+        result
+    }
+
+    /// Whether the store holds the mark of an empty list for the server.
+    async fn is_marked(&self) -> bool {
+        let server = self.server;
+        let reading = self.store.read(move |conn| is_marked_empty(conn, server));
+        reading.await.expect("reads")
+    }
+}
+
+/// A `session.status` event of `default`, sent at `at`.
+fn status_event(at: i64, payload: Value) -> Envelope {
+    let body = serde_json::from_value(payload).expect("a payload");
+    Envelope {
+        id: format!("evt_{at}"),
+        timestamp: at,
+        event: "session.status".to_owned(),
+        session: "default".to_owned(),
+        metadata: None,
+        me: None,
+        engine: None,
+        environment: None,
+        payload: Event::SessionStatus(body),
+    }
+}
+
+/// `201 SessionDTO` for `default`.
+fn session_dto(status: &str, config: Value) -> Answer {
+    let dto: SessionDto = serde_json::from_value(json!({
+        "name": "default", "status": status, "config": config
+    }))
+    .expect("a SessionDTO");
+    Answer::Session(Box::new(dto))
+}
+
+/// Everything the UI has been told and nobody has read.
+fn told(events: &mut mpsc::Receiver<UiEvent>) -> Vec<UiEvent> {
+    std::iter::from_fn(|| events.try_recv().ok()).collect()
+}
+
+/// The statuses of the `SessionUpsert`s in `events`.
+fn upserted(events: &[UiEvent]) -> Vec<SessionStatus> {
+    let upserts = events.iter().filter_map(|event| match event {
+        UiEvent::SessionUpsert { session } => Some(session.status.clone()),
+        _ => None,
+    });
+    upserts.collect()
+}
+
+fn forbidden() -> ApiError {
+    ApiError::Forbidden {
+        message: None,
+        trace_id: None,
+    }
+}
+
+/// R3 (design notes: unit tests for compat selection): a server without the
+/// per-session routes starts and stops through the deprecated ones. The
+/// others have none that keeps the session, and the registry says No to them
+/// before a request is made.
+#[test]
+fn only_start_and_stop_fall_back_to_the_deprecated_routes() {
+    let too_old = Capability::No(Reason::VersionTooOld {
+        min: WahaVersion::V2024_9_1,
+    });
+    for routes in [Capability::Yes, Capability::Unknown] {
+        assert_eq!(Call::of(SessionAction::Start, &routes), Call::Start);
+        assert_eq!(Call::of(SessionAction::Stop, &routes), Call::Stop);
+    }
+    assert_eq!(Call::of(SessionAction::Start, &too_old), Call::CompatStart);
+    assert_eq!(Call::of(SessionAction::Stop, &too_old), Call::CompatStop);
+    for routes in [Capability::Yes, too_old] {
+        assert_eq!(Call::of(SessionAction::Restart, &routes), Call::Restart);
+        for purge_apps in [false, true] {
+            let logout = SessionAction::Logout { purge_apps };
+            assert_eq!(Call::of(logout, &routes), Call::Logout { purge_apps });
+        }
+        assert_eq!(Call::of(SessionAction::Delete, &routes), Call::Delete);
+    }
+}
+
+/// R7: the status and the config of the answer are stored, and the UI hears
+/// a `SessionUpsert`. The answer has no `me`, and the account stays
+/// (design notes).
+#[tokio::test]
+async fn an_answer_stores_the_status_and_the_config_and_keeps_the_account() {
+    let db = Db::new().await;
+    let (mut live, mut events) = db.live();
+    let me = json!({ "id": ME, "lid": ME_LID, "pushName": "Me" });
+    db.list(listed(
+        json!({ "status": "WORKING", "me": me, "config": { "debug": false } }),
+    ))
+    .await;
+    db.add_chat("mine").await;
+    told(&mut events);
+
+    let config = json!({ "debug": true, "metadata": { "team": "sales" } });
+    let answer = session_dto("STOPPED", config.clone());
+    let heard = live.heard("default");
+    let result = db.answer(&mut live, Call::Stop, heard, Ok(answer)).await;
+    assert!(result.is_ok(), "{result:?}");
+
+    let row = db.row().await;
+    assert_eq!(row.status, SessionStatus::Stopped);
+    assert_eq!((row.status_data_json, row.status_at), (None, None));
+    assert_eq!(parsed(row.config_json.as_deref()), config);
+    assert_eq!(row.config_hash.map(|hash| hash.len()), Some(64));
+    assert_eq!(
+        parsed(row.metadata_json.as_deref()),
+        json!({ "team": "sales" })
+    );
+    assert_eq!(row.me_id, chat(ME));
+    assert_eq!(row.me_lid, chat(ME_LID));
+    assert_eq!(row.me_pushname.as_deref(), Some("Me"));
+    assert_eq!(db.chats().await, ["mine"]);
+    let told = told(&mut events);
+    assert_eq!(upserted(&told), [SessionStatus::Stopped], "{told:?}");
+    assert!(
+        matches!(&told[..], [UiEvent::SessionUpsert { session }] if session.me_id == chat(ME)),
+        "{told:?}"
+    );
+}
+
+/// R7: the same status keeps what came with it and when. The UI hears a
+/// `SessionUpsert` even when nothing changed.
+#[tokio::test]
+async fn an_answer_with_the_same_status_keeps_its_data_and_its_time() {
+    let db = Db::new().await;
+    let (mut live, mut events) = db.live();
+    let working = json!({ "status": "WORKING", "data": { "reachoutTimelock": timelock(true) } });
+    live.on_event(&status_event(AT, working)).await;
+    let before = db.row().await;
+    told(&mut events);
+
+    for _ in 0..2 {
+        let answer = session_dto("WORKING", json!({}));
+        let heard = live.heard("default");
+        let result = db.answer(&mut live, Call::Restart, heard, Ok(answer)).await;
+        assert!(result.is_ok(), "{result:?}");
+        let row = db.row().await;
+        assert_eq!(row.status_at, Some(AT));
+        assert_eq!(row.status_data_json, before.status_data_json);
+        assert_eq!(upserted(&told(&mut events)), [SessionStatus::Working]);
+    }
+}
+
+/// R7: a status that came after the request was sent is at least as new as
+/// the answer, so the answer leaves it, and stores only the config. Without
+/// that, an answer that is slow to come could take a QR code away.
+#[tokio::test]
+async fn an_answer_never_overwrites_a_status_that_came_after_its_request() {
+    let db = Db::new().await;
+    let (mut live, mut events) = db.live();
+    live.on_event(&status_event(AT, json!({ "status": "STOPPED" })))
+        .await;
+    let heard = live.heard("default");
+    live.on_event(&status_event(AT + 5, json!({ "status": "SCAN_QR_CODE" })))
+        .await;
+    told(&mut events);
+
+    let config = json!({ "debug": true });
+    let answer = session_dto("STARTING", config.clone());
+    let result = db.answer(&mut live, Call::Start, heard, Ok(answer)).await;
+    assert!(result.is_ok(), "{result:?}");
+    let row = db.row().await;
+    assert_eq!(row.status, SessionStatus::ScanQrCode);
+    assert_eq!(row.status_at, Some(AT + 5));
+    assert_eq!(parsed(row.config_json.as_deref()), config);
+    assert_eq!(upserted(&told(&mut events)), [SessionStatus::ScanQrCode]);
+
+    // Without a status since, the answer is the newest word.
+    let heard = live.heard("default");
+    let answer = session_dto("STOPPED", config);
+    db.answer(&mut live, Call::Stop, heard, Ok(answer))
+        .await
+        .expect("stores");
+    assert_eq!(db.row().await.status, SessionStatus::Stopped);
+}
+
+/// R7 with spec M1-15, R2: a status that waits for a resync came before the
+/// request was sent, so it is older than the answer, and never stored over
+/// it.
+#[tokio::test]
+async fn a_status_that_waited_for_a_resync_never_overwrites_a_newer_answer() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    live.start_resync().await;
+    live.on_event(&status_event(AT, json!({ "status": "STARTING" })))
+        .await;
+    let heard = live.heard("default");
+    let answer = session_dto("STOPPED", json!({}));
+    db.answer(&mut live, Call::Stop, heard, Ok(answer))
+        .await
+        .expect("stores");
+    // The client's address has nothing behind it: the list fails.
+    let listed = live.listed().await;
+    live.finish_resync(listed).await;
+    assert_eq!(db.row().await.status, SessionStatus::Stopped);
+}
+
+/// R7: an answer for a session that isn't stored yet adds it, and the
+/// server's count of sessions changes (spec M1-16).
+#[tokio::test]
+async fn an_answer_for_a_session_that_is_not_stored_adds_it() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let answer = session_dto("STARTING", json!({}));
+    let heard = live.heard("default");
+    db.answer(&mut live, Call::Start, heard, Ok(answer))
+        .await
+        .expect("stores");
+    assert_eq!(db.names().await, ["default"]);
+    assert!(db.row().await.color.is_some());
+    assert!(live.take_new_count());
+}
+
+/// A failed request changes nothing, and says why.
+#[tokio::test]
+async fn a_failed_request_changes_nothing() {
+    let db = Db::new().await;
+    let (mut live, mut events) = db.live();
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+    let before = db.row().await;
+    told(&mut events);
+    for call in [Call::Stop, Call::Delete] {
+        let heard = live.heard("default");
+        let result = db.answer(&mut live, call, heard, Err(forbidden())).await;
+        assert!(
+            matches!(result, Err(ApiError::Forbidden { .. })),
+            "{result:?}"
+        );
+        assert_eq!(db.row().await, before);
+        assert_eq!(told(&mut events), Vec::<UiEvent>::new());
+    }
+}
+
+/// R8 with spec M1-15b: after a Delete the row is gone, and the count with
+/// it. The chats stay with the server, kept by account: they come back only
+/// with their own account. A STOPPED that comes late doesn't bring the
+/// session back.
+#[tokio::test]
+async fn a_deleted_session_is_gone_and_a_late_stopped_does_not_bring_it_back() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let me = json!({ "id": ME, "lid": ME_LID });
+    db.list(listed(json!({ "status": "WORKING", "me": me })))
+        .await;
+    db.add_chat("mine").await;
+
+    let heard = live.heard("default");
+    db.answer(&mut live, Call::Delete, heard, Ok(Answer::Deleted))
+        .await
+        .expect("deletes");
+    assert_eq!(db.names().await, [""; 0]);
+    assert!(live.take_new_count());
+    live.on_event(&status_event(AT, json!({ "status": "STOPPED" })))
+        .await;
+    assert_eq!(db.names().await, [""; 0], "a late STOPPED");
+
+    db.list(listed(json!({ "me": { "id": OTHER } }))).await;
+    assert_eq!(db.chats().await, [""; 0], "another account");
+    db.list(listed(json!({ "me": { "id": ME } }))).await;
+    assert_eq!(db.chats().await, ["mine"], "the same account");
+}
+
+/// R8: a list that is on its way when a Delete lands can be older than the
+/// Delete, and still name the session. It doesn't bring the row back, and
+/// neither does a STOPPED that comes after it.
+#[tokio::test]
+async fn a_list_on_its_way_when_a_delete_lands_does_not_bring_the_session_back() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+
+    live.start_resync().await;
+    let heard = live.heard("default");
+    db.answer(&mut live, Call::Delete, heard, Ok(Answer::Deleted))
+        .await
+        .expect("deletes");
+    // The server answered before the Delete, with the session. The client's
+    // address has nothing behind it, so the request is dropped, and its
+    // answer is handed in as the socket's task hands in what `listed` gives.
+    live.request = JoinSet::new();
+    let older = serde_json::from_value(listed(json!({ "status": "WORKING" })));
+    live.finish_resync(Ok(Ok(older.expect("a list")))).await;
+    assert_eq!(db.names().await, [""; 0], "the list that was on its way");
+
+    live.on_event(&status_event(AT, json!({ "status": "STOPPED" })))
+        .await;
+    assert_eq!(db.names().await, [""; 0], "a STOPPED after that list");
+}
+
+/// R8: each request runs in a task of its own, so the answers come in any
+/// order. A request sent before a Delete, as a Start the server did first but
+/// whose 201 came after the Delete's 2xx, has the older answer. It doesn't
+/// bring the session back, the UI hears nothing of it, and a STOPPED after it
+/// doesn't bring the session back either.
+#[tokio::test]
+async fn an_answer_to_a_request_sent_before_a_delete_does_not_bring_the_session_back() {
+    let calls = [
+        Call::Start,
+        Call::Stop,
+        Call::Restart,
+        Call::Logout { purge_apps: false },
+    ];
+    for call in calls {
+        let db = Db::new().await;
+        let (mut live, mut events) = db.live();
+        db.list(listed(json!({ "status": "WORKING" }))).await;
+
+        // The request is sent, then the Delete. The Delete's answer comes
+        // first.
+        let sent = live.heard("default");
+        let heard = live.heard("default");
+        db.answer(&mut live, Call::Delete, heard, Ok(Answer::Deleted))
+            .await
+            .expect("deletes");
+        assert!(live.take_new_count(), "{call:?}");
+        told(&mut events);
+
+        let answer = session_dto("STARTING", json!({ "debug": true }));
+        let result = db.answer(&mut live, call, sent, Ok(answer)).await;
+        assert!(result.is_ok(), "{call:?}: the server did it: {result:?}");
+        assert_eq!(db.names().await, [""; 0], "{call:?}: the older answer");
+        assert_eq!(told(&mut events), Vec::<UiEvent>::new(), "{call:?}");
+        assert!(!live.take_new_count(), "{call:?}");
+
+        live.on_event(&status_event(AT, json!({ "status": "STOPPED" })))
+            .await;
+        assert_eq!(db.names().await, [""; 0], "{call:?}: a STOPPED after it");
+    }
+}
+
+/// R8: a request can be out while the socket opens again. Its answer is still
+/// older than a Delete that was stored before the reconnect, also once the
+/// new list has come.
+#[tokio::test]
+async fn an_answer_older_than_a_delete_stays_old_after_a_reconnect() {
+    let db = Db::new().await;
+    let (mut live, mut events) = db.live();
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+    let sent = live.heard("default");
+    let heard = live.heard("default");
+    db.answer(&mut live, Call::Delete, heard, Ok(Answer::Deleted))
+        .await
+        .expect("deletes");
+
+    live.start_resync().await;
+    // The client's address has nothing behind it, so the request is dropped,
+    // and the list is handed in as the socket's task hands in what `listed`
+    // gives.
+    live.request = JoinSet::new();
+    let others = json!([{ "name": "other", "status": "WORKING", "me": null }]);
+    let others = serde_json::from_value(others).expect("a list");
+    live.finish_resync(Ok(Ok(others))).await;
+    told(&mut events);
+
+    let answer = session_dto("STARTING", json!({}));
+    db.answer(&mut live, Call::Start, sent, Ok(answer))
+        .await
+        .expect("the server did it");
+    assert_eq!(db.names().await, ["other"], "the older answer");
+    assert_eq!(told(&mut events), Vec::<UiEvent>::new());
+}
+
+/// R7 with spec M1-15b, R3: only a Delete makes an answer too old. A session
+/// that a list removed comes back with the answer to a request for it, also
+/// one sent before that list: the answer shows that the server has it. A
+/// STOPPED after it counts again.
+#[tokio::test]
+async fn an_answer_brings_back_a_session_that_a_list_removed() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+    let sent = live.heard("default");
+    let others = json!([{ "name": "other", "status": "WORKING", "me": null }]);
+    let others = serde_json::from_value(others).expect("a list");
+    live.finish_resync(Ok(Ok(others))).await;
+    assert_eq!(db.names().await, ["other"], "the list removed it");
+
+    let answer = session_dto("STARTING", json!({}));
+    db.answer(&mut live, Call::Start, sent, Ok(answer))
+        .await
+        .expect("stores");
+    let mut names = db.names().await;
+    names.sort();
+    assert_eq!(names, ["default", "other"]);
+    live.on_event(&status_event(AT, json!({ "status": "STOPPED" })))
+        .await;
+    assert_eq!(db.row().await.status, SessionStatus::Stopped);
+}
+
+/// Spec M1-15b, R1: a Delete leaves the mark of an empty list as it was. An
+/// answer shows a session, as an event does, so the mark goes.
+#[tokio::test]
+async fn a_delete_keeps_the_empty_list_mark_and_an_answer_drops_it() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+    live.finish_resync(Ok(Ok(Vec::new()))).await;
+    assert!(db.is_marked().await, "the first empty list");
+    assert_eq!(db.names().await, ["default"], "keeps the rows");
+
+    let heard = live.heard("default");
+    db.answer(&mut live, Call::Delete, heard, Ok(Answer::Deleted))
+        .await
+        .expect("deletes");
+    assert!(db.is_marked().await, "after the delete");
+
+    let heard = live.heard("default");
+    let answer = session_dto("STARTING", json!({}));
+    db.answer(&mut live, Call::Start, heard, Ok(answer))
+        .await
+        .expect("stores");
+    assert!(!db.is_marked().await, "after an answer");
+}
+
+/// The deprecated routes answer nothing worth storing: the events say it.
+#[tokio::test]
+async fn a_deprecated_route_stores_nothing() {
+    let db = Db::new().await;
+    let (mut live, mut events) = db.live();
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+    let before = db.row().await;
+    told(&mut events);
+    for call in [Call::CompatStart, Call::CompatStop] {
+        let heard = live.heard("default");
+        db.answer(&mut live, call, heard, Ok(Answer::Sent))
+            .await
+            .expect("sent");
+        assert_eq!(db.row().await, before);
+        assert_eq!(told(&mut events), Vec::<UiEvent>::new());
+    }
 }

@@ -10,6 +10,7 @@ use switchloft_core::events::{self as core, Server, ServerView, SessionView};
 use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
+use switchloft_core::sessions::SessionAction;
 use waha_types::{
     CappingStatus, ChatId, Engine, FailedEvent, FailedReason, MessageCapping, ReachoutTimelock,
     ServerId, SessionKey, SessionStatus, StatusData, Tier,
@@ -19,11 +20,22 @@ use crate::dto::{
     ActionDto, BridgeError, CapabilityDto, CappingStatusDto, ChatRef, ConnectionDto,
     DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, KeyProblemDto,
     KeyScopeDto, MessageCappingDto, ProbeStateDto, ProbeStepDto, ReachoutTimelockDto, ServerDto,
-    SessionDto, SessionRef, SessionStatusDto, StatusDataDto, SupportDto, TierDto, UiEvent,
-    UnsupportedReasonDto,
+    SessionActionDto, SessionDto, SessionRef, SessionStatusDto, StatusDataDto, SupportDto, TierDto,
+    UiEvent, UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
+
+/// The core's action for the one Dart names.
+pub(crate) fn session_action(action: SessionActionDto) -> SessionAction {
+    match action {
+        SessionActionDto::Start => SessionAction::Start,
+        SessionActionDto::Stop => SessionAction::Stop,
+        SessionActionDto::Restart => SessionAction::Restart,
+        SessionActionDto::Logout { purge_apps } => SessionAction::Logout { purge_apps },
+        SessionActionDto::Delete => SessionAction::Delete,
+    }
+}
 
 /// The server with this id.
 pub(crate) fn server_id(text: &str) -> Result<ServerId, BridgeError> {
@@ -361,6 +373,7 @@ pub(crate) fn capability((action, answer): (Action, Capability)) -> CapabilityDt
                     Reason::TierLimit => UnsupportedReasonDto::Tier,
                     Reason::SessionConfig => UnsupportedReasonDto::SessionConfig,
                     Reason::LearnedUnsupported => UnsupportedReasonDto::Learned,
+                    Reason::KeyScope => UnsupportedReasonDto::KeyScope,
                 },
             },
         },
@@ -397,5 +410,12 @@ fn action(action: Action) -> ActionDto {
         Action::ScopedApiKeys => ActionDto::ScopedApiKeys,
         Action::MultipleSessions => ActionDto::MultipleSessions,
         Action::SendMedia => ActionDto::SendMedia,
+        Action::StartSession => ActionDto::StartSession,
+        Action::StopSession => ActionDto::StopSession,
+        Action::RestartSession => ActionDto::RestartSession,
+        Action::LogoutSession => ActionDto::LogoutSession,
+        Action::LogoutPurgeApps => ActionDto::LogoutPurgeApps,
+        Action::DeleteSession => ActionDto::DeleteSession,
+        Action::LifecycleRoutes => ActionDto::LifecycleRoutes,
     }
 }

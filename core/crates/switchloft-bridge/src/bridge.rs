@@ -16,7 +16,8 @@ use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
     AddServerInput, AppInfo, BridgeError, CapsDto, ChatRef, ErrorCode, InitConfig, ServerDto,
-    ServerPatchInput, SessionDto, SessionFilter, SessionRef, SettingDto, UiEvent, UiEventBatch,
+    ServerPatchInput, SessionActionDto, SessionDto, SessionFilter, SessionRef, SettingDto, UiEvent,
+    UiEventBatch,
 };
 
 /// The core of this process.
@@ -185,6 +186,16 @@ impl Core {
         let server = server_id.as_deref().map(convert::server_id).transpose()?;
         let sessions = self.app.sessions(server).await?;
         Ok(sessions.into_iter().map(convert::session).collect())
+    }
+
+    pub(crate) async fn session_action(
+        &self,
+        session: SessionRef,
+        action: SessionActionDto,
+    ) -> Result<(), BridgeError> {
+        let session = convert::session_key(session)?;
+        let action = convert::session_action(action);
+        Ok(self.app.session_action(&session, action).await?)
     }
 
     pub(crate) async fn capabilities(&self, session: SessionRef) -> Result<CapsDto, BridgeError> {

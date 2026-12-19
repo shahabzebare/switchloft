@@ -10,14 +10,19 @@ use switchloft_store::StoreError;
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions;
 use tokio::sync::mpsc;
-use waha_api::WahaClient;
+use tokio::task::JoinSet;
+use waha_api::{ApiError, WahaClient};
 use waha_types::{Engine, ServerId, Tier, WahaEnvironment};
 use waha_ws::{DisconnectReason, Envelope, WsOutput, WsSignal};
 
 use super::{Inner, KeyScope, ServerOutput, ServerState, load_caps};
 use crate::caps::Caps;
 use crate::events::{Changes, ServerView, UiEvent};
-use crate::sessions::{Listed, LiveSessions};
+use crate::sessions::{CallRequest, Called, Listed, LiveSessions};
+
+/// How many lifecycle requests may wait for the task. With more, a caller
+/// waits too.
+const CALLS: usize = 16;
 
 /// Every server's [`ServerState`], and the one way to tell the UI about a
 /// server.
@@ -85,6 +90,13 @@ pub(super) struct Pump {
     caps: Arc<Caps>,
     states: Arc<States>,
     sessions: LiveSessions,
+    /// The lifecycle requests for the server's sessions (spec M2-02).
+    calls: mpsc::Receiver<CallRequest>,
+    /// Where they are sent: see [`Pump::calls`]. The pump holds one too, so
+    /// that the channel never closes while it runs.
+    to_calls: mpsc::Sender<CallRequest>,
+    /// The requests that are out, each in a task of its own.
+    out: JoinSet<Called>,
     /// Where every item goes in the end.
     outputs: mpsc::Sender<ServerOutput>,
     /// How often in a row the socket dropped or didn't open.
@@ -95,8 +107,10 @@ pub(super) struct Pump {
 
 impl Pump {
     /// The task for a socket of the server `row`, and for a key that reaches
-    /// `scope`.
+    /// `scope`. It also sends the lifecycle requests of [`Pump::calls`], with
+    /// the same client.
     pub(super) fn new(inner: &Inner, row: &Server, scope: KeyScope, client: WahaClient) -> Self {
+        let (to_calls, calls) = mpsc::channel(CALLS);
         // What the client may ask depends on it.
         client.set_server_version(row.version.clone());
         let sessions = LiveSessions::new(
@@ -114,10 +128,19 @@ impl Pump {
             caps: Arc::clone(&inner.caps),
             states: Arc::clone(&inner.states),
             sessions,
+            calls,
+            to_calls,
+            out: JoinSet::new(),
             outputs: inner.outputs.clone(),
             failures: 0,
             runs: None,
         }
+    }
+
+    /// Where the lifecycle requests for the server's sessions go. Each is
+    /// sent at once, in a task of its own, while the socket is read.
+    pub(super) fn calls(&self) -> mpsc::Sender<CallRequest> {
+        self.to_calls.clone()
     }
 
     /// Tells the UI about the server, then `news`, and then works until the
@@ -131,6 +154,14 @@ impl Pump {
             tokio::select! {
                 biased;
                 listed = self.sessions.listed() => self.finish_resync(listed).await,
+                Some(called) = self.out.join_next() => match called {
+                    Ok(called) => self.finish_call(called).await,
+                    // Its reply is gone with it, which tells the caller.
+                    Err(_) => tracing::error!(server = %self.server, "a session action panicked"),
+                },
+                Some(request) = self.calls.recv() => {
+                    self.out.spawn(self.sessions.call(request));
+                }
                 output = socket.recv(), if self.sessions.has_room() => {
                     let Some(output) = output else { return };
                     self.handle(output).await;
@@ -172,6 +203,19 @@ impl Pump {
     async fn finish_resync(&mut self, listed: Listed) {
         self.sessions.finish_resync(listed).await;
         self.tell_new_count().await;
+    }
+
+    /// Stores what a lifecycle request brought back, then says how it went
+    /// (spec M2-02, R7 and R8). A 403 first teaches `caps` that the server's
+    /// key may not do it (R6), so that a try right after is refused.
+    async fn finish_call(&mut self, called: Called) {
+        let (call, reply, outcome) = self.sessions.finish_call(called).await;
+        if let Err(ApiError::Forbidden { .. }) = &outcome {
+            self.caps.forbid(self.server, call.action());
+        }
+        self.tell_new_count().await;
+        // The caller may have stopped waiting.
+        let _ = reply.send(outcome);
     }
 
     /// Tells the UI about the server when it has more or fewer sessions than

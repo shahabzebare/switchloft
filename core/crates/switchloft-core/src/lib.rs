@@ -11,14 +11,14 @@
 //! [`app`] is the running core, which the bridge starts and calls.
 //!
 //! [`servers`] adds, edits, removes and connects WAHA servers (Plan §4.9,
-//! §6.2).
+//! §6.2), and [`sessions`] keeps their sessions and acts on them.
 
 pub mod app;
 pub mod caps;
 pub mod events;
 pub mod normalize;
 pub mod servers;
-mod sessions;
+pub mod sessions;
 pub mod sleep;
 
 // For the bridge, which depends on this crate only (Plan §2).

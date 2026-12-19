@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'dto.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`
 
 /// What a session may be able to do. `switchloft_core::caps::Action` says
 /// what each one needs.
@@ -97,6 +97,28 @@ enum ActionDto {
 
   /// Send images, files, voice notes and videos.
   sendMedia,
+
+  /// Start a session.
+  startSession,
+
+  /// Stop a session.
+  stopSession,
+
+  /// Restart a session.
+  restartSession,
+
+  /// Log a session out.
+  logoutSession,
+
+  /// Purge the data of the session's apps as it logs out.
+  logoutPurgeApps,
+
+  /// Delete a session.
+  deleteSession,
+
+  /// Not an action to offer: whether the server has the routes of each
+  /// session. Without them, start and stop still work.
+  lifecycleRoutes,
 }
 
 /// What the user filled in to add a server.
@@ -829,6 +851,31 @@ class ServerPatchInput {
           apiKey == other.apiKey;
 }
 
+@freezed
+sealed class SessionActionDto with _$SessionActionDto {
+  const SessionActionDto._();
+
+  /// Start it.
+  const factory SessionActionDto.start() = SessionActionDto_Start;
+
+  /// Stop it, keeping its login and config.
+  const factory SessionActionDto.stop() = SessionActionDto_Stop;
+
+  /// Stop it if it runs, then start it.
+  const factory SessionActionDto.restart() = SessionActionDto_Restart;
+
+  /// Remove its login, keeping its config. A running session starts again
+  /// and asks for a new QR code.
+  const factory SessionActionDto.logout({
+    /// Also delete what the session's apps stored. From WAHA 2026.8.2.
+    required bool purgeApps,
+  }) = SessionActionDto_Logout;
+
+  /// Delete it on the server, with its login and config. It can't be
+  /// undone.
+  const factory SessionActionDto.delete() = SessionActionDto_Delete;
+}
+
 /// A session.
 class SessionDto {
   /// The server's id.
@@ -1155,4 +1202,8 @@ sealed class UnsupportedReasonDto with _$UnsupportedReasonDto {
 
   /// The server said so when it was tried.
   const factory UnsupportedReasonDto.learned() = UnsupportedReasonDto_Learned;
+
+  /// The server's API key may not do it: the server said so when it was
+  /// tried. It holds until the key changes, or the app starts again.
+  const factory UnsupportedReasonDto.keyScope() = UnsupportedReasonDto_KeyScope;
 }

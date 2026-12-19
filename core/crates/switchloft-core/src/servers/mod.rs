@@ -44,17 +44,17 @@ use switchloft_store::repo::sessions as stored_sessions;
 use switchloft_store::repo::settings;
 use switchloft_store::{Store, StoreError};
 use switchloft_sys::secrets::{KeyRef, KeychainErrorKind, Secret, SecretError, SecretStore};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::Instrument;
 use waha_api::{ClientConfig, ConfigError, SessionInfo, WahaClient};
-use waha_types::{Engine, ServerId, Tier, WahaEnvironment};
+use waha_types::{Engine, ServerId, SessionKey, Tier, WahaEnvironment};
 use waha_ws::{ApiKey, Backoff, Scope, WsClient, WsConfig, WsError, WsHandle, WsOutput};
 
-use crate::caps::{self, Caps, ServerFacts, SettingsLearnedStore};
+use crate::caps::{self, Caps, ServerFacts, SessionFacts, SettingsLearnedStore};
 use crate::events::{Changes, ServerView, UiEvent};
 use crate::normalize::Normalizer;
-use crate::sessions;
+use crate::sessions::{self, ActionLog, Call, CallRequest, SessionAction, StartedAction};
 use crate::sleep::{self, Clock, SystemClock, Wakes};
 use probe::{Probed, Progress, Target};
 use pump::{Pump, States};
@@ -358,6 +358,8 @@ struct Inner {
     /// probed together. In an `Arc` because the task that stores the change
     /// takes the guard along: its caller may be gone by then.
     updates: Arc<tokio::sync::Mutex<()>>,
+    /// The last action started on each session (spec M2-02, R9).
+    started: ActionLog,
 }
 
 type Links = HashMap<ServerId, Link>;
@@ -376,12 +378,17 @@ struct Link {
     socket: WsHandle,
     /// The one task that empties the socket's channel ([`Pump`]).
     pump: JoinSet<()>,
+    /// Where that task takes the lifecycle requests for the server's sessions
+    /// (spec M2-02).
+    calls: mpsc::Sender<CallRequest>,
 }
 
 impl Link {
     /// Stops the socket, and waits until nothing of it runs any more.
     async fn stop(self) {
-        let Self { socket, mut pump } = self;
+        let Self {
+            socket, mut pump, ..
+        } = self;
         socket.shutdown().await;
         // Aborted, not just joined: it may be waiting for room in a channel
         // that nobody reads.
@@ -460,6 +467,7 @@ impl Servers {
             states: Arc::default(),
             links: Arc::default(),
             updates: Arc::default(),
+            started: ActionLog::default(),
         });
         (Self { inner }, receiver)
     }
@@ -760,6 +768,69 @@ impl Servers {
     /// finish.
     pub fn state(&self, id: ServerId) -> Option<ServerState> {
         self.inner.states.map().get(&id).cloned()
+    }
+
+    /// The last action started on the session in this run (spec M2-02, R9).
+    pub fn started_action(&self, session: &SessionKey) -> Option<StartedAction> {
+        self.inner.started.last(session)
+    }
+
+    /// The capability registry.
+    pub(crate) fn caps(&self) -> &Caps {
+        &self.inner.caps
+    }
+
+    /// What the session's server runs, and what the session's config says,
+    /// for [`Caps::can`]. `None` when the server or the session isn't
+    /// stored.
+    pub(crate) async fn facts(
+        &self,
+        session: SessionKey,
+    ) -> Result<Option<(ServerFacts, SessionFacts)>, StoreError> {
+        let reading = self.inner.store.read(move |conn| {
+            let server = servers::get(conn, session.server)?;
+            let session = stored_sessions::get(conn, &session)?;
+            Ok(server.zip(session).map(|(server, session)| {
+                let config = session.config_json.as_deref();
+                (
+                    ServerFacts::of(&server),
+                    SessionFacts::from_config_json(config),
+                )
+            }))
+        });
+        reading.await
+    }
+
+    /// Sends `call`, the request for `action`, for `session` through the task
+    /// behind its server's socket, and waits until its answer is stored.
+    ///
+    /// `action` is recorded as started once that task has the request, and
+    /// only then (spec M2-02, R9): an action that was never sent didn't
+    /// start.
+    ///
+    /// `None` when the server has no socket, and nothing was sent or
+    /// recorded. Also `None` when the task stopped before the answer: a
+    /// server that was changed or removed in the meantime.
+    pub(crate) async fn call(
+        &self,
+        session: &SessionKey,
+        action: SessionAction,
+        call: Call,
+    ) -> Option<Result<(), ApiError>> {
+        let calls = {
+            let links = self.inner.links.lock().await;
+            links.get(&session.server)?.calls.clone()
+        };
+        // Room in the task's queue first. Handing the request over can't fail
+        // then, so the action is recorded only when it is handed over, and
+        // before the task can send it.
+        let permit = calls.reserve().await.ok()?;
+        self.inner.started.record(session, action);
+        tracing::info!(server = %session.server, ?call, "a session action starts");
+        let (reply, outcome) = oneshot::channel();
+        let name = session.name.clone();
+        permit.send(CallRequest { name, call, reply });
+        outcome.await.ok()
     }
 }
 
@@ -1124,8 +1195,12 @@ impl Inner {
         } = connection;
         let id = row.id;
         load_caps(&self.caps, &self.store, &row).await;
+        // What the old key may not do says nothing about this one (spec M2-02,
+        // R6). The old socket's task has stopped, so it can't add to it.
+        self.caps.clear_forbidden(id);
         self.states.set(id, ServerState::Connecting);
         let pump = Pump::new(self, &row, scope, client);
+        let calls = pump.calls();
         let mut pump_task = JoinSet::new();
         pump_task.spawn(pump.run(outputs, news));
         links.insert(
@@ -1133,6 +1208,7 @@ impl Inner {
             Link {
                 socket,
                 pump: pump_task,
+                calls,
             },
         );
         self.sleep_watch.get_or_init(|| self.watch_sleep());

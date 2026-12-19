@@ -71,15 +71,20 @@ fn listed_row(mut row: Session, info: &SessionInfo) -> Session {
     }
     row.status = info.status.clone();
     row.status_data_json = data;
-    let config = info.config.as_ref();
+    set_config(&mut row, info.config.as_ref());
+    // `last_activity_at` stays: it holds seconds, and WAHA doesn't document
+    // the unit of `timestamps.activity` (research sessions §10, item 10).
+    row
+}
+
+/// Writes the session's config into `row`: its metadata, the config itself
+/// and its hash. `None` when the server sent none.
+pub(super) fn set_config(row: &mut Session, config: Option<&SessionConfig>) {
     row.metadata_json = config
         .and_then(|config| config.metadata.get())
         .and_then(|metadata| serde_json::to_string(metadata).ok());
     row.config_json = config.and_then(sorted_json);
     row.config_hash = row.config_json.as_deref().map(sha_256);
-    // `last_activity_at` stays: it holds seconds, and WAHA doesn't document
-    // the unit of `timestamps.activity` (research sessions §10, item 10).
-    row
 }
 
 /// The config as JSON text with the keys of every object sorted, so that the

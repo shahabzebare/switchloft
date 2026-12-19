@@ -519,7 +519,7 @@ async fn capabilities_are_the_cores_answers_for_one_session() {
         name: name.to_owned(),
     };
     let caps = core.capabilities(session(SESSION)).await.expect("answers");
-    assert_eq!(caps.capabilities.len(), 28);
+    assert_eq!(caps.capabilities.len(), 35);
     let passkey = CapabilityDto {
         action: ActionDto::PasskeyPairing,
         support: SupportDto::Yes,
@@ -530,6 +530,60 @@ async fn capabilities_are_the_cores_answers_for_one_session() {
         .await
         .expect_err("no such session");
     assert_eq!(error.code, ErrorCode::NotFound);
+}
+
+/// Spec M2-02, R10 (and AC5): an action runs through the core, and its
+/// errors are typed.
+#[tokio::test]
+async fn a_session_action_runs_and_its_errors_are_typed() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let bridge = started(&dir, Keys::in_memory()).await;
+    let core = bridge.core().expect("runs");
+    let server = within("the add", core.add_server(add(&mock)))
+        .await
+        .expect("adds");
+    let session = |name: &str| SessionRef {
+        server_id: server.id.clone(),
+        name: name.to_owned(),
+    };
+    let names = async || {
+        let filter = SessionFilter {
+            server_id: Some(server.id.clone()),
+        };
+        let listed = core.list_sessions(filter).await.expect("lists");
+        let statuses = listed.into_iter().map(|row| (row.name, row.status));
+        statuses.collect::<Vec<_>>()
+    };
+
+    let stop = core.session_action(session(SESSION), SessionActionDto::Stop);
+    within("the stop", stop).await.expect("stops");
+    assert!(
+        names()
+            .await
+            .contains(&(SESSION.to_owned(), SessionStatusDto::Stopped)),
+        "{:?}",
+        names().await
+    );
+    let delete = core.session_action(session(STOPPED_SESSION), SessionActionDto::Delete);
+    within("the delete", delete).await.expect("deletes");
+    let left: Vec<String> = names().await.into_iter().map(|(name, _)| name).collect();
+    assert_eq!(left, [SESSION]);
+
+    let error = core
+        .session_action(session("gone"), SessionActionDto::Start)
+        .await
+        .expect_err("no such session");
+    assert_eq!(error.code, ErrorCode::NotFound);
+    let nobody = SessionRef {
+        server_id: "not an id".to_owned(),
+        name: SESSION.to_owned(),
+    };
+    let error = core
+        .session_action(nobody, SessionActionDto::Start)
+        .await
+        .expect_err("not an id");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
 }
 
 #[tokio::test]

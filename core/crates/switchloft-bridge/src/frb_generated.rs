@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1543642516;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -991572694;
 
 // Section: executor
 
@@ -323,6 +323,44 @@ fn wire__crate__api__servers__remove_server_impl(
                 transform_result_sse::<_, crate::dto::BridgeError>(
                     (move || async move {
                         let output_ok = crate::api::servers::remove_server(api_id).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__sessions__session_action_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "session_action",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_s = <crate::dto::SessionRef>::sse_decode(&mut deserializer);
+            let api_action = <crate::dto::SessionActionDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::sessions::session_action(api_s, api_action).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -731,6 +769,13 @@ impl SseDecode for crate::dto::ActionDto {
             25 => crate::dto::ActionDto::ScopedApiKeys,
             26 => crate::dto::ActionDto::MultipleSessions,
             27 => crate::dto::ActionDto::SendMedia,
+            28 => crate::dto::ActionDto::StartSession,
+            29 => crate::dto::ActionDto::StopSession,
+            30 => crate::dto::ActionDto::RestartSession,
+            31 => crate::dto::ActionDto::LogoutSession,
+            32 => crate::dto::ActionDto::LogoutPurgeApps,
+            33 => crate::dto::ActionDto::DeleteSession,
+            34 => crate::dto::ActionDto::LifecycleRoutes,
             _ => unreachable!("Invalid variant for ActionDto: {}", inner),
         };
     }
@@ -1399,6 +1444,36 @@ impl SseDecode for crate::dto::ServerPatchInput {
     }
 }
 
+impl SseDecode for crate::dto::SessionActionDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::dto::SessionActionDto::Start;
+            }
+            1 => {
+                return crate::dto::SessionActionDto::Stop;
+            }
+            2 => {
+                return crate::dto::SessionActionDto::Restart;
+            }
+            3 => {
+                let mut var_purgeApps = <bool>::sse_decode(deserializer);
+                return crate::dto::SessionActionDto::Logout {
+                    purge_apps: var_purgeApps,
+                };
+            }
+            4 => {
+                return crate::dto::SessionActionDto::Delete;
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
 impl SseDecode for crate::dto::SessionDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1778,6 +1853,9 @@ impl SseDecode for crate::dto::UnsupportedReasonDto {
             4 => {
                 return crate::dto::UnsupportedReasonDto::Learned;
             }
+            5 => {
+                return crate::dto::UnsupportedReasonDto::KeyScope;
+            }
             _ => {
                 unimplemented!("");
             }
@@ -1802,22 +1880,23 @@ fn pde_ffi_dispatcher_primary_impl(
         6 => wire__crate__api__servers__list_servers_impl(port, ptr, rust_vec_len, data_len),
         7 => wire__crate__api__sessions__list_sessions_impl(port, ptr, rust_vec_len, data_len),
         8 => wire__crate__api__servers__remove_server_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__settings__set_setting_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__lifecycle__set_window_state_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__spike__spike_first_pk_on_or_after_impl(
+        9 => wire__crate__api__sessions__session_action_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__settings__set_setting_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__lifecycle__set_window_state_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__spike__spike_first_pk_on_or_after_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        12 => {
+        13 => {
             wire__crate__api__spike__spike_messages_around_impl(port, ptr, rust_vec_len, data_len)
         }
-        13 => wire__crate__api__spike__spike_open_chat_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__spike__spike_page_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__spike__spike_page_newer_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__lifecycle__ui_events_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__servers__update_server_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__spike__spike_open_chat_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__spike__spike_page_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__spike__spike_page_newer_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__lifecycle__ui_events_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__servers__update_server_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1868,6 +1947,13 @@ impl flutter_rust_bridge::IntoDart for crate::dto::ActionDto {
             Self::ScopedApiKeys => 25.into_dart(),
             Self::MultipleSessions => 26.into_dart(),
             Self::SendMedia => 27.into_dart(),
+            Self::StartSession => 28.into_dart(),
+            Self::StopSession => 29.into_dart(),
+            Self::RestartSession => 30.into_dart(),
+            Self::LogoutSession => 31.into_dart(),
+            Self::LogoutPurgeApps => 32.into_dart(),
+            Self::DeleteSession => 33.into_dart(),
+            Self::LifecycleRoutes => 34.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -2348,6 +2434,31 @@ impl flutter_rust_bridge::IntoIntoDart<crate::dto::ServerPatchInput>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::dto::SessionActionDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::dto::SessionActionDto::Start => [0.into_dart()].into_dart(),
+            crate::dto::SessionActionDto::Stop => [1.into_dart()].into_dart(),
+            crate::dto::SessionActionDto::Restart => [2.into_dart()].into_dart(),
+            crate::dto::SessionActionDto::Logout { purge_apps } => {
+                [3.into_dart(), purge_apps.into_into_dart().into_dart()].into_dart()
+            }
+            crate::dto::SessionActionDto::Delete => [4.into_dart()].into_dart(),
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::dto::SessionActionDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::dto::SessionActionDto>
+    for crate::dto::SessionActionDto
+{
+    fn into_into_dart(self) -> crate::dto::SessionActionDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::dto::SessionDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -2732,6 +2843,7 @@ impl flutter_rust_bridge::IntoDart for crate::dto::UnsupportedReasonDto {
             crate::dto::UnsupportedReasonDto::Tier => [2.into_dart()].into_dart(),
             crate::dto::UnsupportedReasonDto::SessionConfig => [3.into_dart()].into_dart(),
             crate::dto::UnsupportedReasonDto::Learned => [4.into_dart()].into_dart(),
+            crate::dto::UnsupportedReasonDto::KeyScope => [5.into_dart()].into_dart(),
             _ => {
                 unimplemented!("");
             }
@@ -2806,6 +2918,13 @@ impl SseEncode for crate::dto::ActionDto {
                 crate::dto::ActionDto::ScopedApiKeys => 25,
                 crate::dto::ActionDto::MultipleSessions => 26,
                 crate::dto::ActionDto::SendMedia => 27,
+                crate::dto::ActionDto::StartSession => 28,
+                crate::dto::ActionDto::StopSession => 29,
+                crate::dto::ActionDto::RestartSession => 30,
+                crate::dto::ActionDto::LogoutSession => 31,
+                crate::dto::ActionDto::LogoutPurgeApps => 32,
+                crate::dto::ActionDto::DeleteSession => 33,
+                crate::dto::ActionDto::LifecycleRoutes => 34,
                 _ => {
                     unimplemented!("");
                 }
@@ -3388,6 +3507,33 @@ impl SseEncode for crate::dto::ServerPatchInput {
     }
 }
 
+impl SseEncode for crate::dto::SessionActionDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::dto::SessionActionDto::Start => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::dto::SessionActionDto::Stop => {
+                <i32>::sse_encode(1, serializer);
+            }
+            crate::dto::SessionActionDto::Restart => {
+                <i32>::sse_encode(2, serializer);
+            }
+            crate::dto::SessionActionDto::Logout { purge_apps } => {
+                <i32>::sse_encode(3, serializer);
+                <bool>::sse_encode(purge_apps, serializer);
+            }
+            crate::dto::SessionActionDto::Delete => {
+                <i32>::sse_encode(4, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
 impl SseEncode for crate::dto::SessionDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3718,6 +3864,9 @@ impl SseEncode for crate::dto::UnsupportedReasonDto {
             }
             crate::dto::UnsupportedReasonDto::Learned => {
                 <i32>::sse_encode(4, serializer);
+            }
+            crate::dto::UnsupportedReasonDto::KeyScope => {
+                <i32>::sse_encode(5, serializer);
             }
             _ => {
                 unimplemented!("");

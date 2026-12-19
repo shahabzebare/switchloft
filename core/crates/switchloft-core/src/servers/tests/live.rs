@@ -116,11 +116,11 @@ impl App {
     }
 
     /// Everything the UI has been told and nobody has read.
-    fn told(&mut self) -> Vec<UiEvent> {
+    pub(super) fn told(&mut self) -> Vec<UiEvent> {
         std::iter::from_fn(|| self.events.try_recv().ok()).collect()
     }
 
-    async fn names(&self, server: ServerId) -> Vec<String> {
+    pub(super) async fn names(&self, server: ServerId) -> Vec<String> {
         let rows = self.sessions(server).await;
         rows.into_iter().map(|row| row.key.name).collect()
     }
@@ -161,7 +161,7 @@ impl App {
 
     /// The event the mock has just sent, as the rest of the core gets it. By
     /// then it has been handled.
-    async fn handled(&mut self, id: &str) {
+    pub(super) async fn handled(&mut self, id: &str) {
         within("the event arrives", async {
             loop {
                 let item = self.outputs.recv().await.expect("the channel is open");

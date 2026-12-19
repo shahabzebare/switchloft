@@ -1,7 +1,7 @@
 //! The WhatsApp sessions on the servers.
 
 use crate::bridge::BRIDGE;
-use crate::dto::{BridgeError, SessionDto, SessionFilter};
+use crate::dto::{BridgeError, SessionActionDto, SessionDto, SessionFilter, SessionRef};
 
 /// The sessions as they are stored, by server and name. A server that isn't
 /// there has none.
@@ -10,4 +10,20 @@ use crate::dto::{BridgeError, SessionDto, SessionFilter};
 /// `Store` when the database can't be read.
 pub async fn list_sessions(filter: SessionFilter) -> Result<Vec<SessionDto>, BridgeError> {
     BRIDGE.core()?.list_sessions(filter).await
+}
+
+/// Starts, stops, restarts, logs out or deletes a session, and returns once
+/// the server's answer is stored. What changes later comes as events.
+///
+/// Ask `capabilities` first: an action it says No to fails here without a
+/// request.
+///
+/// # Errors
+/// Nothing was sent for these: `Unsupported` when the server, its engine or
+/// its version can't do it, `Forbidden` when its API key may not (as it said
+/// before), `NotFound` for a session that isn't stored, and `Unreachable` when
+/// the server isn't connected. Otherwise what the server answered, such as
+/// `Forbidden` for a key without the scope.
+pub async fn session_action(s: SessionRef, action: SessionActionDto) -> Result<(), BridgeError> {
+    BRIDGE.core()?.session_action(s, action).await
 }

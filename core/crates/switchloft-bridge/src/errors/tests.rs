@@ -171,3 +171,60 @@ fn every_other_error_has_its_code() {
         assert_eq!(error.trace_id, None);
     }
 }
+
+/// Spec M2-02, R10: a session action's errors. What wasn't allowed says why,
+/// and never what the server said.
+#[test]
+fn every_action_error_has_its_code() {
+    use switchloft_core::caps::Reason;
+
+    let too_old = || Reason::VersionTooOld {
+        min: "2024.9.1".parse().expect("a version"),
+    };
+    let forbidden = || ApiError::Forbidden {
+        message: Some(PRIVATE.to_owned()),
+        trace_id: Some(TRACE.to_owned()),
+    };
+    let failed = ApiError::Server {
+        status: 500,
+        message: Some(PRIVATE.to_owned()),
+        trace_id: Some(TRACE.to_owned()),
+    };
+    for (error, code, trace_id) in [
+        (ActionError::UnknownSession, ErrorCode::NotFound, None),
+        (
+            ActionError::NotAllowed(too_old()),
+            ErrorCode::Unsupported,
+            None,
+        ),
+        (
+            ActionError::NotAllowed(Reason::EngineUnsupported),
+            ErrorCode::Unsupported,
+            None,
+        ),
+        (
+            ActionError::NotAllowed(Reason::KeyScope),
+            ErrorCode::Forbidden,
+            None,
+        ),
+        (
+            ActionError::Forbidden(forbidden()),
+            ErrorCode::Forbidden,
+            Some(TRACE),
+        ),
+        (ActionError::NoConnection, ErrorCode::Unreachable, None),
+        (ActionError::Api(failed), ErrorCode::Server, Some(TRACE)),
+        (
+            ActionError::Store(StoreError::WriterGone),
+            ErrorCode::Store,
+            None,
+        ),
+    ] {
+        let error = BridgeError::from(error);
+        assert_eq!(error.code, code, "{error:?}");
+        assert_eq!(error.trace_id.as_deref(), trace_id, "{error:?}");
+        assert!(!error.message.contains("15550001111"), "{error:?}");
+    }
+    let error = BridgeError::from(ActionError::NotAllowed(too_old()));
+    assert!(error.message.contains("2024.9.1"), "{error:?}");
+}
