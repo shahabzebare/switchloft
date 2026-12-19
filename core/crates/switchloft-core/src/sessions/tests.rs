@@ -1299,6 +1299,47 @@ async fn a_list_on_its_way_when_a_delete_lands_does_not_bring_the_session_back()
     assert_eq!(db.names().await, [""; 0], "a STOPPED after that list");
 }
 
+/// R8: each request runs in a task of its own, so the answers come in any
+/// order. A request sent before a Delete, as a Start the server did first but
+/// whose 201 came after the Delete's 2xx, has the older answer. It doesn't
+/// bring the session back, the UI hears nothing of it, and a STOPPED after it
+/// doesn't bring the session back either.
+#[tokio::test]
+async fn an_answer_to_a_request_sent_before_a_delete_does_not_bring_the_session_back() {
+    let calls = [
+        Call::Start,
+        Call::Stop,
+        Call::Restart,
+        Call::Logout { purge_apps: false },
+    ];
+    for call in calls {
+        let db = Db::new().await;
+        let (mut live, mut events) = db.live();
+        db.list(listed(json!({ "status": "WORKING" }))).await;
+
+        // The request is sent, then the Delete. The Delete's answer comes
+        // first.
+        let sent = live.heard("default");
+        let heard = live.heard("default");
+        db.answer(&mut live, Call::Delete, heard, Ok(Answer::Deleted))
+            .await
+            .expect("deletes");
+        assert!(live.take_new_count(), "{call:?}");
+        told(&mut events);
+
+        let answer = session_dto("STARTING", json!({ "debug": true }));
+        let result = db.answer(&mut live, call, sent, Ok(answer)).await;
+        assert!(result.is_ok(), "{call:?}: the server did it: {result:?}");
+        assert_eq!(db.names().await, [""; 0], "{call:?}: the older answer");
+        assert_eq!(told(&mut events), Vec::<UiEvent>::new(), "{call:?}");
+        assert!(!live.take_new_count(), "{call:?}");
+
+        live.on_event(&status_event(AT, json!({ "status": "STOPPED" })))
+            .await;
+        assert_eq!(db.names().await, [""; 0], "{call:?}: a STOPPED after it");
+    }
+}
+
 /// Spec M1-15b, R1: a Delete leaves the mark of an empty list as it was. An
 /// answer shows a session, as an event does, so the mark goes.
 #[tokio::test]
