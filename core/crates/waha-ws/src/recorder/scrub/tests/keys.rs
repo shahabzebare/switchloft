@@ -180,6 +180,13 @@ fn real_field_names_are_kept() {
             "isWAContact",
             "lottieStickerMessage",
             "documentWithCaptionMessage",
+            // Named by the review from WhatsApp's public message format.
+            "accessibilityLabel",
+            "stickerPackMessage",
+            "viewOnceMessageV2Extension",
+            "scheduledCallCreationMessage",
+            "externalAdReply",
+            "smbClientCampaignId",
             "t",
             "0",
             "12",

@@ -798,6 +798,26 @@ fn type_markers_are_kept_whatever_the_case_of_their_field() {
     }
 }
 
+/// System messages have long enum names.
+#[test]
+fn a_long_upper_case_marker_is_kept() {
+    let long = "GROUP_PARTICIPANT_LINKED_GROUP_JOIN";
+    let kept = json!({ "messageStubType": long });
+    assert_eq!(scrub(kept.clone()), kept);
+    let too_long = json!({ "type": "A".repeat(65) });
+    assert_ne!(scrub(too_long.clone()), too_long);
+}
+
+/// `just check-fixtures` accepts a time with up to 6 decimals, so the
+/// scrubber never writes one with more.
+#[test]
+fn a_time_keeps_at_most_six_decimals() {
+    let scrubbed = scrub(json!({ "timestamp": 1_710_481_111.853_123_4 }));
+    assert_eq!(scrubbed["timestamp"].to_string(), "1710481111.853123");
+    let exact = json!({ "timestamp": 1_710_481_111.853 });
+    assert_eq!(scrub(exact.clone()), exact);
+}
+
 /// The session's `metadata` is the owner's own data, names included, and so
 /// are the session's name and the worker's id.
 #[test]
