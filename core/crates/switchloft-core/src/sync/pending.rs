@@ -199,9 +199,21 @@ impl Pending {
         }
     }
 
-    /// The messages the hook changed since this was last called.
+    /// The messages the hook changed since this was last called. A batch
+    /// calls it once it has written every event and page, so the undo log,
+    /// which holds message text, goes too.
     pub(crate) fn take_changed(&self) -> Vec<(SessionKey, MessageId)> {
-        std::mem::take(&mut self.state().changed)
+        let mut state = self.state();
+        state.taken.clear();
+        std::mem::take(&mut state.changed)
+    }
+
+    /// Whether patches still wait for the bare id in the session.
+    pub(crate) fn waits_for(&self, session: &SessionKey, bare: &str) -> bool {
+        self.state()
+            .sessions
+            .get(session)
+            .is_some_and(|buffer| buffer.entries.contains_key(bare))
     }
 
     /// The bare ids of the session's waiting patches, oldest first, once per

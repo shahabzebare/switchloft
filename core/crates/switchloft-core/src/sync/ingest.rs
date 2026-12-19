@@ -801,7 +801,12 @@ fn write_batch(
         results.push(stored);
     }
     batch.touched.patched.extend(pending.take_changed());
-    let fetches = std::mem::take(&mut batch.touched.fetches);
+    // A message that came later in the batch took its patches: nothing
+    // waits for it any more.
+    let fetches = std::mem::take(&mut batch.touched.fetches)
+        .into_iter()
+        .filter(|request| pending.waits_for(&request.session, request.route.bare()))
+        .collect();
     let events = batch.touched.events(conn)?;
     Ok((Written { results, fetches }, events))
 }

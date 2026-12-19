@@ -369,6 +369,16 @@ pub(crate) enum Route {
     FullId(MessageId),
 }
 
+impl Route {
+    /// The bare id of the message it names.
+    pub(crate) fn bare(&self) -> &str {
+        match self {
+            Self::BareId(bare) => bare,
+            Self::FullId(id) => id.bare(),
+        }
+    }
+}
+
 /// A message fetched by [`Route`], or `None` when there is none.
 pub(crate) type Fetched = Pin<Box<dyn Future<Output = Option<WaMessage>> + Send>>;
 
