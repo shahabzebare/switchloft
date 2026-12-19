@@ -1,6 +1,5 @@
 ---
 source: crates/waha-ws/src/envelope.rs
-assertion_line: 252
 expression: by_name
 ---
 {
@@ -248,6 +247,90 @@ expression: by_name
             },
         ),
     },
+    "message.any/formatted-text.json": Envelope {
+        id: "evt_01kdvdqcd06ref9b9pvtgbg7yd",
+        timestamp: 1767225668000,
+        event: "message.any",
+        session: "default",
+        metadata: Some(
+            {
+                "user.id": String("123"),
+            },
+        ),
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        engine: Some(
+            Gows,
+        ),
+        environment: Some(
+            WahaEnvironment {
+                version: Some(
+                    "2026.10.1",
+                ),
+                engine: Gows,
+                tier: Core,
+                browser: None,
+                platform: Some(
+                    "linux/x86",
+                ),
+                worker: Some(
+                    WorkerInfo {
+                        id: Some(
+                            "waha",
+                        ),
+                    },
+                ),
+            },
+        ),
+        payload: MessageAny(
+            WaMessage {
+                id: "false_22222222222@c.us_AAAAAAAAAAAAAAAAAA12",
+                timestamp: 1767225668,
+                from: Some(
+                    "22222222222@c.us",
+                ),
+                from_me: Some(
+                    false,
+                ),
+                source: None,
+                to: Some(
+                    "11111111111@c.us",
+                ),
+                participant: None,
+                author: None,
+                body: Some(
+                    "*bold* _italic_ ~strike~ ```mono```",
+                ),
+                has_media: false,
+                media: None,
+                media_url: None,
+                ack: Some(
+                    Device,
+                ),
+                ack_name: Some(
+                    "DEVICE",
+                ),
+                location: None,
+                v_cards: None,
+                reply_to: None,
+                data: Object {},
+            },
+        ),
+    },
     "message.any/group-text.json": Envelope {
         id: "evt_01kdvdpkzrbqm0fwj6zmrzmxbe",
         timestamp: 1767225643000,
@@ -430,6 +513,109 @@ expression: by_name
             },
         ),
     },
+    "message.any/location.json": Envelope {
+        id: "evt_01kdvdqebgy7nxtaywefr03bav",
+        timestamp: 1767225670000,
+        event: "message.any",
+        session: "default",
+        metadata: Some(
+            {
+                "user.id": String("123"),
+            },
+        ),
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        engine: Some(
+            Gows,
+        ),
+        environment: Some(
+            WahaEnvironment {
+                version: Some(
+                    "2026.10.1",
+                ),
+                engine: Gows,
+                tier: Core,
+                browser: None,
+                platform: Some(
+                    "linux/x86",
+                ),
+                worker: Some(
+                    WorkerInfo {
+                        id: Some(
+                            "waha",
+                        ),
+                    },
+                ),
+            },
+        ),
+        payload: MessageAny(
+            WaMessage {
+                id: "false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA8",
+                timestamp: 1767225670,
+                from: Some(
+                    "22222222222@c.us",
+                ),
+                from_me: Some(
+                    false,
+                ),
+                source: None,
+                to: Some(
+                    "11111111111@c.us",
+                ),
+                participant: None,
+                author: None,
+                body: Some(
+                    "",
+                ),
+                has_media: false,
+                media: None,
+                media_url: None,
+                ack: Some(
+                    Device,
+                ),
+                ack_name: Some(
+                    "DEVICE",
+                ),
+                location: Some(
+                    WaLocation {
+                        latitude: Some(
+                            "38.89372",
+                        ),
+                        longitude: Some(
+                            "-77.09697",
+                        ),
+                        live: Some(
+                            false,
+                        ),
+                        name: Some(
+                            "Our office",
+                        ),
+                        address: None,
+                        url: None,
+                        description: None,
+                        thumbnail: None,
+                    },
+                ),
+                v_cards: None,
+                reply_to: None,
+                data: Object {},
+            },
+        ),
+    },
     "message.any/own-api.json": Envelope {
         id: "evt_01kdvdpk0ggtwxr0vkq8tzhvdw",
         timestamp: 1767225642000,
@@ -512,6 +698,103 @@ expression: by_name
                 location: None,
                 v_cards: None,
                 reply_to: None,
+                data: Object {},
+            },
+        ),
+    },
+    "message.any/reply-no-id.json": Envelope {
+        id: "evt_01kdvdqga0j7eqpws5xcrg7mca",
+        timestamp: 1767225672000,
+        event: "message.any",
+        session: "default",
+        metadata: Some(
+            {
+                "user.id": String("123"),
+            },
+        ),
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        engine: Some(
+            Gows,
+        ),
+        environment: Some(
+            WahaEnvironment {
+                version: Some(
+                    "2026.10.1",
+                ),
+                engine: Gows,
+                tier: Core,
+                browser: None,
+                platform: Some(
+                    "linux/x86",
+                ),
+                worker: Some(
+                    WorkerInfo {
+                        id: Some(
+                            "waha",
+                        ),
+                    },
+                ),
+            },
+        ),
+        payload: MessageAny(
+            WaMessage {
+                id: "false_22222222222@c.us_AAAAAAAAAAAAAAAAAA14",
+                timestamp: 1767225672,
+                from: Some(
+                    "22222222222@c.us",
+                ),
+                from_me: Some(
+                    false,
+                ),
+                source: None,
+                to: Some(
+                    "11111111111@c.us",
+                ),
+                participant: None,
+                author: None,
+                body: Some(
+                    "Agreed",
+                ),
+                has_media: false,
+                media: None,
+                media_url: None,
+                ack: Some(
+                    Device,
+                ),
+                ack_name: Some(
+                    "DEVICE",
+                ),
+                location: None,
+                v_cards: None,
+                reply_to: Some(
+                    WaReplyTo {
+                        id: None,
+                        participant: Some(
+                            "11111111111@c.us",
+                        ),
+                        body: Some(
+                            "Check this out!",
+                        ),
+                        has_media: false,
+                        media: None,
+                        data: Object {},
+                    },
+                ),
                 data: Object {},
             },
         ),
@@ -685,6 +968,190 @@ expression: by_name
                 ),
                 has_media: false,
                 media: None,
+                media_url: None,
+                ack: Some(
+                    Device,
+                ),
+                ack_name: Some(
+                    "DEVICE",
+                ),
+                location: None,
+                v_cards: None,
+                reply_to: None,
+                data: Object {},
+            },
+        ),
+    },
+    "message.any/vcard.json": Envelope {
+        id: "evt_01kdvdqfarxzfs3qtypw9zjjj7",
+        timestamp: 1767225671000,
+        event: "message.any",
+        session: "default",
+        metadata: Some(
+            {
+                "user.id": String("123"),
+            },
+        ),
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        engine: Some(
+            Gows,
+        ),
+        environment: Some(
+            WahaEnvironment {
+                version: Some(
+                    "2026.10.1",
+                ),
+                engine: Gows,
+                tier: Core,
+                browser: None,
+                platform: Some(
+                    "linux/x86",
+                ),
+                worker: Some(
+                    WorkerInfo {
+                        id: Some(
+                            "waha",
+                        ),
+                    },
+                ),
+            },
+        ),
+        payload: MessageAny(
+            WaMessage {
+                id: "false_22222222222@c.us_AAAAAAAAAAAAAAAAAA13",
+                timestamp: 1767225671,
+                from: Some(
+                    "22222222222@c.us",
+                ),
+                from_me: Some(
+                    false,
+                ),
+                source: None,
+                to: Some(
+                    "11111111111@c.us",
+                ),
+                participant: None,
+                author: None,
+                body: Some(
+                    "",
+                ),
+                has_media: false,
+                media: None,
+                media_url: None,
+                ack: Some(
+                    Device,
+                ),
+                ack_name: Some(
+                    "DEVICE",
+                ),
+                location: None,
+                v_cards: Some(
+                    [
+                        "BEGIN:VCARD\nVERSION:3.0\nFN:Jane Doe\nORG:Company Name;\nTEL;type=CELL;type=VOICE;waid=22222222222:+22222222222\nEND:VCARD",
+                    ],
+                ),
+                reply_to: None,
+                data: Object {},
+            },
+        ),
+    },
+    "message.any/video.json": Envelope {
+        id: "evt_01kdvdqdc80g0nfft4bchztbhj",
+        timestamp: 1767225669000,
+        event: "message.any",
+        session: "default",
+        metadata: Some(
+            {
+                "user.id": String("123"),
+            },
+        ),
+        me: Some(
+            MeInfo {
+                id: "11111111111@c.us",
+                lid: Some(
+                    "100000000000001@lid",
+                ),
+                jid: Some(
+                    "11111111111:1@s.whatsapp.net",
+                ),
+                push_name: Some(
+                    "Switchloft Fixture",
+                ),
+                reachout_timelock: None,
+                message_capping: None,
+            },
+        ),
+        engine: Some(
+            Gows,
+        ),
+        environment: Some(
+            WahaEnvironment {
+                version: Some(
+                    "2026.10.1",
+                ),
+                engine: Gows,
+                tier: Core,
+                browser: None,
+                platform: Some(
+                    "linux/x86",
+                ),
+                worker: Some(
+                    WorkerInfo {
+                        id: Some(
+                            "waha",
+                        ),
+                    },
+                ),
+            },
+        ),
+        payload: MessageAny(
+            WaMessage {
+                id: "false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA7",
+                timestamp: 1767225669,
+                from: Some(
+                    "22222222222@c.us",
+                ),
+                from_me: Some(
+                    false,
+                ),
+                source: None,
+                to: Some(
+                    "11111111111@c.us",
+                ),
+                participant: None,
+                author: None,
+                body: Some(
+                    "A clip",
+                ),
+                has_media: true,
+                media: Some(
+                    WaMedia {
+                        url: Some(
+                            "http://localhost:3000/api/files/false_22222222222@c.us_AAAAAAAAAAAAAAAAAAA7.mp4",
+                        ),
+                        mimetype: Some(
+                            "video/mp4",
+                        ),
+                        filename: None,
+                        s3: None,
+                        error: None,
+                    },
+                ),
                 media_url: None,
                 ack: Some(
                     Device,

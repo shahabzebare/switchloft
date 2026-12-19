@@ -156,6 +156,64 @@ def message_cases(ts_s):
     ]
 
 
+def more_message_cases(ts_s):
+    """(case, payload, source) for message.any, added for the ingest snapshots
+    (spec M3-04, AC1). They are written after every other fixture, so those
+    keep their ids and times."""
+    video_id = f"false_{CONTACT}_{raw_id(7)}"
+    vcard = ("BEGIN:VCARD\nVERSION:3.0\nFN:Jane Doe\nORG:Company Name;\n"
+             f"TEL;type=CELL;type=VOICE;waid={CONTACT[:-5]}:+{CONTACT[:-5]}\nEND:VCARD")
+    return [
+        (
+            "formatted-text",
+            message(12, ts_s, body="*bold* _italic_ ~strike~ ```mono```"),
+            f"{RECEIVING} §4.2, {SENDING} §12.2 (WhatsApp formatting)",
+        ),
+        (
+            "video",
+            message(7, ts_s, body="A clip", hasMedia=True,
+                    media=media(video_id, "mp4", "video/mp4")),
+            f"{RECEIVING} §4.2, {SENDING} §5.3",
+        ),
+        (
+            "location",
+            message(8, ts_s, location={
+                # Received coordinates are strings (research sending §5.4).
+                "latitude": "38.89372",
+                "longitude": "-77.09697",
+                "live": False,
+                "name": "Our office",
+                "address": None,
+                "url": None,
+                "description": None,
+                "thumbnail": None,
+            }),
+            f"{RECEIVING} §4.2, {SENDING} §5.4",
+        ),
+        (
+            "vcard",
+            message(13, ts_s, vCards=[vcard]),
+            f"{RECEIVING} §4.2, {SENDING} §5.4",
+        ),
+        (
+            "reply-no-id",
+            message(
+                14,
+                ts_s,
+                body="Agreed",
+                replyTo={
+                    "participant": ME,
+                    "body": "Check this out!",
+                    "hasMedia": False,
+                    "media": None,
+                    "_data": {},
+                },
+            ),
+            f"{RECEIVING} §4.2 (replyTo.id may be absent)",
+        ),
+    ]
+
+
 def reaction(ts_s, text):
     return {
         "id": f"false_{CONTACT}_{raw_id(20)}",
@@ -251,30 +309,37 @@ def all_fixtures():
     """(engine, event, case, envelope, source), in a fixed order."""
     out = []
     n = 0
-    for engine in ENGINES:
-        def envelope(event, payload, me, case):
-            nonlocal n
-            n += 1
-            ms = START_MS + n * 1000
-            return {
-                "id": "evt_" + ulid(ms, f"{engine}/{event}/{case}"),
-                "timestamp": ms,
-                "event": event,
-                "session": "default",
-                "metadata": METADATA,
-                "me": me,
-                "payload": payload(ms),
-                "engine": engine.upper(),
-                "environment": environment(engine),
-            }
 
-        for case, payload, source in message_cases(0):
+    def any_envelope(engine, event, payload, me, case):
+        nonlocal n
+        n += 1
+        ms = START_MS + n * 1000
+        return {
+            "id": "evt_" + ulid(ms, f"{engine}/{event}/{case}"),
+            "timestamp": ms,
+            "event": event,
+            "session": "default",
+            "metadata": METADATA,
+            "me": me,
+            "payload": payload(ms),
+            "engine": engine.upper(),
+            "environment": environment(engine),
+        }
+
+    def add_messages(engine, cases):
+        for case, payload, source in cases:
             def build(ms, payload=payload):
                 built = json.loads(json.dumps(payload))
                 built["timestamp"] = ms // 1000
                 return built
             out.append((engine, "message.any", case,
-                        envelope("message.any", build, ME_INFO, case), source))
+                        any_envelope(engine, "message.any", build, ME_INFO, case), source))
+
+    for engine in ENGINES:
+        def envelope(event, payload, me, case, engine=engine):
+            return any_envelope(engine, event, payload, me, case)
+
+        add_messages(engine, message_cases(0))
         for case, text in (("add", "🙏"), ("remove", "")):
             out.append((engine, "message.reaction", case,
                         envelope("message.reaction", lambda ms, t=text: reaction(ms // 1000, t),
@@ -292,6 +357,10 @@ def all_fixtures():
                                  lambda ms, s=status, d=data: status_payload(s, d, ms),
                                  me, case),
                         source))
+    # Added later (spec M3-04): after every other fixture, so those keep their
+    # ids and times.
+    for engine in ENGINES:
+        add_messages(engine, more_message_cases(0))
     return out
 
 

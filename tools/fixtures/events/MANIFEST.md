@@ -67,3 +67,18 @@ replace these files in #42. Ids follow the docs' style (`11111111111@c.us`).
 | `gows/session.status/passkey-required.json` | research/sessions-auth-dashboard.md §4.8; synthetic | 2026.10.1 |
 | `gows/session.status/passkey-confirmation-required.json` | research/sessions-auth-dashboard.md §4.8; synthetic | 2026.10.1 |
 | `gows/session.status/failed-temporary-ban.json` | research/sessions-auth-dashboard.md §4.12; synthetic | 2026.10.1 |
+| `webjs/message.any/formatted-text.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §12.2 (WhatsApp formatting); synthetic | 2026.10.1 |
+| `webjs/message.any/video.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §5.3; synthetic | 2026.10.1 |
+| `webjs/message.any/location.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §5.4; synthetic | 2026.10.1 |
+| `webjs/message.any/vcard.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §5.4; synthetic | 2026.10.1 |
+| `webjs/message.any/reply-no-id.json` | research/receiving-chats-events.md §4.2 (replyTo.id may be absent); synthetic | 2026.10.1 |
+| `noweb/message.any/formatted-text.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §12.2 (WhatsApp formatting); synthetic | 2026.10.1 |
+| `noweb/message.any/video.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §5.3; synthetic | 2026.10.1 |
+| `noweb/message.any/location.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §5.4; synthetic | 2026.10.1 |
+| `noweb/message.any/vcard.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §5.4; synthetic | 2026.10.1 |
+| `noweb/message.any/reply-no-id.json` | research/receiving-chats-events.md §4.2 (replyTo.id may be absent); synthetic | 2026.10.1 |
+| `gows/message.any/formatted-text.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §12.2 (WhatsApp formatting); synthetic | 2026.10.1 |
+| `gows/message.any/video.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §5.3; synthetic | 2026.10.1 |
+| `gows/message.any/location.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §5.4; synthetic | 2026.10.1 |
+| `gows/message.any/vcard.json` | research/receiving-chats-events.md §4.2, research/sending-messages.md §5.4; synthetic | 2026.10.1 |
+| `gows/message.any/reply-no-id.json` | research/receiving-chats-events.md §4.2 (replyTo.id may be absent); synthetic | 2026.10.1 |

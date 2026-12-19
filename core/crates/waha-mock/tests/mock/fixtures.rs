@@ -22,6 +22,12 @@ const COMMON_CASES: &[(&str, &[&str])] = &[
             "document",
             "own-api",
             "group-text",
+            // Spec M3-04, AC1: the ingest snapshots.
+            "formatted-text",
+            "video",
+            "location",
+            "vcard",
+            "reply-no-id",
         ],
     ),
     ("message.reaction", &["add", "remove"]),
@@ -325,9 +331,32 @@ fn each_case_shows_what_its_name_says() {
                 .is_some_and(|p| p.ends_with("@lid")),
             "{engine}: group sender is an @lid"
         );
-        for media_case in ["image", "voice", "document"] {
+        for media_case in ["image", "voice", "document", "video"] {
             assert_eq!(any(media_case)["hasMedia"], true, "{engine}/{media_case}");
         }
+        assert_eq!(any("video")["media"]["mimetype"], "video/mp4", "{engine}");
+        assert!(
+            any("formatted-text")["body"]
+                .as_str()
+                .is_some_and(|body| body.contains("*bold*")),
+            "{engine}: WhatsApp formatting in the body"
+        );
+        let location = &any("location")["location"];
+        assert!(
+            location["latitude"].is_string() && location["longitude"].is_string(),
+            "{engine}: received coordinates are strings"
+        );
+        assert!(
+            any("vcard")["vCards"][0]
+                .as_str()
+                .is_some_and(|card| card.starts_with("BEGIN:VCARD")),
+            "{engine}: vCards holds vCard text"
+        );
+        let no_id = &any("reply-no-id")["replyTo"];
+        assert!(
+            no_id.get("id").is_none() && no_id["body"].is_string(),
+            "{engine}: a reply whose replyTo has no id"
+        );
 
         let reaction = |case| &find(&all, engine, "message.reaction", case)["payload"]["reaction"];
         assert!(
