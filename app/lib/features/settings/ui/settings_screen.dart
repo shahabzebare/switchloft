@@ -92,7 +92,7 @@ class _SectionList extends StatelessWidget {
             for (final section in SettingsSection.values)
               Padding(
                 padding: const EdgeInsetsDirectional.only(bottom: 2),
-                child: SectionItem(
+                child: _SectionItem(
                   key: ValueKey<SettingsSection>(section),
                   section: section,
                   isSelected: section == selected,
@@ -108,9 +108,9 @@ class _SectionList extends StatelessWidget {
 
 /// One section in the list: its icon and name. It takes the keyboard focus,
 /// shows a ring when it has it, and opens with Enter or Space.
-class SectionItem extends StatelessWidget {
+class _SectionItem extends StatelessWidget {
   /// An item for [section].
-  const SectionItem({
+  const _SectionItem({
     super.key,
     required this.section,
     required this.isSelected,
