@@ -12,6 +12,17 @@ import 'package:switchloft/features/settings/data/licenses.dart';
 String _text(LicenseEntry entry) =>
     entry.paragraphs.map((paragraph) => paragraph.text).join('\n');
 
+/// NOTICE's paragraphs, as the license page shows them: those of the
+/// registry's "Switchloft" entry.
+Future<List<String>> _noticeParagraphs() async {
+  registerAppLicenses();
+  final entries = await LicenseRegistry.licenses.toList();
+  final notice = entries.singleWhere(
+    (entry) => entry.packages.contains('Switchloft'),
+  );
+  return [for (final paragraph in notice.paragraphs) paragraph.text];
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -76,5 +87,54 @@ void main() {
       );
     }
     expect(byPackage.keys.toSet(), {'Switchloft', ...fontLicenseAssets.keys});
+  });
+
+  group('NOTICE on the license page keeps its line breaks (R6)', () {
+    test('each row of the third-party table is its own paragraph', () async {
+      final paragraphs = await _noticeParagraphs();
+      final rows = File(noticeAsset)
+          .readAsLinesSync()
+          .where((line) => line.startsWith('|'))
+          .toList();
+      // The header, the |---| line and a row for each component.
+      expect(rows.length, greaterThan(10));
+      expect(paragraphs, containsAll(rows));
+
+      // For example, two components are two paragraphs.
+      final inter = paragraphs.indexWhere((p) => p.startsWith('| Inter ('));
+      final bridge = paragraphs.indexWhere(
+        (p) => p.startsWith('| flutter_rust_bridge ('),
+      );
+      expect(inter, isNot(-1));
+      expect(bridge, isNot(-1));
+      expect(inter, isNot(bridge));
+    });
+
+    test('the heading is a paragraph of its own, apart from its '
+        'underline', () async {
+      final paragraphs = await _noticeParagraphs();
+      expect(paragraphs, contains('Third-party components'));
+      expect(paragraphs, contains('======================'));
+    });
+
+    test('hard-wrapped prose still reads as one paragraph', () async {
+      final paragraphs = await _noticeParagraphs();
+      expect(
+        paragraphs,
+        contains(
+          'Switchloft is an independent open-source project. It is not '
+          'affiliated with, endorsed by or sponsored by WhatsApp, Meta or '
+          'devlike.pro.',
+        ),
+      );
+      expect(
+        paragraphs,
+        contains(
+          'Each pull request that adds a dependency, font or bundled asset '
+          'adds a row here. "How it is used" is one of: linked, bundled, '
+          'dynamically loaded.',
+        ),
+      );
+    });
   });
 }

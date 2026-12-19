@@ -511,6 +511,12 @@ void main() {
         find.textContaining('Copyright 2026 The Switchloft Authors'),
         findsOneWidget,
       );
+      // A row of NOTICE's third-party table is a line of its own, not part
+      // of one paragraph with the whole table.
+      final interRow = File(noticeAsset)
+          .readAsLinesSync()
+          .firstWhere((line) => line.startsWith('| Inter ('));
+      expect(find.text(interRow), findsOneWidget);
     });
   });
 }
