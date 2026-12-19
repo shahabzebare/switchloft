@@ -33,9 +33,55 @@ void registerAppLicenses() {
 }
 
 Stream<LicenseEntry> _appLicenses() async* {
-  yield LicenseEntryWithLineBreaks(['Switchloft'], await _read(noticeAsset));
+  yield _NoticeEntry(['Switchloft'], await _read(noticeAsset));
   for (final MapEntry(key: font, value: asset) in fontLicenseAssets.entries) {
     yield LicenseEntryWithLineBreaks([font], await _read(asset));
+  }
+}
+
+/// NOTICE, split into the license page's paragraphs.
+///
+/// As in [LicenseEntryWithLineBreaks], blank lines end a paragraph, and the
+/// lines of a hard-wrapped paragraph join with spaces. But NOTICE also has
+/// Markdown: a table, one component to a row, and a heading underlined
+/// with `=`. Each table row (a line that starts with `|`) and each
+/// underline (a line of only `=` or `-`) is a paragraph of its own, so the
+/// table reads one component to a line and the heading stays apart from
+/// its underline. NOTICE has no indented text: every paragraph has indent 0.
+class _NoticeEntry extends LicenseEntry {
+  const _NoticeEntry(this.packages, this.text);
+
+  @override
+  final List<String> packages;
+
+  /// NOTICE's text.
+  final String text;
+
+  static final RegExp _underline = RegExp(r'^(=+|-+)$');
+
+  @override
+  Iterable<LicenseParagraph> get paragraphs {
+    final result = <LicenseParagraph>[];
+    final prose = <String>[];
+    void endProse() {
+      if (prose.isEmpty) return;
+      result.add(LicenseParagraph(prose.join(' '), 0));
+      prose.clear();
+    }
+
+    for (final line in const LineSplitter().convert(text)) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) {
+        endProse();
+      } else if (trimmed.startsWith('|') || _underline.hasMatch(trimmed)) {
+        endProse();
+        result.add(LicenseParagraph(trimmed, 0));
+      } else {
+        prose.add(trimmed);
+      }
+    }
+    endProse();
+    return result;
   }
 }
 
