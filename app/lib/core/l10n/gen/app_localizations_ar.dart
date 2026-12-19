@@ -84,4 +84,232 @@ class AppLocalizationsAr extends AppLocalizations {
   String coreErrorOther(String error) {
     return 'خطأ في النواة: $error';
   }
+
+  @override
+  String get serversAddServer => 'إضافة خادم';
+
+  @override
+  String get serversAddFirstTitle => 'أضف خادمك الأول';
+
+  @override
+  String get serversAddFirstMessage =>
+      'يعرض Switchloft جلسات ومحادثات خوادم WAHA التي تضيفها.';
+
+  @override
+  String get serversSelectHint => 'اختر خادمًا لعرض جلساته.';
+
+  @override
+  String serversSessionCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count جلسة',
+      many: '$count جلسة',
+      few: '$count جلسات',
+      two: 'جلستان',
+      one: 'جلسة واحدة',
+      zero: 'لا جلسات',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get serversVersionUnknown => 'الإصدار غير معروف';
+
+  @override
+  String get serversEngineUnknown => 'المحرك غير معروف';
+
+  @override
+  String get serversInsecureBadge => 'غير مشفّر';
+
+  @override
+  String get serversInsecureTooltip =>
+      'يُرسَل مفتاح الواجهة البرمجية والرسائل عبر الشبكة دون تشفير.';
+
+  @override
+  String get serversConnectionConnected => 'متصل';
+
+  @override
+  String get serversConnectionConnecting => 'جارٍ الاتصال';
+
+  @override
+  String get serversConnectionReconnecting => 'جارٍ إعادة الاتصال';
+
+  @override
+  String get serversConnectionAuthFailed => 'رُفض المفتاح';
+
+  @override
+  String get serversConnectionKeyMissing => 'المفتاح مفقود';
+
+  @override
+  String get serversConnectionKeyUnavailable => 'تعذّرت قراءة المفتاح';
+
+  @override
+  String get serversConnectionUnusable => 'غير قابل للاستخدام';
+
+  @override
+  String get serversConnectionNotStarted => 'غير متصل';
+
+  @override
+  String serversRailDotTooltip(String name, String state) {
+    return 'الخادم $name: $state';
+  }
+
+  @override
+  String get serversSessionWorking => 'تعمل';
+
+  @override
+  String get serversSessionStarting => 'جارٍ التشغيل';
+
+  @override
+  String get serversSessionNeedsAction => 'تحتاج إلى إجراء';
+
+  @override
+  String get serversSessionFailed => 'فشلت';
+
+  @override
+  String get serversSessionStopped => 'متوقفة';
+
+  @override
+  String get serversSessionUnknown => 'حالة غير معروفة';
+
+  @override
+  String get serversSessionsEmpty => 'لا توجد جلسات على هذا الخادم بعد.';
+
+  @override
+  String get serversEdit => 'تعديل';
+
+  @override
+  String get serversRemove => 'إزالة';
+
+  @override
+  String get serversAddTitle => 'إضافة خادم';
+
+  @override
+  String get serversUrlLabel => 'عنوان الخادم';
+
+  @override
+  String serversUrlHint(String example) {
+    return 'مثلًا: $example';
+  }
+
+  @override
+  String get serversKeyLabel => 'مفتاح الواجهة البرمجية';
+
+  @override
+  String get serversNameLabel => 'الاسم (اختياري)';
+
+  @override
+  String get serversSessionNameLabel => 'اسم الجلسة';
+
+  @override
+  String get serversUrlRequired => 'أدخل عنوان الخادم.';
+
+  @override
+  String get serversKeyRequired => 'أدخل مفتاح الواجهة البرمجية.';
+
+  @override
+  String get serversSessionNameRequired => 'أدخل اسم الجلسة.';
+
+  @override
+  String get serversAddSubmit => 'إضافة';
+
+  @override
+  String serversHttpWarning(String scheme) {
+    return 'هذا الاتصال غير مشفّر: يستطيع أي شخص على الشبكة قراءة مفتاح الواجهة البرمجية ورسائلك. استخدم $scheme ما لم تكن تثق بهذه الشبكة.';
+  }
+
+  @override
+  String get serversStepReach => 'الوصول إلى الخادم';
+
+  @override
+  String get serversStepKeyVersion => 'التحقق من المفتاح والإصدار';
+
+  @override
+  String get serversStepSessions => 'جلب الجلسات';
+
+  @override
+  String get serversStepSaveKey => 'حفظ المفتاح';
+
+  @override
+  String get serversStepConnect => 'الاتصال';
+
+  @override
+  String get serversStepPending => 'في الانتظار';
+
+  @override
+  String get serversStepRunning => 'قيد التنفيذ';
+
+  @override
+  String get serversStepDone => 'تم';
+
+  @override
+  String get serversStepFailed => 'فشل';
+
+  @override
+  String serversErrorWrongKey(String variable, String file) {
+    return 'رفض الخادم مفتاح الواجهة البرمجية. تجده في المتغيّر $variable في ملف $file على الخادم، أو في سجلاته.';
+  }
+
+  @override
+  String get serversErrorNeedsSessionName =>
+      'هذا المفتاح يعمل لجلسة واحدة فقط. أدخل اسم الجلسة، ثم حاول مرة أخرى.';
+
+  @override
+  String get serversErrorScopedSessionNotFound =>
+      'لا يصل هذا المفتاح إلى جلسة بهذا الاسم. تحقّق من اسم الجلسة.';
+
+  @override
+  String get serversErrorUnreachable =>
+      'تعذّر الوصول إلى الخادم. تحقّق من العنوان والشبكة، ومن أن WAHA يعمل.';
+
+  @override
+  String get serversErrorTls =>
+      'فشل الاتصال الآمن. تحقّق من شهادة الخادم ومن العنوان.';
+
+  @override
+  String get serversErrorNotWaha =>
+      'استجاب شيء على هذا العنوان، لكنه ليس WAHA. تحقّق من العنوان ومساره.';
+
+  @override
+  String get serversErrorAlreadyAdded => 'هذا الخادم مُضاف بالفعل.';
+
+  @override
+  String get serversErrorKeyMissing =>
+      'لا يوجد مفتاح محفوظ لهذا الخادم. أدخله في حقل استبدال المفتاح.';
+
+  @override
+  String serversErrorOther(String code) {
+    return 'حدث خطأ ($code).';
+  }
+
+  @override
+  String serversErrorTraceId(String traceId) {
+    return 'معرّف التتبع: $traceId';
+  }
+
+  @override
+  String get serversEditTitle => 'تعديل الخادم';
+
+  @override
+  String get serversEditNameLabel => 'الاسم';
+
+  @override
+  String get serversReplaceKeyLabel => 'استبدال المفتاح';
+
+  @override
+  String get serversReplaceKeyHelper =>
+      'اتركه فارغًا للإبقاء على المفتاح المحفوظ.';
+
+  @override
+  String get serversSave => 'حفظ';
+
+  @override
+  String serversRemoveTitle(String name) {
+    return 'إزالة $name؟';
+  }
+
+  @override
+  String get serversRemoveMessage =>
+      'سيحذف هذا مفتاح الواجهة البرمجية المحفوظ والبيانات المخزّنة مؤقتًا لهذا الخادم على هذا الجهاز. لن يتغيّر خادم WAHA ولا جلساته.';
 }

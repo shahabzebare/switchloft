@@ -81,4 +81,228 @@ class AppLocalizationsEn extends AppLocalizations {
   String coreErrorOther(String error) {
     return 'Core error: $error';
   }
+
+  @override
+  String get serversAddServer => 'Add server';
+
+  @override
+  String get serversAddFirstTitle => 'Add your first server';
+
+  @override
+  String get serversAddFirstMessage =>
+      'Switchloft shows the sessions and chats of the WAHA servers you add.';
+
+  @override
+  String get serversSelectHint => 'Select a server to see its sessions.';
+
+  @override
+  String serversSessionCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count sessions',
+      one: '$count session',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get serversVersionUnknown => 'Version unknown';
+
+  @override
+  String get serversEngineUnknown => 'Engine unknown';
+
+  @override
+  String get serversInsecureBadge => 'Not encrypted';
+
+  @override
+  String get serversInsecureTooltip =>
+      'The API key and messages cross the network without encryption.';
+
+  @override
+  String get serversConnectionConnected => 'Connected';
+
+  @override
+  String get serversConnectionConnecting => 'Connecting';
+
+  @override
+  String get serversConnectionReconnecting => 'Reconnecting';
+
+  @override
+  String get serversConnectionAuthFailed => 'Key rejected';
+
+  @override
+  String get serversConnectionKeyMissing => 'Key missing';
+
+  @override
+  String get serversConnectionKeyUnavailable => 'Key can\'t be read';
+
+  @override
+  String get serversConnectionUnusable => 'Can\'t be used';
+
+  @override
+  String get serversConnectionNotStarted => 'Not connected';
+
+  @override
+  String serversRailDotTooltip(String name, String state) {
+    return 'Server $name: $state';
+  }
+
+  @override
+  String get serversSessionWorking => 'Working';
+
+  @override
+  String get serversSessionStarting => 'Starting';
+
+  @override
+  String get serversSessionNeedsAction => 'Needs action';
+
+  @override
+  String get serversSessionFailed => 'Failed';
+
+  @override
+  String get serversSessionStopped => 'Stopped';
+
+  @override
+  String get serversSessionUnknown => 'Unknown status';
+
+  @override
+  String get serversSessionsEmpty => 'This server has no sessions yet.';
+
+  @override
+  String get serversEdit => 'Edit';
+
+  @override
+  String get serversRemove => 'Remove';
+
+  @override
+  String get serversAddTitle => 'Add a server';
+
+  @override
+  String get serversUrlLabel => 'Server URL';
+
+  @override
+  String serversUrlHint(String example) {
+    return 'For example, $example';
+  }
+
+  @override
+  String get serversKeyLabel => 'API key';
+
+  @override
+  String get serversNameLabel => 'Name (optional)';
+
+  @override
+  String get serversSessionNameLabel => 'Session name';
+
+  @override
+  String get serversUrlRequired => 'Enter the server URL.';
+
+  @override
+  String get serversKeyRequired => 'Enter the API key.';
+
+  @override
+  String get serversSessionNameRequired => 'Enter the session name.';
+
+  @override
+  String get serversAddSubmit => 'Add';
+
+  @override
+  String serversHttpWarning(String scheme) {
+    return 'This connection isn\'t encrypted: anyone on the network can read the API key and your messages. Use $scheme unless you trust this network.';
+  }
+
+  @override
+  String get serversStepReach => 'Reach the server';
+
+  @override
+  String get serversStepKeyVersion => 'Check the key and version';
+
+  @override
+  String get serversStepSessions => 'List the sessions';
+
+  @override
+  String get serversStepSaveKey => 'Save the key';
+
+  @override
+  String get serversStepConnect => 'Connect';
+
+  @override
+  String get serversStepPending => 'Waiting';
+
+  @override
+  String get serversStepRunning => 'In progress';
+
+  @override
+  String get serversStepDone => 'Done';
+
+  @override
+  String get serversStepFailed => 'Failed';
+
+  @override
+  String serversErrorWrongKey(String variable, String file) {
+    return 'The server rejected the API key. It is $variable in the server\'s $file file, or in its logs.';
+  }
+
+  @override
+  String get serversErrorNeedsSessionName =>
+      'This key works for one session only. Enter the session\'s name, then try again.';
+
+  @override
+  String get serversErrorScopedSessionNotFound =>
+      'This key doesn\'t reach a session with this name. Check the session name.';
+
+  @override
+  String get serversErrorUnreachable =>
+      'The server can\'t be reached. Check the URL and the network, and that WAHA is running.';
+
+  @override
+  String get serversErrorTls =>
+      'The secure connection failed. Check the server\'s certificate and the URL.';
+
+  @override
+  String get serversErrorNotWaha =>
+      'Something answered at this URL, but it isn\'t WAHA. Check the URL and its path.';
+
+  @override
+  String get serversErrorAlreadyAdded => 'This server is already added.';
+
+  @override
+  String get serversErrorKeyMissing =>
+      'No API key is stored for this server. Enter it under Replace key.';
+
+  @override
+  String serversErrorOther(String code) {
+    return 'Something went wrong ($code).';
+  }
+
+  @override
+  String serversErrorTraceId(String traceId) {
+    return 'Trace id: $traceId';
+  }
+
+  @override
+  String get serversEditTitle => 'Edit server';
+
+  @override
+  String get serversEditNameLabel => 'Name';
+
+  @override
+  String get serversReplaceKeyLabel => 'Replace key';
+
+  @override
+  String get serversReplaceKeyHelper =>
+      'Leave it empty to keep the stored key.';
+
+  @override
+  String get serversSave => 'Save';
+
+  @override
+  String serversRemoveTitle(String name) {
+    return 'Remove $name?';
+  }
+
+  @override
+  String get serversRemoveMessage =>
+      'This deletes the stored API key and the cached data of this server on this device. The WAHA server and its sessions don\'t change.';
 }

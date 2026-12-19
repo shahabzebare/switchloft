@@ -211,6 +211,390 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Core error: {error}'**
   String coreErrorOther(String error);
+
+  /// Button that opens the dialog to add a WAHA server: on the Servers screen, and on the Inbox and Servers screens while no server has been added.
+  ///
+  /// In en, this message translates to:
+  /// **'Add server'**
+  String get serversAddServer;
+
+  /// Heading on the Servers and Inbox screens while no WAHA server has been added. A call to action, above the Add server button.
+  ///
+  /// In en, this message translates to:
+  /// **'Add your first server'**
+  String get serversAddFirstTitle;
+
+  /// Line under the heading on the Servers and Inbox screens while no server has been added. Switchloft and WAHA are names: keep them in Latin letters. A session is one WhatsApp account connected through a WAHA server.
+  ///
+  /// In en, this message translates to:
+  /// **'Switchloft shows the sessions and chats of the WAHA servers you add.'**
+  String get serversAddFirstMessage;
+
+  /// Shown beside the list of servers on the Servers screen until one server is selected.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a server to see its sessions.'**
+  String get serversSelectHint;
+
+  /// On a server's card on the Servers screen: how many sessions (WhatsApp accounts) the server has.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{{count} session} other{{count} sessions}}'**
+  String serversSessionCount(int count);
+
+  /// On a server's card, in place of the WAHA version while it isn't known yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Version unknown'**
+  String get serversVersionUnknown;
+
+  /// On a server's card, in place of the engine's name (such as GOWS or NOWEB) while it isn't known yet. The engine is the WhatsApp library the server runs.
+  ///
+  /// In en, this message translates to:
+  /// **'Engine unknown'**
+  String get serversEngineUnknown;
+
+  /// Small warning badge on a server's card when the app reaches the server over plain http, so the API key and messages cross the network without encryption.
+  ///
+  /// In en, this message translates to:
+  /// **'Not encrypted'**
+  String get serversInsecureBadge;
+
+  /// Tooltip of the Not encrypted badge on a server's card. The API key is the password the app uses to reach the WAHA server.
+  ///
+  /// In en, this message translates to:
+  /// **'The API key and messages cross the network without encryption.'**
+  String get serversInsecureTooltip;
+
+  /// State of the app's live connection to a WAHA server, next to its status dot: it is open.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected'**
+  String get serversConnectionConnected;
+
+  /// State of the app's live connection to a WAHA server: it is opening for the first time.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting'**
+  String get serversConnectionConnecting;
+
+  /// State of the app's live connection to a WAHA server: it dropped, and the app keeps trying to open it again.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnecting'**
+  String get serversConnectionReconnecting;
+
+  /// State of the app's live connection to a WAHA server: the server refused the API key, so the user has to enter a new one.
+  ///
+  /// In en, this message translates to:
+  /// **'Key rejected'**
+  String get serversConnectionAuthFailed;
+
+  /// State of the app's live connection to a WAHA server: this computer's keychain has no API key for the server, so the user has to enter it again.
+  ///
+  /// In en, this message translates to:
+  /// **'Key missing'**
+  String get serversConnectionKeyMissing;
+
+  /// State of the app's live connection to a WAHA server: the API key is stored, but the keychain is locked or doesn't let the app read it.
+  ///
+  /// In en, this message translates to:
+  /// **'Key can\'t be read'**
+  String get serversConnectionKeyUnavailable;
+
+  /// State of the app's live connection to a WAHA server: this version of the app can't use what it stored about the server.
+  ///
+  /// In en, this message translates to:
+  /// **'Can\'t be used'**
+  String get serversConnectionUnusable;
+
+  /// State of the app's live connection to a WAHA server: nothing has tried to connect yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Not connected'**
+  String get serversConnectionNotStarted;
+
+  /// Tooltip of a server's status dot on the navigation rail. The name is the one the user gave the server; the state is one of the connection states, such as Connected.
+  ///
+  /// In en, this message translates to:
+  /// **'Server {name}: {state}'**
+  String serversRailDotTooltip(String name, String state);
+
+  /// Status chip of a session (a WhatsApp account) on the Servers screen: it works.
+  ///
+  /// In en, this message translates to:
+  /// **'Working'**
+  String get serversSessionWorking;
+
+  /// Status chip of a session on the Servers screen: it is starting, or connecting again. Shown with a spinner.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting'**
+  String get serversSessionStarting;
+
+  /// Status chip of a session on the Servers screen: it waits for the user, to scan a QR code or to confirm with a passkey.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs action'**
+  String get serversSessionNeedsAction;
+
+  /// Status chip of a session on the Servers screen: it failed, for example because it was logged out.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get serversSessionFailed;
+
+  /// Status chip of a session on the Servers screen: it is stopped.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped'**
+  String get serversSessionStopped;
+
+  /// Status chip of a session on the Servers screen: the server sent a status this version of the app doesn't know.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown status'**
+  String get serversSessionUnknown;
+
+  /// Shown in place of the list of sessions when the selected server has none.
+  ///
+  /// In en, this message translates to:
+  /// **'This server has no sessions yet.'**
+  String get serversSessionsEmpty;
+
+  /// Button on the Servers screen that opens the dialog to rename the selected server, change its URL or replace its API key.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get serversEdit;
+
+  /// Button on the Servers screen that removes the selected server from this app, and the confirming button of the dialog that asks first.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get serversRemove;
+
+  /// Title of the dialog that adds a WAHA server.
+  ///
+  /// In en, this message translates to:
+  /// **'Add a server'**
+  String get serversAddTitle;
+
+  /// Label of the field for the WAHA server's address (URL), in the dialogs that add and edit a server.
+  ///
+  /// In en, this message translates to:
+  /// **'Server URL'**
+  String get serversUrlLabel;
+
+  /// Hint inside the empty server URL field. The example is a web address: keep it as it is.
+  ///
+  /// In en, this message translates to:
+  /// **'For example, {example}'**
+  String serversUrlHint(String example);
+
+  /// Label of the field for the WAHA server's API key: the password the app uses to reach the server. The text typed is hidden.
+  ///
+  /// In en, this message translates to:
+  /// **'API key'**
+  String get serversKeyLabel;
+
+  /// Label of the optional field for a name the user gives the server, in the dialog that adds one. Without a name, the app uses the server's host.
+  ///
+  /// In en, this message translates to:
+  /// **'Name (optional)'**
+  String get serversNameLabel;
+
+  /// Label of the field for the name of the one session that a session-scoped API key reaches. It appears in the add-server dialog when the server says the key works for one session only.
+  ///
+  /// In en, this message translates to:
+  /// **'Session name'**
+  String get serversSessionNameLabel;
+
+  /// Error under the empty server URL field when the user tries to add or save the server.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the server URL.'**
+  String get serversUrlRequired;
+
+  /// Error under the empty API key field when the user tries to add the server.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the API key.'**
+  String get serversKeyRequired;
+
+  /// Error under the empty session name field when the user tries to add the server again with a session-scoped key.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the session name.'**
+  String get serversSessionNameRequired;
+
+  /// Button of the add-server dialog that checks the server step by step, then adds it.
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get serversAddSubmit;
+
+  /// Warning under the server URL field when the URL starts with http:// and the host isn't this computer. The scheme is https, the encrypted kind of web address: keep it as it is.
+  ///
+  /// In en, this message translates to:
+  /// **'This connection isn\'t encrypted: anyone on the network can read the API key and your messages. Use {scheme} unless you trust this network.'**
+  String serversHttpWarning(String scheme);
+
+  /// First step shown while a server is added: checking the URL and that WAHA answers there.
+  ///
+  /// In en, this message translates to:
+  /// **'Reach the server'**
+  String get serversStepReach;
+
+  /// Second step shown while a server is added: checking the API key and reading the WAHA version.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the key and version'**
+  String get serversStepKeyVersion;
+
+  /// Third step shown while a server is added: reading which sessions (WhatsApp accounts) the key reaches.
+  ///
+  /// In en, this message translates to:
+  /// **'List the sessions'**
+  String get serversStepSessions;
+
+  /// Fourth step shown while a server is added: storing the API key in this computer's keychain.
+  ///
+  /// In en, this message translates to:
+  /// **'Save the key'**
+  String get serversStepSaveKey;
+
+  /// Last step shown while a server is added: opening the live connection to it.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get serversStepConnect;
+
+  /// Read by screen readers for a step of adding a server that hasn't started yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting'**
+  String get serversStepPending;
+
+  /// Read by screen readers for the step of adding a server that runs now.
+  ///
+  /// In en, this message translates to:
+  /// **'In progress'**
+  String get serversStepRunning;
+
+  /// Read by screen readers for a step of adding a server that is done.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get serversStepDone;
+
+  /// Read by screen readers for the step of adding a server that failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get serversStepFailed;
+
+  /// Error in the server dialogs when the WAHA server refused the API key. The variable (WAHA_API_KEY) and the file name (.env) are code: keep them as they are.
+  ///
+  /// In en, this message translates to:
+  /// **'The server rejected the API key. It is {variable} in the server\'s {file} file, or in its logs.'**
+  String serversErrorWrongKey(String variable, String file);
+
+  /// Error in the add-server dialog when the API key reaches one session only. A Session name field appears with it.
+  ///
+  /// In en, this message translates to:
+  /// **'This key works for one session only. Enter the session\'s name, then try again.'**
+  String get serversErrorNeedsSessionName;
+
+  /// Error in the add-server dialog when the session-scoped API key doesn't reach a session with the name the user entered.
+  ///
+  /// In en, this message translates to:
+  /// **'This key doesn\'t reach a session with this name. Check the session name.'**
+  String get serversErrorScopedSessionNotFound;
+
+  /// Error in the server dialogs when nothing answered at the URL: a wrong address, no network, or too slow. WAHA is a product name: keep it in Latin letters.
+  ///
+  /// In en, this message translates to:
+  /// **'The server can\'t be reached. Check the URL and the network, and that WAHA is running.'**
+  String get serversErrorUnreachable;
+
+  /// Error in the server dialogs when the encrypted (TLS) connection to the server failed, for example because of its certificate.
+  ///
+  /// In en, this message translates to:
+  /// **'The secure connection failed. Check the server\'s certificate and the URL.'**
+  String get serversErrorTls;
+
+  /// Error in the server dialogs when a web server answered at the URL, but not WAHA. The path is the part of the URL after the host, such as /waha.
+  ///
+  /// In en, this message translates to:
+  /// **'Something answered at this URL, but it isn\'t WAHA. Check the URL and its path.'**
+  String get serversErrorNotWaha;
+
+  /// Error in the server dialogs when a server with this URL and key is already in the app.
+  ///
+  /// In en, this message translates to:
+  /// **'This server is already added.'**
+  String get serversErrorAlreadyAdded;
+
+  /// Error in the edit-server dialog when the URL changed but this computer's keychain has no key to try it with. Replace key is the label of the key field in that dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'No API key is stored for this server. Enter it under Replace key.'**
+  String get serversErrorKeyMissing;
+
+  /// Error in the server dialogs for any other problem. The code comes from the app in English, for bug reports: keep it as it is.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong ({code}).'**
+  String serversErrorOther(String code);
+
+  /// Under an error in the server dialogs: the id of the failed request in the WAHA server's log, for bug reports.
+  ///
+  /// In en, this message translates to:
+  /// **'Trace id: {traceId}'**
+  String serversErrorTraceId(String traceId);
+
+  /// Title of the dialog that renames a server, changes its URL or replaces its API key.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit server'**
+  String get serversEditTitle;
+
+  /// Label of the server's name field in the edit-server dialog. Left empty, the app uses the server's host.
+  ///
+  /// In en, this message translates to:
+  /// **'Name'**
+  String get serversEditNameLabel;
+
+  /// Label of the empty field in the edit-server dialog for a new API key. The stored key is never shown.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace key'**
+  String get serversReplaceKeyLabel;
+
+  /// Help under the Replace key field in the edit-server dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave it empty to keep the stored key.'**
+  String get serversReplaceKeyHelper;
+
+  /// Button of the edit-server dialog that saves the changes.
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get serversSave;
+
+  /// Title of the dialog that asks before a server is removed from the app. The name is the one the user gave the server.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove {name}?'**
+  String serversRemoveTitle(String name);
+
+  /// Body of the dialog that asks before a server is removed: what removing deletes, and that nothing changes on the WAHA server itself.
+  ///
+  /// In en, this message translates to:
+  /// **'This deletes the stored API key and the cached data of this server on this device. The WAHA server and its sessions don\'t change.'**
+  String get serversRemoveMessage;
 }
 
 class _AppLocalizationsDelegate
