@@ -149,14 +149,19 @@ class CoreStatus extends StatefulWidget {
   final BridgeError? startError;
 
   @override
-  State<CoreStatus> createState() => _CoreStatusState();
+  State<CoreStatus> createState() => CoreStatusState();
 }
 
-class _CoreStatusState extends State<CoreStatus> {
+/// What [CoreStatus] knows about the core.
+class CoreStatusState extends State<CoreStatus> {
   StreamSubscription<UiEventBatch>? _subscription;
   final Map<String, ServerDto> _servers = {};
   bool _isReady = false;
   late Object? _error = widget.startError;
+
+  /// The servers it knows, by id.
+  @visibleForTesting
+  Map<String, ServerDto> get servers => Map.unmodifiable(_servers);
 
   @override
   void initState() {

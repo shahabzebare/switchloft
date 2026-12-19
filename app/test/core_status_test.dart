@@ -5,6 +5,19 @@ import 'package:switchloft/app.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
 import 'package:switchloft/core/bridge/fake_core_api.dart';
 
+/// A core whose server changes while the app reads the list: the change comes
+/// on the stream, and then the list, which is older.
+class _ChangedWhileListed extends FakeCoreApi {
+  _ChangedWhileListed() : super(servers: [fakeServer(name: 'Old')]);
+
+  @override
+  Future<List<ServerDto>> listServers() async {
+    final listed = await super.listServers();
+    push([UiEvent.serverChanged(fakeServer(name: 'New'))]);
+    return listed;
+  }
+}
+
 void main() {
   String status(WidgetTester tester) =>
       tester.widget<Text>(find.byKey(const ValueKey('core-status'))).data ?? '';
@@ -24,6 +37,16 @@ void main() {
     ]);
     await tester.pump();
     expect(status(tester), 'Core ready · 2 servers');
+  });
+
+  testWidgets('a change that comes before the list wins over it', (
+    tester,
+  ) async {
+    await tester.pumpWidget(SwitchloftApp(core: _ChangedWhileListed()));
+    await tester.pump();
+    expect(status(tester), 'Core ready · 1 server');
+    final state = tester.state<CoreStatusState>(find.byType(CoreStatus));
+    expect(state.servers['server-1']?.name, 'New');
   });
 
   testWidgets('shows why the core did not start', (tester) async {
