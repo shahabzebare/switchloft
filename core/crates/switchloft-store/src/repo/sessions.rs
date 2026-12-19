@@ -60,6 +60,15 @@ const KEYS_BY_SERVER: &str = "SELECT name FROM sessions WHERE server_id = ?1 ORD
 
 const COUNT_BY_SERVER: &str = "SELECT count(*) FROM sessions WHERE server_id = ?1";
 
+/// A Delete that is stored again keeps one mark, with the newer time.
+const MARK_DELETED: &str = "INSERT INTO deleted_sessions (server_id, name, deleted_at) \
+     VALUES (?1, ?2, ?3) \
+     ON CONFLICT (server_id, name) DO UPDATE SET deleted_at = excluded.deleted_at";
+
+const UNMARK_DELETED: &str = "DELETE FROM deleted_sessions WHERE server_id = ?1 AND name = ?2";
+
+const IS_DELETED: &str = "SELECT 1 FROM deleted_sessions WHERE server_id = ?1 AND name = ?2";
+
 /// A session row.
 ///
 /// **Privacy:** `me_id`, `me_lid`, `me_jid` and `me_pushname` identify the
@@ -170,11 +179,20 @@ impl fmt::Debug for JsonLength<'_> {
 /// The app-owned `color` is written only when the session is new: a resync
 /// never changes it. Change it with [`set_color`].
 ///
+/// A session that is stored is not deleted: a mark of a Delete of it goes
+/// ([`mark_deleted`]; spec M2-03b, R1).
+///
 /// # Errors
 ///
 /// A foreign key violation when the server doesn't exist, or any SQLite
 /// error.
 pub fn upsert(conn: &WriteConn<'_>, session: &Session) -> Result<(), StoreError> {
+    conn.inner
+        .prepare_cached(UNMARK_DELETED)?
+        .execute(rusqlite::params![
+            session.key.server.to_string(),
+            session.key.name
+        ])?;
     conn.inner
         .prepare_cached(UPSERT)?
         .execute(rusqlite::params![
@@ -241,7 +259,9 @@ pub fn newest_color(conn: &ReadConn<'_>) -> Result<Option<u8>, StoreError> {
 /// Its status history goes with it ([`status_history`]). Cached chats and
 /// messages stay: they hang off the server, not the session, and a session
 /// that a list leaves out may come back. When the server has deleted the
-/// session, [`accounts::forget`] deletes them too (spec M2-03, R5).
+/// session, [`accounts::forget`] deletes them too (spec M2-03, R5), and
+/// [`mark_deleted`] keeps what comes late from storing them again (spec
+/// M2-03b).
 ///
 /// [`status_history`]: crate::repo::status_history
 /// [`accounts::forget`]: crate::repo::accounts::forget
@@ -257,24 +277,47 @@ pub fn delete(conn: &WriteConn<'_>, key: &SessionKey) -> Result<bool, StoreError
     Ok(deleted > 0)
 }
 
-/// Marks the session as deleted on its server (spec M2-03b).
+/// Marks the session as deleted on its server, at `at_ms` in Unix
+/// milliseconds by this computer's clock (spec M2-03b, R1).
+///
+/// An event that was on its way when the Delete was stored can still come,
+/// and would store rows under the session's name again. Whoever stores what
+/// an event brings checks [`is_deleted`] in the same write, and stores
+/// nothing while the mark is there. It goes when the session is stored again
+/// ([`upsert`]), and with its server.
+///
+/// Call it in the write that deletes the session's row and its rows
+/// ([`delete`], [`accounts::forget`]).
+///
+/// [`accounts::forget`]: crate::repo::accounts::forget
 ///
 /// # Errors
 ///
-/// Any SQLite error.
+/// A foreign key violation when the server doesn't exist, or any SQLite
+/// error.
 pub fn mark_deleted(conn: &WriteConn<'_>, key: &SessionKey, at_ms: i64) -> Result<(), StoreError> {
-    let _ = (conn, key, at_ms);
+    conn.inner
+        .prepare_cached(MARK_DELETED)?
+        .execute(rusqlite::params![key.server.to_string(), key.name, at_ms])?;
     Ok(())
 }
 
-/// Whether the session is marked as deleted (spec M2-03b).
+/// Whether the session was deleted on its server, and hasn't been stored
+/// again since ([`mark_deleted`]; spec M2-03b). A session that never had a
+/// row isn't.
 ///
 /// # Errors
 ///
 /// Any SQLite error.
 pub fn is_deleted(conn: &ReadConn<'_>, key: &SessionKey) -> Result<bool, StoreError> {
-    let _ = (conn, key);
-    Ok(false)
+    let found = conn
+        .inner
+        .prepare_cached(IS_DELETED)?
+        .query_row(rusqlite::params![key.server.to_string(), key.name], |_| {
+            Ok(())
+        })
+        .optional()?;
+    Ok(found.is_some())
 }
 
 /// The session, if any.
