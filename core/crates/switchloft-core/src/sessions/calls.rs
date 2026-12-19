@@ -237,11 +237,16 @@ impl LiveSessions {
     /// a resync, or a STOPPED that comes late, doesn't bring the session back
     /// (spec M1-15b, R3); a list that is on its way leaves it out too, and so
     /// does the answer to a request that was sent before this is stored.
+    ///
+    /// What the last events named as the session's account is forgotten
+    /// too: its pair of ids goes with the aliases, and the next event that
+    /// names it stores it again.
     async fn store_deleted(&mut self, name: String) {
         let heard = self.heard.entry(name.clone()).or_default();
         heard.deletes = heard.deletes.wrapping_add(1);
         self.waiting.retain(|report| report.key.name != name);
         self.removed.insert(name.clone());
+        self.accounts.remove(&name);
         let key = self.key(name);
         let deleted = self
             .write(move |conn| {
