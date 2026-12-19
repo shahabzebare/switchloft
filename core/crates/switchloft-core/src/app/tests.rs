@@ -545,8 +545,11 @@ fn original(mock: &MockHandle, bare: &str) -> Value {
     })
 }
 
+/// A request's method, path and query.
+type Asked = (String, String, Vec<(String, String)>);
+
 /// The requests whose path names `bare`.
-fn asked_for(mock: &MockHandle, bare: &str) -> Vec<(String, String, Vec<(String, String)>)> {
+fn asked_for(mock: &MockHandle, bare: &str) -> Vec<Asked> {
     mock.requests()
         .into_iter()
         .filter(|request| request.path.contains(bare))

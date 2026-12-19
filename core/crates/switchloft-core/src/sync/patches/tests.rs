@@ -750,7 +750,7 @@ async fn an_ack_and_a_reaction_before_their_message_apply_when_it_comes() {
         emoji: "🎉".to_owned(),
         ts: Some(1_000),
     };
-    assert_eq!(h.reactions(row.pk).await, [reaction.clone()]);
+    assert_eq!(h.reactions(row.pk).await, std::slice::from_ref(&reaction));
     let told = patches(h.events());
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].0.message.ack, Some(Ack::Read));
