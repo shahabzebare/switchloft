@@ -60,11 +60,11 @@ const COUNT_BY_SERVER: &str = "SELECT count(*) FROM sessions WHERE server_id = ?
 
 /// A session row.
 ///
-/// **Privacy:** `me_id`, `me_lid` and `me_pushname` identify the account:
-/// never log this type's `Debug` output at `info` or above. `Debug` prints
-/// the JSON columns (`status_data_json`, `metadata_json`, `config_json`)
-/// only as their length, because they can hold secrets; never log those
-/// fields themselves at any level.
+/// **Privacy:** `me_id`, `me_lid`, `me_jid` and `me_pushname` identify the
+/// account: never log this type's `Debug` output at `info` or above. `Debug`
+/// prints the JSON columns (`status_data_json`, `metadata_json`,
+/// `config_json`) only as their length, because they can hold secrets; never
+/// log those fields themselves at any level.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Session {
     /// The server and session name.
