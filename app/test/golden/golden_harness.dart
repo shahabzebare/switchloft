@@ -1,8 +1,23 @@
-// The golden harness (spec M1-18, R7). Stub.
+// The golden harness (spec M1-18, R7 and R8; plan §9): `goldenMatrix`
+// renders a widget in light and dark, English left to right and Arabic
+// right to left, with the app's real fonts, and compares each variant with
+// goldens/<name>_<variant>.png next to the test.
+//
+// Golden tests live in this folder, so that flutter_test_config.dart loads
+// the fonts for them and their images land in test/golden/goldens/. They
+// are tagged `golden` and run on Linux only: text renders differently on
+// each OS. Never make them on macOS or Windows. CI's Linux job compares
+// them; to make them, run CI by hand with update_goldens (see
+// .github/workflows/ci.yml).
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:switchloft/core/l10n/l10n.dart';
+import 'package:switchloft/core/theme/theme.dart';
 
 /// The four variants of every golden.
 enum GoldenVariant {
@@ -26,20 +41,21 @@ enum GoldenVariant {
   /// Its theme.
   final Brightness brightness;
 
-  /// Its language.
+  /// Its language, which sets the direction.
   final Locale locale;
 }
 
-/// The golden file of [name] in [variant].
+/// The golden file of [name] in [variant], relative to the test.
 String goldenFile(String name, GoldenVariant variant) =>
     'goldens/${name}_${variant.id}.png';
 
-/// What a golden captures.
+/// The key of what a golden captures: the widget under test.
 const goldenKey = ValueKey('golden');
 
-/// Shows [child] in [variant]. Stub.
+/// Shows [child] as the app would in [variant]: its theme, its language and
+/// direction, and the app's localizations, inside a Material.
 class GoldenFrame extends StatelessWidget {
-  /// A frame.
+  /// A frame for [child].
   const GoldenFrame({super.key, required this.variant, required this.child});
 
   /// The variant.
@@ -50,31 +66,73 @@ class GoldenFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    home: RepaintBoundary(key: goldenKey, child: child),
+    debugShowCheckedModeBanner: false,
+    theme: switchloftTheme(variant.brightness),
+    locale: variant.locale,
+    localizationsDelegates: appLocalizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: RepaintBoundary(
+      key: goldenKey,
+      // A Material, as in a Scaffold: without one, text gets the
+      // yellow-underlined fallback style.
+      child: Material(child: child),
+    ),
   );
 }
 
-/// The app's fonts. Stub.
-Future<void> loadAppFonts() async {}
+/// Loads every font in the app's font manifest (pubspec.yaml's fonts from
+/// assets/fonts/, and Material's icons), so goldens draw with them and not
+/// with the test font, whose glyphs are boxes. flutter_test_config.dart
+/// calls it before the tests in this folder.
+Future<void> loadAppFonts() async {
+  final manifest =
+      jsonDecode(await rootBundle.loadString('FontManifest.json')) as List;
+  for (final entry in manifest.cast<Map<String, Object?>>()) {
+    final loader = FontLoader(entry['family']! as String);
+    for (final font in (entry['fonts']! as List).cast<Map<String, Object?>>()) {
+      loader.addFont(rootBundle.load(font['asset']! as String));
+    }
+    await loader.load();
+  }
+}
 
-/// Golden tests of [builder]'s widget in every [GoldenVariant]. Stub.
+/// Golden tests of [builder]'s widget in every [GoldenVariant], in a
+/// [size] window at a device pixel ratio of 1. Each is compared with
+/// [goldenFile] for [name].
+///
+/// The tests are tagged `golden` and skipped on any OS but Linux. They run
+/// as a Linux desktop, as the app does there.
 void goldenMatrix(
   String name,
   WidgetBuilder builder, {
   Size size = const Size(800, 600),
 }) {
   for (final variant in GoldenVariant.values) {
-    testWidgets('$name, ${variant.id}', (tester) async {
-      await tester.pumpWidget(
-        GoldenFrame(
-          variant: variant,
-          child: Builder(builder: builder),
-        ),
-      );
-      await expectLater(
-        find.byKey(goldenKey),
-        matchesGoldenFile(goldenFile(name, variant)),
-      );
-    }, skip: !Platform.isLinux);
+    testWidgets(
+      '$name, ${variant.id}',
+      (tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        try {
+          await tester.pumpWidget(
+            GoldenFrame(
+              variant: variant,
+              child: Builder(builder: builder),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await expectLater(
+            find.byKey(goldenKey),
+            matchesGoldenFile(goldenFile(name, variant)),
+          );
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+      tags: const ['golden'],
+      skip: !Platform.isLinux,
+    );
   }
 }
