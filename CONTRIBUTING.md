@@ -33,8 +33,9 @@ Desktop build tools for your OS:
 | `just record-fixtures` | Records scrubbed payloads from a real WAHA server into `tools/fixtures/<engine>/`. See [`docs/fixtures.md`](docs/fixtures.md) |
 | `just test` | Runs the Rust and Flutter tests, then `just test-ci` (the tests of the CI scripts in `tools/ci`) |
 | `just fmt` | Formats Rust and Dart code |
-| `just lint` | Runs clippy (warnings as errors) and `flutter analyze`, then `just check-secrets` and `just check-fixtures` |
+| `just lint` | Runs clippy (warnings as errors) and `flutter analyze`, then `just check-directional`, `just check-secrets` and `just check-fixtures` |
 | `just run` | Runs the desktop app in debug mode |
+| `just check-directional` | Fails on left/right-only layout code in `app/lib`, such as `EdgeInsets.only(left:)` or `Alignment.centerRight`. See **Right-to-left layout** below |
 | `just check-secrets` | Fails if the bridge crate mentions `Secret`, `SecretStore` or `expose(`: secrets never cross the bridge |
 | `just check-fixtures` | Fails if a recorded fixture holds a real phone number, LID or API key |
 | `just contract-diff <old.json> <new.json>` | Shows what changed between two WAHA OpenAPI documents for the endpoints and events we use. See `tools/openapi/README.md` |
@@ -46,9 +47,10 @@ Desktop build tools for your OS:
 | Job | What it runs | Reproduce locally |
 |---|---|---|
 | `rust` (one per OS) | `cargo fmt --check`, clippy with warnings as errors, `cargo test`, the crate dependency check, the secrets-in-the-bridge check. On Linux also: the recorded fixtures check and the Secret Service fallback test | `just lint-rust && just test-rust && just check-deps && just check-secrets && just check-fixtures`. Linux only: `cd core && cargo test -p switchloft-sys --lib -- --ignored --exact secrets::tests::linux_without_secret_service_opens_locked_file_store` (needs a machine without a Secret Service) |
-| `app` (one per OS) | `just setup`, `dart format` check, `flutter analyze`, `flutter test` (golden tests on Linux only), `just test-ci`, and a debug desktop build that also compiles the Rust core (its Cargo build folder is cached, see **Caches** below) | `just setup && just lint-app && just test-app && just test-ci`, then `flutter build <os> --debug` in `app/` |
+| `app` (one per OS) | `just setup`, `dart format` check, `flutter analyze`, the left/right check, `flutter test` (golden tests on Linux only; on Linux, failing goldens upload their images as `switchloft-golden-failures-…`), `just test-ci`, and a debug desktop build that also compiles the Rust core (its Cargo build folder is cached, see **Caches** below) | `just setup && just lint-app && just check-directional && just test-app && just test-ci`, then `flutter build <os> --debug` in `app/` |
 | `codegen drift` (Linux) | Regenerates the flutter_rust_bridge code and fails if it differs from what's committed | `just codegen && git status --porcelain` (must print nothing) |
-| `ci-ok` | Passes only if every job above passed | |
+| `update goldens` (Linux, manual only) | Makes the golden images: see **Golden images** below | Never locally |
+| `ci-ok` | Passes only if every job above passed. Fails on purpose on a run that only makes goldens | |
 
 **Required checks on `main`:** `ci-ok`, and `Claude review` from [`claude-pr-review.yml`](.github/workflows/claude-pr-review.yml). A new push cancels the previous run of the same pull request. Every push to `main` runs to the end.
 
@@ -142,7 +144,23 @@ A pull request that adds a dependency (Rust crate, Dart package), font or other 
 
 ## Translations
 
-UI strings live in ARB files under `app/l10n/` (`app_en.arb`, `app_ar.arb`). Every new string needs an English entry and a description for translators. The product name stays **Switchloft** in every language (see [`brand/README.md`](brand/README.md)).
+UI strings live in ARB files under `app/l10n/` (`app_en.arb`, `app_ar.arb`). Every new string needs an English entry and a description for translators, and the same key in every other ARB file (a test checks). `flutter pub get` writes the `AppLocalizations` class into `app/lib/core/l10n/gen/`; commit it. Widgets read the strings with `context.l10n`. The product name stays **Switchloft** in every language (see [`brand/README.md`](brand/README.md)).
+
+## Right-to-left layout
+
+Arabic is a launch language, so layout names start and end, never left and right: `EdgeInsetsDirectional`, `AlignmentDirectional`, `PositionedDirectional`, `BorderRadiusDirectional`, `BorderDirectional`, `TextAlign.start` and `TextAlign.end`. `just check-directional` ([`tools/lint/check_directional.dart`](tools/lint/check_directional.dart)) fails on the physical forms. When a side really is physical, end the line with `// rtl-ok: <reason>`. Icons that point a way (back, forward, chevrons, send, reply) use `DirectionalIcon`, which mirrors them in right-to-left layouts.
+
+## Golden images
+
+Golden tests use `goldenMatrix` from `app/test/golden/golden_harness.dart`, which renders a widget in light and dark, English left to right and Arabic right to left, with the app's real fonts. They live in `app/test/golden/`, and their images in `app/test/golden/goldens/<name>_<variant>.png`. They are tagged `golden` and run only on Linux, because text renders differently on each OS: **never make golden images on macOS or Windows.** To make or update them, run CI by hand on your branch with `update_goldens`:
+
+```sh
+gh workflow run ci.yml --ref <branch> -f update_goldens=true
+```
+
+Download its `switchloft-goldens-<short commit id>` artifact, unzip it into `app/test/`, check the images, and commit them.
+
+That run checks nothing, so its `ci-ok` fails on purpose. It lands on your branch's head commit, so the pull request shows a red `ci-ok` until you push the images or re-run the pull request's CI. A skipped `ci-ok` would count as passed, which is why it fails instead. The goldens job lives in `ci.yml` and not in a workflow of its own because GitHub runs a manual workflow only if its file is already on `main`.
 
 ## Reporting security issues
 

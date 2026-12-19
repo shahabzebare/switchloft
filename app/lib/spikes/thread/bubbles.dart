@@ -182,7 +182,12 @@ class MessageBubble extends StatelessWidget {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(_padding, 6, _padding, 4),
+                padding: const EdgeInsetsDirectional.fromSTEB(
+                  _padding,
+                  6,
+                  _padding,
+                  4,
+                ),
                 // The time sits in its own row at the bottom end. A Stack
                 // keeps the bubble as wide as its content, without intrinsic
                 // layout.

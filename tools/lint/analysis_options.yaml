@@ -1,0 +1,22 @@
+# The left/right check (spec M1-18, R4) is plain Dart with no packages, so
+# no lint package to include: the app's strict settings and its own rules,
+# as in app/analysis_options.yaml. `just lint-app` analyzes it.
+analyzer:
+  language:
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
+  exclude:
+    # They break the rules on purpose, and are never compiled.
+    - fixtures/**
+
+linter:
+  rules:
+    - always_declare_return_types
+    - avoid_dynamic_calls
+    - avoid_print
+    - directives_ordering
+    - prefer_const_constructors
+    - prefer_final_locals
+    - prefer_single_quotes
+    - unawaited_futures

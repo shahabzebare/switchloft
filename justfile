@@ -43,10 +43,11 @@ test-rust:
 test-app *ARGS:
     @if [ -f app/pubspec.yaml ]; then cd app && flutter test {{ARGS}}; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
 
-# Test the CI scripts in tools/ci against fake build folders
+# Test the CI scripts in tools/ci (the cargokit cache scripts against fake build folders, and the ci-ok check)
 test-ci:
     @sh tools/ci/cargokit-cache-report.test.sh
     @sh tools/ci/cargokit-cache-prune.test.sh
+    @sh tools/ci/ci-ok.test.sh
 
 # Exits with 1 when an endpoint or event we use changed, and 2 when a file can't
 # be read. `--full FILE` also writes every change to FILE.
@@ -55,26 +56,30 @@ test-ci:
 contract-diff OLD NEW *ARGS:
     @cargo run --quiet --manifest-path "{{justfile_directory()}}/core/Cargo.toml" -p switchloft-core --example contract_diff -- "$@"
 
-# (CI runs these four recipes as separate steps, not `just lint`.)
-# Run all linters (Rust, then Flutter), then check that secrets stay out of the bridge and that recorded fixtures are scrubbed
-lint: lint-rust lint-app check-secrets check-fixtures
+# (CI runs these five recipes as separate steps, not `just lint`.)
+# Run all linters (Rust, then Flutter), then check left/right-only layout, that secrets stay out of the bridge and that recorded fixtures are scrubbed
+lint: lint-rust lint-app check-directional check-secrets check-fixtures
 
 # Check Rust formatting and run clippy with warnings as errors
 lint-rust:
     @if [ -f core/Cargo.toml ]; then cd core && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings; else echo "skipped: the Cargo workspace arrives with P0-03 (#4)"; fi
 
-# Check Dart formatting and run flutter analyze
+# Check Dart formatting and run flutter analyze, also on the left/right check's script
 lint-app:
-    @if [ -f app/pubspec.yaml ]; then cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
+    @if [ -f app/pubspec.yaml ]; then cd app && dart format --output=none --set-exit-if-changed lib test ../tools/lint/check_directional.dart && flutter analyze && dart analyze --fatal-infos ../tools/lint; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
 
 # Format Rust and Dart code in place
 fmt:
     @if [ -f core/Cargo.toml ]; then cd core && cargo fmt --all; else echo "skipped: the Cargo workspace arrives with P0-03 (#4)"; fi
-    @if [ -f app/pubspec.yaml ]; then cd app && dart format lib test; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
+    @if [ -f app/pubspec.yaml ]; then cd app && dart format lib test ../tools/lint/check_directional.dart; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
 
 # Check the crate dependency direction (Plan §2)
 check-deps:
     @if [ -f core/Cargo.toml ]; then sh tools/checks/check-deps.sh; else echo "skipped: the Cargo workspace arrives with P0-03 (#4)"; fi
+
+# Fail on left/right-only layout code in app/lib, such as EdgeInsets.only(left:) (spec M1-18, R4); its tests run in `just test`
+check-directional:
+    @dart tools/lint/check_directional.dart
 
 # Fail if the bridge mentions Secret, SecretStore or expose( (spec M1-12), after a self-test of the check
 check-secrets:

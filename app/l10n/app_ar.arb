@@ -1,0 +1,22 @@
+{
+  "@@locale": "ar",
+  "appName": "Switchloft",
+  "tagline": "كل جلساتك تحت سقف واحد.",
+  "navInbox": "صندوق الوارد",
+  "navSessions": "الجلسات",
+  "navServers": "الخوادم",
+  "navSettings": "الإعدادات",
+  "inboxEmptyTitle": "لا توجد محادثات بعد",
+  "inboxEmptyMessage": "ستظهر هنا المحادثات من جميع جلساتك.",
+  "sessionsEmptyTitle": "لا توجد جلسات بعد",
+  "sessionsEmptyMessage": "ستظهر هنا الجلسات من جميع خوادمك، مجمّعةً حسب الخادم.",
+  "serversEmptyTitle": "لا توجد خوادم بعد",
+  "serversEmptyMessage": "ستظهر هنا خوادم WAHA التي تضيفها، مع حالة كلٍّ منها.",
+  "settingsTitle": "الإعدادات",
+  "settingsEmptyMessage": "ستظهر هنا إعدادات المظهر واللغة والإشعارات والخصوصية.",
+  "spikesEntry": "التجارب الأولية",
+  "coreStarting": "جارٍ تشغيل النواة",
+  "coreReady": "النواة جاهزة · {count, plural, zero{لا خوادم} one{خادم واحد} two{خادمان} few{{count} خوادم} many{{count} خادمًا} other{{count} خادم}}",
+  "coreError": "خطأ في النواة: {code} ({message})",
+  "coreErrorOther": "خطأ في النواة: {error}"
+}

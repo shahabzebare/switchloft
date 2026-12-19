@@ -12,6 +12,12 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # English and Arabic (spec M1-18, R1): gen-l10n writes AppLocalizations from
+  # l10n/*.arb. flutter_localizations comes with the SDK; intl is pinned to
+  # the release the SDK's flutter_localizations asks for.
+  flutter_localizations:
+    sdk: flutter
+  intl: 0.20.3
   # Material moved out of the Flutter SDK into this package (Flutter 3.50).
   material_ui: 1.11.1
   window_manager: 0.7.1
@@ -48,6 +54,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # Writes lib/core/l10n/gen/ from l10n.yaml on `flutter pub get` (spec M1-18).
+  generate: true
 
   # Brand fonts (brand/README.md, plan §5.5). Static instances built by
   # tools/fonts/build_fonts.py from google/fonts; each folder holds its OFL.txt.

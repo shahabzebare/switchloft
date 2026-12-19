@@ -1,16 +1,16 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/l10n/l10n.dart';
 import '../../../core/theme/theme.dart';
 import '../../../core/widgets/empty_state.dart';
 import '../../../spikes/spike_flags.dart';
 import '../../../spikes/spikes_page.dart';
 
 /// The Inbox screen: a placeholder until the inbox lands (spec M1-17, R3;
-/// #72). Above its empty state, the wordmark and the tagline in English and
-/// Arabic, in the theme's fonts: the Arabic line has no font of its own, so
-/// Inter's fallback, Noto Sans Arabic, draws it. English until localization
-/// (#38).
+/// #72). Above its empty state, the wordmark and the tagline in the app's
+/// language, in the theme's fonts: Arabic has no font of its own, so
+/// Inter's fallback, Noto Sans Arabic, draws it.
 class InboxScreen extends ConsumerWidget {
   /// The screen.
   const InboxScreen({super.key});
@@ -19,7 +19,7 @@ class InboxScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = context.colors;
     final text = Theme.of(context).textTheme;
-    final tagline = text.titleMedium?.copyWith(color: colors.ink2);
+    final l10n = context.l10n;
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsetsDirectional.all(24),
@@ -27,7 +27,7 @@ class InboxScreen extends ConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              'Switchloft',
+              l10n.appName,
               key: const ValueKey('wordmark'),
               style: text.displaySmall?.copyWith(
                 color: colors.ink,
@@ -36,22 +36,15 @@ class InboxScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'All your sessions under one roof.',
+              l10n.tagline,
               key: const ValueKey('tagline'),
-              style: tagline,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'كل جلساتك تحت سقف واحد.',
-              key: const ValueKey('tagline-ar'),
-              textDirection: TextDirection.rtl,
-              style: tagline,
+              style: text.titleMedium?.copyWith(color: colors.ink2),
             ),
             const SizedBox(height: 48),
-            const EmptyState(
+            EmptyState(
               icon: Icons.forum_outlined,
-              title: 'No chats yet',
-              message: 'Chats from all your sessions will show here.',
+              title: l10n.inboxEmptyTitle,
+              message: l10n.inboxEmptyMessage,
             ),
             if (ref.watch(showSpikesProvider)) ...[
               const SizedBox(height: 24),
@@ -65,7 +58,7 @@ class InboxScreen extends ConsumerWidget {
                       ),
                     ),
                 icon: const Icon(Icons.science_outlined),
-                label: const Text('Spikes'),
+                label: Text(l10n.spikesEntry),
               ),
             ],
           ],
