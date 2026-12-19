@@ -13,7 +13,8 @@
 //! learned first. Its kind comes from [`kinds`](super::kinds). The row, the
 //! chat's last message and the search index are written together, keyed by
 //! `msg_id`: a message that comes again updates its row, but never lowers its
-//! ack, undoes a revoke, or puts back the text from before an edit (R4).
+//! ack, undoes a revoke, or puts back the text from before an edit (R4). A
+//! copy that differs only in its payload (`raw_json`) changes nothing.
 //!
 //! **Groups.** `group.v2.join` adds the group's chat with its subject,
 //! `group.v2.update` renames it, and `group.v2.participants` writes one
@@ -777,7 +778,7 @@ fn new_row(
 
 /// Stores a message by its `msg_id`, with its chat's last message and its
 /// text in the search index, then runs the hooks. Returns its signal when the
-/// row is new or changed.
+/// row is new or changed. A changed row takes the new payload along.
 fn store_message(
     conn: &WriteConn<'_>,
     new: Message,
@@ -794,10 +795,15 @@ fn store_message(
             (row, true, true)
         }
         Some(stored) => {
-            let merged = merge(&stored.message, new);
+            let mut merged = merge(&stored.message, new);
+            // A copy that differs only in its payload changes nothing: the
+            // REST copy of a message from the socket has no `source`, and
+            // its engine data can differ. The payload stored first stays.
+            let payload = std::mem::replace(&mut merged.raw_json, stored.message.raw_json.clone());
             if merged == stored.message {
                 (stored, false, false)
             } else {
+                merged.raw_json = payload;
                 let pk = messages::upsert(conn, &merged)?;
                 if merged.body != stored.message.body {
                     search::index_body(conn, pk, merged.body.as_deref())?;
