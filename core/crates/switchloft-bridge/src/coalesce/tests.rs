@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
-use switchloft_core::events::{Server, ServerView};
+use switchloft_core::events::{Server, ServerView, SessionView};
 use tokio::time::sleep;
 use waha_types::{Engine, ServerId, SessionKey, SessionStatus, StatusData, Tier};
 
@@ -409,6 +409,52 @@ async fn a_status_goes_into_the_session_that_waits_before_it() {
         let told: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
         assert_eq!(told, [vec![newest.clone()]]);
     }
+}
+
+/// A session logged in as another account comes as a whole session (spec
+/// M1-15b, R2): its chats are other ones from then on. A batch has only the
+/// new account, with nothing of the old one: not its id, and not its name when
+/// the new one has none. Also when a status comes before or after it.
+#[tokio::test(start_paused = true)]
+async fn a_session_of_another_account_keeps_nothing_of_the_old_one() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let logged_in = |me: &str, pushname: Option<&str>| CoreEvent::SessionUpsert {
+        session: SessionView {
+            key: session_key(1, "default"),
+            status: SessionStatus::Working,
+            data: StatusData::None,
+            status_at: Some(1),
+            me_id: Some(me.parse().expect("an id")),
+            me_lid: None,
+            me_pushname: pushname.map(str::to_owned),
+            metadata_json: None,
+            color: Some(2),
+            last_activity_at: None,
+        },
+    };
+    harness.core(logged_in("15550001111@c.us", Some("Old"))).await;
+    harness.core(status(1, "default", 2)).await;
+    harness.core(logged_in("15550002222@c.us", None)).await;
+    harness.core(status(1, "default", 3)).await;
+    sleep(HOUR).await;
+
+    let new = SessionDto {
+        server_id: server_id(1).to_string(),
+        name: "default".to_owned(),
+        status: SessionStatusDto::Working,
+        status_data: StatusDataDto::None,
+        status_at: Some(3),
+        me_id: Some("15550002222@c.us".to_owned()),
+        me_pushname: None,
+        metadata: None,
+        color: Some(2),
+        last_activity_at: None,
+    };
+    assert_eq!(
+        so_far(&mut batches),
+        [(16, vec![UiEvent::SessionUpsert(new)])]
+    );
 }
 
 /// Dart must hear that a session went (review of #206). A status after the
