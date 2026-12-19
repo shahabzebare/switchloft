@@ -618,6 +618,23 @@ fn a_nested_json_string_is_scrubbed_inside() {
     }
 }
 
+/// The owner's `metadata` stays theirs inside a string, and so does
+/// `metadata` that someone typed. The key header keeps its name only where
+/// WAHA writes it, the way `just check-fixtures` expects it.
+#[test]
+fn metadata_and_the_key_header_inside_a_string_lose_their_keys() {
+    for value in [
+        json!({ "metadata": "{\"Page\": 1}" }),
+        json!({ "body": "{\"metadata\": {\"Page\": 1}}" }),
+        json!({ "headersJson": "{\"X-Api-Key\": \"k3y\"}" }),
+    ] {
+        let text = scrub(value.clone()).to_string();
+        for gone in ["Page", "Api-Key", "k3y"] {
+            assert!(!text.contains(gone), "{value} -> {text}");
+        }
+    }
+}
+
 /// R6: engines write some data as JSON inside a string, such as the members
 /// of a system message. Its known field names stay, so the capture shows
 /// them. Nothing vouches for an unknown one there, and the values go as the

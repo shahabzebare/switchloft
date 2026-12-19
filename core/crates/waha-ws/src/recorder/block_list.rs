@@ -326,6 +326,17 @@ mod tests {
             ("# x\n٠٧٥٠١٢٣٤٥٦٧\n", "line 2", "not a phone number"),
             ("12 34\n", "line 1", "too short"),
             ("000 000 12\n", "line 1", "too short"),
+            // Two numbers on one line would be searched as one.
+            (
+                "+964 750 123 4567, +964 770 765 4321\n",
+                "line 1",
+                "one number per line",
+            ),
+            (
+                "+1 202 555 0143 / +1 202 555 0199\n",
+                "line 1",
+                "one number per line",
+            ),
             ("# nothing\n\n", "no numbers", ""),
             ("", "no numbers", ""),
         ];
