@@ -47,7 +47,7 @@ final class ThemeModeNotifierProvider
   }
 }
 
-String _$themeModeNotifierHash() => r'62c8d046edfe86f9b84b433650c856582779846a';
+String _$themeModeNotifierHash() => r'8e169e7bee5be50642a1d78007f9dd87379d070d';
 
 /// Light, dark, or as the system is (spec M1-17, R7): `themeModeProvider`.
 /// The app starts with [ThemeMode.system]; #39 stores the choice.

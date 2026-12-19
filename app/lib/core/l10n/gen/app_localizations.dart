@@ -176,11 +176,125 @@ abstract class AppLocalizations {
   /// **'Settings'**
   String get settingsTitle;
 
-  /// Line under the heading of the Settings screen while it has no settings yet.
+  /// Settings section in the list of sections and its heading: light or dark theme.
   ///
   /// In en, this message translates to:
-  /// **'Appearance, language, notifications and privacy will show here.'**
-  String get settingsEmptyMessage;
+  /// **'Appearance'**
+  String get settingsSectionAppearance;
+
+  /// Settings section in the list of sections and its heading: the language of the app.
+  ///
+  /// In en, this message translates to:
+  /// **'Language'**
+  String get settingsSectionLanguage;
+
+  /// Settings section in the list of sections and its heading: desktop notifications for new messages.
+  ///
+  /// In en, this message translates to:
+  /// **'Notifications'**
+  String get settingsSectionNotifications;
+
+  /// Settings section in the list of sections and its heading: privacy options such as read receipts.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy'**
+  String get settingsSectionPrivacy;
+
+  /// Settings section in the list of sections and its heading: disk space used by downloaded media.
+  ///
+  /// In en, this message translates to:
+  /// **'Storage'**
+  String get settingsSectionStorage;
+
+  /// Settings section in the list of sections and its heading: keyboard shortcuts.
+  ///
+  /// In en, this message translates to:
+  /// **'Shortcuts'**
+  String get settingsSectionShortcuts;
+
+  /// Settings section in the list of sections and its heading: the app's versions, licenses, project link and disclaimer.
+  ///
+  /// In en, this message translates to:
+  /// **'About'**
+  String get settingsSectionAbout;
+
+  /// Line under the heading of a Settings section that isn't built yet (Notifications, Privacy, Storage or Shortcuts).
+  ///
+  /// In en, this message translates to:
+  /// **'This section is coming in a later version.'**
+  String get settingsComingLater;
+
+  /// Appearance option: light or dark, as the operating system is set.
+  ///
+  /// In en, this message translates to:
+  /// **'System'**
+  String get settingsThemeSystem;
+
+  /// Appearance option: the light theme.
+  ///
+  /// In en, this message translates to:
+  /// **'Light'**
+  String get settingsThemeLight;
+
+  /// Appearance option: the dark theme.
+  ///
+  /// In en, this message translates to:
+  /// **'Dark'**
+  String get settingsThemeDark;
+
+  /// Language option: the operating system's language (Arabic for an Arabic system, otherwise English).
+  ///
+  /// In en, this message translates to:
+  /// **'System'**
+  String get settingsLanguageSystem;
+
+  /// Language option: English. Never translate it: each language is named in its own language, so that anybody can find theirs. It is "English" in every language.
+  ///
+  /// In en, this message translates to:
+  /// **'English'**
+  String get settingsLanguageEnglish;
+
+  /// Language option: Arabic. Never translate it: each language is named in its own language, so that anybody can find theirs. It is "العربية" in every language.
+  ///
+  /// In en, this message translates to:
+  /// **'العربية'**
+  String get settingsLanguageArabic;
+
+  /// Message at the bottom of the window when a choice in Settings could not be stored: the app uses it now, but forgets it when it quits.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save this choice. It applies until you quit Switchloft.'**
+  String get settingsSaveFailed;
+
+  /// About section: the version of the app.
+  ///
+  /// In en, this message translates to:
+  /// **'App version: {version}'**
+  String settingsAboutAppVersion(String version);
+
+  /// About section: the version of the app's core (its engine, written in Rust).
+  ///
+  /// In en, this message translates to:
+  /// **'Core version: {version}'**
+  String settingsAboutCoreVersion(String version);
+
+  /// About section: shown in place of a version number when the core did not start, so the versions are not known.
+  ///
+  /// In en, this message translates to:
+  /// **'unknown'**
+  String get settingsAboutVersionUnknown;
+
+  /// About section: button that opens the licenses of the app and of everything it includes.
+  ///
+  /// In en, this message translates to:
+  /// **'Licenses'**
+  String get settingsAboutLicenses;
+
+  /// About section: the legal disclaimer, word for word from brand/README.md. Keep the names WhatsApp, Meta, devlike.pro and Meta Platforms, Inc. in Latin letters, as they are.
+  ///
+  /// In en, this message translates to:
+  /// **'Switchloft is an independent open-source project. It is not affiliated with, endorsed by or sponsored by WhatsApp, Meta or devlike.pro. WhatsApp is a trademark of Meta Platforms, Inc.'**
+  String get settingsAboutDisclaimer;
 
   /// Debug builds only: the button on the Inbox screen that opens the Phase 0 experiment pages (spikes). Removed with them by #73.
   ///

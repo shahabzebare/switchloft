@@ -16,21 +16,25 @@ Future<void> runSwitchloft({
   InitConfig? config,
 }) async {
   WidgetsFlutterBinding.ensureInitialized();
+  final app = await startSwitchloft(core, config ?? initConfigOfThisComputer());
+  initWindow();
+  runApp(app);
+}
+
+/// Starts [core], and returns the app for `runApp`.
+Future<Widget> startSwitchloft(CoreApi core, InitConfig config) async {
   BridgeError? startError;
   try {
-    await core.init(config ?? initConfigOfThisComputer());
+    await core.init(config);
   } on BridgeError catch (error) {
     // Shown on screen instead of crashing.
     startError = error;
   }
-  initWindow();
-  runApp(
-    ProviderScope(
-      overrides: [
-        coreApiProvider.overrideWithValue(core),
-        coreStartErrorProvider.overrideWithValue(startError),
-      ],
-      child: const SwitchloftApp(),
-    ),
+  return ProviderScope(
+    overrides: [
+      coreApiProvider.overrideWithValue(core),
+      coreStartErrorProvider.overrideWithValue(startError),
+    ],
+    child: const SwitchloftApp(),
   );
 }

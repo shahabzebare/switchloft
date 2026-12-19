@@ -47,7 +47,7 @@ final class LocaleNotifierProvider
   }
 }
 
-String _$localeNotifierHash() => r'70151754517cccf0400bbf69524f18cae97667ea';
+String _$localeNotifierHash() => r'95c26e3eeb8ddbb72e49b2acaf3ae3aeadea0df3';
 
 /// The app's language (`localeProvider`), [AppLanguage.system] at start; #39
 /// stores the choice.

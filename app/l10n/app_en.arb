@@ -52,9 +52,97 @@
   "@settingsTitle": {
     "description": "Heading of the Settings screen."
   },
-  "settingsEmptyMessage": "Appearance, language, notifications and privacy will show here.",
-  "@settingsEmptyMessage": {
-    "description": "Line under the heading of the Settings screen while it has no settings yet."
+  "settingsSectionAppearance": "Appearance",
+  "@settingsSectionAppearance": {
+    "description": "Settings section in the list of sections and its heading: light or dark theme."
+  },
+  "settingsSectionLanguage": "Language",
+  "@settingsSectionLanguage": {
+    "description": "Settings section in the list of sections and its heading: the language of the app."
+  },
+  "settingsSectionNotifications": "Notifications",
+  "@settingsSectionNotifications": {
+    "description": "Settings section in the list of sections and its heading: desktop notifications for new messages."
+  },
+  "settingsSectionPrivacy": "Privacy",
+  "@settingsSectionPrivacy": {
+    "description": "Settings section in the list of sections and its heading: privacy options such as read receipts."
+  },
+  "settingsSectionStorage": "Storage",
+  "@settingsSectionStorage": {
+    "description": "Settings section in the list of sections and its heading: disk space used by downloaded media."
+  },
+  "settingsSectionShortcuts": "Shortcuts",
+  "@settingsSectionShortcuts": {
+    "description": "Settings section in the list of sections and its heading: keyboard shortcuts."
+  },
+  "settingsSectionAbout": "About",
+  "@settingsSectionAbout": {
+    "description": "Settings section in the list of sections and its heading: the app's versions, licenses, project link and disclaimer."
+  },
+  "settingsComingLater": "This section is coming in a later version.",
+  "@settingsComingLater": {
+    "description": "Line under the heading of a Settings section that isn't built yet (Notifications, Privacy, Storage or Shortcuts)."
+  },
+  "settingsThemeSystem": "System",
+  "@settingsThemeSystem": {
+    "description": "Appearance option: light or dark, as the operating system is set."
+  },
+  "settingsThemeLight": "Light",
+  "@settingsThemeLight": {
+    "description": "Appearance option: the light theme."
+  },
+  "settingsThemeDark": "Dark",
+  "@settingsThemeDark": {
+    "description": "Appearance option: the dark theme."
+  },
+  "settingsLanguageSystem": "System",
+  "@settingsLanguageSystem": {
+    "description": "Language option: the operating system's language (Arabic for an Arabic system, otherwise English)."
+  },
+  "settingsLanguageEnglish": "English",
+  "@settingsLanguageEnglish": {
+    "description": "Language option: English. Never translate it: each language is named in its own language, so that anybody can find theirs. It is \"English\" in every language."
+  },
+  "settingsLanguageArabic": "العربية",
+  "@settingsLanguageArabic": {
+    "description": "Language option: Arabic. Never translate it: each language is named in its own language, so that anybody can find theirs. It is \"العربية\" in every language."
+  },
+  "settingsSaveFailed": "Couldn't save this choice. It applies until you quit Switchloft.",
+  "@settingsSaveFailed": {
+    "description": "Message at the bottom of the window when a choice in Settings could not be stored: the app uses it now, but forgets it when it quits."
+  },
+  "settingsAboutAppVersion": "App version: {version}",
+  "@settingsAboutAppVersion": {
+    "description": "About section: the version of the app.",
+    "placeholders": {
+      "version": {
+        "type": "String",
+        "example": "0.1.0"
+      }
+    }
+  },
+  "settingsAboutCoreVersion": "Core version: {version}",
+  "@settingsAboutCoreVersion": {
+    "description": "About section: the version of the app's core (its engine, written in Rust).",
+    "placeholders": {
+      "version": {
+        "type": "String",
+        "example": "0.1.0"
+      }
+    }
+  },
+  "settingsAboutVersionUnknown": "unknown",
+  "@settingsAboutVersionUnknown": {
+    "description": "About section: shown in place of a version number when the core did not start, so the versions are not known."
+  },
+  "settingsAboutLicenses": "Licenses",
+  "@settingsAboutLicenses": {
+    "description": "About section: button that opens the licenses of the app and of everything it includes."
+  },
+  "settingsAboutDisclaimer": "Switchloft is an independent open-source project. It is not affiliated with, endorsed by or sponsored by WhatsApp, Meta or devlike.pro. WhatsApp is a trademark of Meta Platforms, Inc.",
+  "@settingsAboutDisclaimer": {
+    "description": "About section: the legal disclaimer, word for word from brand/README.md. Keep the names WhatsApp, Meta, devlike.pro and Meta Platforms, Inc. in Latin letters, as they are."
   },
   "spikesEntry": "Spikes",
   "@spikesEntry": {

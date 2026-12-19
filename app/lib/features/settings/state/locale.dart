@@ -18,6 +18,13 @@ enum AppLanguage {
 
   /// Its locale for `MaterialApp.locale`; none for [system].
   final Locale? locale;
+
+  /// What `language` holds for it (spec M1-19, R3).
+  String get stored => '';
+
+  /// The language that a stored `language` value means: [system] for one
+  /// that is missing or unknown (spec M1-19, R4).
+  static AppLanguage fromStored(Object? value) => system;
 }
 
 /// The app's language (`localeProvider`), [AppLanguage.system] at start; #39
@@ -29,4 +36,7 @@ class LocaleNotifier extends _$LocaleNotifier {
 
   /// Switches the app to [language].
   void set(AppLanguage language) => state = language;
+
+  /// The user's choice (spec M1-19, R3).
+  Future<void> choose(AppLanguage language) async {}
 }
