@@ -401,7 +401,6 @@ async fn a_status_goes_into_the_session_that_waits_before_it() {
     for (events, newest) in [
         ([status_dto(1, "default", 8), session.clone()], &session),
         ([session.clone(), gone.clone()], &gone),
-        ([gone.clone(), session.clone()], &session),
     ] {
         for event in events {
             harness.events.push(event);
@@ -410,6 +409,47 @@ async fn a_status_goes_into_the_session_that_waits_before_it() {
         let told: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
         assert_eq!(told, [vec![newest.clone()]]);
     }
+}
+
+/// Dart must hear that a session went (review of #206). A status after the
+/// removal can't undo it: the core sends a status only for a session it has
+/// stored, and a whole session for one it stores again. A session that does
+/// come back follows its removal, so Dart drops the old one first.
+#[tokio::test(start_paused = true)]
+async fn a_removal_is_never_lost_to_what_comes_after_it() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let gone = UiEvent::SessionRemoved(session_ref(1, "default"));
+    let removed = || CoreEvent::SessionRemoved {
+        session: session_key(1, "default"),
+    };
+
+    // From the core, in this order.
+    harness.core(status(1, "default", 1)).await;
+    harness.core(removed()).await;
+    harness.core(status(1, "default", 2)).await;
+    sleep(HOUR).await;
+    assert_eq!(so_far(&mut batches), [(16, vec![gone.clone()])]);
+
+    // It comes back, and its status goes into it.
+    let session = session_dto(1, "default", 3);
+    for event in [
+        gone.clone(),
+        status_dto(1, "default", 3),
+        UiEvent::SessionUpsert(session.clone()),
+        status_dto(1, "default", 7),
+    ] {
+        harness.events.push(event);
+    }
+    sleep(HOUR).await;
+    let back = UiEvent::SessionUpsert(SessionDto {
+        status: SessionStatusDto::Working,
+        status_data: StatusDataDto::None,
+        status_at: Some(7),
+        ..session
+    });
+    let told: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
+    assert_eq!(told, [vec![gone, back]]);
 }
 
 /// R2, R4: the sockets run before Dart listens. Nothing may hold them up, and
