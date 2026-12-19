@@ -16,6 +16,9 @@
 //! decode, arrives as [`Event::Unknown`] with its payload as JSON. A frame
 //! that isn't an envelope at all is dropped and logged without its content.
 //!
+//! The `recorder` feature adds `recorder`, a developer tool that saves
+//! scrubbed payloads as test fixtures (spec M3-01). The app never has it.
+//!
 //! **Privacy and secrets:**
 //! - The URL holds the API key. It is only ever logged after
 //!   [`waha_types::redact::scrub`], as `x-api-key=***`, and [`ApiKey`] prints
@@ -41,7 +44,10 @@ mod error;
 mod event;
 mod output;
 mod payload;
+#[cfg(feature = "recorder")]
+pub mod recorder;
 mod supervisor;
+mod tap;
 mod tls;
 mod url;
 

@@ -63,7 +63,8 @@ impl ApiKey {
         Self(key.into())
     }
 
-    /// The key itself. Only the URL builder uses it.
+    /// The key itself, for the URL builder, and for the fixture recorder's
+    /// REST header and its search for the key in what it writes.
     pub(crate) fn expose(&self) -> &str {
         &self.0
     }
@@ -196,7 +197,7 @@ impl fmt::Debug for WsConfig {
 /// It errs towards hiding: an `@` later in the URL masks the host too, never
 /// a secret. A `://` counts as the end of the scheme only when a valid
 /// scheme name comes before it.
-fn redacted_base_url(base_url: &str) -> String {
+pub(crate) fn redacted_base_url(base_url: &str) -> String {
     use waha_types::redact::REDACTED;
 
     let scrubbed = waha_types::redact::scrub(base_url);

@@ -56,6 +56,10 @@ jobs:
         run: just check-deps
       - name: Secrets stay out of the bridge
         run: just check-secrets
+      # Text only, the same on every OS, so Linux is enough (spec M3-01, AC3).
+      - name: Recorded fixtures are scrubbed (Linux)
+        if: runner.os == 'Linux'
+        run: just check-fixtures
       # Linux CI has no Secret Service, so the real detection must fail and
       # fall back to the encrypted file (spec M1-12, AC6). The test is ignored
       # in `just test` (a Linux desktop with GNOME Keyring has a Secret

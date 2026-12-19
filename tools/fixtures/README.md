@@ -5,6 +5,7 @@ Shared test data for decode tests, the Phase 0 spikes and perf runs (spec P0-08,
 | Folder | What | How it's made |
 |---|---|---|
 | `events/` | WAHA event envelopes per engine: `<engine>/<event>/<case>.json` | `python3 tools/fixtures/events/make_synthetic.py`. Synthetic for now; sources in `events/MANIFEST.md` |
+| `webjs/`, `noweb/`, `gows/` | Real payloads, scrubbed. **Not captured yet** | `just record-fixtures`, by the owner: see [`docs/fixtures.md`](../../docs/fixtures.md). `just check-fixtures` checks them |
 | `voice/` | Ogg/Opus tones (1 s, 5 s, 30 s, 150 s) used as voice notes | `tools/fixtures/voice/make-tones.sh` (needs ffmpeg) |
 | `generated/` | The 10k-message Arabic/English group chat: `tenk/messages.jsonl`, `chat.json`, `manifest.json`, `media/*.jpg`. **Git-ignored** | `just fixtures` |
 
@@ -31,5 +32,13 @@ on the mock clock. It needs the API key, in the `X-Api-Key` header or the
 rendered JPEG for `image/jpeg`, and a short text for every other type, so
 voice notes fetched from the mock don't decode. The generated files are not
 served from disk.
+
+`just check-fixtures` treats every file and folder here as recorded, at any
+depth, except `generated/` and `.DS_Store`, which Git ignores, and this file:
+no real number in it or in its name, nothing but ASCII, and no links.
+`events/` and `voice/` are checked more loosely, for numbers and keys, and may
+hold only the made-up numbers that `make_synthetic.py` writes. A new folder of
+synthetic data, or new made-up numbers, have to be named in
+`tools/checks/check-fixtures.sh`.
 
 Everything committed under `tools/fixtures/` stays under 1 MB.
