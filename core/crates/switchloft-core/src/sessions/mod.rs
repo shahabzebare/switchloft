@@ -57,11 +57,15 @@ const MAX_WAITING: usize = waha_ws::OUTPUT_CAPACITY;
 /// What the request for the sessions came back with.
 pub(crate) type Listed = Result<Result<Vec<SessionInfo>, ApiError>, JoinError>;
 
+/// How every key of [`empty_list_key`] starts. The UI can't see or set them
+/// ([`App::settings`](crate::app::App::settings)).
+pub(crate) const EMPTY_LIST_PREFIX: &str = "sessions.empty_list.";
+
 /// The `settings` key that marks a server whose last list was empty, while
 /// nothing has shown a session since (spec M1-15b, R1). It is stored, so the
 /// next run knows it too. A removed server takes it along.
 pub(crate) fn empty_list_key(server: ServerId) -> String {
-    format!("sessions.empty_list.{server}")
+    format!("{EMPTY_LIST_PREFIX}{server}")
 }
 
 /// Keeps the sessions of one server up to date, for one socket.

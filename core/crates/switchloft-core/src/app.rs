@@ -27,6 +27,7 @@ use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX, ServerFacts
 use crate::events::{ChatRef, SessionView, UiEvent};
 use crate::normalize::Normalizer;
 use crate::servers::Servers;
+use crate::sessions::EMPTY_LIST_PREFIX;
 
 /// How many events may wait for the UI's side of the channel.
 const EVENT_CAPACITY: usize = 1024;
@@ -301,5 +302,7 @@ impl App {
 
 /// Whether the core keeps a value of its own under `key`.
 fn is_reserved(key: &str) -> bool {
-    key == NORMALIZE_SETTINGS_KEY || key.starts_with(LEARNED_SETTINGS_PREFIX)
+    key == NORMALIZE_SETTINGS_KEY
+        || key.starts_with(LEARNED_SETTINGS_PREFIX)
+        || key.starts_with(EMPTY_LIST_PREFIX)
 }
