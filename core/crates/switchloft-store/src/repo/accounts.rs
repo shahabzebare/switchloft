@@ -111,42 +111,44 @@ pub fn claim(
         current.learn(conn, ids)?;
         return Ok(false);
     }
-    let returning = returning(conn, session, &known, current, &ids)?;
-    if is_same.is_none() {
-        // Only an account kept apart can tell: what it knows of the new one
-        // can be compared with the current one.
-        let is_other = |(returning, ids): &(&Known, Ids)| {
-            current.ids.is_same(&ids.clone().or(&returning.ids)) == Some(false)
-        };
-        if !returning.as_ref().is_some_and(is_other) {
-            return Ok(false);
-        }
+    let back = kept_apart(conn, session, &known, current.pk, &ids)?;
+    // Without a comparison, only the account kept apart can tell: all that is
+    // known of the new one is compared with the current one. Only the first
+    // one found is asked. Two kept apart with the new ids happen only when
+    // one started with a LID nobody knew, and missing a change is safe.
+    let is_certain = is_same == Some(false)
+        || back
+            .as_ref()
+            .is_some_and(|(_, all)| current.ids.is_same(all) == Some(false));
+    if !is_certain {
+        return Ok(false);
     }
     let apart = format!("{KEPT_APART}{}", current.pk);
     move_rows(conn, session, &session.name, &apart)?;
-    match returning {
-        Some((returning, ids)) => {
+    match back {
+        Some((returning, all)) => {
             move_rows(conn, session, &returning.stored_as, &session.name)?;
-            returning.learn(conn, ids)?;
+            returning.learn(conn, all)?;
         }
         None => insert(conn, session, &ids)?,
     }
     Ok(true)
 }
 
-/// The account kept apart that `ids` certainly are, and `ids` with the phone
-/// id that its aliases know for the LID. The newest one, if there are more.
-fn returning<'a>(
+/// The account kept apart that `ids` certainly are, and all of its ids that
+/// are known: `ids`, the phone id its aliases know for the LID, and its
+/// stored ones. The one whose row was added last, if there are more.
+fn kept_apart<'a>(
     conn: &ReadConn<'_>,
     session: &SessionKey,
     known: &'a [Known],
-    current: &Known,
+    current: i64,
     ids: &Ids,
 ) -> Result<Option<(&'a Known, Ids)>, StoreError> {
-    for known in known.iter().filter(|known| known.pk != current.pk) {
+    for known in known.iter().filter(|known| known.pk != current) {
         let ids = ids.clone().with_phone_id(conn, &known.rows(session))?;
         if known.ids.is_same(&ids) == Some(true) {
-            return Ok(Some((known, ids)));
+            return Ok(Some((known, ids.or(&known.ids))));
         }
     }
     Ok(None)
@@ -255,19 +257,17 @@ fn list(conn: &ReadConn<'_>, session: &SessionKey) -> Result<Vec<Known>, StoreEr
     };
     raw.into_iter()
         .map(|(pk, stored_as, pn, lid)| {
-            let ids = Ids {
-                pn: decode(pn, "pn")?,
-                lid: decode(lid, "lid")?,
-            };
-            let rows = SessionKey {
-                server: session.server,
-                name: stored_as.clone(),
-            };
-            Ok(Known {
+            let mut known = Known {
                 pk,
                 stored_as,
-                ids: ids.with_phone_id(conn, &rows)?,
-            })
+                ids: Ids {
+                    pn: decode(pn, "pn")?,
+                    lid: decode(lid, "lid")?,
+                },
+            };
+            let rows = known.rows(session);
+            known.ids = known.ids.with_phone_id(conn, &rows)?;
+            Ok(known)
         })
         .collect()
 }
