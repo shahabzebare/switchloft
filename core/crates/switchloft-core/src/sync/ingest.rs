@@ -260,7 +260,9 @@ impl Ingest {
     /// Stores a page of messages from REST, and returns the rows that are new
     /// or changed once it is committed. A message without an id that can name
     /// it is left out; an empty page waits for what was queued before it.
-    /// Once queued, the page is stored even when the caller stops waiting.
+    /// Once queued, the page is stored even when the caller stops waiting. A
+    /// page of a session that was deleted meanwhile stores nothing (spec
+    /// M2-03b).
     ///
     /// # Errors
     ///
