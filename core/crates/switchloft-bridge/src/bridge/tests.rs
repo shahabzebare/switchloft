@@ -540,7 +540,12 @@ async fn settings_are_json_and_never_the_cores_own() {
     assert_eq!(core.get_settings().await, Ok(Vec::new()));
     let set = |key: &str, json: &str| core.set_setting(key.to_owned(), json.to_owned());
     set("appearance.theme", r#""dark""#).await.expect("stores");
-    for (key, value) in [("appearance.theme", "dark"), ("search.normalize", "null")] {
+    let mark = "sessions.empty_list.01JD2V6Q9ZKX3Y8B5N7M4P1R0T";
+    for (key, value) in [
+        ("appearance.theme", "dark"),
+        ("search.normalize", "null"),
+        (mark, "true"),
+    ] {
         let error = set(key, value).await.expect_err("refused");
         assert_eq!(error.code, ErrorCode::InvalidInput, "{key}");
     }
