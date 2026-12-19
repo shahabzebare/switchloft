@@ -1498,6 +1498,30 @@ async fn the_ui_hears_how_many_sessions_a_server_has_when_that_changes() {
     assert_eq!(app.told_counts(), [3, 2], "the list doesn't have it");
 }
 
+/// `session_count` (spec M1-16) after empty lists (spec M1-15b, R1): a first
+/// one deletes nothing, so the count stays. The second deletes every session,
+/// and the UI hears 0 after the removals.
+#[tokio::test]
+async fn the_count_is_0_after_a_second_empty_list_and_unchanged_after_a_first() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let (server, mut pump, _) = by_hand(&app, &mock).await;
+    resync(&mut pump, server.id).await;
+    assert_eq!(app.sessions(server.id).await.len(), 2);
+    for name in [SESSION, STOPPED_SESSION] {
+        mock.remove_session(name).expect("removes");
+    }
+
+    app.told();
+    resync(&mut pump, server.id).await;
+    assert_eq!(app.told_counts(), [2], "only the connect: it may be starting");
+    resync(&mut pump, server.id).await;
+    assert_eq!(app.told_counts(), [2, 0], "the connect, then the second list");
+    let listed = app.servers.list().await.expect("lists");
+    let counts: Vec<_> = listed.iter().map(|view| view.session_count).collect();
+    assert_eq!(counts, [0]);
+}
+
 /// What the UI asks for has the same parts as what it is told.
 #[tokio::test]
 async fn the_list_has_each_server_with_its_connection_and_its_sessions() {
