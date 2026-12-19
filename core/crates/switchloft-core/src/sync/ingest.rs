@@ -865,6 +865,8 @@ fn merge(stored: &Message, new: Message) -> Message {
         } else {
             new.kind
         },
+        // Text goes only by an edit or a revoke (#68).
+        body: new.body.or_else(|| stored.body.clone()),
         has_media: new.has_media || stored.has_media,
         quoted_msg_id: new.quoted_msg_id.or_else(|| stored.quoted_msg_id.clone()),
         quoted_body: new.quoted_body.or_else(|| stored.quoted_body.clone()),
