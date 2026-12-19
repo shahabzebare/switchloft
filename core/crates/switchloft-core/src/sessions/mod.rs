@@ -73,6 +73,9 @@ pub(crate) struct LiveSessions {
     /// Whether the last list was empty, and nothing has shown a session since
     /// (spec M1-15b, R1).
     was_empty: bool,
+    /// Whether an event has come since the request in flight was sent. It may
+    /// be newer than the answer, so an empty answer isn't the last word.
+    saw_event: bool,
     /// The names of the sessions the last list removed, as long as nothing
     /// says that there is one again (spec M1-15b, R3).
     removed: HashSet<String>,
@@ -104,6 +107,7 @@ impl LiveSessions {
             waiting: Vec::new(),
             accounts: HashMap::new(),
             was_empty: false,
+            saw_event: false,
             removed: HashSet::new(),
         }
     }
@@ -119,6 +123,7 @@ impl LiveSessions {
         self.drop_passkey_data().await;
         self.accounts.clear();
         self.removed.clear();
+        self.saw_event = false;
         let (client, scope) = (self.client.clone(), self.scope.clone());
         let request = async move {
             match scope {
@@ -178,6 +183,7 @@ impl LiveSessions {
         let key = self.key(envelope.session.clone());
         let me = envelope.me.as_ref();
         self.was_empty = false;
+        self.saw_event = true;
         if let Some(account) = me.and_then(Account::of) {
             self.on_account(&key, account).await;
         }
@@ -223,10 +229,10 @@ impl LiveSessions {
     async fn store_list(&mut self, mut listed: Vec<SessionInfo>) {
         // Research doesn't say whether WAHA can list nothing while it starts
         // (sessions §10, item 14). So an empty list counts only when the one
-        // after the next connect says the same.
+        // after the next connect says the same, with no event in between.
         let is_empty = listed.is_empty();
         let is_first_empty = is_empty && !self.was_empty;
-        self.was_empty = is_empty;
+        self.was_empty = is_empty && !self.saw_event;
         for info in &mut listed {
             // An event has named another account since the request was sent.
             // The old one must not come back, not even until the events are
