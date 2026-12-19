@@ -3,6 +3,7 @@
 // and the key that is cleared after every submit (R7, AC4).
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -508,5 +509,52 @@ void main() {
       // Not marked as missing until the next submit.
       expect(find.text(_en.serversKeyRequired), findsNothing);
     });
+
+    testWidgets(
+      'undo in the key field never brings the key back after a failure',
+      (tester) async {
+        final core = _AddingCore()
+          ..answer = (_) => throw const BridgeError(
+            code: ErrorCode.wrongKey,
+            message: 'wrong',
+          );
+        await _open(tester, core);
+        await tester.enterText(find.byKey(_urlKey), 'https://waha.example.com');
+        await tester.enterText(find.byKey(_keyKey), 'secret-key');
+        // The field's undo history keeps a value once it has stood for
+        // 500 ms: the user moves on to the Name before submitting.
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.enterText(find.byKey(_nameKey), 'Office');
+        await _submit(tester);
+        await tester.pumpAndSettle();
+        expect(core.calls, hasLength(1));
+
+        await tester.tap(find.byKey(_keyKey));
+        await tester.pump();
+        await _undo(tester);
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(_text(tester, _keyKey), isEmpty);
+        expect(find.text('secret-key'), findsNothing);
+
+        // Enter sends no key: there is none.
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(core.calls, hasLength(1));
+        expect(find.text(_en.serversKeyRequired), findsOneWidget);
+      },
+      variant: TargetPlatformVariant.desktop(),
+    );
   });
+}
+
+/// Undo in the focused field, with the shortcut of the platform: Cmd+Z on
+/// macOS, Ctrl+Z elsewhere.
+Future<void> _undo(WidgetTester tester) async {
+  final modifier = defaultTargetPlatform == TargetPlatform.macOS
+      ? LogicalKeyboardKey.meta
+      : LogicalKeyboardKey.control;
+  await tester.sendKeyDownEvent(modifier);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+  await tester.sendKeyUpEvent(modifier);
+  await tester.pump();
 }

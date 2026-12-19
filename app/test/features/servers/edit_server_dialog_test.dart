@@ -1,6 +1,8 @@
 // Editing a server (spec M1-20, R7): rename, a new URL, and an empty
 // "Replace key" field that is cleared after every submit. The stored key
 // is never shown.
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
@@ -125,6 +127,41 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'undo in the Replace key field never brings the key back after a failure',
+    (tester) async {
+      final core = _UpdatingCore();
+      await _open(tester, core);
+      core.nextError = const BridgeError(
+        code: ErrorCode.wrongKey,
+        message: 'wrong',
+      );
+      await tester.enterText(find.byKey(_keyKey), 'new-key');
+      // The field's undo history keeps a value once it has stood for 500 ms.
+      await tester.pump(const Duration(milliseconds: 600));
+      await _save(tester);
+      expect(core.patches.single.apiKey, 'new-key');
+      expect(find.byType(EditServerDialog), findsOneWidget);
+
+      await tester.tap(find.byKey(_keyKey));
+      await tester.pump();
+      final modifier = defaultTargetPlatform == TargetPlatform.macOS
+          ? LogicalKeyboardKey.meta
+          : LogicalKeyboardKey.control;
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(_text(tester, _keyKey), isEmpty);
+      expect(find.text('new-key'), findsNothing);
+
+      // A second save sends no key: there is none.
+      await _save(tester);
+      expect(core.patches, hasLength(1));
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
 
   testWidgets('KeyMissing asks for the key under Replace key', (tester) async {
     final core = _UpdatingCore();
