@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:switchloft/app.dart';
+import 'package:switchloft/core/theme/theme.dart';
 import 'package:switchloft/spikes/thread/bubbles.dart';
 import 'package:switchloft/src/rust/api/spike.dart';
 

@@ -1,8 +1,10 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app.dart';
 import 'core/bridge/app_folders.dart';
 import 'core/bridge/core_api.dart';
+import 'core/bridge/core_providers.dart';
 import 'core/window.dart';
 
 Future<void> main() => runSwitchloft();
@@ -22,5 +24,13 @@ Future<void> runSwitchloft({
     startError = error;
   }
   initWindow();
-  runApp(SwitchloftApp(core: core, startError: startError));
+  runApp(
+    ProviderScope(
+      overrides: [
+        coreApiProvider.overrideWithValue(core),
+        coreStartErrorProvider.overrideWithValue(startError),
+      ],
+      child: const SwitchloftApp(),
+    ),
+  );
 }
