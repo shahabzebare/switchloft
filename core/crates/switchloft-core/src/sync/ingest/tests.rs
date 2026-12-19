@@ -1306,8 +1306,9 @@ impl TxHook for Refuses {
     }
 }
 
-/// A row that fails rolls back its batch, and the batch is written again
-/// event by event: the others still go in.
+/// A row that fails rolls back only its own event or page: each has a
+/// savepoint of its own in the batch's transaction, so the others still go
+/// in. A page with such a row is stored not at all, and says why.
 #[tokio::test]
 async fn one_failing_event_does_not_take_its_batch_along() {
     let mut h = Harness::with_hooks(vec![Arc::new(Refuses("BAD"))]).await;

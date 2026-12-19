@@ -348,9 +348,10 @@ async fn capabilities_go_by_the_server_and_the_sessions_config() {
 
 // ---- Events --------------------------------------------------------------------
 
-/// Nothing uses the messages of a socket yet, and a full channel would hold
-/// the socket up, and with it the sessions. So more events than the channel
-/// holds go through, and the last one still counts.
+/// Ingest stores a socket's messages and group events and ignores the rest
+/// (spec M3-04, R1); nothing uses presence events yet. A full channel would
+/// hold the socket up, and with it the sessions. So more of them than the
+/// channel holds go through, and the event after them still counts.
 #[tokio::test]
 async fn events_that_nothing_uses_yet_hold_no_socket_up() {
     let dir = TempDir::new();
