@@ -106,6 +106,8 @@ The scrubber and the checks can't know what a person would recognise. Read every
    ```sh
    just check-fixtures
    ```
+
+   With `--out`, the recorder prints the command that checks that folder instead.
 2. Look at all of it:
 
    ```sh

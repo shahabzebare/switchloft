@@ -145,9 +145,15 @@ fn parse_engine(name: &str) -> Result<Engine, ArgsError> {
 }
 
 /// The command that checks what a run wrote to `out` (`--out`, or `None`
-/// for the repository's fixtures).
-pub fn check_command(_out: Option<&Path>) -> String {
-    "just check-fixtures".to_owned()
+/// for the repository's fixtures), to be typed at the repository's root.
+pub fn check_command(out: Option<&Path>) -> String {
+    match out {
+        None => "just check-fixtures".to_owned(),
+        Some(out) => {
+            let quoted = out.display().to_string().replace('\'', r"'\''");
+            format!("sh tools/checks/check-fixtures.sh '{quoted}'")
+        }
+    }
 }
 
 /// A warning when `server` is `http://` on another machine: the key and the
