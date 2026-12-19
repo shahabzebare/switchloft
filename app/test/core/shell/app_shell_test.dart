@@ -3,6 +3,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:switchloft/core/bridge/fake_core_api.dart';
 import 'package:switchloft/core/l10n/l10n.dart';
 import 'package:switchloft/core/routing/router.dart';
 import 'package:switchloft/core/shell/app_shell.dart';
@@ -161,7 +162,8 @@ void main() {
 
   testWidgets('Shift+Tab from a screen with nothing to focus reaches the '
       'rail, from its end (R2)', (tester) async {
-    await pumpSwitchloft(tester);
+    // With a server, the Inbox has no call to action to focus (M1-20, R9).
+    await pumpSwitchloft(tester, core: FakeCoreApi(servers: [fakeServer()]));
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
@@ -187,7 +189,9 @@ void main() {
   testWidgets('a rail item shows a focus ring when focused by keyboard (R2)', (
     tester,
   ) async {
-    await pumpSwitchloft(tester);
+    // With a server, the first Tab reaches the rail, not the Inbox's call
+    // to action (M1-20, R9).
+    await pumpSwitchloft(tester, core: FakeCoreApi(servers: [fakeServer()]));
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pump();
     final focused = _focusedItem()!;
@@ -222,7 +226,15 @@ void main() {
       final state = tester.widget<EmptyState>(find.byType(EmptyState));
       expect(find.text(state.title), findsOneWidget);
       expect(find.text(state.message), findsOneWidget);
-      expect(find.byIcon(state.icon), findsOneWidget);
+      // Its own icon: the rail may show the same one (M1-20's call to action
+      // has the Servers item's icon).
+      expect(
+        find.descendant(
+          of: find.byType(EmptyState),
+          matching: find.byIcon(state.icon),
+        ),
+        findsOneWidget,
+      );
       final heading = tester.widget<Text>(find.text(state.title));
       final context = tester.element(find.text(state.title));
       expect(

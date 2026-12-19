@@ -12,8 +12,10 @@ import 'package:switchloft/features/settings/state/locale.dart';
 
 import '../../support/switchloft_app.dart';
 
-/// Names that stay in Latin letters in every language.
-const _kept = ['Switchloft', 'WAHA'];
+/// Names that stay in Latin letters in every language, and the fake
+/// server's own data on its card and its rail dot (spec M1-20): its name,
+/// its host and its engine.
+const _kept = ['Switchloft', 'WAHA', 'Office', 'waha.example.com', 'GOWS'];
 
 /// Every text on screen: texts, rich texts and tooltips.
 List<String> _textsOnScreen(WidgetTester tester) => [

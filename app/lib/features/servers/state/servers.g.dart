@@ -8,15 +8,24 @@ part of 'servers.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// Stub (red).
+/// The servers (`serversProvider`): the core's list, then every
+/// `ServerChanged` the [UiEventDispatcher] routes here. It never lists them
+/// again. Adding, changing and removing a server go through it, so that
+/// what the core returns lands here too.
 
 @ProviderFor(ServersNotifier)
 final serversProvider = ServersNotifierProvider._();
 
-/// Stub (red).
+/// The servers (`serversProvider`): the core's list, then every
+/// `ServerChanged` the [UiEventDispatcher] routes here. It never lists them
+/// again. Adding, changing and removing a server go through it, so that
+/// what the core returns lands here too.
 final class ServersNotifierProvider
     extends $NotifierProvider<ServersNotifier, ServersState> {
-  /// Stub (red).
+  /// The servers (`serversProvider`): the core's list, then every
+  /// `ServerChanged` the [UiEventDispatcher] routes here. It never lists them
+  /// again. Adding, changing and removing a server go through it, so that
+  /// what the core returns lands here too.
   ServersNotifierProvider._()
     : super(
         from: null,
@@ -44,9 +53,12 @@ final class ServersNotifierProvider
   }
 }
 
-String _$serversNotifierHash() => r'6e33b70156b3d86ae1f3483ed141772bb2d0a13b';
+String _$serversNotifierHash() => r'733d2f2e61462edbdaa4efdac4c16dd95ed8e7a1';
 
-/// Stub (red).
+/// The servers (`serversProvider`): the core's list, then every
+/// `ServerChanged` the [UiEventDispatcher] routes here. It never lists them
+/// again. Adding, changing and removing a server go through it, so that
+/// what the core returns lands here too.
 
 abstract class _$ServersNotifier extends $Notifier<ServersState> {
   ServersState build();

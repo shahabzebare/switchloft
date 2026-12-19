@@ -417,7 +417,7 @@ void main() {
     testWidgets('a failure that is not a BridgeError is the generic one', (
       tester,
     ) async {
-      final core = _AddingCore()..answer = (_) => throw StateError('gone');
+      final core = _AddingCore()..answer = (_) => throw Exception('gone');
       await _open(tester, core);
       await _fill(tester);
       await _submit(tester);

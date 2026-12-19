@@ -8,15 +8,24 @@ part of 'sessions.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// Stub (red).
+/// The sessions of one server (`sessionsByServerProvider(serverId)`): the
+/// core's list, then the `SessionUpsert`, `SessionStatus` and
+/// `SessionRemoved` events of that server, which the [UiEventDispatcher]
+/// routes here. It never lists them again.
 
 @ProviderFor(SessionsByServerNotifier)
 final sessionsByServerProvider = SessionsByServerNotifierFamily._();
 
-/// Stub (red).
+/// The sessions of one server (`sessionsByServerProvider(serverId)`): the
+/// core's list, then the `SessionUpsert`, `SessionStatus` and
+/// `SessionRemoved` events of that server, which the [UiEventDispatcher]
+/// routes here. It never lists them again.
 final class SessionsByServerNotifierProvider
     extends $NotifierProvider<SessionsByServerNotifier, SessionsState> {
-  /// Stub (red).
+  /// The sessions of one server (`sessionsByServerProvider(serverId)`): the
+  /// core's list, then the `SessionUpsert`, `SessionStatus` and
+  /// `SessionRemoved` events of that server, which the [UiEventDispatcher]
+  /// routes here. It never lists them again.
   SessionsByServerNotifierProvider._({
     required SessionsByServerNotifierFamily super.from,
     required String super.argument,
@@ -63,9 +72,12 @@ final class SessionsByServerNotifierProvider
 }
 
 String _$sessionsByServerNotifierHash() =>
-    r'ccd1b5f4952636b50dd0002d34d041445c537598';
+    r'95146217f1d672e9b7d6d49b47b4455b4cc0de75';
 
-/// Stub (red).
+/// The sessions of one server (`sessionsByServerProvider(serverId)`): the
+/// core's list, then the `SessionUpsert`, `SessionStatus` and
+/// `SessionRemoved` events of that server, which the [UiEventDispatcher]
+/// routes here. It never lists them again.
 
 final class SessionsByServerNotifierFamily extends $Family
     with
@@ -85,7 +97,10 @@ final class SessionsByServerNotifierFamily extends $Family
         isAutoDispose: true,
       );
 
-  /// Stub (red).
+  /// The sessions of one server (`sessionsByServerProvider(serverId)`): the
+  /// core's list, then the `SessionUpsert`, `SessionStatus` and
+  /// `SessionRemoved` events of that server, which the [UiEventDispatcher]
+  /// routes here. It never lists them again.
 
   SessionsByServerNotifierProvider call(String serverId) =>
       SessionsByServerNotifierProvider._(argument: serverId, from: this);
@@ -94,7 +109,10 @@ final class SessionsByServerNotifierFamily extends $Family
   String toString() => r'sessionsByServerProvider';
 }
 
-/// Stub (red).
+/// The sessions of one server (`sessionsByServerProvider(serverId)`): the
+/// core's list, then the `SessionUpsert`, `SessionStatus` and
+/// `SessionRemoved` events of that server, which the [UiEventDispatcher]
+/// routes here. It never lists them again.
 
 abstract class _$SessionsByServerNotifier extends $Notifier<SessionsState> {
   late final _$args = ref.$arg as String;

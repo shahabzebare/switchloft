@@ -1,44 +1,83 @@
 import '../../../core/bridge/core_api.dart';
 import '../../../core/l10n/l10n.dart';
 
-/// Stub (red): spec M1-20, R4.
+/// The steps the add-server dialog shows while the core probes a server
+/// (spec M1-20, R4), in order.
+///
+/// The core has six steps ([ProbeStepDto]); checking the URL
+/// ([ProbeStepDto.normalize]) and the ping are one row, "reach the server".
 enum ProbeRow {
-  /// Stub.
+  /// [ProbeStepDto.normalize], then [ProbeStepDto.ping].
   reach,
 
-  /// Stub.
+  /// [ProbeStepDto.version]: the key is checked here, and the version read.
   keyAndVersion,
 
-  /// Stub.
+  /// [ProbeStepDto.sessions].
   sessions,
 
-  /// Stub.
+  /// [ProbeStepDto.saveKey].
   saveKey,
 
-  /// Stub.
+  /// [ProbeStepDto.connect].
   connect;
 
-  /// Stub.
-  String label(AppLocalizations l10n) => '';
+  /// The row of [step].
+  static ProbeRow of(ProbeStepDto step) => switch (step) {
+    ProbeStepDto.normalize || ProbeStepDto.ping => reach,
+    ProbeStepDto.version => keyAndVersion,
+    ProbeStepDto.sessions => sessions,
+    ProbeStepDto.saveKey => saveKey,
+    ProbeStepDto.connect => connect,
+  };
+
+  /// Its name in [l10n]'s language.
+  String label(AppLocalizations l10n) => switch (this) {
+    reach => l10n.serversStepReach,
+    keyAndVersion => l10n.serversStepKeyVersion,
+    sessions => l10n.serversStepSessions,
+    saveKey => l10n.serversStepSaveKey,
+    connect => l10n.serversStepConnect,
+  };
 }
 
-/// Stub (red).
+/// How far a [ProbeRow] got.
 enum ProbeRowState {
-  /// Stub.
+  /// It hasn't started.
   pending,
 
-  /// Stub.
+  /// It runs now.
   running,
 
-  /// Stub.
+  /// It is done.
   done,
 
-  /// Stub.
+  /// It failed, and the call with it.
   failed,
 }
 
-/// Stub (red).
+/// The state of every row once [step] is in [state]: the newest step of a
+/// call, as a `ProbeProgress` batch has it. Every step before it is done,
+/// and every step after it waits. Before any step, every row waits.
 Map<ProbeRow, ProbeRowState> probeRowStates(
   ProbeStepDto? step,
   ProbeStateDto? state,
-) => {for (final row in ProbeRow.values) row: ProbeRowState.pending};
+) {
+  final current = step == null ? null : ProbeRow.of(step);
+  return {
+    for (final row in ProbeRow.values)
+      row: switch (current) {
+        null => ProbeRowState.pending,
+        _ when row.index < current.index => ProbeRowState.done,
+        _ when row.index > current.index => ProbeRowState.pending,
+        _ => switch (state) {
+          ProbeStateDto.failed => ProbeRowState.failed,
+          // The URL check is done, the ping comes next: the row still runs.
+          ProbeStateDto.done when step == ProbeStepDto.normalize =>
+            ProbeRowState.running,
+          ProbeStateDto.done => ProbeRowState.done,
+          ProbeStateDto.running || null => ProbeRowState.running,
+        },
+      },
+  };
+}
