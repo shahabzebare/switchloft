@@ -11,7 +11,7 @@
 use serde_json::Number;
 use waha_types::WahaVersion;
 
-use super::{SUFFIXES, count_digits};
+use super::{SUFFIXES, TimeShift, count_digits};
 use crate::config::DEFAULT_EVENTS;
 
 /// Fields that hold a Unix time, in seconds or milliseconds.
@@ -48,7 +48,7 @@ const SMALL: i64 = 99_999;
 
 /// `number` if it may stay under `field`, rounded where a time has more
 /// decimals than [`TIME_DECIMALS`].
-pub(super) fn number(field: &str, number: &Number) -> Option<Number> {
+pub(super) fn number(field: &str, number: &Number, _shift: TimeShift) -> Option<Number> {
     if TIMES.contains(&field) {
         let n = number.as_f64()?;
         if !(TIME_RANGE.contains(&n) || TIME_RANGE.contains(&(n / 1000.0))) {

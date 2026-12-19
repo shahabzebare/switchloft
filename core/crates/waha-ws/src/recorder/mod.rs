@@ -40,7 +40,7 @@ use crate::tap::FrameTap;
 use rest::{Rest, RestError};
 
 pub use block_list::{BlockList, BlockListError};
-pub use scrub::Scrubber;
+pub use scrub::{NoRandomness, Scrubber};
 
 /// How many samples of one event and message kind are kept (R1).
 pub const SAMPLES_PER_KIND: usize = 5;
@@ -166,6 +166,9 @@ pub enum RecorderError {
     /// server this is.
     #[error("no event of this engine arrived, so nothing was recorded")]
     NoEvents,
+    /// There is no randomness for the time shift, so nothing was recorded.
+    #[error(transparent)]
+    NoRandomness(#[from] NoRandomness),
     /// A file or folder can't be written.
     #[error("can't write {path}: {source}")]
     Write {
@@ -197,6 +200,7 @@ pub async fn record(
         None
     };
     check_unused(&folder).await?;
+    let scrubber = Scrubber::new()?;
     let (tap, mut frames) = FrameTap::new();
     let socket = WsConfig::new(
         ServerId::new(),
@@ -205,7 +209,7 @@ pub async fn record(
         Scope::AllSessions,
     );
     let (handle, mut outputs) = WsClient::spawn_with_tap(socket, tap)?;
-    let mut capture = Capture::new(config, folder);
+    let mut capture = Capture::new(config, folder, scrubber);
 
     tokio::pin!(stop);
     let mut was_connected = false;
@@ -278,11 +282,11 @@ struct Capture {
 }
 
 impl Capture {
-    fn new(config: RecorderConfig, folder: PathBuf) -> Self {
+    fn new(config: RecorderConfig, folder: PathBuf, scrubber: Scrubber) -> Self {
         Self {
             config,
             folder,
-            scrubber: Scrubber::new(),
+            scrubber,
             samples: HashMap::new(),
             files: HashMap::new(),
             session: None,
@@ -588,6 +592,89 @@ fn utc_date(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Logs;
+    use scrub::TimeShift;
+
+    /// A shift that is easy to look for: 123,456,789 seconds, which is 1,428
+    /// days and 77,589 seconds.
+    fn shift() -> TimeShift {
+        let shift = TimeShift::from_draw(88_896_789);
+        assert_eq!(shift.seconds(), 123_456_789);
+        shift
+    }
+
+    /// A folder for one test, removed at the end.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(test: &str) -> Self {
+            let name = format!("switchloft-capture-{}-{test}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&path);
+            Self(path)
+        }
+
+        fn json(&self, file: &str) -> Value {
+            let text = std::fs::read_to_string(self.0.join("gows").join(file)).expect("the file");
+            serde_json::from_str(&text).expect("JSON")
+        }
+
+        /// Every file under it, as `(path under it, text)`.
+        fn files(&self) -> Vec<(String, String)> {
+            fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+                for entry in std::fs::read_dir(dir).expect("the folder") {
+                    let path = entry.expect("an entry").path();
+                    if path.is_dir() {
+                        walk(root, &path, out);
+                    } else {
+                        let text = std::fs::read_to_string(&path).expect("text");
+                        let name = path.strip_prefix(root).expect("under the root");
+                        out.push((name.display().to_string(), text));
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk(&self.0, &self.0, &mut out);
+            out
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn config(out: &Path) -> RecorderConfig {
+        RecorderConfig {
+            server: "https://h".to_owned(),
+            api_key: ApiKey::new("s3cr3t"),
+            engine: Engine::Gows,
+            session: None,
+            out: out.to_owned(),
+            rest: false,
+            block_list: BlockList::default(),
+        }
+    }
+
+    /// A GOWS envelope of `event` sent at `ms`, with its environment.
+    fn envelope(event: &str, ms: i64, payload: Value) -> Value {
+        json!({
+            "id": format!("evt_{ms:0>26}"), "timestamp": ms,
+            "event": event, "session": "default", "engine": "GOWS", "payload": payload,
+            "environment": { "version": "2026.10.1", "engine": "GOWS", "tier": "CORE" },
+        })
+    }
+
+    /// Lets `capture` see `envelope`, as `record` does.
+    async fn feed(capture: &mut Capture, envelope: &Value, report: &mut impl FnMut(Progress)) {
+        let frame = envelope.to_string();
+        let decoded = crate::envelope::decode(&frame).unwrap_or_else(|e| panic!("{}", e.as_str()));
+        capture
+            .event(&decoded, &frame, report)
+            .await
+            .expect("the files are written");
+    }
 
     #[test]
     fn dates_are_utc_calendar_dates() {
@@ -607,18 +694,10 @@ mod tests {
     /// kept once the manifest is there, and never starts a capture.
     #[tokio::test]
     async fn an_envelope_without_an_environment_is_kept_after_the_manifest() {
-        let out = std::env::temp_dir().join(format!("switchloft-capture-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&out);
-        let config = RecorderConfig {
-            server: "https://h".to_owned(),
-            api_key: ApiKey::new("s3cr3t"),
-            engine: Engine::Gows,
-            session: None,
-            out: out.clone(),
-            rest: false,
-            block_list: BlockList::default(),
-        };
-        let mut capture = Capture::new(config, out.join("gows"));
+        let folder = Folder::new("environment");
+        let out = folder.0.clone();
+        let scrubber = Scrubber::with_shift(shift());
+        let mut capture = Capture::new(config(&out), out.join("gows"), scrubber);
         let mut steps = Vec::new();
         let bare = json!({
             "id": "evt_1", "timestamp": 1_767_225_600_000_i64, "event": "chat.archive",
@@ -635,7 +714,6 @@ mod tests {
                 .await
                 .expect("the files are written");
         }
-        std::fs::remove_dir_all(&out).expect("clean up");
         let files: Vec<Progress> = [
             "manifest.json",
             "events/chat.archive/001.json",
@@ -646,6 +724,125 @@ mod tests {
         })
         .to_vec();
         assert_eq!(steps, files);
+    }
+
+    /// R4: the capture date is the first saved event's, moved back by the
+    /// run's shift like every time in the files.
+    #[tokio::test]
+    async fn the_manifest_date_moves_back_with_the_times() {
+        let folder = Folder::new("manifest-date");
+        let scrubber = Scrubber::with_shift(shift());
+        let mut capture = Capture::new(config(&folder.0), folder.0.join("gows"), scrubber);
+        // 2026-12-16, 09:17:05 UTC.
+        let real = 1_797_463_025_000_i64;
+        let status = json!({ "name": "default", "status": "WORKING" });
+        feed(
+            &mut capture,
+            &envelope("session.status", real, status),
+            &mut |_| {},
+        )
+        .await;
+        let moved = real - shift().seconds() * 1000;
+        assert_eq!(utc_date(moved), "2023-01-18");
+        let manifest = folder.json("manifest.json");
+        assert_eq!(manifest["captured"], json!("2023-01-18"), "{manifest}");
+        let event = folder.json("events/session.status/001.json");
+        assert_eq!(event["timestamp"], json!(moved), "{event}");
+    }
+
+    /// A first event whose time the shift moves before 2009 gives no date.
+    /// `1970-01-01`, the date of 0, would look like a number to the check.
+    #[tokio::test]
+    async fn a_manifest_without_a_time_has_no_date() {
+        let folder = Folder::new("manifest-unknown");
+        let scrubber = Scrubber::with_shift(shift());
+        let mut capture = Capture::new(config(&folder.0), folder.0.join("gows"), scrubber);
+        // 2009-02-01.
+        let early = 1_233_446_400_000_i64;
+        let status = json!({ "name": "default", "status": "WORKING" });
+        feed(
+            &mut capture,
+            &envelope("session.status", early, status),
+            &mut |_| {},
+        )
+        .await;
+        let manifest = folder.json("manifest.json");
+        assert_eq!(manifest["captured"], json!("unknown"), "{manifest}");
+    }
+
+    /// The shift is never shown: not in a file, a file name, a step the
+    /// command line prints, an error, a log line or a `Debug`. The test's
+    /// shift is fixed, so this runs the same every time.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_shift_is_never_printed_or_written() {
+        let (logs, _guard) = Logs::capture();
+        let folder = Folder::new("shift");
+        let real = 1_767_225_643_i64;
+        let mut config = config(&folder.0);
+        // The second message's moved time is blocked: a refusal is printed too.
+        let blocked = real + 7 - shift().seconds();
+        config.block_list = BlockList::parse(&blocked.to_string()).expect("a list");
+        let mut capture =
+            Capture::new(config, folder.0.join("gows"), Scrubber::with_shift(shift()));
+        let mut steps = Vec::new();
+        let mut report = |step: Progress| steps.push(step);
+        for (n, time) in [real, real + 7].into_iter().enumerate() {
+            let message = json!({
+                "id": format!("false_11111111111@c.us_3EB00000000000AAA00{n}"), "timestamp": time,
+                "from": "11111111111@c.us", "fromMe": false, "body": "Hi", "ack": 2,
+                "_data": { "Info": { "Timestamp": time, "lastSeen": time - 60 } },
+            });
+            feed(
+                &mut capture,
+                &envelope("message.any", time * 1000, message),
+                &mut report,
+            )
+            .await;
+        }
+        let overview = json!([{
+            "id": "11111111111@c.us", "conversationTimestamp": real,
+            "lastMessage": { "timestamp": real, "timestampMs": real * 1000 },
+        }]);
+        for (name, response) in [
+            ("chats-overview", Ok(overview)),
+            ("lids", Err(RestError::Status(500))),
+        ] {
+            capture
+                .response(name, response, &mut report)
+                .await
+                .expect("written");
+        }
+        assert!(
+            steps
+                .iter()
+                .any(|step| matches!(step, Progress::Refused { .. })),
+            "{steps:?}"
+        );
+        let mut shown: Vec<String> = steps.iter().map(|step| format!("{step:?}")).collect();
+        for step in &steps {
+            if let Progress::Refused { why, .. } = step {
+                shown.push(why.to_string());
+            }
+        }
+        for (path, text) in folder.files() {
+            shown.extend([path, text]);
+        }
+        shown.push(format!("{:?}", capture.scrubber));
+        shown.push(format!("{:?}", shift()));
+        let error = RecorderError::from(NoRandomness);
+        shown.extend([error.to_string(), format!("{error:?}")]);
+        shown.push(logs.text());
+        let shown = shown.join("\n");
+        let moved = folder.json("events/message.any/001.json")["timestamp"].clone();
+        assert_eq!(
+            moved,
+            json!((real - shift().seconds()) * 1000),
+            "the shift was applied"
+        );
+        // The shift in seconds (and so in milliseconds), and its days and seconds.
+        for part in ["123456789", "1428", "77589"] {
+            assert!(!shown.contains(part), "{part} is shown: {shown}");
+        }
     }
 
     #[test]

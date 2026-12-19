@@ -369,7 +369,7 @@ fn an_encoded_number_or_name_is_not_kept_as_a_key() {
 /// name of a field or of another key.
 #[test]
 fn placeholder_keys_are_unique_and_the_same_in_the_whole_run() {
-    let mut scrubber = Scrubber::new();
+    let mut scrubber = scrubber();
     let first = scrubber.scrub(json!({ "Alice": 1, "Bob": 2 }));
     assert_eq!(keys(&first), ["key-A", "key-B"]);
     let again = scrubber.scrub(json!({ "list": [{ "Bob": 1 }, { "Alice": 2 }] }));

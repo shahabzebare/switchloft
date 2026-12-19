@@ -3271,6 +3271,7 @@ name = "waha-ws"
 version = "0.0.0"
 dependencies = [
  "futures-util",
+ "getrandom 0.4.3",
  "insta",
  "log",
  "proptest",

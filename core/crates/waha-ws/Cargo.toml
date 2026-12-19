@@ -14,7 +14,7 @@ workspace = true
 # The fixture recorder (spec M3-01): `recorder` and the `record_fixtures`
 # example. A developer tool that the app must never contain: no crate turns it
 # on, and `just check-deps` fails if switchloft-bridge ever gets it.
-recorder = ["dep:reqwest"]
+recorder = ["dep:getrandom", "dep:reqwest"]
 
 [[example]]
 name = "record_fixtures"
@@ -23,6 +23,9 @@ required-features = ["recorder"]
 [dependencies]
 waha-types.workspace = true
 futures-util.workspace = true
+# Only with `recorder`: the operating system's randomness for the time shift
+# of each run.
+getrandom = { workspace = true, optional = true }
 # Only for its level cap (see the workspace entry): tungstenite's trace lines
 # hold the raw handshake request.
 log.workspace = true

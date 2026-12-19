@@ -3,6 +3,9 @@
 //!
 //! The numbers here are made up: the docs' style (`11111111111`), or US
 //! numbers from the 555-01xx range kept for fiction.
+//!
+//! Every test but one moves times by the fixed [`shift`], never by the
+//! operating system's randomness, so that each run does the same.
 
 mod keys;
 
@@ -17,8 +20,26 @@ use super::*;
 const PHONE: &str = "12025550143";
 const LID: &str = "100000000000099";
 
+/// What the tests pass for a random draw: a shift of 543 days and change.
+const DRAW: u64 = 12_345_678;
+
+/// The time shift of the tests.
+fn shift() -> TimeShift {
+    TimeShift::from_draw(DRAW)
+}
+
+/// A scrubber for one run of the tests.
+fn scrubber() -> Scrubber {
+    Scrubber::with_shift(shift())
+}
+
 fn scrub(value: Value) -> Value {
-    Scrubber::new().scrub(value)
+    scrubber().scrub(value)
+}
+
+/// A time in seconds as the tests' shift moves it.
+fn moved(seconds: i64) -> i64 {
+    seconds - shift().seconds()
 }
 
 /// `value` scrubbed under a field name no allow-list knows.
@@ -89,7 +110,7 @@ fn split_jid(id: &str) -> (&str, &str, &str) {
 /// AC1: ids keep their suffix and length.
 #[test]
 fn fixture_ids_keep_their_suffix_and_length_and_start_with_000() {
-    let mut scrubber = Scrubber::new();
+    let mut scrubber = scrubber();
     let mut seen = 0;
     for (name, fixture) in fixtures() {
         let scrubbed = scrubber.scrub(fixture.clone());
@@ -127,7 +148,7 @@ fn fixture_ids_keep_their_suffix_and_length_and_start_with_000() {
 /// AC1: full message ids keep their form, and each part follows the id maps.
 #[test]
 fn fixture_message_ids_keep_their_form_and_follow_the_id_map() {
-    let mut scrubber = Scrubber::new();
+    let mut scrubber = scrubber();
     for (name, fixture) in fixtures() {
         let Some(before) = fixture.pointer("/payload/id").and_then(Value::as_str) else {
             continue;
@@ -146,11 +167,12 @@ fn fixture_message_ids_keep_their_form_and_follow_the_id_map() {
     }
 }
 
-/// AC1: the same input gives the same output, in one run and in another.
+/// AC1: the same input gives the same output, in one run and in another
+/// with the same time shift.
 #[test]
 fn the_same_input_maps_to_the_same_output() {
-    let mut first = Scrubber::new();
-    let mut second = Scrubber::new();
+    let mut first = scrubber();
+    let mut second = scrubber();
     for (name, fixture) in fixtures() {
         let once = first.scrub(fixture.clone());
         assert_eq!(once, first.scrub(fixture.clone()), "{name}: same run");
@@ -159,10 +181,10 @@ fn the_same_input_maps_to_the_same_output() {
 }
 
 /// R3: no text, name, number or file name of any fixture is left, and what
-/// the decoders need is.
+/// the decoders need is. Times are there, moved.
 #[test]
 fn fixtures_lose_their_personal_data_and_keep_their_structure() {
-    let mut scrubber = Scrubber::new();
+    let mut scrubber = scrubber();
     for (name, fixture) in fixtures() {
         let scrubbed = scrubber.scrub(fixture.clone());
         let text = scrubbed.to_string();
@@ -193,14 +215,12 @@ fn fixtures_lose_their_personal_data_and_keep_their_structure() {
             );
         }
         for kept in [
-            "/timestamp",
             "/event",
             "/engine",
             "/environment/version",
             "/environment/engine",
             "/environment/tier",
             "/environment/platform",
-            "/payload/timestamp",
             "/payload/fromMe",
             "/payload/hasMedia",
             "/payload/ack",
@@ -211,14 +231,28 @@ fn fixtures_lose_their_personal_data_and_keep_their_structure() {
             "/payload/media/mimetype",
             "/payload/media/error",
             "/me/reachoutTimelock/enforcementType",
-            "/me/reachoutTimelock/timeEnforcementEnds",
             "/me/messageCapping/cappingStatus",
-            "/me/messageCapping/cycleEnd",
         ] {
             assert_eq!(
                 scrubbed.pointer(kept),
                 fixture.pointer(kept),
                 "{name}{kept}"
+            );
+        }
+        for (time, per_second) in [
+            ("/timestamp", 1000),
+            ("/payload/timestamp", 1),
+            ("/me/reachoutTimelock/timeEnforcementEnds", 1),
+            ("/me/messageCapping/cycleEnd", 1),
+        ] {
+            let Some(before) = fixture.pointer(time).and_then(Value::as_i64) else {
+                continue;
+            };
+            let after = scrubbed.pointer(time).and_then(Value::as_i64);
+            assert_eq!(
+                after,
+                Some(before - shift().seconds() * per_second),
+                "{name}{time}"
             );
         }
     }
@@ -227,7 +261,7 @@ fn fixtures_lose_their_personal_data_and_keep_their_structure() {
 /// The point of the fixtures: a scrubbed payload still decodes to its type.
 #[test]
 fn scrubbed_fixtures_still_decode_to_typed_events() {
-    let mut scrubber = Scrubber::new();
+    let mut scrubber = scrubber();
     for (name, fixture) in fixtures() {
         let text = scrubber.scrub(fixture).to_string();
         let envelope =
@@ -295,7 +329,7 @@ fn a_number_is_the_same_fake_in_every_form() {
 
 #[test]
 fn different_numbers_stay_different() {
-    let mut scrubber = Scrubber::new();
+    let mut scrubber = scrubber();
     let fakes: BTreeSet<String> = (0..200)
         .map(|n| {
             let id = format!("1202555{n:04}@c.us");
@@ -321,7 +355,7 @@ fn the_fake_does_not_depend_on_the_number() {
 /// An old group id starts with its creator's phone number.
 #[test]
 fn an_old_group_id_loses_the_creators_number() {
-    let mut scrubber = Scrubber::new();
+    let mut scrubber = scrubber();
     let group = scrubber.scrub(json!(format!("{PHONE}-1466943582@g.us")));
     let creator = scrubber.scrub(json!(format!("{PHONE}@c.us")));
     let (fake, _, _) = split_jid(creator.as_str().expect("an id"));
@@ -366,7 +400,7 @@ fn a_bare_message_id_matches_the_full_one() {
 /// `evt_…` is the dedupe key: it keeps its form and stays unique.
 #[test]
 fn envelope_ids_stay_unique() {
-    let mut scrubber = Scrubber::new();
+    let mut scrubber = scrubber();
     let mut fake = |id: &str| {
         let scrubbed = scrubber.scrub(json!({ "id": id }));
         scrubbed["id"].as_str().expect("an id").to_owned()
@@ -572,17 +606,34 @@ fn a_phone_number_stored_as_a_json_number_is_gone() {
     );
 }
 
-/// Times and small enum numbers are what the decoders are tested with.
+/// Times and small enum numbers are what the decoders are tested with. The
+/// numbers stay as they are, and the times move back by the run's shift.
 #[test]
 fn times_and_small_structural_numbers_are_kept() {
-    let kept = json!({
+    let kept = json!({ "ack": -1, "color": 3, "type": 16, "messageStubType": 27 });
+    assert_eq!(scrub(kept.clone()), kept);
+    let times = json!({
         "timestamp": 1_767_225_643_000_i64, "messageTimestamp": 1_767_225_643,
-        "lastSeen": 1_767_225_000, "ack": -1, "color": 3, "type": 16, "messageStubType": 27,
+        "lastSeen": 1_767_225_000, "conversationTimestamp": 1_767_225_643,
+        "timestampMs": 1_767_225_643_001_i64, "timeEnforcementEnds": 1_784_477_333,
+        "cycleStart": 1_782_874_800, "cycleEnd": 1_785_553_199,
         "statuses": [{ "status": "WORKING", "timestamp": 1_767_225_643_000_i64 }],
     });
-    assert_eq!(scrub(kept.clone()), kept);
-    let reaction = json!({ "timestamp": 1_710_481_111.853 });
-    assert_eq!(scrub(reaction.clone()), reaction);
+    assert_eq!(
+        scrub(times),
+        json!({
+            "timestamp": moved(1_767_225_643) * 1000, "messageTimestamp": moved(1_767_225_643),
+            "lastSeen": moved(1_767_225_000), "conversationTimestamp": moved(1_767_225_643),
+            "timestampMs": moved(1_767_225_643) * 1000 + 1, "timeEnforcementEnds": moved(1_784_477_333),
+            "cycleStart": moved(1_782_874_800), "cycleEnd": moved(1_785_553_199),
+            "statuses": [{ "status": "WORKING", "timestamp": moved(1_767_225_643) * 1000 }],
+        })
+    );
+    let reaction = scrub(json!({ "timestamp": 1_710_481_111.853 }));
+    assert_eq!(
+        reaction["timestamp"].to_string(),
+        format!("{}.853", moved(1_710_481_111))
+    );
 }
 
 /// A JSON document inside a string is scrubbed like one, at any depth, and
@@ -830,9 +881,168 @@ fn a_long_upper_case_marker_is_kept() {
 #[test]
 fn a_time_keeps_at_most_six_decimals() {
     let scrubbed = scrub(json!({ "timestamp": 1_710_481_111.853_123_4 }));
-    assert_eq!(scrubbed["timestamp"].to_string(), "1710481111.853123");
-    let exact = json!({ "timestamp": 1_710_481_111.853 });
-    assert_eq!(scrub(exact.clone()), exact);
+    let seconds = moved(1_710_481_111);
+    assert_eq!(
+        scrubbed["timestamp"].to_string(),
+        format!("{seconds}.853123")
+    );
+    let exact = scrub(json!({ "timestamp": 1_710_481_111.853 }));
+    assert_eq!(exact["timestamp"].to_string(), format!("{seconds}.853"));
+}
+
+// ---- the time shift ---------------------------------------------------------
+
+/// Seconds in a day.
+const DAY: i64 = 86_400;
+
+/// Every Unix time that `before` has and `after` kept, as `(where, before,
+/// after)`: a number of 10 or more digits that is not 0 after scrubbing.
+fn kept_times(before: &Value, after: &Value) -> Vec<(String, f64, f64)> {
+    fn walk(before: &Value, after: &Value, at: &str, out: &mut Vec<(String, f64, f64)>) {
+        match (before, after) {
+            (Value::Number(b), Value::Number(a)) => {
+                let (b, a) = (b.as_f64().unwrap_or(0.0), a.as_f64().unwrap_or(0.0));
+                if b >= 1e9 && a != 0.0 {
+                    out.push((at.to_owned(), b, a));
+                }
+            }
+            (Value::Array(b), Value::Array(a)) => {
+                for (n, (b, a)) in b.iter().zip(a).enumerate() {
+                    walk(b, a, &format!("{at}/{n}"), out);
+                }
+            }
+            (Value::Object(b), Value::Object(a)) => {
+                for (key, b) in b {
+                    if let Some(a) = a.get(key) {
+                        walk(b, a, &format!("{at}/{key}"), out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(before, after, "", &mut out);
+    out
+}
+
+/// Within one run the times keep their order and the gaps between them, in
+/// seconds and in milliseconds. Another run, with another shift, moves them
+/// elsewhere.
+#[test]
+fn two_runs_move_times_differently_and_each_keeps_their_order_and_gaps() {
+    let seconds = [
+        1_767_225_643_i64,
+        1_767_225_650,
+        1_767_139_200,
+        1_785_553_199,
+    ];
+    let input: Value = seconds
+        .iter()
+        .map(|&s| json!({ "messageTimestamp": s, "timestamp": s * 1000 + 853, "lastSeen": s }))
+        .collect();
+    let mut firsts = BTreeSet::new();
+    for draw in [0, DRAW, u64::MAX] {
+        let run = Scrubber::with_shift(TimeShift::from_draw(draw)).scrub(input.clone());
+        let read = |field: &str| -> Vec<i64> {
+            let list = run.as_array().expect("a list");
+            list.iter()
+                .map(|item| item[field].as_i64().expect("a time"))
+                .collect()
+        };
+        let (s, ms, seen) = (
+            read("messageTimestamp"),
+            read("timestamp"),
+            read("lastSeen"),
+        );
+        for n in 0..seconds.len() {
+            assert_eq!(s[n] - s[0], seconds[n] - seconds[0], "{run}");
+            assert_eq!(ms[n] - ms[0], (seconds[n] - seconds[0]) * 1000, "{run}");
+            // One shift for every field and both units.
+            assert_eq!(ms[n], s[n] * 1000 + 853, "{run}");
+            assert_eq!(seen[n], s[n], "{run}");
+        }
+        firsts.insert(s[0]);
+    }
+    assert_eq!(firsts.len(), 3, "each run moves its times by its own shift");
+}
+
+/// No kept time is the real one: each moves back by at least
+/// `MIN_DAYS` and by less than `MAX_DAYS`, with the shortest and the
+/// longest shift too.
+#[test]
+fn no_kept_time_is_its_real_one_and_each_moves_back_at_least_the_minimum() {
+    let (min, max) = (times::MIN_DAYS, times::MAX_DAYS);
+    let longest = u64::from(max - min) * 86_400 - 1;
+    let range = i64::from(min) * DAY..i64::from(max) * DAY;
+    for draw in [0, DRAW, longest, u64::MAX] {
+        let shift = TimeShift::from_draw(draw);
+        assert!(range.contains(&shift.seconds()), "{draw}: {shift:?}");
+        let mut scrubber = Scrubber::with_shift(shift);
+        let (mut seconds, mut milliseconds) = (0, 0);
+        for (name, fixture) in fixtures() {
+            let scrubbed = scrubber.scrub(fixture.clone());
+            for (at, before, after) in kept_times(&fixture, &scrubbed) {
+                assert_ne!(after, before, "{name}{at}");
+                let per_second = if before >= 1e12 { 1000.0 } else { 1.0 };
+                let by = (before - after) / per_second;
+                assert_eq!(
+                    by,
+                    shift.seconds() as f64,
+                    "{name}{at}: {before} -> {after}"
+                );
+                if per_second > 1.0 {
+                    milliseconds += 1;
+                } else {
+                    seconds += 1;
+                }
+            }
+        }
+        assert!(
+            seconds > 50 && milliseconds > 50,
+            "{seconds} and {milliseconds} times"
+        );
+    }
+    assert_eq!(TimeShift::from_draw(0).seconds(), i64::from(min) * DAY);
+    assert_eq!(
+        TimeShift::from_draw(longest).seconds(),
+        i64::from(max) * DAY - 1
+    );
+}
+
+/// The one test that reads the operating system's randomness, as a run does.
+/// Whatever it draws, the shift is in its range. Three equal draws out of
+/// 311,040,000 would take more luck than any test run has (one in 10^17).
+#[test]
+fn a_new_scrubber_draws_its_own_shift_from_the_operating_system() {
+    let range = i64::from(times::MIN_DAYS) * DAY..i64::from(times::MAX_DAYS) * DAY;
+    let real = 1_767_225_643_i64;
+    let shifts: Vec<i64> = (0..3)
+        .map(|_| {
+            let mut scrubber = Scrubber::new().expect("the operating system has randomness");
+            let time = scrubber.scrub(json!({ "timestamp": real }))["timestamp"].as_i64();
+            real - time.expect("a time")
+        })
+        .collect();
+    for shift in &shifts {
+        assert!(range.contains(shift), "{shift}");
+    }
+    assert!(shifts.iter().any(|shift| *shift != shifts[0]), "{shifts:?}");
+}
+
+/// A time that the shift would move before 2009 isn't kept: it becomes 0,
+/// as a number that is no time does.
+#[test]
+fn a_time_moved_out_of_range_becomes_zero() {
+    // 2009-02-01: whatever the shift, it moves this before 2009.
+    let early = 1_233_446_400_i64;
+    let scrubbed = scrub(json!({
+        "timestamp": early, "timestampMs": early * 1000, "lastSeen": early as f64 + 0.5,
+    }));
+    assert_eq!(
+        scrubbed,
+        json!({ "timestamp": 0, "timestampMs": 0, "lastSeen": 0.0 })
+    );
 }
 
 /// The session's `metadata` is the owner's own data, names included, and so
@@ -938,14 +1148,16 @@ fn an_iso_time_loses_its_value_and_time_zone() {
 }
 
 #[test]
-fn debug_output_never_shows_what_was_mapped() {
-    let mut scrubber = Scrubber::new();
+fn debug_output_never_shows_what_was_mapped_or_the_shift() {
+    let mut scrubber = scrubber();
     scrubber.scrub(json!({ "from": format!("{PHONE}@c.us"), "name": "Alice" }));
     let printed = format!("{scrubber:?}");
+    let seconds = shift().seconds().to_string();
     assert!(
-        !printed.contains(PHONE) && !printed.contains("Alice"),
+        !printed.contains(PHONE) && !printed.contains("Alice") && !printed.contains(&seconds),
         "{printed}"
     );
+    assert_eq!(format!("{:?}", shift()), "TimeShift(***)");
 }
 
 // ---- properties ---------------------------------------------------------------
@@ -1301,7 +1513,7 @@ proptest! {
         phones in prop::collection::btree_set(arb_phone(), 1..12),
         noise in arb_unknown_json(),
     ) {
-        let mut scrubber = Scrubber::new();
+        let mut scrubber = scrubber();
         let mut map = |phone: &String| scrubber.scrub(json!(format!("{phone}@c.us")));
         let first: Vec<Value> = phones.iter().map(&mut map).collect();
         scrubber.scrub(noise);

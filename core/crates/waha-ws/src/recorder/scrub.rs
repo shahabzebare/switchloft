@@ -29,6 +29,7 @@
 
 mod allowed;
 mod field_names;
+mod times;
 
 use std::collections::HashMap;
 
@@ -37,6 +38,8 @@ use serde_json::{Map, Value, json};
 use field_names::FieldNames;
 
 pub(super) use allowed::is_version;
+pub use times::NoRandomness;
+pub(crate) use times::TimeShift;
 
 /// How many digits in a row make a phone number or LID (R5).
 const MIN_NUMBER_DIGITS: usize = 6;
@@ -108,10 +111,10 @@ const MAX_NESTED: u8 = 3;
 const MAX_ID_LEN: usize = 64;
 
 /// Replaces personal data, the same way for everything one value scrubs: use
-/// one for a whole run. It holds what it replaced in memory, so `Debug`
-/// prints nothing of it.
-#[derive(Default)]
+/// one for a whole run. It holds what it replaced and its time shift in
+/// memory, so `Debug` prints nothing of them.
 pub struct Scrubber {
+    shift: TimeShift,
     numbers: Numbers,
     message_ids: Sequence,
     event_ids: Sequence,
@@ -151,9 +154,26 @@ enum Words {
 }
 
 impl Scrubber {
-    /// A scrubber that has seen nothing yet.
-    pub fn new() -> Self {
-        Self::default()
+    /// A scrubber for one run, which has seen nothing yet. Its time shift
+    /// comes from the operating system's randomness.
+    ///
+    /// # Errors
+    ///
+    /// [`NoRandomness`] if the operating system has none to give.
+    pub fn new() -> Result<Self, NoRandomness> {
+        Ok(Self::with_shift(TimeShift::random()?))
+    }
+
+    /// A scrubber that moves times by `shift`: the tests choose theirs.
+    pub(crate) fn with_shift(shift: TimeShift) -> Self {
+        Self {
+            shift,
+            numbers: Numbers::default(),
+            message_ids: Sequence::default(),
+            event_ids: Sequence::default(),
+            texts: Sequence::default(),
+            keys: Sequence::default(),
+        }
     }
 
     /// `value` without its personal data.
@@ -165,7 +185,8 @@ impl Scrubber {
         match value {
             Value::Null | Value::Bool(_) => value,
             Value::Number(number) => {
-                if let Some(kept) = place.field.and_then(|f| allowed::number(f, &number)) {
+                let shift = self.shift;
+                if let Some(kept) = place.field.and_then(|f| allowed::number(f, &number, shift)) {
                     Value::Number(kept)
                 } else if number.is_f64() {
                     json!(0.0)

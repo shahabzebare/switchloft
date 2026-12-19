@@ -24,6 +24,9 @@ const WAIT: Duration = Duration::from_secs(10);
 /// A key no other text in the mock contains.
 const KEY: &str = "k3y-for-the-recorder-tests";
 
+/// Milliseconds in a day.
+const DAY_MS: i64 = 86_400_000;
+
 async fn mock() -> MockHandle {
     MockServer::start(MockConfig {
         api_key: KEY.to_owned(),
@@ -255,10 +258,13 @@ async fn a_run_writes_events_rest_responses_and_the_manifest() {
         ]
     );
     assert_eq!((summary.saved, summary.refused), (11, 0));
+    let manifest = out.json("manifest.json");
+    let captured = manifest["captured"].as_str().expect("a date").to_owned();
     assert_eq!(
-        out.json("manifest.json"),
-        json!({ "engine": "GOWS", "version": "2026.10.1", "tier": "CORE", "captured": "2026-01-01" })
+        manifest,
+        json!({ "engine": "GOWS", "version": "2026.10.1", "tier": "CORE", "captured": captured })
     );
+    check_times_moved(&out, mock.now_ms(), &captured);
     for (name, text) in out.files() {
         assert!(text.ends_with("}\n") || text.ends_with("]\n"), "{name}");
         for personal in PERSONAL {
@@ -270,6 +276,64 @@ async fn a_run_writes_events_rest_responses_and_the_manifest() {
     }
     check_rest_requests(&mock);
     check_one_id_map(&out);
+}
+
+/// The run moved every time back by one shift of 400 to 4,000 days, drawn
+/// from the operating system when it started, and the capture date with
+/// them. Whatever the shift, no real time is left.
+fn check_times_moved(out: &Out, now_ms: i64, captured: &str) {
+    let event = out.json("events/message.any/001.json");
+    let moved_ms = event["timestamp"].as_i64().expect("a time");
+    let by = now_ms - moved_ms;
+    assert_eq!(by % 1000, 0, "a whole number of seconds: {by}");
+    assert!(
+        (400 * DAY_MS..4_000 * DAY_MS).contains(&by),
+        "moved by {by} ms"
+    );
+    assert_eq!(
+        event["payload"]["timestamp"],
+        json!(1_767_225_643 - by / 1000)
+    );
+    assert_eq!(
+        days_since_1970(captured),
+        moved_ms.div_euclid(DAY_MS),
+        "{captured}"
+    );
+    for (name, text) in out.files() {
+        for real in ["1767225643", "1767225650", &now_ms.to_string()] {
+            assert!(!text.contains(real), "{name} holds the real time {real}");
+        }
+    }
+}
+
+/// The days from 1970-01-01 to `date`, a `YYYY-MM-DD` in the Gregorian
+/// calendar (H. Hinnant's `days_from_civil`).
+fn days_since_1970(date: &str) -> i64 {
+    let parts: Vec<i64> = date
+        .split('-')
+        .map(|part| part.parse().expect("a number"))
+        .collect();
+    let [year, month, day] = parts[..] else {
+        panic!("{date} is no date");
+    };
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month_from_march = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+#[test]
+fn days_since_1970_counts_calendar_days() {
+    for (date, days) in [
+        ("1970-01-01", 0),
+        ("2000-02-29", 11_016),
+        ("2026-01-01", 20_454),
+    ] {
+        assert_eq!(days_since_1970(date), days, "{date}");
+    }
 }
 
 /// R1 and R2: one socket with `session=*` and the Plan §4.4 events, then
@@ -473,15 +537,19 @@ async fn a_folder_with_a_capture_is_never_mixed_with_a_new_one() {
 #[tokio::test]
 async fn a_file_with_a_blocked_number_is_refused() {
     let mock = mock().await;
+    // Past 2033 no number is a time, so the times of the envelopes become 0.
+    // Moved by the run's random shift, one could hold the listed digits.
+    mock.advance_clock(Duration::from_secs(10 * 365 * 86_400));
     let out = Out::new("blocked");
     let mut run = Run::connected(RecorderConfig {
-        // The one number that scrubbing keeps: the message's own time.
-        block_list: BlockList::parse("17672 25643").expect("a list"),
+        // A small number, which scrubbing keeps as it is.
+        block_list: BlockList::parse("54321").expect("a list"),
         ..config(&mock, &out)
     })
     .await;
-    mock.emit(SESSION, "message.any", text_message(1, "Hi"))
-        .expect("emit");
+    let mut message = text_message(1, "Hi");
+    message["_data"] = json!({ "color": 54_321 });
+    mock.emit(SESSION, "message.any", message).expect("emit");
     mock.emit(SESSION, "session.status", status("WORKING"))
         .expect("emit");
     assert_eq!(run.saved().await, "manifest.json");
