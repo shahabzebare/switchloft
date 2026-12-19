@@ -429,6 +429,34 @@ async fn settings_are_the_users_and_never_the_cores() {
     }
 }
 
+/// The mark of an empty list (spec M1-15b, R1) is the core's too. Set from
+/// the UI, it would make the server's next empty list a second one, and that
+/// deletes every session.
+#[tokio::test]
+async fn the_mark_of_an_empty_list_can_be_neither_seen_nor_set() {
+    let dir = TempDir::new();
+    let (app, _events) = start(&dir).await;
+    let key = crate::sessions::empty_list_key(server(1).id);
+    let error = app
+        .set_setting(key.clone(), json!(true))
+        .await
+        .expect_err("it belongs to the core");
+    assert!(matches!(error, SettingError::Reserved), "{error:?}");
+    let read = key.clone();
+    let stored = app
+        .store
+        .read(move |conn| settings::get(conn, &read))
+        .await
+        .expect("reads");
+    assert_eq!(stored, None, "nothing was stored");
+
+    app.store
+        .write(move |conn| settings::set(conn, &key, &json!(true)))
+        .await
+        .expect("stores");
+    assert_eq!(app.settings().await.expect("reads"), []);
+}
+
 // ---- The window ----------------------------------------------------------------
 
 #[tokio::test]
