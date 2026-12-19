@@ -678,7 +678,11 @@ mod tests {
             Action::DeleteSession,
             Action::LifecycleRoutes,
         ] {
-            assert_eq!(caps.can(&old, None, action), too_old("2024.9.1"), "{action:?}");
+            assert_eq!(
+                caps.can(&old, None, action),
+                too_old("2024.9.1"),
+                "{action:?}"
+            );
         }
         assert_eq!(
             caps.can(&old, None, Action::LogoutPurgeApps),

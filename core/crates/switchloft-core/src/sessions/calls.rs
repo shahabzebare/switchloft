@@ -80,7 +80,7 @@ impl Call {
             Call::CompatStop => return client.compat_stop(name).await.map(|()| Answer::Sent),
             Call::Delete => return client.delete_session(name).await.map(|()| Answer::Deleted),
         };
-        Ok(Answer::Session(session))
+        Ok(Answer::Session(Box::new(session)))
     }
 }
 
@@ -109,8 +109,9 @@ pub(crate) struct Called {
 
 /// What a request that worked brought back.
 pub(super) enum Answer {
-    /// The session as the call left it: `201 SessionDTO`.
-    Session(SessionDto),
+    /// The session as the call left it: `201 SessionDTO`. Boxed: a config
+    /// is large, and the other answers are nothing.
+    Session(Box<SessionDto>),
     /// Nothing to store: the deprecated routes.
     Sent,
     /// The session is gone.
@@ -124,7 +125,8 @@ impl LiveSessions {
     pub(crate) fn call(&self, request: CallRequest) -> impl Future<Output = Called> + use<> {
         let heard = self.heard(&request.name);
         let client = self.client.clone();
-        let span = tracing::info_span!("session_action", server = %self.server, call = ?request.call);
+        let span =
+            tracing::info_span!("session_action", server = %self.server, call = ?request.call);
         async move {
             let answer = request.call.send(&client, &request.name).await;
             Called {
@@ -153,7 +155,7 @@ impl LiveSessions {
         let CallRequest { name, call, reply } = request;
         let outcome = match answer {
             Ok(Answer::Session(session)) => {
-                self.store_answer(name, heard, session).await;
+                self.store_answer(name, heard, *session).await;
                 Ok(())
             }
             Ok(Answer::Deleted) => {

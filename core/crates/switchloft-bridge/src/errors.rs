@@ -12,10 +12,10 @@ use std::error::Error as _;
 use switchloft_core::StoreError;
 use switchloft_core::app::SettingError;
 use switchloft_core::caps::Reason;
-use switchloft_core::sessions::ActionError;
 use switchloft_core::servers::{
     AddServerError, ApiError, NetworkKind, ProbeStep, ServersError, UpdateServerError,
 };
+use switchloft_core::sessions::ActionError;
 
 use crate::dto::{BridgeError, ErrorCode};
 

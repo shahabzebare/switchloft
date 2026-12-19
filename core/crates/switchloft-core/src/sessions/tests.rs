@@ -1039,7 +1039,7 @@ fn session_dto(status: &str, config: Value) -> Answer {
         "name": "default", "status": status, "config": config
     }))
     .expect("a SessionDTO");
-    Answer::Session(dto)
+    Answer::Session(Box::new(dto))
 }
 
 /// Everything the UI has been told and nobody has read.
@@ -1096,8 +1096,10 @@ async fn an_answer_stores_the_status_and_the_config_and_keeps_the_account() {
     let db = Db::new().await;
     let (mut live, mut events) = db.live();
     let me = json!({ "id": ME, "lid": ME_LID, "pushName": "Me" });
-    db.list(listed(json!({ "status": "WORKING", "me": me, "config": { "debug": false } })))
-        .await;
+    db.list(listed(
+        json!({ "status": "WORKING", "me": me, "config": { "debug": false } }),
+    ))
+    .await;
     db.add_chat("mine").await;
     told(&mut events);
 

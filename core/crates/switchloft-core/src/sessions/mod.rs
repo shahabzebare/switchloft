@@ -51,8 +51,8 @@ use crate::normalize::{AliasSource, Normalizer, lid_pair, without_device};
 use crate::servers::KeyScope;
 use status::StatusReport;
 
-pub(crate) use actions::{ActionLog, action};
 pub use actions::{ActionError, SessionAction, StartedAction};
+pub(crate) use actions::{ActionLog, action};
 pub(crate) use calls::{Call, CallRequest, Called};
 pub(crate) use resync::reconcile;
 

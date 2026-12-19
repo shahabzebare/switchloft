@@ -633,7 +633,10 @@ impl Caps {
 
     /// Whether the server's key may not do `action` ([`Caps::forbid`]).
     fn is_forbidden(&self, server: ServerId, action: Action) -> bool {
-        let forbidden = self.forbidden.read().unwrap_or_else(PoisonError::into_inner);
+        let forbidden = self
+            .forbidden
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         forbidden
             .get(&server)
             .is_some_and(|actions| actions.contains(&action))
@@ -1642,7 +1645,10 @@ mod tests {
         let too_old = Reason::VersionTooOld {
             min: WahaVersion::V2024_9_1,
         };
-        assert_eq!(too_old.to_string(), "the server is older than WAHA 2024.9.1");
+        assert_eq!(
+            too_old.to_string(),
+            "the server is older than WAHA 2024.9.1"
+        );
         assert_eq!(
             Reason::KeyScope.to_string(),
             "the server's API key may not do it"

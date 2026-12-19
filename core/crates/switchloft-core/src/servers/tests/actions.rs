@@ -20,7 +20,11 @@ impl App {
         action: SessionAction,
     ) -> Result<(), ActionError> {
         let session = key(server, name);
-        within("the action", sessions::action(&self.servers, &session, action)).await
+        within(
+            "the action",
+            sessions::action(&self.servers, &session, action),
+        )
+        .await
     }
 
     /// Returns once the socket's task has stored every event the mock has
@@ -268,9 +272,13 @@ async fn a_key_without_the_delete_scope_may_delete_once_it_is_replaced() {
     app.expect_connected(server.id).await;
     app.settle_with(&mock, server.id, STOPPED_SESSION).await;
 
-    let error = app.act(server.id, STOPPED_SESSION, SessionAction::Delete).await;
+    let error = app
+        .act(server.id, STOPPED_SESSION, SessionAction::Delete)
+        .await;
     assert!(matches!(error, Err(ActionError::Forbidden(_))), "{error:?}");
-    let error = app.act(server.id, STOPPED_SESSION, SessionAction::Delete).await;
+    let error = app
+        .act(server.id, STOPPED_SESSION, SessionAction::Delete)
+        .await;
     assert!(
         matches!(error, Err(ActionError::NotAllowed(Reason::KeyScope))),
         "{error:?}"
@@ -312,9 +320,13 @@ async fn a_purging_logout_needs_2026_8_2() {
         "{error:?}"
     );
     assert_eq!(changes_since(&mock, before), []);
-    app.act(server.id, SESSION, SessionAction::Logout { purge_apps: false })
-        .await
-        .expect("logs out");
+    app.act(
+        server.id,
+        SESSION,
+        SessionAction::Logout { purge_apps: false },
+    )
+    .await
+    .expect("logs out");
     let path = format!("/api/sessions/{SESSION}/logout");
     assert_eq!(
         changes_since(&mock, before),
@@ -344,7 +356,9 @@ async fn each_action_that_starts_is_recorded_with_its_time() {
     assert!((before..=after).contains(&started.at_ms), "{started:?}");
 
     let purge = SessionAction::Logout { purge_apps: true };
-    app.act(server.id, SESSION, purge).await.expect_err("too old");
+    app.act(server.id, SESSION, purge)
+        .await
+        .expect_err("too old");
     assert_eq!(app.servers.started_action(&session), Some(started));
     let other = key(server.id, STOPPED_SESSION);
     assert_eq!(app.servers.started_action(&other), None);
@@ -361,7 +375,10 @@ async fn an_unknown_session_or_server_sends_nothing() {
     let before = mock.requests().len();
     for (server, name) in [(server.id, "nobody"), (ServerId::new(), SESSION)] {
         let error = app.act(server, name, SessionAction::Start).await;
-        assert!(matches!(error, Err(ActionError::UnknownSession)), "{error:?}");
+        assert!(
+            matches!(error, Err(ActionError::UnknownSession)),
+            "{error:?}"
+        );
     }
     assert_eq!(changes_since(&mock, before), []);
 }
