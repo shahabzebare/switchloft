@@ -570,6 +570,44 @@ async fn the_chat_comes_from_the_id_and_the_sender_from_participant_then_author(
     );
 }
 
+/// R2: when nothing names the sender of an incoming message, it is the chat
+/// only where research says so: a direct chat, and a channel, whose posts
+/// have no `participant` or `author` (research channels §3.5). A group or
+/// status message without one has no sender; a status poster is the end of
+/// the id (research channels, gotcha 27).
+#[tokio::test]
+async fn an_unnamed_sender_is_the_chat_only_in_a_direct_chat_or_a_channel() {
+    let h = Harness::new().await;
+    const CHANNEL: &str = "123123@newsletter";
+    const STATUS: &str = "status@broadcast";
+    let incoming = |id: String, from: &str| {
+        wa_message(json!({ "id": id, "timestamp": 25, "from": from, "participant": null }))
+    };
+    let messages = vec![
+        incoming(format!("false_{GROUP}_U1"), GROUP),
+        incoming(format!("false_{STATUS}_U2"), STATUS),
+        incoming(format!("false_{STATUS}_U3_{CONTACT}"), STATUS),
+        incoming(format!("false_{CHANNEL}_U4"), CHANNEL),
+    ];
+    h.page(Origin::History, messages).await;
+    let sender = async |id: String| {
+        let row = h.message(&id).await.expect("stored").message;
+        row.sender_id.map(|id| id.to_string())
+    };
+    assert_eq!(sender(format!("false_{GROUP}_U1")).await, None, "a group");
+    assert_eq!(sender(format!("false_{STATUS}_U2")).await, None, "a status");
+    assert_eq!(
+        sender(format!("false_{STATUS}_U3_{CONTACT}")).await,
+        Some(CONTACT.to_owned()),
+        "a status names its poster at the end of its id"
+    );
+    assert_eq!(
+        sender(format!("false_{CHANNEL}_U4")).await,
+        Some(CHANNEL.to_owned()),
+        "a channel"
+    );
+}
+
 /// R2: an id that is only the bare id falls back to `fromMe ? to : from`. An
 /// id that can't name a message is skipped, and the rest still goes in.
 #[tokio::test]
