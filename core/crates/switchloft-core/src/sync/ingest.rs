@@ -13,8 +13,9 @@
 //! learned first. Its kind comes from [`kinds`](super::kinds). The row, the
 //! chat's last message and the search index are written together, keyed by
 //! `msg_id`: a message that comes again updates its row, but never lowers its
-//! ack, undoes a revoke, or puts back the text from before an edit (R4). A
-//! copy that differs only in its payload (`raw_json`) changes nothing.
+//! ack, undoes a revoke, puts back the text from before an edit, or gives a
+//! message deleted for everyone its content back (R4). A copy that differs
+//! only in its payload (`raw_json`) changes nothing.
 //!
 //! **Groups.** `group.v2.join` adds the group's chat with its subject,
 //! `group.v2.update` renames it, and `group.v2.participants` writes one
@@ -779,7 +780,7 @@ fn new_row(
 
 /// Stores a message by its `msg_id`, with its chat's last message and its
 /// text in the search index, then runs the hooks. Returns its signal when the
-/// row is new or changed. A changed row takes the new payload along.
+/// row is new or changed. A changed row takes the payload [`merge`] gives it.
 fn store_message(
     conn: &WriteConn<'_>,
     new: Message,
@@ -843,8 +844,12 @@ fn store_message(
 
 /// A stored message as a new copy of it makes it (R4). The ack never goes
 /// down, a revoke stays, and so does an edit the app knows about, unless the
-/// copy is a newer edit. What the copy leaves out keeps its stored value, and
-/// so do the app's own columns.
+/// copy is a newer edit. A revoked or edited row keeps its text and its own
+/// payload (`raw_json`), since the copy's holds the text from before. A
+/// revoked row whose text is gone gets none of its content back, as when two
+/// chats merge (M3-03): not its kind, media flag, quote or `extra_json`.
+/// What the copy leaves out keeps its stored value, and so do the app's own
+/// columns.
 fn merge(stored: &Message, new: Message) -> Message {
     let ack = match (stored.ack, new.ack) {
         (Some(stored), Some(new)) => Some(stored.merge(new)),
@@ -876,8 +881,23 @@ fn merge(stored: &Message, new: Message) -> Message {
     if stored.revoked || keeps_edit {
         merged.body = stored.body.clone();
         merged.edited_at = stored.edited_at;
+        merged.raw_json = stored.raw_json.clone();
+    }
+    if stored.revoked && is_blank(stored.body.as_deref()) {
+        // Deleted for everyone, and the text is gone. No column that can
+        // hold it, its media or what it quoted may bring that back.
+        merged.kind = stored.kind.clone();
+        merged.has_media = stored.has_media;
+        merged.quoted_msg_id = stored.quoted_msg_id.clone();
+        merged.quoted_body = stored.quoted_body.clone();
+        merged.extra_json = stored.extra_json.clone();
     }
     merged
+}
+
+/// Whether a text column holds no text: NULL, or an empty string.
+fn is_blank(text: Option<&str>) -> bool {
+    text.is_none_or(str::is_empty)
 }
 
 /// Makes the message its chat's last one when it is the newest, by time and
