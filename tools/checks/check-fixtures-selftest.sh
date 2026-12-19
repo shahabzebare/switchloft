@@ -95,6 +95,7 @@ plant "a JSON number in a list" "    $phone" "$phone"
 plant "a number of 10 digits like a time, in another field" '  "user": 1712345678,' 1712345678
 plant "a number of 13 digits like a time, in another field" '  "phone": 1712345678901' 1712345678901
 plant "a time field with a number that is no time" '  "timestamp": 1202555014,' 1202555014
+plant "a time field in capitals with a number that is no time" '  "Timestamp": 1202555014,' 1202555014
 plant "a time field with a long fraction" '  "timestamp": 1767225643.2025550143' 2025550143
 plant "a time field written as text" '  "timestamp": "1767225643"' 1767225643
 plant "a spelled-out number" '  "body": "call +1 202 555 0143"' "555 0143"
@@ -235,6 +236,11 @@ expect_fail does-not-exist "a missing folder"
 
 folder clean
 expect_pass clean "a scrubbed folder"
+# Time fields count in any case, as in the scrubber: GOWS writes `Timestamp`.
+folder clean-case
+printf '{\n  "Timestamp": 1767225643,\n  "TIMESTAMP": 1767225643000,\n  "LastSeen": 1767225643.5,\n  "MessageTimestamp": 1767225643\n}\n' \
+  > "$tmp/clean-case/gows/events/message.any/002.json"
+expect_pass clean-case "times under field names in another case"
 # Not recordings: the synthetic fixtures and the generated 10k chat.
 mkdir -p "$tmp/clean/events/gows" "$tmp/clean/generated/tenk"
 printf '{ "from": "11111111111@c.us" }\n' > "$tmp/clean/events/gows/text.json"

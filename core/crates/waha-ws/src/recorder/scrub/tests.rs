@@ -1033,6 +1033,28 @@ fn a_new_scrubber_draws_its_own_shift_from_the_operating_system() {
     assert!(shifts.iter().any(|shift| *shift != shifts[0]), "{shifts:?}");
 }
 
+/// GOWS is written in Go, whose field names start with a capital. Its
+/// `Timestamp` holds a time as much as `timestamp` does, and the read path
+/// orders by them (#67, #70, #79).
+#[test]
+fn a_time_field_counts_in_any_case() {
+    let real = 1_767_225_643_i64;
+    let scrubbed = scrub(json!({
+        "timestamp": real, "Timestamp": real, "TIMESTAMP": real, "LastSeen": real,
+        "MessageTimestamp": real * 1000, "TimestampMS": real * 1000 + 1,
+    }));
+    assert_eq!(
+        scrubbed,
+        json!({
+            "timestamp": moved(real), "Timestamp": moved(real), "TIMESTAMP": moved(real),
+            "LastSeen": moved(real), "MessageTimestamp": moved(real) * 1000,
+            "TimestampMS": moved(real) * 1000 + 1,
+        })
+    );
+    let phone = scrub(json!({ "Timestamp": 12_025_550_143_i64, "LASTSEEN": 2_025_550_143 }));
+    assert_eq!(phone, json!({ "Timestamp": 0, "LASTSEEN": 0 }));
+}
+
 /// A time that the shift would move before 2009 isn't kept: it becomes 0,
 /// as a number that is no time does.
 #[test]
