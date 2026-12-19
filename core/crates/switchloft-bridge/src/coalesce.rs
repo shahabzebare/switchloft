@@ -8,9 +8,14 @@
 //! With nothing to send it has no timer.
 //!
 //! **Newest, but nothing lost.** An event says everything about its thing, so
-//! the newest one is enough, but for one case: a status says nothing about the
-//! rest of its session. So a status that comes after a whole session goes into
-//! it. Two errors are two things, unless they say the same.
+//! the newest one is enough, but for these cases:
+//! - A status says nothing about the rest of its session. So a status that
+//!   comes after a whole session goes into it.
+//! - A removal stays. A status after it is dropped: the core sends one only
+//!   for a session it has stored. A whole session after it comes back, and
+//!   goes after the removal, so that Dart drops the old one first. If that one
+//!   goes again in the same batch, Dart hears the removal twice.
+//! - Two errors are two things, unless they say the same.
 //!
 //! **A removed server.** What the core had already said about it can still be
 //! on its way. `remove_server` calls [`Events::server_removed`] before it
@@ -231,7 +236,12 @@ impl Pending {
             return;
         }
         match self.places.get(&key) {
-            Some(&place) => merge(&mut self.events[place], event),
+            Some(&place) => {
+                if let Some(after) = merge(&mut self.events[place], event) {
+                    self.places.insert(key, self.events.len());
+                    self.add(after);
+                }
+            }
             None => {
                 self.places.insert(key, self.events.len());
                 self.add(event);
@@ -265,8 +275,9 @@ impl Pending {
     }
 }
 
-/// Puts a newer event about the same thing over the one that waits.
-fn merge(before: &mut UiEvent, event: UiEvent) {
+/// Puts a newer event about the same thing over the one that waits. Returns
+/// the event instead when it has to come after the one that waits.
+fn merge(before: &mut UiEvent, event: UiEvent) -> Option<UiEvent> {
     match (before, event) {
         (
             UiEvent::SessionUpsert(session),
@@ -280,8 +291,16 @@ fn merge(before: &mut UiEvent, event: UiEvent) {
             session.status = status;
             session.status_data = status_data;
             session.status_at = status_at;
+            None
         }
-        (before, event) => *before = event,
+        // Of a session that is gone: what it was before it went.
+        (UiEvent::SessionRemoved(_), UiEvent::SessionStatus { .. }) => None,
+        // The session is back.
+        (UiEvent::SessionRemoved(_), event @ UiEvent::SessionUpsert(_)) => Some(event),
+        (before, event) => {
+            *before = event;
+            None
+        }
     }
 }
 

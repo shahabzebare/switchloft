@@ -449,7 +449,15 @@ async fn a_removal_is_never_lost_to_what_comes_after_it() {
         ..session
     });
     let told: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
-    assert_eq!(told, [vec![gone, back]]);
+    assert_eq!(told, [vec![gone.clone(), back.clone()]]);
+
+    // Back and gone again: the second removal is where the session was.
+    for event in [gone.clone(), back, gone.clone()] {
+        harness.events.push(event);
+    }
+    sleep(HOUR).await;
+    let told: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
+    assert_eq!(told, [vec![gone.clone(), gone]], "twice does no harm");
 }
 
 /// R2, R4: the sockets run before Dart listens. Nothing may hold them up, and
