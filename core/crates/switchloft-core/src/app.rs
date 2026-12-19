@@ -1,0 +1,308 @@
+//! The running core: what the bridge starts once and then calls (spec M1-16;
+//! Plan §4.10).
+//!
+//! [`App::start`] opens the database and puts the parts together: the
+//! capability registry, the normalizer and the servers with their sockets.
+//! It returns the one channel that says what changed ([`UiEvent`]).
+//!
+//! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
+//! gives one back. A session's stored config, which can hold a proxy password,
+//! is only read for its flags ([`App::capabilities`]).
+
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use serde_json::Value;
+use switchloft_store::repo::{servers, sessions, settings};
+use switchloft_store::search::NORMALIZE_SETTINGS_KEY;
+use switchloft_store::{Store, StoreError};
+use switchloft_sys::secrets::{KeyRef, Secret, SecretError, SecretStore};
+use tokio::sync::{mpsc, watch};
+use waha_types::{ServerId, SessionKey};
+
+use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX, ServerFacts, SessionFacts};
+use crate::events::{ChatRef, SessionView, UiEvent};
+use crate::normalize::Normalizer;
+use crate::servers::Servers;
+use crate::sessions::EMPTY_LIST_PREFIX;
+
+/// How many events may wait for the UI's side of the channel.
+const EVENT_CAPACITY: usize = 1024;
+
+/// Where the API keys are kept.
+pub struct Keys(Arc<dyn SecretStore>);
+
+impl Keys {
+    /// This computer's keychain, or where there is none on Linux, the
+    /// encrypted file in `data_dir` (spec M1-12).
+    ///
+    /// It is opened when a key is needed for the first time, so an app
+    /// without a server never touches it.
+    pub fn of_this_computer(data_dir: impl Into<PathBuf>) -> Self {
+        let data_dir = data_dir.into();
+        Self(Arc::new(OpenLater::new(move || {
+            switchloft_sys::secrets::open(&data_dir)
+        })))
+    }
+
+    /// Keys in memory, for tests: the real keychain is never touched.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn in_memory() -> Self {
+        Self(Arc::new(switchloft_sys::secrets::MemoryStore::default()))
+    }
+
+    /// A keychain that refuses every call, for tests.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn refused() -> Self {
+        Self(Arc::new(Refused))
+    }
+}
+
+/// See [`Keys::refused`].
+#[cfg(any(test, feature = "test-util"))]
+struct Refused;
+
+#[cfg(any(test, feature = "test-util"))]
+impl Refused {
+    fn error(key_ref: &KeyRef) -> SecretError {
+        SecretError::Keychain {
+            key_ref: key_ref.clone(),
+            kind: switchloft_sys::secrets::KeychainErrorKind::AccessDenied,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl SecretStore for Refused {
+    fn put(&self, key_ref: &KeyRef, _secret: &Secret) -> Result<(), SecretError> {
+        Err(Self::error(key_ref))
+    }
+
+    fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError> {
+        Err(Self::error(key_ref))
+    }
+
+    fn delete(&self, key_ref: &KeyRef) -> Result<(), SecretError> {
+        Err(Self::error(key_ref))
+    }
+}
+
+/// A key store that is opened by the first call that needs it.
+///
+/// [`SecretStore`] is only called from threads that may block, so opening it
+/// there is fine too. An error holds for the rest of the run, as it does for
+/// `secrets::open` itself.
+struct OpenLater<S, F> {
+    open: F,
+    opened: OnceLock<Result<S, SecretError>>,
+}
+
+impl<S, F: Fn() -> Result<S, SecretError>> OpenLater<S, F> {
+    fn new(open: F) -> Self {
+        Self {
+            open,
+            opened: OnceLock::new(),
+        }
+    }
+
+    fn store(&self) -> Result<&S, SecretError> {
+        let opened = self.opened.get_or_init(&self.open);
+        opened.as_ref().map_err(SecretError::clone)
+    }
+}
+
+impl<S, F> SecretStore for OpenLater<S, F>
+where
+    S: SecretStore,
+    F: Fn() -> Result<S, SecretError> + Send + Sync,
+{
+    fn put(&self, key_ref: &KeyRef, secret: &Secret) -> Result<(), SecretError> {
+        self.store()?.put(key_ref, secret)
+    }
+
+    fn get(&self, key_ref: &KeyRef) -> Result<Option<Secret>, SecretError> {
+        self.store()?.get(key_ref)
+    }
+
+    fn delete(&self, key_ref: &KeyRef) -> Result<(), SecretError> {
+        self.store()?.delete(key_ref)
+    }
+}
+
+/// What the app window shows now.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WindowState {
+    /// Whether the window is on screen. Hidden means in the tray or minimized.
+    pub visible: bool,
+    /// The chat the user is looking at. For unread counts (#70) and
+    /// notifications (#82).
+    pub focused_chat: Option<ChatRef>,
+}
+
+impl Default for WindowState {
+    /// A visible window without a chat, as the app starts.
+    fn default() -> Self {
+        Self {
+            visible: true,
+            focused_chat: None,
+        }
+    }
+}
+
+/// Why [`App::set_setting`] stored nothing.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SettingError {
+    /// The core keeps a value of its own under this key.
+    #[error("this setting belongs to the core")]
+    Reserved,
+    /// The database failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// The running core. When it is dropped, every socket stops.
+pub struct App {
+    store: Store,
+    servers: Servers,
+    caps: Arc<Caps>,
+    window: watch::Sender<WindowState>,
+}
+
+impl App {
+    /// Opens `store.db` in `data_dir`, and reads what is known about each
+    /// server. Nothing goes over the network, and no key is read, before
+    /// [`Servers::connect_all`].
+    ///
+    /// The second value is every change the UI shows. Keep reading it, also
+    /// while nobody looks: a full channel holds the sockets up.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be opened.
+    pub async fn start(
+        data_dir: &Path,
+        keys: Keys,
+    ) -> Result<(Self, mpsc::Receiver<UiEvent>), StoreError> {
+        let store = Store::open(data_dir).await?;
+        let caps = Arc::new(Caps::new());
+        let (sender, events) = mpsc::channel(EVENT_CAPACITY);
+        let normalizer = Normalizer::new(store.clone(), sender.clone());
+        let (servers, outputs) =
+            Servers::new(store.clone(), keys.0, Arc::clone(&caps), normalizer, sender);
+        // Nothing uses the messages of the sockets yet. Without a receiver
+        // they are dropped once the sessions have been updated, and a full
+        // channel can't hold the sockets up.
+        drop(outputs);
+        servers.load_caps().await;
+        let app = Self {
+            store,
+            servers,
+            caps,
+            window: watch::Sender::default(),
+        };
+        Ok((app, events))
+    }
+
+    /// The servers the user added.
+    pub fn servers(&self) -> &Servers {
+        &self.servers
+    }
+
+    /// The stored sessions: of one server by name, or of every server.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub async fn sessions(&self, server: Option<ServerId>) -> Result<Vec<SessionView>, StoreError> {
+        self.store
+            .read(move |conn| {
+                let servers = match server {
+                    Some(server) => vec![server],
+                    None => servers::list(conn)?.into_iter().map(|row| row.id).collect(),
+                };
+                let mut views = Vec::new();
+                for server in servers {
+                    let rows = sessions::list_by_server(conn, server)?;
+                    views.extend(rows.iter().map(SessionView::of));
+                }
+                Ok(views)
+            })
+            .await
+    }
+
+    /// What can be done with a session, for every [`Action`] in the order of
+    /// [`Action::ALL`]. `None` when there is no such session.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub async fn capabilities(
+        &self,
+        session: SessionKey,
+    ) -> Result<Option<Vec<(Action, Capability)>>, StoreError> {
+        let facts = self.store.read(move |conn| {
+            let server = servers::get(conn, session.server)?;
+            let session = sessions::get(conn, &session)?;
+            Ok(server.zip(session).map(|(server, session)| {
+                let config = session.config_json.as_deref();
+                (
+                    ServerFacts::of(&server),
+                    SessionFacts::from_config_json(config),
+                )
+            }))
+        });
+        Ok(facts.await?.map(|(server, session)| {
+            Action::ALL
+                .map(|action| (action, self.caps.can(&server, Some(&session), action)))
+                .to_vec()
+        }))
+    }
+
+    /// Every setting of the user by key, with its value as JSON text. A value
+    /// the core keeps for itself isn't there.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub async fn settings(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let mut settings = self.store.read(settings::list).await?;
+        settings.retain(|(key, _)| !is_reserved(key));
+        Ok(settings)
+    }
+
+    /// Stores a setting of the user.
+    ///
+    /// # Errors
+    ///
+    /// [`SettingError`]. Nothing has changed then.
+    pub async fn set_setting(&self, key: String, value: Value) -> Result<(), SettingError> {
+        if is_reserved(&key) {
+            return Err(SettingError::Reserved);
+        }
+        self.store
+            .write(move |conn| settings::set(conn, &key, &value))
+            .await?;
+        Ok(())
+    }
+
+    /// Says what the window shows now.
+    pub fn set_window(&self, state: WindowState) {
+        self.window.send_replace(state);
+    }
+
+    /// What the window shows, now and after each change.
+    pub fn window(&self) -> watch::Receiver<WindowState> {
+        self.window.subscribe()
+    }
+}
+
+/// Whether the core keeps a value of its own under `key`.
+fn is_reserved(key: &str) -> bool {
+    key == NORMALIZE_SETTINGS_KEY
+        || key.starts_with(LEARNED_SETTINGS_PREFIX)
+        || key.starts_with(EMPTY_LIST_PREFIX)
+}

@@ -57,11 +57,15 @@ const MAX_WAITING: usize = waha_ws::OUTPUT_CAPACITY;
 /// What the request for the sessions came back with.
 pub(crate) type Listed = Result<Result<Vec<SessionInfo>, ApiError>, JoinError>;
 
+/// How every key of [`empty_list_key`] starts. The UI can't see or set them
+/// ([`App::settings`](crate::app::App::settings)).
+pub(crate) const EMPTY_LIST_PREFIX: &str = "sessions.empty_list.";
+
 /// The `settings` key that marks a server whose last list was empty, while
 /// nothing has shown a session since (spec M1-15b, R1). It is stored, so the
 /// next run knows it too. A removed server takes it along.
 pub(crate) fn empty_list_key(server: ServerId) -> String {
-    format!("sessions.empty_list.{server}")
+    format!("{EMPTY_LIST_PREFIX}{server}")
 }
 
 /// Keeps the sessions of one server up to date, for one socket.
@@ -79,6 +83,9 @@ pub(crate) struct LiveSessions {
     /// The account each session's events have named since the last connect.
     /// Almost every event repeats it, and only a change is worth a write.
     accounts: HashMap<String, Named>,
+    /// Whether the server has more or fewer sessions than when somebody last
+    /// asked ([`LiveSessions::take_new_count`]).
+    has_new_count: bool,
     /// Whether the store may hold the mark of an empty list for the server
     /// ([`empty_list_key`]). Until a write here says otherwise it may: the
     /// mark outlives the app (spec M1-15b, R1).
@@ -119,6 +126,7 @@ impl LiveSessions {
             request: JoinSet::new(),
             waiting: Vec::new(),
             accounts: HashMap::new(),
+            has_new_count: false,
             may_be_marked: true,
             saw_event: false,
             event_since_list: false,
@@ -188,6 +196,12 @@ impl LiveSessions {
         self.store_said(waiting, accounts.collect()).await;
     }
 
+    /// Whether the number of the server's sessions has changed since the last
+    /// call.
+    pub(crate) fn take_new_count(&mut self) -> bool {
+        std::mem::take(&mut self.has_new_count)
+    }
+
     /// Whether another event can be handled. If not, finish the resync first.
     pub(crate) fn has_room(&self) -> bool {
         self.waiting.len() < MAX_WAITING
@@ -242,6 +256,31 @@ impl LiveSessions {
         }
     }
 
+    /// [`Changes::write`] for what changes the server's sessions. It keeps for
+    /// [`LiveSessions::take_new_count`] whether there are more or fewer now.
+    /// Every write this makes to the server's sessions goes through here, so
+    /// that no count is missed (spec M1-16, with M1-15b's lists and accounts).
+    /// The probe's first list and a removed server's cascade don't: the new
+    /// socket tells the count first, and a removed server has none.
+    async fn write<T, F>(&mut self, op: F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&WriteConn<'_>) -> Result<(T, Vec<UiEvent>), StoreError> + Send + 'static,
+    {
+        let server = self.server;
+        let (value, is_new) = self
+            .changes
+            .write(move |conn| {
+                let before = sessions::count_by_server(conn, server)?;
+                let (value, events) = op(conn)?;
+                let after = sessions::count_by_server(conn, server)?;
+                Ok(((value, before != after), events))
+            })
+            .await?;
+        self.has_new_count |= is_new;
+        Ok(value)
+    }
+
     /// Makes the table match a list the server sent. A session that isn't in
     /// it is gone, if the key would show it.
     async fn store_list(&mut self, mut listed: Vec<SessionInfo>) {
@@ -268,7 +307,6 @@ impl LiveSessions {
         let is_admin = self.scope == KeyScope::Admin;
         let event_since_list = self.event_since_list;
         let stored = self
-            .changes
             .write(move |conn| {
                 // Research doesn't say whether WAHA can list nothing while it
                 // starts (sessions §10, item 14). So an empty list counts only
@@ -305,7 +343,7 @@ impl LiveSessions {
     /// Stores what events have said, in one write: the statuses in the order
     /// they came, then the accounts. Returns whether it is stored.
     async fn store_said(
-        &self,
+        &mut self,
         statuses: Vec<StatusReport>,
         accounts: Vec<(SessionKey, Account)>,
     ) -> bool {
@@ -313,7 +351,6 @@ impl LiveSessions {
             return true;
         }
         let stored = self
-            .changes
             .write(move |conn| {
                 let mut events = Vec::new();
                 for report in statuses {
@@ -350,10 +387,9 @@ impl LiveSessions {
     /// Forgets the passkey challenges and codes from before this connect: they
     /// expire quickly (spec M1-15b, R6). A new one waits for the list like
     /// every status, so this can't reach it.
-    async fn drop_passkey_data(&self) {
+    async fn drop_passkey_data(&mut self) {
         let server = self.server;
         let dropped = self
-            .changes
             .write(move |conn| Ok(((), status::drop_passkey_data(conn, server)?)))
             .await;
         if let Err(error) = dropped {

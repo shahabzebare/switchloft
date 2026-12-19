@@ -9,11 +9,13 @@ import 'package:switchloft/spikes/thread/bubbles.dart';
 import 'package:switchloft/spikes/thread/thread_source.dart';
 import 'package:switchloft/src/rust/api/spike.dart';
 
-/// Starts the real app (Rust core, 1280×800 window). `runApp` attaches its
-/// widget in a timer, so wait for that before a test replaces it with
-/// `pumpWidget`.
+import 'temporary_config.dart';
+
+/// Starts the real app (Rust core, 1280×800 window) with folders of its own.
+/// `runApp` attaches its widget in a timer, so wait for that before a test
+/// replaces it with `pumpWidget`.
 Future<void> startApp(WidgetTester tester) async {
-  await app.main();
+  await app.runSwitchloft(config: await temporaryConfig());
   await Future<void>.delayed(const Duration(milliseconds: 200));
   await tester.pump();
 }

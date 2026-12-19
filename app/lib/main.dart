@@ -1,26 +1,26 @@
-import 'dart:io' show Platform;
-
 import 'package:material_ui/material_ui.dart';
 
 import 'app.dart';
+import 'core/bridge/app_folders.dart';
+import 'core/bridge/core_api.dart';
 import 'core/window.dart';
-import 'src/rust/api.dart' as core;
-import 'src/rust/frb_generated.dart';
 
-Future<void> main() async {
+Future<void> main() => runSwitchloft();
+
+/// Starts the core, then the app. Integration tests pass a [config] with
+/// folders of their own, so they never see the user's servers or keychain.
+Future<void> runSwitchloft({
+  CoreApi core = const RustCoreApi(),
+  InitConfig? config,
+}) async {
   WidgetsFlutterBinding.ensureInitialized();
-  await RustLib.init();
-  Stream<core.UiEventBatch> events;
+  BridgeError? startError;
   try {
-    // Idempotent: a hot restart gets the same core back (spec P0-05, R4).
-    await core.init(
-      cfg: core.InitConfig(dataDir: '', locale: Platform.localeName),
-    );
-    events = core.uiEvents();
-  } on core.BridgeError catch (error) {
-    // Shown on screen instead of crashing (R6).
-    events = Stream<core.UiEventBatch>.error(error);
+    await core.init(config ?? initConfigOfThisComputer());
+  } on BridgeError catch (error) {
+    // Shown on screen instead of crashing.
+    startError = error;
   }
   initWindow();
-  runApp(SwitchloftApp(events: events));
+  runApp(SwitchloftApp(core: core, startError: startError));
 }

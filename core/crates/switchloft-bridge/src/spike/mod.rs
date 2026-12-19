@@ -1188,9 +1188,7 @@ mod tests {
 
     mod api {
         use super::*;
-        use crate::api::InitConfig;
         use crate::api::spike::open_chat_with;
-        use crate::runtime::BridgeState;
 
         fn block_on<F: std::future::Future>(future: F) -> F::Output {
             tokio::runtime::Builder::new_current_thread()
@@ -1199,49 +1197,21 @@ mod tests {
                 .block_on(future)
         }
 
-        fn initialized() -> BridgeState {
-            let state = BridgeState::new();
-            state
-                .init(InitConfig {
-                    data_dir: String::new(),
-                    locale: "en".into(),
-                })
-                .expect("init");
-            state
-        }
-
-        #[test]
-        fn open_chat_before_init_is_not_initialized() {
-            let (dir, _) = five();
-            let result = block_on(open_chat_with(
-                &BridgeState::new(),
-                &SpikeSlot::new(),
-                dir.to_string_lossy().into_owned(),
-            ));
-            assert_eq!(result, Err(SpikeError::NotInitialized));
-        }
-
         #[test]
         fn open_chat_loads_into_the_slot() {
-            let state = initialized();
             let slot = SpikeSlot::new();
             let (dir, _) = five();
-            let info = block_on(open_chat_with(
-                &state,
-                &slot,
-                dir.to_string_lossy().into_owned(),
-            ))
-            .expect("opens");
+            let info =
+                block_on(open_chat_with(&slot, dir.to_string_lossy().into_owned())).expect("opens");
             assert_eq!(info.message_count, 5);
             assert_eq!(pks(&slot.page(None, 2).expect("a page")), [5, 4]);
         }
 
         #[test]
         fn a_failed_open_keeps_the_previous_chat() {
-            let state = initialized();
             let slot = SpikeSlot::new();
             slot.set(five().1);
-            let result = block_on(open_chat_with(&state, &slot, "/no/such/folder".into()));
+            let result = block_on(open_chat_with(&slot, "/no/such/folder".into()));
             assert_eq!(result, Err(SpikeError::FixtureMissing));
             assert_eq!(pks(&slot.page(None, 1).expect("a page")), [5]);
         }

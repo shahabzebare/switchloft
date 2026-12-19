@@ -16,9 +16,9 @@ const MIGRATION_LIST: &[M<'static>] = &[
 /// The migration set.
 pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_LIST);
 
-/// The latest schema version: `user_version` after every migration.
-#[cfg(test)]
-pub(crate) const SCHEMA_VERSION: i64 = 5;
+/// The schema version of every open store: `user_version` after every
+/// migration.
+pub const SCHEMA_VERSION: i64 = 5;
 
 #[cfg(test)]
 mod tests {

@@ -38,6 +38,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub use conn::{ReadConn, WriteConn};
 pub use error::StoreError;
+pub use migrations::SCHEMA_VERSION;
 
 use pool::ReadPool;
 use writer::{WriteOp, WriterConfig};

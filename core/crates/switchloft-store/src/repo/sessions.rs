@@ -55,6 +55,8 @@ const LIST_BY_SERVER: &str = concat!(
 
 const KEYS_BY_SERVER: &str = "SELECT name FROM sessions WHERE server_id = ?1 ORDER BY name";
 
+const COUNT_BY_SERVER: &str = "SELECT count(*) FROM sessions WHERE server_id = ?1";
+
 /// A session row.
 ///
 /// **Privacy:** `me_id`, `me_lid` and `me_pushname` identify the account:
@@ -281,6 +283,18 @@ pub fn keys_by_server(
         .into_iter()
         .map(|name| SessionKey { server, name })
         .collect())
+}
+
+/// How many sessions the server has.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn count_by_server(conn: &ReadConn<'_>, server: ServerId) -> Result<u32, StoreError> {
+    Ok(conn
+        .inner
+        .prepare_cached(COUNT_BY_SERVER)?
+        .query_row([server.to_string()], |row| row.get(0))?)
 }
 
 /// A stored color.
@@ -674,6 +688,24 @@ mod tests {
             keys_by_server(&r, support::server_id(3)).expect("reads"),
             []
         );
+    }
+
+    /// Spec M1-16, `ServerDto.session_count`.
+    #[test]
+    fn session_count_is_per_server() {
+        let dir = TempDir::new("session-count");
+        let conn = support::migrated_conn(&dir);
+        let w = WriteConn::new(&conn);
+        for (n, names) in [(1, &["work", "default"][..]), (2, &["alpha"]), (3, &[])] {
+            servers::insert(&w, &support::server(n)).expect("inserts");
+            for name in names {
+                let key = support::session_key(support::server_id(n), name);
+                upsert(&w, &support::session(key)).expect("inserts");
+            }
+        }
+        let r = ReadConn::new(&conn);
+        let count = |n| count_by_server(&r, support::server_id(n)).expect("counts");
+        assert_eq!([1, 2, 3, 4].map(count), [2, 1, 0, 0]);
     }
 
     #[test]

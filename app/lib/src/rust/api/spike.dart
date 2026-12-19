@@ -21,8 +21,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 ///
 /// # Errors
 /// [`SpikeError::FixtureMissing`] or [`SpikeError::FixtureInvalid`] for a
-/// bad folder, [`SpikeError::NotInitialized`] before `init`, and
-/// [`SpikeError::Internal`] if the loading task stops unexpectedly.
+/// bad folder, and [`SpikeError::Internal`] if the loading task stops
+/// unexpectedly.
 Future<SpikeChatInfo> spikeOpenChat({required String dir}) =>
     RustLib.instance.api.crateApiSpikeSpikeOpenChat(dir: dir);
 
@@ -111,9 +111,6 @@ class SpikeChatInfo {
 
 /// Errors from the spike API.
 enum SpikeError {
-  /// Called before `init`, so there is no core runtime to read files on.
-  notInitialized,
-
   /// A page or jump was asked for before [`spike_open_chat`] succeeded.
   notOpened,
 

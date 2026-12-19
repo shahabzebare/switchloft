@@ -1,0 +1,583 @@
+//! What Dart gets, and what it never gets (spec M1-16, R3 and R5).
+
+use serde_json::{Value, json};
+use switchloft_core::events::StoredChat;
+
+use super::*;
+use crate::dto::{AppInfo, CapsDto, SettingDto, UiEventBatch};
+
+const SERVER: &str = "01JD2V6Q9ZKX3Y8B5N7M4P1R0T";
+const KEY_REF: &str = "waha-api-key/01JD2V6Q9ZKX3Y8B5N7M4P1R0T";
+
+fn key() -> SessionKey {
+    SessionKey {
+        server: SERVER.parse().expect("a ULID"),
+        name: "default".to_owned(),
+    }
+}
+
+fn server_view(state: Option<ServerState>) -> ServerView {
+    ServerView {
+        server: Server {
+            id: key().server,
+            name: "Office".to_owned(),
+            base_url: "http://waha.example.com".to_owned(),
+            engine: Engine::Gows,
+            version: Some("2026.10.1".parse().expect("a version")),
+            tier: Tier::Plus,
+            worker_id: Some("worker-1".to_owned()),
+            key_ref: Some(KEY_REF.to_owned()),
+            key_scope: Some("session:default".to_owned()),
+            tls_mode: Some("system".to_owned()),
+            insecure_http: true,
+            ssh_profile_id: None,
+            last_seen_at: Some(1_767_139_200),
+        },
+        state,
+        session_count: 3,
+    }
+}
+
+fn session_view(status: SessionStatus, data: Value) -> SessionView {
+    SessionView {
+        key: key(),
+        data: StatusData::from_parts(&status, Some(data)),
+        status,
+        status_at: Some(1_767_225_647_123),
+        me_id: Some("15550001111@c.us".parse().expect("an id")),
+        me_lid: Some("100000000000001@lid".parse().expect("an id")),
+        me_pushname: Some("Me".to_owned()),
+        metadata_json: Some(r#"{"team":"sales"}"#.to_owned()),
+        color: Some(4),
+        last_activity_at: Some(1_767_139_200),
+    }
+}
+
+/// A DTO as JSON, with the names of its fields.
+fn json_of(dto: &impl serde::Serialize) -> Value {
+    serde_json::to_value(dto).expect("plain data")
+}
+
+#[test]
+fn a_server_has_everything_but_its_keychain_entry() {
+    assert_eq!(
+        json_of(&server(server_view(Some(ServerState::Connected)))),
+        json!({
+            "id": SERVER,
+            "name": "Office",
+            "base_url": "http://waha.example.com",
+            "engine": "Gows",
+            "version": "2026.10.1",
+            "tier": "Plus",
+            "worker_id": "worker-1",
+            "key_scope": { "Session": { "name": "default" } },
+            "connection": "Connected",
+            "insecure_http": true,
+            "session_count": 3,
+            "last_seen_at": 1_767_139_200,
+        })
+    );
+    let engines = [
+        (Engine::Webjs, "Webjs"),
+        (Engine::Wpp, "Wpp"),
+        (Engine::Noweb, "Noweb"),
+        (Engine::Gows, "Gows"),
+        (Engine::Unknown, "Unknown"),
+    ];
+    for (engine, name) in engines {
+        let mut view = server_view(None);
+        view.server.engine = engine;
+        assert_eq!(json_of(&server(view))["engine"], name);
+    }
+    for (tier, name) in [
+        (Tier::Core, "Core"),
+        (Tier::Plus, "Plus"),
+        (Tier::Unknown, "Unknown"),
+    ] {
+        let mut view = server_view(None);
+        view.server.tier = tier;
+        assert_eq!(json_of(&server(view))["tier"], name);
+    }
+    for (stored, scope) in [
+        (Some("admin"), json!("Admin")),
+        (Some("a newer app wrote this"), Value::Null),
+        (None, Value::Null),
+    ] {
+        let mut view = server_view(None);
+        view.server.key_scope = stored.map(str::to_owned);
+        assert_eq!(json_of(&server(view))["key_scope"], scope);
+    }
+}
+
+/// Every state the core has, with what the UI needs to tell them apart.
+#[test]
+fn each_connection_state_keeps_what_the_ui_needs() {
+    let reconnecting = |reason| ServerState::Reconnecting { attempt: 7, reason };
+    let dropped = |reason| ConnectionDto::Reconnecting { attempt: 7, reason };
+    for (state, expected) in [
+        (None, ConnectionDto::NotStarted),
+        (Some(ServerState::Connecting), ConnectionDto::Connecting),
+        (Some(ServerState::Connected), ConnectionDto::Connected),
+        (Some(ServerState::AuthFailed), ConnectionDto::AuthFailed),
+        (Some(ServerState::KeyMissing), ConnectionDto::KeyMissing),
+        (Some(ServerState::Unusable), ConnectionDto::Unusable),
+        (
+            Some(reconnecting(DisconnectReason::Unauthorized)),
+            dropped(DisconnectReasonDto::Unauthorized),
+        ),
+        (
+            Some(reconnecting(DisconnectReason::Forbidden)),
+            dropped(DisconnectReasonDto::Forbidden),
+        ),
+        (
+            Some(reconnecting(DisconnectReason::HandshakeRejected {
+                status: 502,
+            })),
+            dropped(DisconnectReasonDto::Rejected { status: 502 }),
+        ),
+        (
+            Some(reconnecting(DisconnectReason::Closed {
+                code: 1001,
+                reason: "bye 15550001111".to_owned(),
+            })),
+            dropped(DisconnectReasonDto::Closed { code: 1001 }),
+        ),
+        (
+            Some(reconnecting(DisconnectReason::PingTimeout)),
+            dropped(DisconnectReasonDto::TimedOut),
+        ),
+        (
+            Some(reconnecting(DisconnectReason::Network {
+                message: "refused".to_owned(),
+            })),
+            dropped(DisconnectReasonDto::Network),
+        ),
+        (
+            Some(reconnecting(DisconnectReason::ReconnectRequested)),
+            dropped(DisconnectReasonDto::Reopening),
+        ),
+    ] {
+        let what = format!("{state:?}");
+        assert_eq!(server(server_view(state)).connection, expected, "{what}");
+    }
+}
+
+/// `KeyUnavailable` itself is in `bridge/tests.rs`, where a keychain refuses.
+#[test]
+fn each_key_problem_has_its_dto() {
+    for (problem, expected) in [
+        (KeyProblem::Locked, KeyProblemDto::Locked),
+        (KeyProblem::AccessDenied, KeyProblemDto::AccessDenied),
+        (KeyProblem::NoKeychain, KeyProblemDto::NoKeychain),
+        (KeyProblem::Failed, KeyProblemDto::Failed),
+    ] {
+        assert_eq!(key_problem(problem), expected);
+    }
+}
+
+#[test]
+fn a_session_has_its_status_and_its_account() {
+    let view = session_view(SessionStatus::Stopped, Value::Null);
+    assert_eq!(
+        json_of(&session(view)),
+        json!({
+            "server_id": SERVER,
+            "name": "default",
+            "status": "Stopped",
+            "status_data": "None",
+            "status_at": 1_767_225_647_123_i64,
+            "me_id": "15550001111@c.us",
+            "me_pushname": "Me",
+            "metadata": r#"{"team":"sales"}"#,
+            "color": 4,
+            "last_activity_at": 1_767_139_200,
+        })
+    );
+}
+
+/// What comes with each status. The shapes are WAHA's (research sessions §4).
+#[test]
+fn each_status_brings_its_data() {
+    let timelock = json!({ "reachoutTimelock": {
+        "enforcementType": "RESTRICT_ALL_COMPANIONS", "isActive": true,
+        "timeEnforcementEnds": 1_767_312_000 } });
+    let capping = json!({ "messageCapping": {
+        "cappingStatus": "SECOND_WARNING", "totalQuota": 100, "usedQuota": 90,
+        "cycleStart": 1, "cycleEnd": 2 } });
+    let ban = json!({ "reason": {
+        "event": "TemporaryBan", "Code": 101, "Expire": 86_400_000_000_000_i64,
+        "Message": "banned", "Raw": { "secret": "raw" } } });
+    let logged_out = json!({ "reason": { "event": "LoggedOut", "Reason": 401 } });
+    let cases = [
+        (
+            SessionStatus::Starting,
+            json!(null),
+            json!("Starting"),
+            json!("None"),
+        ),
+        (
+            SessionStatus::ScanQrCode,
+            json!(null),
+            json!("ScanQrCode"),
+            json!("None"),
+        ),
+        (
+            SessionStatus::Working,
+            json!(null),
+            json!("Working"),
+            json!("None"),
+        ),
+        (
+            SessionStatus::Working,
+            timelock,
+            json!("Working"),
+            json!({ "Restricted": {
+                "reachout_timelock": { "enforcement_type": "RESTRICT_ALL_COMPANIONS",
+                    "is_active": true, "ends_at": 1_767_312_000 },
+                "message_capping": null } }),
+        ),
+        (
+            SessionStatus::Working,
+            capping,
+            json!("Working"),
+            json!({ "Restricted": {
+                "reachout_timelock": null,
+                "message_capping": { "status": "SecondWarning", "total_quota": 100,
+                    "used_quota": 90, "cycle_start": 1, "cycle_end": 2 } } }),
+        ),
+        (
+            SessionStatus::PasskeyConfirmationRequired,
+            json!({ "code": "1234" }),
+            json!("PasskeyConfirmationRequired"),
+            json!({ "PasskeyConfirmation": { "code": "1234" } }),
+        ),
+        (
+            SessionStatus::Failed,
+            ban,
+            json!("Failed"),
+            json!({ "Failed": { "reason": { "event": "TemporaryBan", "failure_code": null,
+                "ban_code": 101, "ban_seconds": 86_400, "message": "banned" } } }),
+        ),
+        (
+            SessionStatus::Failed,
+            logged_out,
+            json!("Failed"),
+            json!({ "Failed": { "reason": { "event": "LoggedOut", "failure_code": 401,
+                "ban_code": null, "ban_seconds": null, "message": null } } }),
+        ),
+        (
+            SessionStatus::Failed,
+            json!({ "reason": null }),
+            json!("Failed"),
+            json!({ "Failed": { "reason": null } }),
+        ),
+        (
+            SessionStatus::from_wire("NEW_STATUS"),
+            json!(null),
+            json!({ "Unknown": { "status": "NEW_STATUS" } }),
+            json!("None"),
+        ),
+    ];
+    for (status, data, expected_status, expected_data) in cases {
+        let view = session_view(status.clone(), data.clone());
+        let dto = json_of(&session(view));
+        assert_eq!(dto["status"], expected_status);
+        assert_eq!(dto["status_data"], expected_data, "{status:?}");
+
+        let told = event(core::UiEvent::SessionStatus {
+            session: key(),
+            data: StatusData::from_parts(&status, Some(data)),
+            status,
+            status_at: Some(5),
+        });
+        assert_eq!(
+            json_of(&told),
+            json!({ "SessionStatus": {
+                "session": { "server_id": SERVER, "name": "default" },
+                "status": expected_status,
+                "status_data": expected_data,
+                "status_at": 5,
+            } })
+        );
+    }
+}
+
+/// The core keeps both back already. If one ever gets here, it ends here.
+#[test]
+fn a_passkey_challenge_and_unknown_data_never_reach_dart() {
+    for (status, data) in [
+        (
+            SessionStatus::PasskeyRequired,
+            json!({ "challenge": "CHALLENGE", "rpId": "web.whatsapp.com" }),
+        ),
+        (SessionStatus::ScanQrCode, json!({ "new": "CHALLENGE" })),
+    ] {
+        let dto = session(session_view(status, data));
+        assert_eq!(dto.status_data, StatusDataDto::None);
+    }
+}
+
+#[test]
+fn the_other_events_name_their_session_and_chats_wait_for_the_inbox() {
+    let gone = event(core::UiEvent::SessionRemoved { session: key() });
+    let session = SessionRef {
+        server_id: SERVER.to_owned(),
+        name: "default".to_owned(),
+    };
+    assert_eq!(gone, Some(UiEvent::SessionRemoved(session)));
+    let changed = event(core::UiEvent::ServerChanged {
+        server: server_view(None),
+    });
+    assert_eq!(
+        changed,
+        Some(UiEvent::ServerChanged(server(server_view(None))))
+    );
+    let view = session_view(SessionStatus::Working, Value::Null);
+    let upsert = event(core::UiEvent::SessionUpsert {
+        session: view.clone(),
+    });
+    assert_eq!(upsert, Some(UiEvent::SessionUpsert(super::session(view))));
+
+    let chats: Vec<StoredChat> = Vec::new();
+    assert_eq!(event(core::UiEvent::ChatsUpsert { chats }), None);
+    let chat = core::ChatRef {
+        session: key(),
+        chat_id: "15550001111@c.us".parse().expect("an id"),
+    };
+    let removed = core::UiEvent::ChatRemoved {
+        chat,
+        merged_into: None,
+    };
+    assert_eq!(event(removed), None);
+}
+
+/// The two lists have the same actions in the same order, by name.
+#[test]
+fn every_action_has_its_dto() {
+    for action in Action::ALL {
+        let dto = capability((action, Capability::Yes));
+        assert_eq!(json_of(&dto.action), format!("{action:?}"));
+        assert_eq!(dto.support, SupportDto::Yes);
+    }
+    let support = |answer| capability((Action::Merge, answer)).support;
+    assert_eq!(support(Capability::Unknown), SupportDto::Unknown);
+    for (reason, expected) in [
+        (Reason::EngineUnsupported, UnsupportedReasonDto::Engine),
+        (
+            Reason::VersionTooOld {
+                min: "2026.3.1".parse().expect("a version"),
+            },
+            UnsupportedReasonDto::VersionTooOld {
+                min: "2026.3.1".to_owned(),
+            },
+        ),
+        (Reason::TierLimit, UnsupportedReasonDto::Tier),
+        (Reason::SessionConfig, UnsupportedReasonDto::SessionConfig),
+        (Reason::LearnedUnsupported, UnsupportedReasonDto::Learned),
+    ] {
+        let expected = SupportDto::No { reason: expected };
+        assert_eq!(support(Capability::No(reason)), expected);
+    }
+}
+
+#[test]
+fn each_probe_step_and_state_has_its_dto() {
+    for step in [
+        ProbeStep::Normalize,
+        ProbeStep::Ping,
+        ProbeStep::Version,
+        ProbeStep::Sessions,
+        ProbeStep::SaveKey,
+        ProbeStep::Connect,
+    ] {
+        for state in [StepState::Running, StepState::Done, StepState::Failed] {
+            let event = progress("req-1".to_owned(), step, state);
+            assert_eq!(
+                json_of(&event),
+                json!({ "ProbeProgress": { "request_id": "req-1",
+                    "step": format!("{step:?}"), "state": format!("{state:?}") } })
+            );
+        }
+    }
+}
+
+// ---- From Dart -----------------------------------------------------------------
+
+#[test]
+fn an_id_from_dart_that_is_not_one_is_invalid_input() {
+    assert_eq!(server_id(SERVER), Ok(key().server));
+    for text in ["", "default", "01JD2V6Q9ZKX3Y8B5N7M4P1R0"] {
+        let error = server_id(text).expect_err("not an id");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{text:?}");
+    }
+    let chat = |chat_id: &str| ChatRef {
+        server_id: SERVER.to_owned(),
+        session: "default".to_owned(),
+        chat_id: chat_id.to_owned(),
+    };
+    let expected = core::ChatRef {
+        session: key(),
+        chat_id: ChatId::parse("15550001111@c.us").expect("an id"),
+    };
+    assert_eq!(chat_ref(chat("15550001111@c.us")), Ok(expected));
+    let error = chat_ref(chat("15550001111")).expect_err("not a chat id");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(!error.message.contains("15550001111"), "{error:?}");
+}
+
+// ---- No key for Dart (AC3) ---------------------------------------------------------
+
+/// The names no field that goes to Dart may have.
+const FORBIDDEN: [&str; 5] = ["key", "api_key", "key_ref", "secret", "passphrase"];
+
+/// The names of every field in `value`, at any depth.
+fn fields(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (name, value) in map {
+                found.push(name.clone());
+                fields(value, found);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| fields(item, found)),
+        _ => {}
+    }
+}
+
+/// AC3 (R5): no type that a function or an event returns has a field for a
+/// key, and the one the core has in its row is nowhere in the values.
+#[test]
+fn nothing_that_goes_to_dart_has_a_field_for_a_key() {
+    let failed = session_view(
+        SessionStatus::Failed,
+        json!({ "reason": { "event": "LoggedOut" } }),
+    );
+    let working = session_view(
+        SessionStatus::Working,
+        json!({
+            "reachoutTimelock": { "enforcementType": "A", "isActive": true },
+            "messageCapping": { "cappingStatus": "X", "totalQuota": 1, "usedQuota": 1 } }),
+    );
+    let problem = BridgeError {
+        code: ErrorCode::Keychain,
+        message: "the keychain failed".to_owned(),
+        trace_id: Some("trace".to_owned()),
+    };
+    let min = "2026.3.1".parse().expect("a version");
+    let status = core::UiEvent::SessionStatus {
+        session: key(),
+        status: SessionStatus::Working,
+        data: StatusData::None,
+        status_at: None,
+    };
+    let samples = [
+        json_of(&AppInfo {
+            app_version: "0.0.0".to_owned(),
+            core_version: "0.0.0".to_owned(),
+            schema_version: 5,
+        }),
+        json_of(&vec![server(server_view(Some(
+            ServerState::Reconnecting {
+                attempt: 1,
+                reason: DisconnectReason::Closed {
+                    code: 1001,
+                    reason: String::new(),
+                },
+            },
+        )))]),
+        json_of(&vec![session(failed), session(working.clone())]),
+        json_of(&CapsDto {
+            capabilities: vec![capability((
+                Action::Merge,
+                Capability::No(Reason::VersionTooOld { min }),
+            ))],
+        }),
+        json_of(&vec![SettingDto {
+            name: "language".to_owned(),
+            value_json: "\"ar\"".to_owned(),
+        }]),
+        json_of(&problem),
+        json_of(&UiEventBatch {
+            events: vec![
+                UiEvent::ServerChanged(server(server_view(None))),
+                UiEvent::SessionUpsert(session(working)),
+                event(status).expect("for Dart"),
+                event(core::UiEvent::SessionRemoved { session: key() }).expect("for Dart"),
+                progress("req-1".to_owned(), ProbeStep::SaveKey, StepState::Running),
+                UiEvent::Error(problem),
+            ],
+        }),
+    ];
+    for sample in &samples {
+        let mut found = Vec::new();
+        fields(sample, &mut found);
+        assert!(!found.is_empty());
+        for name in found {
+            assert!(!FORBIDDEN.contains(&name.as_str()), "{name} in {sample}");
+        }
+        assert!(!sample.to_string().contains("waha-api-key"), "{sample}");
+    }
+}
+
+/// The samples above are made by hand. This reads the source, so a type or a
+/// field that somebody adds later counts too.
+#[test]
+fn only_the_two_inputs_declare_a_field_for_a_key() {
+    let source = include_str!("../dto.rs");
+    let mut item = "";
+    let mut found = Vec::new();
+    for line in source.lines() {
+        if let Some(rest) = line
+            .strip_prefix("pub struct ")
+            .or(line.strip_prefix("pub enum "))
+        {
+            item = rest.split([' ', '<']).next().unwrap_or_default();
+        }
+        let field = line.trim().trim_start_matches("pub ").split_once(": ");
+        if let Some((name, _)) = field
+            && FORBIDDEN.contains(&name)
+        {
+            found.push((item, name));
+        }
+    }
+    assert_eq!(
+        found,
+        [
+            ("AddServerInput", "api_key"),
+            ("ServerPatchInput", "api_key"),
+        ]
+    );
+}
+
+/// R5: a log line or a panic that prints an input has nothing of it.
+#[test]
+fn the_debug_of_an_input_hides_what_was_typed() {
+    use crate::dto::{AddServerInput, ServerPatchInput};
+
+    let typed = "https://me:PASSWORD@waha.example.com/?x-api-key=URL-KEY";
+    let add = AddServerInput {
+        request_id: "req-1".to_owned(),
+        name: None,
+        base_url: typed.to_owned(),
+        api_key: "SECRET-KEY".to_owned(),
+        session_name: Some("default".to_owned()),
+    };
+    let patch = ServerPatchInput {
+        name: Some("Office".to_owned()),
+        base_url: Some(typed.to_owned()),
+        api_key: Some("SECRET-KEY".to_owned()),
+    };
+    let empty = ServerPatchInput {
+        name: None,
+        base_url: None,
+        api_key: None,
+    };
+    for debug in [format!("{add:?}"), format!("{patch:?}")] {
+        for secret in ["SECRET-KEY", "PASSWORD", "URL-KEY"] {
+            assert!(!debug.contains(secret), "{debug}");
+        }
+        assert!(debug.contains("***"), "{debug}");
+    }
+    assert!(format!("{add:?}").contains("req-1"));
+    assert!(!format!("{empty:?}").contains("***"), "{empty:?}");
+}

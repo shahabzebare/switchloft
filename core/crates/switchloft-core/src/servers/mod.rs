@@ -49,12 +49,10 @@ use tokio::task::JoinSet;
 use tracing::Instrument;
 use waha_api::{ClientConfig, ConfigError, SessionInfo, WahaClient};
 use waha_types::{Engine, ServerId, Tier, WahaEnvironment};
-use waha_ws::{
-    ApiKey, Backoff, DisconnectReason, Scope, WsClient, WsConfig, WsError, WsHandle, WsOutput,
-};
+use waha_ws::{ApiKey, Backoff, Scope, WsClient, WsConfig, WsError, WsHandle, WsOutput};
 
 use crate::caps::{self, Caps, ServerFacts, SettingsLearnedStore};
-use crate::events::{Changes, UiEvent};
+use crate::events::{Changes, ServerView, UiEvent};
 use crate::normalize::Normalizer;
 use crate::sessions;
 use crate::sleep::{self, Clock, SystemClock, Wakes};
@@ -63,6 +61,8 @@ use pump::{Pump, States};
 use url::BaseUrl;
 
 pub use probe::{AddServerError, ProbeStep, StepState};
+pub use waha_api::{ApiError, NetworkKind};
+pub use waha_ws::DisconnectReason;
 
 /// What the user filled in to add a server.
 ///
@@ -82,6 +82,27 @@ pub struct AddServer {
     pub session_name: Option<String>,
 }
 
+impl AddServer {
+    /// What the user filled in, with the key as plain text: the bridge gets it
+    /// that way, and must not know [`Secret`] (spec M1-12, R9). The text is
+    /// moved into one at once, not copied.
+    pub fn new(
+        request_id: String,
+        name: Option<String>,
+        base_url: String,
+        api_key: String,
+        session_name: Option<String>,
+    ) -> Self {
+        Self {
+            request_id,
+            name,
+            base_url,
+            api_key: Secret::new(api_key),
+            session_name,
+        }
+    }
+}
+
 /// What to change about a server. A part that is `None` stays as it is. Like
 /// [`AddServer`], it has no `Debug`.
 #[derive(Default)]
@@ -92,6 +113,17 @@ pub struct ServerPatch {
     pub base_url: Option<String>,
     /// The new API key, as typed or pasted, like [`AddServer::api_key`].
     pub api_key: Option<Secret>,
+}
+
+impl ServerPatch {
+    /// A change with the new key as plain text, like [`AddServer::new`].
+    pub fn new(name: Option<String>, base_url: Option<String>, api_key: Option<String>) -> Self {
+        Self {
+            name,
+            base_url,
+            api_key: api_key.map(Secret::new),
+        }
+    }
 }
 
 /// What a server's key reaches, as stored in `servers.key_scope`.
@@ -220,6 +252,54 @@ pub enum ServersError {
     /// panicked, or the app is shutting down.
     #[error("a background task stopped early")]
     TaskFailed,
+}
+
+/// Why a key couldn't be read or stored, for the UI. Unlike [`SecretError`],
+/// it never names the keychain entry: that stays in this process (Plan §4.10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum KeyProblem {
+    /// The encrypted secrets file needs the user's passphrase.
+    #[error("the secrets file is locked and needs its passphrase")]
+    Locked,
+    /// The keychain is locked, or the user or the OS refused the app.
+    #[error("the keychain is locked, or it refused the app")]
+    AccessDenied,
+    /// This computer has no keychain the app can use.
+    #[error("there is no keychain on this computer")]
+    NoKeychain,
+    /// Anything else, such as a damaged secrets file.
+    #[error("the keychain failed")]
+    Failed,
+}
+
+impl From<&SecretError> for KeyProblem {
+    fn from(error: &SecretError) -> Self {
+        match error {
+            // A wrong passphrase leaves the file locked.
+            SecretError::Locked | SecretError::WrongPassphrase => Self::Locked,
+            SecretError::Keychain {
+                kind: KeychainErrorKind::AccessDenied,
+                ..
+            } => Self::AccessDenied,
+            SecretError::Unavailable
+            | SecretError::Keychain {
+                kind: KeychainErrorKind::NoStore,
+                ..
+            } => Self::NoKeychain,
+            _ => Self::Failed,
+        }
+    }
+}
+
+impl ServersError {
+    /// What was wrong with the keychain, when that was the reason.
+    pub fn key_problem(&self) -> Option<KeyProblem> {
+        match self {
+            Self::Secrets(error) => Some(error.into()),
+            _ => None,
+        }
+    }
 }
 
 /// Why [`Servers::update`] changed nothing.
@@ -563,6 +643,21 @@ impl Servers {
         detached(async move { inner.remove(id).await }).await?
     }
 
+    /// Brings back what was learned about each server, for a start of the app.
+    /// [`Servers::connect_all`] does it too, but one server after the other,
+    /// and the keychain can make each of them wait for the user.
+    pub(crate) async fn load_caps(&self) {
+        let inner = &self.inner;
+        match inner.store.read(servers::list).await {
+            Ok(rows) => {
+                for row in rows {
+                    load_caps(&inner.caps, &inner.store, &row).await;
+                }
+            }
+            Err(error) => tracing::warn!(%error, "the servers were not read"),
+        }
+    }
+
     /// Starts the socket of every server, with its stored key and without a
     /// probe (R8). One that already has a socket reconnects at once.
     ///
@@ -609,6 +704,54 @@ impl Servers {
         // leave a wake-up that counts as handled, and the old sockets.
         if wakes.resume(at) {
             reconnect_every(&links);
+        }
+    }
+
+    /// Every server, oldest first, with its connection and the number of its
+    /// sessions now.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub async fn list(&self) -> Result<Vec<ServerView>, StoreError> {
+        let rows = self.inner.store.read(|conn| {
+            let rows = servers::list(conn)?.into_iter();
+            rows.map(|row| {
+                let count = stored_sessions::count_by_server(conn, row.id)?;
+                Ok((row, count))
+            })
+            .collect::<Result<Vec<_>, StoreError>>()
+        });
+        let views = rows.await?.into_iter();
+        Ok(views
+            .map(|(server, session_count)| self.view_with(server, session_count))
+            .collect())
+    }
+
+    /// A stored server, as [`Servers::add`] and [`Servers::update`] return it,
+    /// with its connection and the number of its sessions now.
+    ///
+    /// A number that can't be read is 0, and the log says so. What the caller
+    /// asked for is done by then, so it is no reason to report a failure.
+    pub async fn view(&self, server: Server) -> ServerView {
+        let id = server.id;
+        let count = self
+            .inner
+            .store
+            .read(move |conn| stored_sessions::count_by_server(conn, id))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(server = %id, %error, "the sessions were not counted");
+                0
+            });
+        self.view_with(server, count)
+    }
+
+    fn view_with(&self, server: Server, session_count: u32) -> ServerView {
+        ServerView {
+            state: self.state(server.id),
+            server,
+            session_count,
         }
     }
 
@@ -1094,12 +1237,7 @@ fn reconnect_every(links: &Links) {
 /// it. Call it when the row says something new, and for one server never at
 /// the same time as another call: `caps` goes by the last one.
 async fn load_caps(caps: &Caps, store: &Store, row: &Server) {
-    let facts = ServerFacts {
-        id: row.id,
-        engine: row.engine,
-        version: row.version.clone(),
-        tier: row.tier,
-    };
+    let facts = ServerFacts::of(row);
     let learned = SettingsLearnedStore::new(store.clone());
     if let Err(error) = caps.load(&learned, &facts).await {
         tracing::warn!(server = %row.id, %error, "what was learned about the server was not read");

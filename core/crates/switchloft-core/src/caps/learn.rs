@@ -327,9 +327,12 @@ impl LearnedStore for SettingsLearnedStore {
     }
 }
 
+/// What every key of [`learned_settings_key`] starts with.
+pub(crate) const LEARNED_SETTINGS_PREFIX: &str = "caps.learned.";
+
 /// The settings key for a server's learned answers.
 pub(crate) fn learned_settings_key(server: ServerId) -> String {
-    format!("caps.learned.{server}")
+    format!("{LEARNED_SETTINGS_PREFIX}{server}")
 }
 
 /// A stored value's set. Text that isn't JSON counts as no set, like a

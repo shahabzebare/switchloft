@@ -29,12 +29,15 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | nativeapi, nativeapi_flutter, cnativeapi (Dart + native C++ library, via window_manager) | 0.6.2 | MIT | linked | https://github.com/libnativeapi/nativeapi |
 | flutter_rust_bridge (Rust crate and Dart package) | 2.13.0 | MIT | linked | https://github.com/fzyzcjy/flutter_rust_bridge |
 | Cargokit (build glue in app/rust_builder/cargokit, with a local patch) | as shipped by flutter_rust_bridge 2.13.0 | MIT | build tool, not shipped | https://github.com/irondash/cargokit |
+| freezed_annotation (Dart), with json_annotation 4.12.0 (BSD-3-Clause) | 3.1.0 | MIT | linked | https://github.com/rrousselGit/freezed |
+| freezed (Dart; writes the sealed classes for bridge enums that carry data) | 4.0.3 | MIT | build tool, not shipped | https://github.com/rrousselGit/freezed |
+| build_runner (Dart; runs freezed) | 2.17.2 | BSD-3-Clause | build tool, not shipped | https://github.com/dart-lang/build |
 | tokio (Rust crate) | 1.54.1 | MIT | linked | https://github.com/tokio-rs/tokio |
 | serde (Rust crate) | 1.0.229 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws, switchloft-bridge, thread spike code; also waha-mock) | https://github.com/serde-rs/serde |
-| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws, switchloft-store, switchloft-core caps, switchloft-bridge, thread spike code; switchloft-sys secrets file, Linux only; also waha-mock) | https://github.com/serde-rs/json |
+| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws, switchloft-store, switchloft-core caps, switchloft-bridge settings and thread spike code; switchloft-sys secrets file, Linux only; also waha-mock) | https://github.com/serde-rs/json |
 | thiserror (Rust crate) | 2.0.21 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws, switchloft-store, switchloft-core caps and normalize errors, switchloft-sys logging and secrets errors; also waha-mock) | https://github.com/dtolnay/thiserror |
 | ulid (Rust crate) | 3.0.0 | MIT | linked (waha-types; also waha-mock) | https://github.com/dylanhart/ulid-rs |
-| tracing (Rust crate) | 0.1.44 | MIT | linked (waha-api debug logs; waha-ws; switchloft-core normalize; switchloft-sys logging and secrets) | https://github.com/tokio-rs/tracing |
+| tracing (Rust crate) | 0.1.44 | MIT | linked (waha-api debug logs; waha-ws; switchloft-core normalize; switchloft-sys logging and secrets; switchloft-bridge) | https://github.com/tokio-rs/tracing |
 | tracing-subscriber (Rust crate) | 0.3.23 | MIT | linked (switchloft-sys logging) | https://github.com/tokio-rs/tracing |
 | tracing-appender (Rust crate) | 0.2.5 | MIT | linked (switchloft-sys logging) | https://github.com/tokio-rs/tracing |
 | rusqlite (Rust crate, `bundled` and `cache` features; switchloft-store) | 0.43.0 | MIT | linked | https://github.com/rusqlite/rusqlite |

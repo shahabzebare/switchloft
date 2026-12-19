@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use switchloft_store::StoreError;
 use switchloft_store::repo::servers::{self, Server};
+use switchloft_store::repo::sessions;
 use tokio::sync::mpsc;
 use waha_api::WahaClient;
 use waha_types::{Engine, ServerId, Tier, WahaEnvironment};
@@ -15,8 +16,8 @@ use waha_ws::{DisconnectReason, Envelope, WsOutput, WsSignal};
 
 use super::{Inner, KeyScope, ServerOutput, ServerState, load_caps};
 use crate::caps::Caps;
-use crate::events::{Changes, UiEvent};
-use crate::sessions::LiveSessions;
+use crate::events::{Changes, ServerView, UiEvent};
+use crate::sessions::{Listed, LiveSessions};
 
 /// Every server's [`ServerState`], and the one way to tell the UI about a
 /// server.
@@ -50,10 +51,18 @@ impl States {
     /// turn comes.
     pub(super) async fn tell(&self, changes: &Changes, id: ServerId) {
         let _turn = self.telling.lock().await;
-        match changes.store.read(move |conn| servers::get(conn, id)).await {
-            Ok(Some(server)) => {
-                let state = self.get(id);
-                changes.tell(UiEvent::ServerChanged { server, state }).await;
+        let stored = changes.store.read(move |conn| {
+            let server = servers::get(conn, id)?;
+            Ok(server.zip(Some(sessions::count_by_server(conn, id)?)))
+        });
+        match stored.await {
+            Ok(Some((server, session_count))) => {
+                let server = ServerView {
+                    server,
+                    state: self.get(id),
+                    session_count,
+                };
+                changes.tell(UiEvent::ServerChanged { server }).await;
             }
             // It was removed.
             Ok(None) => {}
@@ -121,7 +130,7 @@ impl Pump {
         loop {
             tokio::select! {
                 biased;
-                listed = self.sessions.listed() => self.sessions.finish_resync(listed).await,
+                listed = self.sessions.listed() => self.finish_resync(listed).await,
                 output = socket.recv(), if self.sessions.has_room() => {
                     let Some(output) = output else { return };
                     self.handle(output).await;
@@ -143,6 +152,7 @@ impl Pump {
             WsOutput::Event(envelope) => {
                 self.learn_runs(envelope).await;
                 self.sessions.on_event(envelope).await;
+                self.tell_new_count().await;
             }
         }
         let server = self.server;
@@ -154,9 +164,22 @@ impl Pump {
     /// Waits for the list and stores it, as [`Pump::run`] does, for a test
     /// without a socket.
     #[cfg(test)]
-    pub(super) async fn finish_resync(&mut self) {
+    pub(super) async fn await_resync(&mut self) {
         let listed = self.sessions.listed().await;
+        self.finish_resync(listed).await;
+    }
+
+    async fn finish_resync(&mut self, listed: Listed) {
         self.sessions.finish_resync(listed).await;
+        self.tell_new_count().await;
+    }
+
+    /// Tells the UI about the server when it has more or fewer sessions than
+    /// before. The UI has heard about the sessions themselves by then.
+    async fn tell_new_count(&mut self) {
+        if self.sessions.take_new_count() {
+            self.tell().await;
+        }
     }
 
     async fn on_open(&mut self) {

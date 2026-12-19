@@ -5,7 +5,6 @@
 //!
 //! #73 removes this module, `crate::spike` and the Dart `lib/spikes/` folder.
 
-use crate::runtime::{BridgeState, STATE};
 use crate::spike::{SLOT, SpikeChat, SpikeSlot};
 
 /// What [`spike_open_chat`] returns.
@@ -95,8 +94,6 @@ pub struct SpikeWindow {
 /// Errors from the spike API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpikeError {
-    /// Called before `init`, so there is no core runtime to read files on.
-    NotInitialized,
     /// A page or jump was asked for before [`spike_open_chat`] succeeded.
     NotOpened,
     /// [`spike_messages_around`] was given a pk that isn't in the chat.
@@ -121,10 +118,10 @@ pub enum SpikeError {
 ///
 /// # Errors
 /// [`SpikeError::FixtureMissing`] or [`SpikeError::FixtureInvalid`] for a
-/// bad folder, [`SpikeError::NotInitialized`] before `init`, and
-/// [`SpikeError::Internal`] if the loading task stops unexpectedly.
+/// bad folder, and [`SpikeError::Internal`] if the loading task stops
+/// unexpectedly.
 pub async fn spike_open_chat(dir: String) -> Result<SpikeChatInfo, SpikeError> {
-    open_chat_with(&STATE, &SLOT, dir).await
+    open_chat_with(&SLOT, dir).await
 }
 
 /// Up to `limit` messages older than `before_pk`, newest first. With no
@@ -178,13 +175,10 @@ pub async fn spike_first_pk_on_or_after(ts: i64) -> Result<Option<i64>, SpikeErr
 /// [`spike_open_chat`] with its state passed in, for tests. The file reads
 /// run on the core runtime's blocking pool, never on an async worker.
 pub(crate) async fn open_chat_with(
-    state: &BridgeState,
     slot: &SpikeSlot,
     dir: String,
 ) -> Result<SpikeChatInfo, SpikeError> {
-    let runtime = state.runtime().ok_or(SpikeError::NotInitialized)?;
-    let chat = runtime
-        .spawn_blocking(move || SpikeChat::open(std::path::Path::new(&dir)))
+    let chat = tokio::task::spawn_blocking(move || SpikeChat::open(std::path::Path::new(&dir)))
         .await
         .map_err(|_| SpikeError::Internal)??;
     let info = chat.info();

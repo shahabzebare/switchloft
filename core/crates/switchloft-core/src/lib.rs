@@ -8,16 +8,25 @@
 //! [`normalize`] keeps one thread per person when WAHA names them by two ids
 //! (Plan §4.9), and [`events`] is what the core tells the UI.
 //!
+//! [`app`] is the running core, which the bridge starts and calls.
+//!
 //! [`servers`] adds, edits, removes and connects WAHA servers (Plan §4.9,
 //! §6.2).
 
+pub mod app;
 pub mod caps;
-pub mod demo;
 pub mod events;
 pub mod normalize;
 pub mod servers;
 mod sessions;
 pub mod sleep;
+
+// For the bridge, which depends on this crate only (Plan §2).
+pub use switchloft_store::{SCHEMA_VERSION, StoreError};
+pub use switchloft_sys::logging;
+
+/// This crate's version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The crate's package name, used by the workspace smoke tests.
 pub fn crate_name() -> &'static str {

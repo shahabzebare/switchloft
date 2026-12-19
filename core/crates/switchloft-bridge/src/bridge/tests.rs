@@ -1,0 +1,578 @@
+//! The whole bridge but for Dart: a real `store.db`, `waha-mock` as the server,
+//! and keys in memory. Nothing here touches the OS keychain.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+use waha_mock::seed::{SESSION, STOPPED_SESSION};
+use waha_mock::{DEFAULT_API_KEY, MockConfig, MockHandle, MockServer};
+
+use super::*;
+use crate::dto::{
+    ActionDto, CapabilityDto, ConnectionDto, EngineDto, KeyProblemDto, ProbeStateDto, ProbeStepDto,
+    SessionStatusDto, SupportDto,
+};
+
+/// Upper bound for one wait, so a bug fails the test instead of hanging it.
+const WAIT: Duration = Duration::from_secs(10);
+
+async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+    timeout(WAIT, future)
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"))
+}
+
+static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+
+/// A fresh folder under the system temp folder, removed on drop. Removal
+/// errors are ignored: Windows can hold the files for a moment.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "switchloft-bridge-{}-{}",
+            std::process::id(),
+            FOLDERS.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("creates the temp folder");
+        Self(dir)
+    }
+
+    fn sub(&self, name: &str) -> String {
+        let path = self.0.join(name);
+        path.to_str().expect("UTF-8").to_owned()
+    }
+
+    /// Runs SQL on the closed database.
+    fn sql(&self, sql: &str) {
+        let path = self.0.join("data").join("store.db");
+        let conn = rusqlite::Connection::open(path).expect("opens");
+        conn.busy_timeout(WAIT).expect("sets the timeout");
+        conn.execute_batch(sql).expect("runs");
+    }
+
+    fn config(&self) -> InitConfig {
+        InitConfig {
+            app_data_dir: self.sub("data"),
+            cache_dir: self.sub("cache"),
+            logs_dir: self.sub("logs"),
+            locale: "en".to_owned(),
+            platform: "test".to_owned(),
+        }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Only one test may start the process's log: the first one wins.
+fn no_logs(_: PathBuf) {}
+
+async fn started(dir: &TempDir, keys: Keys) -> Bridge {
+    let bridge = Bridge::new();
+    within("init", bridge.init(dir.config(), keys, no_logs))
+        .await
+        .expect("starts");
+    bridge
+}
+
+/// What Dart's stream gets.
+#[derive(Clone)]
+struct Dart(mpsc::UnboundedSender<UiEventBatch>);
+
+impl BatchSink for Dart {
+    fn send(&self, batch: UiEventBatch) -> bool {
+        self.0.send(batch).is_ok()
+    }
+}
+
+struct Stream(mpsc::UnboundedReceiver<UiEventBatch>);
+
+impl Stream {
+    fn of(bridge: &Bridge) -> Self {
+        let (sender, received) = mpsc::unbounded_channel();
+        bridge.ui_events(Dart(sender));
+        Self(received)
+    }
+
+    /// Every event up to the first that `last` picks.
+    async fn until(&mut self, what: &str, last: impl Fn(&UiEvent) -> bool) -> Vec<UiEvent> {
+        let mut seen = Vec::new();
+        within(what, async {
+            loop {
+                let batch = self.0.recv().await.expect("the stream is open");
+                let is_last = batch.events.iter().any(&last);
+                seen.extend(batch.events);
+                if is_last {
+                    return;
+                }
+            }
+        })
+        .await;
+        seen
+    }
+}
+
+async fn mock() -> MockHandle {
+    MockServer::start(MockConfig::default())
+        .await
+        .expect("the mock starts")
+}
+
+fn add(mock: &MockHandle) -> AddServerInput {
+    AddServerInput {
+        request_id: "req-1".to_owned(),
+        name: None,
+        base_url: mock.base_url().to_owned(),
+        api_key: DEFAULT_API_KEY.to_owned(),
+        session_name: None,
+    }
+}
+
+fn is_connected(event: &UiEvent) -> bool {
+    matches!(event, UiEvent::ServerChanged(server)
+        if server.connection == ConnectionDto::Connected)
+}
+
+fn rename(name: &str) -> ServerPatchInput {
+    ServerPatchInput {
+        name: Some(name.to_owned()),
+        base_url: None,
+        api_key: None,
+    }
+}
+
+// ---- init (R2) ------------------------------------------------------------------
+
+/// AC1 (R1, R2): two `init` calls give the same answer, and the log is where
+/// it should be. This is the one test that starts the process's log.
+#[tokio::test]
+async fn init_twice_gives_the_same_info_and_starts_the_log() {
+    let dir = TempDir::new();
+    let bridge = Bridge::new();
+    let start = || bridge.init(dir.config(), Keys::in_memory(), crate::logs::start);
+    let (first, at_once) = tokio::join!(start(), start());
+    let first = first.expect("starts");
+    assert_eq!(at_once, Ok(first.clone()));
+    assert_eq!(within("init again", start()).await, Ok(first.clone()));
+    assert_eq!(
+        first,
+        AppInfo {
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            core_version: switchloft_core::VERSION.to_owned(),
+            schema_version: 5,
+        }
+    );
+
+    assert!(dir.0.join("data").join("store.db").is_file());
+    let logs: Vec<String> = std::fs::read_dir(dir.sub("logs"))
+        .expect("the folder is there")
+        .map(|entry| entry.expect("reads").file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(logs[0].starts_with("switchloft."), "{logs:?}");
+}
+
+/// The app has one version, in two files.
+#[test]
+fn the_app_version_is_the_one_in_the_pubspec() {
+    let pubspec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app/pubspec.yaml");
+    let pubspec = std::fs::read_to_string(pubspec).expect("reads");
+    let version = pubspec
+        .lines()
+        .find_map(|line| line.strip_prefix("version: "))
+        .expect("has a version");
+    let (version, _build) = version.split_once('+').expect("has a build number");
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+}
+
+/// `init` doesn't wait for the network (R2), and it can be tried again.
+#[tokio::test]
+async fn a_failed_init_can_be_tried_again() {
+    let dir = TempDir::new();
+    let bridge = Bridge::new();
+    let relative = InitConfig {
+        app_data_dir: "data".to_owned(),
+        ..dir.config()
+    };
+    let error = bridge
+        .init(relative, Keys::in_memory(), no_logs)
+        .await
+        .expect_err("it would be wherever the app was started");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+
+    std::fs::write(dir.sub("data"), "in the way").expect("writes");
+    let error = bridge
+        .init(dir.config(), Keys::in_memory(), no_logs)
+        .await
+        .expect_err("a file is where the folder should be");
+    assert_eq!(error.code, ErrorCode::Store);
+    let (what, why) = error.message.split_once(": ").expect("says why, too");
+    assert_eq!(what, "store I/O failed");
+    assert!(!why.is_empty());
+
+    std::fs::remove_file(dir.sub("data")).expect("removes");
+    bridge
+        .init(dir.config(), Keys::in_memory(), no_logs)
+        .await
+        .expect("starts");
+}
+
+/// A database from a newer app can't be opened. The message says so, or the
+/// user would never find out that an update is all it takes.
+#[tokio::test]
+async fn a_database_from_a_newer_app_is_named_as_the_reason() {
+    let dir = TempDir::new();
+    started(&dir, Keys::in_memory()).await;
+    dir.sql("PRAGMA user_version = 99");
+    let error = Bridge::new()
+        .init(dir.config(), Keys::in_memory(), no_logs)
+        .await
+        .expect_err("too new");
+    assert_eq!(error.code, ErrorCode::Store);
+    assert!(error.message.contains("too high"), "{error:?}");
+}
+
+/// The servers are read after `init`. When that fails, only the stream can
+/// say so.
+#[tokio::test]
+async fn an_error_in_the_background_is_an_event() {
+    let dir = TempDir::new();
+    started(&dir, Keys::in_memory()).await;
+    dir.sql(
+        "INSERT INTO servers (id, name, base_url, engine, tier, insecure_http)
+         VALUES ('not an id', 'x', 'x', 'GOWS', 'CORE', 0)",
+    );
+    let bridge = started(&dir, Keys::in_memory()).await;
+    let mut stream = Stream::of(&bridge);
+    let told = stream
+        .until("the error", |event| matches!(event, UiEvent::Error(_)))
+        .await;
+    let error = bridge
+        .core()
+        .expect("runs")
+        .list_servers()
+        .await
+        .expect_err("the same error");
+    assert_eq!(error.code, ErrorCode::Store);
+    assert_eq!(told, [UiEvent::Error(error)]);
+}
+
+/// Before `init` every call says so, and the stream too: the generated Dart
+/// function doesn't look at the result of `ui_events`. It is an event like any
+/// other, because Dart can't read a `BridgeError` sent as the stream's error.
+#[tokio::test]
+async fn before_init_everything_says_that_it_is_not_initialized() {
+    let bridge = Bridge::new();
+    let error = bridge.core().err().expect("nothing runs");
+    assert_eq!(error.code, ErrorCode::NotInitialized);
+    let mut stream = Stream::of(&bridge);
+    let told = UiEventBatch {
+        events: vec![UiEvent::Error(error)],
+    };
+    assert_eq!(stream.0.recv().await, Some(told));
+    assert_eq!(stream.0.recv().await, None, "the stream ends after it");
+}
+
+/// R2: the stored servers connect on their own after `init`. A failure of one
+/// is in its connection, and `init` is long done by then.
+#[tokio::test]
+async fn the_stored_servers_connect_in_the_background() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    {
+        let bridge = started(&dir, Keys::in_memory()).await;
+        within(
+            "the add",
+            bridge.core().expect("runs").add_server(add(&mock)),
+        )
+        .await
+        .expect("adds");
+    }
+    for (keys, expected) in [
+        (Keys::in_memory(), ConnectionDto::KeyMissing),
+        (
+            Keys::refused(),
+            ConnectionDto::KeyUnavailable {
+                problem: KeyProblemDto::AccessDenied,
+            },
+        ),
+    ] {
+        let bridge = started(&dir, keys).await;
+        let mut stream = Stream::of(&bridge);
+        let told = stream
+            .until("the server", |event| {
+                matches!(event, UiEvent::ServerChanged(_))
+            })
+            .await;
+        let [UiEvent::ServerChanged(server)] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(server.connection, expected);
+        let core = bridge.core().expect("runs");
+        assert_eq!(core.list_servers().await, Ok(vec![server.clone()]));
+        assert_eq!(server.session_count, 2, "they are still there offline");
+    }
+}
+
+// ---- Servers (R1, R3, R5) ----------------------------------------------------------
+
+/// The whole way: the steps, the server, its sessions and its connection come
+/// through the stream, and the lists say the same.
+#[tokio::test]
+async fn a_server_is_added_changed_and_removed() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let bridge = started(&dir, Keys::in_memory()).await;
+    let core = bridge.core().expect("runs");
+    let mut stream = Stream::of(&bridge);
+    assert_eq!(core.list_servers().await, Ok(Vec::new()));
+
+    let added = within("the add", core.add_server(add(&mock)))
+        .await
+        .expect("adds");
+    assert_eq!((added.engine, added.session_count), (EngineDto::Gows, 2));
+    let told = stream.until("the connection", is_connected).await;
+    let last_step = told.iter().rev().find_map(|event| match event {
+        UiEvent::ProbeProgress {
+            request_id,
+            step,
+            state,
+        } => Some((request_id.as_str(), *step, *state)),
+        _ => None,
+    });
+    let connect = ("req-1", ProbeStepDto::Connect, ProbeStateDto::Done);
+    assert_eq!(last_step, Some(connect));
+    let mut names: Vec<&str> = told
+        .iter()
+        .filter_map(|event| match event {
+            UiEvent::SessionUpsert(session) => Some(session.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names, [SESSION, STOPPED_SESSION]);
+    assert!(!format!("{told:?}").contains(DEFAULT_API_KEY));
+
+    let sessions = |server_id: Option<&str>| {
+        let server_id = server_id.map(str::to_owned);
+        core.list_sessions(SessionFilter { server_id })
+    };
+    let all = sessions(None).await.expect("lists");
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].status, SessionStatusDto::Working);
+    assert_eq!(sessions(Some(&added.id)).await, Ok(all));
+    let other = "01JD2V6Q9ZKX3Y8B5N7M4P1R0T";
+    assert_eq!(sessions(Some(other)).await, Ok(Vec::new()));
+
+    let renamed = core
+        .update_server(added.id.clone(), rename("Office"))
+        .await
+        .expect("renames");
+    assert_eq!(renamed.name, "Office");
+    assert_eq!(renamed.session_count, 2);
+    assert_eq!(core.list_servers().await, Ok(vec![renamed]));
+
+    within("the remove", core.remove_server(added.id.clone()))
+        .await
+        .expect("removes");
+    // What was sent before the result can be anything. After it, only the
+    // sessions may still go.
+    // By name: a batch may say twice that a session is gone.
+    let mut gone = HashSet::new();
+    let mut count = |batch: UiEventBatch, is_late: bool| {
+        for event in batch.events {
+            match event {
+                UiEvent::SessionRemoved(session) => {
+                    assert_eq!(session.server_id, added.id);
+                    gone.insert(session.name);
+                }
+                other => assert!(!is_late, "the server comes back: {other:?}"),
+            }
+        }
+        gone.len()
+    };
+    while let Ok(batch) = stream.0.try_recv() {
+        count(batch, false);
+    }
+    within("both sessions go", async {
+        let empty = UiEventBatch { events: Vec::new() };
+        let mut gone = count(empty, false);
+        while gone < 2 {
+            let batch = stream.0.recv().await.expect("the stream is open");
+            gone = count(batch, true);
+        }
+    })
+    .await;
+    assert_eq!(core.list_servers().await, Ok(Vec::new()));
+    let again = core.remove_server(added.id.clone()).await;
+    assert_eq!(again, Ok(()), "there is nothing to remove");
+    let error = core
+        .update_server(added.id, rename("Office"))
+        .await
+        .expect_err("it is gone");
+    assert_eq!(error.code, ErrorCode::NotFound);
+}
+
+/// A failed add says why, through the stream and as its result.
+#[tokio::test]
+async fn an_add_that_fails_says_why_and_stores_nothing() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let bridge = started(&dir, Keys::refused()).await;
+    let core = bridge.core().expect("runs");
+    let mut stream = Stream::of(&bridge);
+    let wrong_key = AddServerInput {
+        api_key: "WRONG-KEY-123".to_owned(),
+        ..add(&mock)
+    };
+    let bad_url = AddServerInput {
+        base_url: "http://me:PASSWORD@".to_owned(),
+        ..add(&mock)
+    };
+    for (input, code, step) in [
+        (bad_url, ErrorCode::InvalidUrl, ProbeStepDto::Normalize),
+        (wrong_key, ErrorCode::WrongKey, ProbeStepDto::Version),
+        (add(&mock), ErrorCode::Keychain, ProbeStepDto::SaveKey),
+    ] {
+        let error = within("the add", core.add_server(input))
+            .await
+            .expect_err("it fails");
+        assert_eq!(error.code, code);
+        for hidden in ["WRONG-KEY-123", "PASSWORD", "waha-api-key"] {
+            assert!(!error.message.contains(hidden), "{error:?}");
+        }
+        let told = stream
+            .until("the failed step", |event| {
+                matches!(
+                    event,
+                    UiEvent::ProbeProgress {
+                        state: ProbeStateDto::Failed,
+                        ..
+                    }
+                )
+            })
+            .await;
+        let failed = UiEvent::ProbeProgress {
+            request_id: "req-1".to_owned(),
+            step,
+            state: ProbeStateDto::Failed,
+        };
+        assert_eq!(told.last(), Some(&failed));
+    }
+    assert_eq!(core.list_servers().await, Ok(Vec::new()));
+}
+
+#[tokio::test]
+async fn an_id_that_is_not_one_is_refused() {
+    let dir = TempDir::new();
+    let bridge = started(&dir, Keys::in_memory()).await;
+    let core = bridge.core().expect("runs");
+    let id = || "not an id".to_owned();
+    let session = SessionRef {
+        server_id: id(),
+        name: "default".to_owned(),
+    };
+    let filter = SessionFilter {
+        server_id: Some(id()),
+    };
+    let chat = ChatRef {
+        server_id: id(),
+        session: "default".to_owned(),
+        chat_id: "15550001111@c.us".to_owned(),
+    };
+    for error in [
+        core.update_server(id(), rename("x")).await.err(),
+        core.remove_server(id()).await.err(),
+        core.list_sessions(filter).await.err(),
+        core.capabilities(session).await.err(),
+        core.set_window_state(true, Some(chat)).err(),
+    ] {
+        assert_eq!(error.map(|error| error.code), Some(ErrorCode::InvalidInput));
+    }
+}
+
+// ---- Capabilities, settings and the window (R1, R4) ---------------------------------
+
+#[tokio::test]
+async fn capabilities_are_the_cores_answers_for_one_session() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let bridge = started(&dir, Keys::in_memory()).await;
+    let core = bridge.core().expect("runs");
+    let server = within("the add", core.add_server(add(&mock)))
+        .await
+        .expect("adds");
+    let session = |name: &str| SessionRef {
+        server_id: server.id.clone(),
+        name: name.to_owned(),
+    };
+    let caps = core.capabilities(session(SESSION)).await.expect("answers");
+    assert_eq!(caps.capabilities.len(), 28);
+    let passkey = CapabilityDto {
+        action: ActionDto::PasskeyPairing,
+        support: SupportDto::Yes,
+    };
+    assert!(caps.capabilities.contains(&passkey), "GOWS on 2026.10.1");
+    let error = core
+        .capabilities(session("gone"))
+        .await
+        .expect_err("no such session");
+    assert_eq!(error.code, ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn settings_are_json_and_never_the_cores_own() {
+    let dir = TempDir::new();
+    let bridge = started(&dir, Keys::in_memory()).await;
+    let core = bridge.core().expect("runs");
+    assert_eq!(core.get_settings().await, Ok(Vec::new()));
+    let set = |key: &str, json: &str| core.set_setting(key.to_owned(), json.to_owned());
+    set("appearance.theme", r#""dark""#).await.expect("stores");
+    let mark = "sessions.empty_list.01JD2V6Q9ZKX3Y8B5N7M4P1R0T";
+    for (key, value) in [
+        ("appearance.theme", "dark"),
+        ("search.normalize", "null"),
+        (mark, "true"),
+    ] {
+        let error = set(key, value).await.expect_err("refused");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{key}");
+    }
+    let dark = SettingDto {
+        name: "appearance.theme".to_owned(),
+        value_json: r#""dark""#.to_owned(),
+    };
+    assert_eq!(core.get_settings().await, Ok(vec![dark]));
+}
+
+/// R4: what Dart says about the window reaches the core, which the batches go
+/// by.
+#[tokio::test]
+async fn the_window_state_reaches_the_core() {
+    let dir = TempDir::new();
+    let bridge = started(&dir, Keys::in_memory()).await;
+    let core = bridge.core().expect("runs");
+    let chat = ChatRef {
+        server_id: "01JD2V6Q9ZKX3Y8B5N7M4P1R0T".to_owned(),
+        session: "default".to_owned(),
+        chat_id: "15550001111@c.us".to_owned(),
+    };
+    core.set_window_state(false, Some(chat)).expect("sets");
+    let window = core.app.window().borrow().clone();
+    assert!(!window.visible);
+    let chat = window.focused_chat.expect("a chat");
+    assert_eq!(chat.chat_id.to_string(), "15550001111@c.us");
+    core.set_window_state(true, None).expect("sets");
+    assert!(core.app.window().borrow().focused_chat.is_none());
+}

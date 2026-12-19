@@ -2,11 +2,11 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'core/bridge/core_api.dart';
 import 'core/theme/emoji_font.dart';
 import 'core/window.dart';
 import 'spikes/spike_flags.dart';
 import 'spikes/spikes_page.dart';
-import 'src/rust/api.dart' show BridgeError, UiEventBatch;
 
 /// The app theme: brand teal seed and Inter (spec P0-04), with the flags
 /// font as an emoji fallback on Windows (spec P0-13, R4). Theme tokens
@@ -23,11 +23,14 @@ ThemeData switchloftTheme(Brightness brightness) => ThemeData(
 /// For now it shows a placeholder home screen (spec P0-04, R9). Theme tokens,
 /// routing and the app shell arrive with M1-17.
 class SwitchloftApp extends StatelessWidget {
-  const SwitchloftApp({super.key, this.events});
+  const SwitchloftApp({super.key, this.core, this.startError});
 
-  /// The push stream from the Rust core (`uiEvents()`). Null in tests that
-  /// don't need it; the counter is then hidden.
-  final Stream<UiEventBatch>? events;
+  /// The core. Null in tests that don't need it: nothing is shown about it
+  /// then.
+  final CoreApi? core;
+
+  /// Why the core didn't start.
+  final BridgeError? startError;
 
   @override
   Widget build(BuildContext context) {
@@ -37,7 +40,7 @@ class SwitchloftApp extends StatelessWidget {
       themeMode: ThemeMode.system,
       theme: switchloftTheme(Brightness.light),
       darkTheme: switchloftTheme(Brightness.dark),
-      home: PlaceholderHome(events: events),
+      home: PlaceholderHome(core: core, startError: startError),
     );
   }
 }
@@ -46,10 +49,18 @@ class SwitchloftApp extends StatelessWidget {
 /// light or dark mode. No business logic. Its strings move to ARB files with
 /// localization in M1-18.
 class PlaceholderHome extends StatelessWidget {
-  const PlaceholderHome({super.key, this.events, this.showSpikes});
+  const PlaceholderHome({
+    super.key,
+    this.core,
+    this.startError,
+    this.showSpikes,
+  });
 
-  /// Demo ticks from the Rust core (spec P0-05). Replaced in M1-16.
-  final Stream<UiEventBatch>? events;
+  /// See [SwitchloftApp.core].
+  final CoreApi? core;
+
+  /// See [SwitchloftApp.startError].
+  final BridgeError? startError;
 
   /// Whether to show the Spikes entry (spec P0-10, R10). Null means
   /// [spikesEnabled].
@@ -105,9 +116,9 @@ class PlaceholderHome extends StatelessWidget {
                 color: colors.primary,
               ),
             ),
-            if (events case final stream?) ...[
+            if (core case final core?) ...[
               const SizedBox(height: 28),
-              CoreTicker(events: stream),
+              CoreStatus(core: core, startError: startError),
             ],
             if (showSpikes ?? spikesEnabled()) ...[
               const SizedBox(height: 28),
@@ -127,88 +138,100 @@ class PlaceholderHome extends StatelessWidget {
   }
 }
 
-/// Shows the demo ticks streamed from the Rust core: the latest tick and how
-/// many batches arrived in the last second (spec P0-05, R8). Shows a bridge
-/// error instead of crashing (R6), and cancels its subscription when removed,
-/// which stops the ticker in Rust (R7).
-class CoreTicker extends StatefulWidget {
-  const CoreTicker({super.key, required this.events});
+/// One line about the core: how many servers it has, or what went wrong. It
+/// shows that the bridge works until the app shell replaces it (M1-17).
+class CoreStatus extends StatefulWidget {
+  const CoreStatus({super.key, required this.core, this.startError});
 
-  final Stream<UiEventBatch> events;
+  final CoreApi core;
+
+  /// Why the core didn't start.
+  final BridgeError? startError;
 
   @override
-  State<CoreTicker> createState() => _CoreTickerState();
+  State<CoreStatus> createState() => CoreStatusState();
 }
 
-class _CoreTickerState extends State<CoreTicker> {
-  late final StreamSubscription<UiEventBatch> _subscription;
-  Timer? _rateTimer;
-  int _lastTick = 0;
-  int _batchesThisSecond = 0;
-  int _batchesPerSecond = 0;
-  Object? _error;
+/// What [CoreStatus] knows about the core.
+class CoreStatusState extends State<CoreStatus> {
+  StreamSubscription<UiEventBatch>? _subscription;
+  final Map<String, ServerDto> _servers = {};
+  bool _isReady = false;
+  late Object? _error = widget.startError;
+
+  /// The servers it knows, by id.
+  @visibleForTesting
+  Map<String, ServerDto> get servers => Map.unmodifiable(_servers);
 
   @override
   void initState() {
     super.initState();
-    _subscription = widget.events.listen(_onBatch, onError: _onError);
-    _rateTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    if (_error != null) return;
+    // Listen first: a change while the list is read comes as an event.
+    _subscription = widget.core.uiEvents().listen(_onBatch, onError: _onError);
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    try {
+      final servers = await widget.core.listServers();
+      if (!mounted) return;
       setState(() {
-        _batchesPerSecond = _batchesThisSecond;
-        _batchesThisSecond = 0;
+        // An event that came first is newer than the list: it wins.
+        for (final server in servers) {
+          _servers.putIfAbsent(server.id, () => server);
+        }
+        _isReady = true;
       });
-    });
+    } on BridgeError catch (error) {
+      _onError(error);
+    }
   }
 
   void _onBatch(UiEventBatch batch) {
     setState(() {
-      // FRB's Int64List holds BigInts (same type on web and native); exact on desktop.
-      if (batch.ticks.isNotEmpty) _lastTick = batch.ticks.last.toInt();
-      _batchesThisSecond++;
+      for (final event in batch.events) {
+        switch (event) {
+          case UiEvent_ServerChanged(:final field0):
+            _servers[field0.id] = field0;
+          case UiEvent_Error(:final field0):
+            _error = field0;
+          default:
+        }
+      }
     });
   }
 
   void _onError(Object error) {
-    setState(() => _error = error);
+    if (mounted) setState(() => _error = error);
   }
 
   @override
   void dispose() {
-    unawaited(_subscription.cancel());
-    _rateTimer?.cancel();
+    unawaited(_subscription?.cancel());
     super.dispose();
   }
+
+  String get _text => switch (_error) {
+    BridgeError(:final code, :final message) =>
+      'Core error: ${code.name} ($message)',
+    final Object error => 'Core error: $error',
+    null when !_isReady => 'Core starting',
+    null =>
+      'Core ready · ${_servers.length} server${_servers.length == 1 ? '' : 's'}',
+  };
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final mono = TextStyle(
-      fontFamily: 'JetBrainsMono',
-      fontSize: 13,
-      color: colors.onSurfaceVariant,
-    );
-    final error = _error;
-    if (error != null) {
-      final name = error is BridgeError ? error.name : '$error';
-      return Text(
-        'Core error: $name',
-        key: const ValueKey<String>('core-error'),
-        style: mono.copyWith(color: colors.error),
-      );
-    }
-    return Column(
-      children: [
-        Text(
-          'Tick $_lastTick',
-          key: const ValueKey<String>('ticks'),
-          style: mono,
-        ),
-        Text(
-          '$_batchesPerSecond batches/s',
-          key: const ValueKey<String>('rate'),
-          style: mono,
-        ),
-      ],
+    return Text(
+      _text,
+      key: const ValueKey<String>('core-status'),
+      style: TextStyle(
+        fontFamily: 'JetBrainsMono',
+        fontSize: 13,
+        color: _error == null ? colors.onSurfaceVariant : colors.error,
+      ),
     );
   }
 }
