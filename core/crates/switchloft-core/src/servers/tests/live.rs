@@ -562,6 +562,28 @@ async fn an_empty_list_is_remembered_after_a_restart() {
     }
 }
 
+/// R1 (M1-15b): a mark that doesn't decode is no mark. It never stops a list
+/// from being stored, and the list writes over it.
+#[tokio::test]
+async fn a_mark_that_does_not_decode_counts_as_none() {
+    let mock = mock().await;
+    let app = App::start().await;
+    let (server, mut pump, _) = by_hand(&app, &mock).await;
+    resync(&mut pump, server.id).await;
+    app.change(&format!(
+        "INSERT INTO settings (key, value_json) VALUES ('{}', 'not JSON')",
+        crate::sessions::empty_list_key(server.id)
+    ));
+    for name in [SESSION, STOPPED_SESSION] {
+        mock.remove_session(name).expect("removes");
+    }
+    resync(&mut pump, server.id).await;
+    let names = app.names(server.id).await;
+    assert_eq!(names, [SESSION, STOPPED_SESSION], "a first empty list");
+    resync(&mut pump, server.id).await;
+    assert_eq!(app.names(server.id).await, [""; 0], "it was stored");
+}
+
 /// R7 of M1-14 with R1 of M1-15b: what the store remembers about the last
 /// list goes with the server.
 #[tokio::test]

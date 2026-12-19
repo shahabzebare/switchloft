@@ -881,6 +881,7 @@ impl Inner {
                 // The cascade deletes them, and says nothing.
                 let sessions = stored_sessions::keys_by_server(conn, id)?;
                 settings::delete(conn, &caps::learned_settings_key(id))?;
+                settings::delete(conn, &sessions::empty_list_key(id))?;
                 servers::delete(conn, id)?;
                 Ok(sessions)
             })

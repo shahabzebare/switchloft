@@ -25,8 +25,10 @@ pub(crate) mod tests;
 
 use std::collections::{HashMap, HashSet};
 
+use serde_json::Value;
 use switchloft_store::repo::accounts;
 use switchloft_store::repo::sessions::{self, Session};
+use switchloft_store::repo::settings;
 use switchloft_store::{ReadConn, StoreError, WriteConn};
 use waha_types::{
     ChatId, MeInfo, MessageCapping, ReachoutTimelock, ServerId, SessionKey, SessionStatus,
@@ -55,6 +57,13 @@ const MAX_WAITING: usize = waha_ws::OUTPUT_CAPACITY;
 /// What the request for the sessions came back with.
 pub(crate) type Listed = Result<Result<Vec<SessionInfo>, ApiError>, JoinError>;
 
+/// The `settings` key that marks a server whose last list was empty, while
+/// nothing has shown a session since (spec M1-15b, R1). It is stored, so the
+/// next run knows it too. A removed server takes it along.
+pub(crate) fn empty_list_key(server: ServerId) -> String {
+    format!("sessions.empty_list.{server}")
+}
+
 /// Keeps the sessions of one server up to date, for one socket.
 pub(crate) struct LiveSessions {
     server: ServerId,
@@ -70,9 +79,10 @@ pub(crate) struct LiveSessions {
     /// The account each session's events have named since the last connect.
     /// Almost every event repeats it, and only a change is worth a write.
     accounts: HashMap<String, Named>,
-    /// Whether the last list was empty, and nothing has shown a session since
-    /// (spec M1-15b, R1).
-    was_empty: bool,
+    /// Whether the store may hold the mark of an empty list for the server
+    /// ([`empty_list_key`]). Until a write here says otherwise it may: the
+    /// mark outlives the app (spec M1-15b, R1).
+    may_be_marked: bool,
     /// Whether an event has come since the request in flight was sent. It may
     /// be newer than the answer, so an empty answer isn't the last word.
     saw_event: bool,
@@ -106,7 +116,7 @@ impl LiveSessions {
             request: JoinSet::new(),
             waiting: Vec::new(),
             accounts: HashMap::new(),
-            was_empty: false,
+            may_be_marked: true,
             saw_event: false,
             removed: HashSet::new(),
         }
@@ -153,9 +163,10 @@ impl LiveSessions {
     ///
     /// Without a whole answer nothing is deleted or changed. The next connect
     /// asks again: there is no timer that would (R10). An empty answer deletes
-    /// nothing either, unless the one before it was empty too (spec M1-15b,
-    /// R1). A status that waited for the answer can't bring back a session
-    /// the answer removed: it is the older one (spec M1-15b, R3).
+    /// nothing either, unless the one before it was empty too, also in an
+    /// earlier run, and no event came in between (spec M1-15b, R1). A status
+    /// that waited for the answer can't bring back a session the answer
+    /// removed: it is the older one (spec M1-15b, R3).
     pub(crate) async fn finish_resync(&mut self, listed: Listed) {
         let server = self.server;
         match listed {
@@ -182,8 +193,10 @@ impl LiveSessions {
     pub(crate) async fn on_event(&mut self, envelope: &Envelope) {
         let key = self.key(envelope.session.clone());
         let me = envelope.me.as_ref();
-        self.was_empty = false;
         self.saw_event = true;
+        if self.may_be_marked {
+            self.may_be_marked = !self.unmark_empty().await;
+        }
         if let Some(account) = me.and_then(Account::of) {
             self.on_account(&key, account).await;
         }
@@ -227,12 +240,9 @@ impl LiveSessions {
     /// Makes the table match a list the server sent. A session that isn't in
     /// it is gone, if the key would show it.
     async fn store_list(&mut self, mut listed: Vec<SessionInfo>) {
-        // Research doesn't say whether WAHA can list nothing while it starts
-        // (sessions §10, item 14). So an empty list counts only when the one
-        // after the next connect says the same, with no event in between.
         let is_empty = listed.is_empty();
-        let is_first_empty = is_empty && !self.was_empty;
-        self.was_empty = is_empty && !self.saw_event;
+        // An event that came in the meantime may be newer than the answer.
+        let marks = is_empty && !self.saw_event;
         for info in &mut listed {
             // An event has named another account since the request was sent.
             // The old one must not come back, not even until the events are
@@ -250,21 +260,29 @@ impl LiveSessions {
             })
             .collect();
         let server = self.server;
-        let is_whole_list = self.scope == KeyScope::Admin && !is_first_empty;
+        let is_admin = self.scope == KeyScope::Admin;
         let stored = self
             .changes
             .write(move |conn| {
+                // Research doesn't say whether WAHA can list nothing while it
+                // starts (sessions §10, item 14). So an empty list counts only
+                // when the one after the next connect says the same, with no
+                // event in between, also when the app was closed in between.
+                let is_first_empty = is_empty && !is_marked_empty(conn, server)?;
+                mark_empty(conn, server, marks)?;
+                let is_whole_list = is_admin && !is_first_empty;
                 let events = reconcile(conn, server, listed, is_whole_list)?;
                 let removed = events.iter().filter_map(|event| match event {
                     UiEvent::SessionRemoved { session } => Some(session.name.clone()),
                     _ => None,
                 });
-                Ok((removed.collect(), events))
+                Ok(((removed.collect(), is_first_empty), events))
             })
             .await;
         match stored {
-            Ok(removed) => {
+            Ok((removed, is_first_empty)) => {
                 self.removed = removed;
+                self.may_be_marked = marks;
                 tracing::debug!(%server, is_first_empty, "the sessions were resynced");
             }
             Err(error) => {
@@ -305,6 +323,22 @@ impl LiveSessions {
         stored.is_ok()
     }
 
+    /// Deletes the mark of an empty list: an event has shown a session (spec
+    /// M1-15b, R1). Returns whether it is gone. If not, the next event tries
+    /// again.
+    async fn unmark_empty(&self) -> bool {
+        let server = self.server;
+        let unmarked = self
+            .changes
+            .store
+            .write(move |conn| mark_empty(conn, server, false))
+            .await;
+        if let Err(error) = &unmarked {
+            tracing::warn!(%server, %error, "the mark of an empty list was not deleted");
+        }
+        unmarked.is_ok()
+    }
+
     /// Forgets the passkey challenges and codes from before this connect: they
     /// expire quickly (spec M1-15b, R6). A new one waits for the list like
     /// every status, so this can't reach it.
@@ -334,6 +368,28 @@ impl LiveSessions {
             tracing::warn!(server = %self.server, %error, "the account's two ids were not stored");
         }
         learned.is_ok()
+    }
+}
+
+/// Whether the server's last list was empty, and nothing has shown a session
+/// since. A stored value that doesn't decode is no mark: the next list writes
+/// over it.
+fn is_marked_empty(conn: &ReadConn<'_>, server: ServerId) -> Result<bool, StoreError> {
+    match settings::get(conn, &empty_list_key(server)) {
+        Ok(value) => Ok(value == Some(Value::Bool(true))),
+        Err(StoreError::Corrupt { .. }) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Stores whether the server's last list was empty, while nothing has shown a
+/// session since.
+fn mark_empty(conn: &WriteConn<'_>, server: ServerId, is_empty: bool) -> Result<(), StoreError> {
+    let key = empty_list_key(server);
+    if is_empty {
+        settings::set(conn, &key, &Value::Bool(true))
+    } else {
+        settings::delete(conn, &key).map(|_| ())
     }
 }
 
