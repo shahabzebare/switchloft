@@ -481,6 +481,24 @@ fn mark_empty(conn: &WriteConn<'_>, server: ServerId, is_empty: bool) -> Result<
     }
 }
 
+/// Whether `me`, the account an event named, is the account the session has
+/// now, as far as the store knows it. Whoever stores what came with such an
+/// event checks this in the same write (`accounts`; spec M1-15b, R2). An `me`
+/// that names no person, and a session without a stored account, count as
+/// the same.
+pub(crate) fn is_current_account(
+    conn: &ReadConn<'_>,
+    key: &SessionKey,
+    me: &MeInfo,
+) -> Result<bool, StoreError> {
+    let Some(account) = Account::of(me) else {
+        return Ok(true);
+    };
+    let stored = sessions::get(conn, key)?;
+    let stored = stored.as_ref().and_then(Account::stored);
+    Ok(stored.is_none_or(|stored| stored.is_same(&account)))
+}
+
 /// Who is logged in, as `me` says it. It holds a phone number: never log it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Account {

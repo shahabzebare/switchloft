@@ -116,6 +116,34 @@ impl<'c> WriteConn<'c> {
     }
 }
 
+impl WriteConn<'_> {
+    /// Runs `op` in a savepoint of its own, inside the operation's: when it
+    /// fails, only what it wrote is rolled back, and the operation goes on.
+    /// So one part of a batch, such as one event that ingest stores (spec
+    /// M3-04), can fail without the others.
+    ///
+    /// # Errors
+    ///
+    /// `op`'s own error, once its writes are rolled back, or the SQLite error
+    /// of the savepoint itself.
+    pub fn savepoint<T>(
+        &self,
+        op: impl FnOnce(&WriteConn<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.inner.execute_batch("SAVEPOINT part")?;
+        match op(self) {
+            Ok(value) => {
+                self.inner.execute_batch("RELEASE part")?;
+                Ok(value)
+            }
+            Err(error) => {
+                self.inner.execute_batch("ROLLBACK TO part; RELEASE part")?;
+                Err(error)
+            }
+        }
+    }
+}
+
 impl<'c> Deref for WriteConn<'c> {
     type Target = ReadConn<'c>;
 
@@ -162,6 +190,50 @@ mod tests {
             pragma_i64(&reader, "busy_timeout"),
             i64::try_from(BUSY_TIMEOUT.as_millis()).expect("fits")
         );
+    }
+
+    /// Spec M3-04: a part of an operation that fails rolls back its own
+    /// writes only. The operation goes on, and what it wrote before and after
+    /// stays. Parts nest.
+    #[test]
+    fn a_failing_savepoint_rolls_back_only_its_own_writes() {
+        let dir = TempDir::new("savepoint");
+        let conn = crate::test_support::migrated_conn(&dir);
+        let write = WriteConn::new(&conn);
+        let set = |conn: &WriteConn<'_>, key: &str| -> Result<(), StoreError> {
+            conn.inner.execute(
+                "INSERT INTO settings (key, value_json) VALUES (?1, 'true')",
+                [key],
+            )?;
+            Ok(())
+        };
+        conn.execute_batch("BEGIN").expect("begins");
+        set(&write, "before").expect("writes");
+        let failed = write.savepoint(|conn| {
+            set(conn, "in the failed part")?;
+            Err::<(), _>(StoreError::NotFound)
+        });
+        assert!(matches!(failed, Err(StoreError::NotFound)), "{failed:?}");
+        let kept = write.savepoint(|conn| {
+            set(conn, "in the kept part")?;
+            let inner = conn.savepoint(|conn| {
+                set(conn, "in a failed inner part")?;
+                Err::<(), _>(StoreError::NotFound)
+            });
+            assert!(inner.is_err());
+            Ok(7)
+        });
+        assert_eq!(kept.expect("the part succeeds"), 7);
+        set(&write, "after").expect("writes");
+        conn.execute_batch("COMMIT").expect("commits");
+        let keys: Vec<String> = conn
+            .prepare("SELECT key FROM settings ORDER BY key")
+            .expect("prepares")
+            .query_map([], |row| row.get(0))
+            .expect("queries")
+            .collect::<Result<_, _>>()
+            .expect("reads");
+        assert_eq!(keys, ["after", "before", "in the kept part"]);
     }
 
     #[test]

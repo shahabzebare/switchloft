@@ -24,6 +24,9 @@ const UPSERT: &str = "INSERT INTO message_search (pk, sender_name, body_norm, se
      OR message_search.body_norm IS NOT excluded.body_norm \
      OR message_search.sender_norm IS NOT excluded.sender_norm";
 
+/// The sender name indexed for a message.
+const SENDER: &str = "SELECT sender_name FROM message_search WHERE pk = ?1";
+
 /// The sender name for a message that absorbed a second copy of itself: its
 /// own, or the copy's when it has none. No row when neither is indexed.
 const MERGED_SENDER: &str = "SELECT sender_name FROM message_search WHERE pk IN (?1, ?2) \
@@ -64,6 +67,32 @@ pub fn index_message(
     sender_name: Option<&str>,
 ) -> Result<(), StoreError> {
     write_row(conn.inner, &conn.search, pk.get(), body, sender_name)
+}
+
+/// Indexes a message's body like [`index_message`], and keeps the sender name
+/// that is indexed for it: ingest (spec M3-04) knows the text, not the name.
+/// A message without a search row gets one without a name.
+///
+/// # Errors
+///
+/// A foreign key violation when no message has `pk`, or any SQLite error.
+pub fn index_body(
+    conn: &WriteConn<'_>,
+    pk: MessagePk,
+    body: Option<&str>,
+) -> Result<(), StoreError> {
+    let sender: Option<Option<String>> = conn
+        .inner
+        .prepare_cached(SENDER)?
+        .query_row([pk.get()], |row| row.get(0))
+        .optional()?;
+    write_row(
+        conn.inner,
+        &conn.search,
+        pk.get(),
+        body,
+        sender.flatten().as_deref(),
+    )
 }
 
 /// Indexes the message `kept` again after it absorbed `dropped`, a second
@@ -369,6 +398,39 @@ mod tests {
         assert_eq!(support::search_pks(&read, "new"), [pk]);
         assert_eq!(support::search_pks(&read, "omar"), [pk]);
         assert_eq!(count(&conn, "SELECT count(*) FROM message_search"), 1);
+        support::fts_integrity_check(&conn);
+    }
+
+    /// Spec M3-04: a new body is indexed with the sender name that was
+    /// indexed before, and the old text is no longer found. A message
+    /// without a search row gets one without a name.
+    #[test]
+    fn index_body_keeps_the_indexed_sender_name() {
+        let dir = TempDir::new("index-body");
+        let (conn, key) = seeded(&dir);
+        let message = support::message_with_body(&key, &chat(), "A", 1, "Old Words");
+        let pk = store(&conn, &message, Some("Sara"));
+        index_body(&WriteConn::new(&conn), pk, Some("New Text")).expect("indexes again");
+        assert_eq!(
+            search_row(&conn, pk),
+            Some((
+                Some("Sara".to_owned()),
+                "new text".to_owned(),
+                "sara".to_owned()
+            ))
+        );
+        let read = ReadConn::new(&conn);
+        assert_eq!(support::search_pks(&read, "old"), []);
+        assert_eq!(support::search_pks(&read, "new"), [pk]);
+        assert_eq!(support::search_pks(&read, "sara"), [pk]);
+
+        let unindexed = support::message_with_body(&key, &chat(), "B", 2, "unused");
+        let other = messages::upsert(&WriteConn::new(&conn), &unindexed).expect("stores");
+        index_body(&WriteConn::new(&conn), other, Some("Fresh Words")).expect("indexes");
+        assert_eq!(
+            search_row(&conn, other),
+            Some((None, "fresh words".to_owned(), String::new()))
+        );
         support::fts_integrity_check(&conn);
     }
 

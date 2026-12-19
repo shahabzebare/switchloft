@@ -2620,6 +2620,7 @@ dependencies = [
 name = "switchloft-core"
 version = "0.0.0"
 dependencies = [
+ "insta",
  "proptest",
  "rusqlite",
  "serde",

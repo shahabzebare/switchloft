@@ -24,8 +24,10 @@ allowed() {
 # switchloft-bridge for spec M1-16 (AC1 and AC3: adding a server through the
 # functions Dart calls, and what comes back), and
 # switchloft-core for specs M1-14 (AC1 to AC5: adding, editing and removing a
-# server against a real socket) and M3-03 (AC4 and AC5: the merge param and the
-# LID lookups, read from the mock's request log). None of them links the mock
+# server against a real socket), M3-03 (AC4 and AC5: the merge param and the
+# LID lookups, read from the mock's request log) and M3-04 (R1: REST pages from
+# the mock, and its events through a real socket into ingest, and AC3: group
+# events from the mock's builders). None of them links the mock
 # itself, so a normal edge to waha-mock still fails.
 # waha-mock needs waha-api for spec M2-01 (AC5): the real client reads every
 # session and pairing answer of the mock, so the two can't drift apart. The
