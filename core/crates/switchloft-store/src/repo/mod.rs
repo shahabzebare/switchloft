@@ -17,6 +17,8 @@ pub mod aliases;
 pub mod chats;
 mod merge;
 pub mod messages;
+pub mod reactions;
+pub mod receipts;
 pub mod servers;
 pub mod sessions;
 pub mod settings;

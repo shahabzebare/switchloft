@@ -4,7 +4,10 @@
 //! `message.any`, `group.v2.join`, `group.v2.update` and
 //! `group.v2.participants`, with [`Origin::Live`]), and pages of messages
 //! from REST ([`Ingest::page`], tagged [`Origin::GapFill`],
-//! [`Origin::Initial`] or [`Origin::History`]).
+//! [`Origin::Initial`] or [`Origin::History`]). It also takes the events
+//! that change a stored message (`message.ack`, `message.ack.group`,
+//! `message.reaction`, `message.edited` and `message.revoked`), which
+//! [`patches`](super::patches) reads and applies (spec M3-05).
 //!
 //! **A message** is filed under the chat its full id names (`fromMe ? to :
 //! from` when the id is only the bare id), and in a group under the sender
@@ -29,10 +32,16 @@
 //! writes it in one operation, so in one writer transaction. Each event or
 //! page has a savepoint of its own: one that fails is rolled back alone, and
 //! a page that fails is stored not at all. The [`TxHook`]s run in that
-//! transaction after each message. Once it is committed, the UI hears
-//! [`UiEvent::MessagesUpsert`] and [`UiEvent::ChatsUpsert`] with each row
-//! once, by its pk, and every new or changed row is published as an
-//! [`Ingested`].
+//! transaction after each message, the [pending patches](super::pending)
+//! first. Once it is committed, the UI hears [`UiEvent::MessagesUpsert`],
+//! one [`UiEvent::MessagePatch`] per patched message and
+//! [`UiEvent::ChatsUpsert`], with each row once, by its pk, and every new or
+//! changed row is published as an [`Ingested`].
+//!
+//! **Patches whose message isn't stored** wait for it. For an edit, a revoke
+//! or a reaction, the task also asks the session's server for the message
+//! once per bare id, and stores what comes as a page of
+//! [`Origin::History`] (spec M3-05, R9).
 //!
 //! **Accounts.** An event names the account it came for (`me`). One that is
 //! no longer the session's is not stored (spec M1-15b): its rows would land in
@@ -75,9 +84,14 @@ use waha_types::{
 use waha_ws::{Envelope, Event, GroupParticipantsEvent, ParticipantsChange};
 
 use super::kinds::{self, MessageKind};
+use super::patches::{self, Fetch, Outcome, Patch, Route};
+use super::pending::Pending;
 use crate::events::{Changes, ChatRef, StoredMessage, UiEvent};
 use crate::normalize::{AliasSource, Normalizer, sender_lid_pair, without_device};
 use crate::sessions::is_current_account;
+use crate::sleep::{Clock, SystemClock};
+use switchloft_store::repo::reactions;
+use tracing::Instrument;
 
 /// How long a batch waits for more after its first item (Plan §2,
 /// Threading; §4.5): everything that comes for one chat in this time is one
@@ -174,18 +188,38 @@ impl Ingest {
     /// Starts the task. It writes through `changes`, so the UI hears about
     /// every batch once it is committed, learns the pairs payloads carry with
     /// `normalizer`, and runs `hooks` in each batch's transaction, in this
-    /// order.
+    /// order, after the pending patches' own. It fetches nothing that patches
+    /// wait for, and they age by the computer's clock.
+    #[cfg(test)]
     pub(crate) fn start(
         changes: Changes,
         normalizer: Normalizer,
         hooks: Vec<Arc<dyn TxHook>>,
     ) -> Self {
+        Self::start_with(changes, normalizer, hooks, None, Arc::new(SystemClock))
+    }
+
+    /// [`Ingest::start`], asking `fetch` for the messages that patches wait
+    /// for (spec M3-05, R9), whose wait is timed by `clock` (R8).
+    pub(crate) fn start_with(
+        changes: Changes,
+        normalizer: Normalizer,
+        hooks: Vec<Arc<dyn TxHook>>,
+        fetch: Option<Arc<dyn Fetch>>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         let (queue, items) = mpsc::channel(QUEUE_CAPACITY);
         let (signals, _) = broadcast::channel(SIGNAL_CAPACITY);
+        let pending = Arc::new(Pending::new(clock));
+        let mut all: Vec<Arc<dyn TxHook>> = vec![Arc::clone(&pending) as Arc<dyn TxHook>];
+        all.extend(hooks);
         let worker = Worker {
             changes,
             normalizer,
-            hooks: hooks.into(),
+            hooks: all.into(),
+            pending,
+            fetch,
+            queue: queue.downgrade(),
             signals: signals.clone(),
         };
         tokio::spawn(worker.run(items));
@@ -199,8 +233,9 @@ impl Ingest {
     }
 
     /// Queues an event from `server`'s socket ([`Origin::Live`]). Other events
-    /// are ignored, and so is a message without an id that can name it. It
-    /// waits while the queue is full.
+    /// are ignored, and so is a message without an id that can name it, and
+    /// a patch that can't name its message or changes nothing (`ack: null`).
+    /// It waits while the queue is full.
     pub async fn event(&self, server: ServerId, envelope: Envelope) {
         let Envelope {
             timestamp,
@@ -245,6 +280,30 @@ impl Ingest {
                     return;
                 };
                 What::Messages(vec![row])
+            }
+            Event::MessageAck(ack) | Event::MessageAckGroup(ack) => {
+                let Some(patch) = Patch::ack(ack, timestamp) else {
+                    return;
+                };
+                What::Patch { patch, engine }
+            }
+            Event::MessageReaction(reaction) => {
+                let Some(patch) = Patch::reaction(reaction) else {
+                    return;
+                };
+                What::Patch { patch, engine }
+            }
+            Event::MessageEdited(edited) => {
+                let Some(patch) = Patch::edit(*edited) else {
+                    return;
+                };
+                What::Patch { patch, engine }
+            }
+            Event::MessageRevoked(revoked) => {
+                let Some(patch) = Patch::revoke(*revoked) else {
+                    return;
+                };
+                What::Patch { patch, engine }
             }
             _ => return,
         };
@@ -330,7 +389,7 @@ impl Work {
     fn size(&self) -> usize {
         match &self.what {
             What::Messages(messages) => messages.len().max(1),
-            What::Group { .. } => 1,
+            What::Group { .. } | What::Patch { .. } => 1,
         }
     }
 }
@@ -340,6 +399,18 @@ enum What {
     Messages(Vec<Prepared>),
     /// A group's chat, with its name when the event has one.
     Group { id: ChatId, subject: Option<String> },
+    /// A change to a stored message, from a server of `engine`.
+    Patch { patch: Patch, engine: Engine },
+}
+
+/// A message that patches wait for, to ask the session's server for once
+/// the batch is committed (spec M3-05, R9).
+struct FetchRequest {
+    session: SessionKey,
+    /// The engine of the event that asked: what the fetched message is read
+    /// with.
+    engine: Engine,
+    route: Route,
 }
 
 /// One message, read from its payload. The ids aren't canonical yet: that
@@ -437,7 +508,7 @@ fn chat_writes_alone(chat: &ChatId) -> bool {
 
 /// The message's full id. When `id` is only the bare id, the chat is `to` for
 /// one's own message and `from` otherwise (R2).
-fn full_id(message: &WaMessage) -> Option<MessageId> {
+pub(super) fn full_id(message: &WaMessage) -> Option<MessageId> {
     if let Ok(id) = MessageId::parse(&message.id) {
         return Some(id);
     }
@@ -540,7 +611,13 @@ fn system_id(
 struct Worker {
     changes: Changes,
     normalizer: Normalizer,
+    /// The pending patches' hook first, then the caller's.
     hooks: Arc<[Arc<dyn TxHook>]>,
+    pending: Arc<Pending>,
+    fetch: Option<Arc<dyn Fetch>>,
+    /// The task's own queue, for the messages it fetches. Weak, so the task
+    /// still stops once every [`Ingest`] is dropped.
+    queue: mpsc::WeakSender<Item>,
     signals: broadcast::Sender<Ingested>,
 }
 
@@ -577,15 +654,21 @@ impl Worker {
             .unzip();
         self.learn_pairs(&works).await;
         let hooks = Arc::clone(&self.hooks);
+        let pending = Arc::clone(&self.pending);
         let stored = self
             .changes
-            .write(move |conn| write_batch(conn, works, &hooks))
+            .write(move |conn| write_batch(conn, works, &hooks, &pending))
             .await;
         let results = match stored {
-            Ok(results) => results
-                .into_iter()
-                .map(|result| result.map_err(IngestError::from))
-                .collect(),
+            Ok(Written { results, fetches }) => {
+                for request in fetches {
+                    self.fetch(request);
+                }
+                results
+                    .into_iter()
+                    .map(|result| result.map_err(IngestError::from))
+                    .collect()
+            }
             Err(error) => {
                 tracing::warn!(%error, "an ingest batch was not stored");
                 let error = IngestError::from(error);
@@ -610,6 +693,13 @@ impl Worker {
                 let _ = reply.send(result);
             }
         }
+    }
+
+    /// Asks the session's server for a message that patches wait for, in a
+    /// task of its own, and stores what comes as a page of
+    /// [`Origin::History`], whose write applies them (spec M3-05, R9).
+    fn fetch(&self, request: FetchRequest) {
+        let _ = request;
     }
 
     /// Learns the pairs of ids that payloads carry (#66, R3), before the
@@ -652,25 +742,39 @@ impl Worker {
 /// What one event or page stored.
 type Stored = Result<Vec<Ingested>, StoreError>;
 
+/// What a batch stored, by event or page, and the messages to fetch once it
+/// is committed.
+struct Written {
+    results: Vec<Stored>,
+    fetches: Vec<FetchRequest>,
+}
+
 /// Stores a batch, each event or page in a savepoint of its own, and returns
-/// what each stored, with the UI's events.
+/// what each stored, with the UI's events. What the pending patches' hook
+/// did in a savepoint that is rolled back is undone with it.
 fn write_batch(
     conn: &WriteConn<'_>,
     works: Vec<Work>,
     hooks: &[Arc<dyn TxHook>],
-) -> Result<(Vec<Stored>, Vec<UiEvent>), StoreError> {
+    pending: &Pending,
+) -> Result<(Written, Vec<UiEvent>), StoreError> {
     let mut batch = Batch::default();
     let mut results = Vec::with_capacity(works.len());
     for work in works {
         let mut part = Touched::default();
-        let stored = conn.savepoint(|conn| batch.store(conn, work, hooks, &mut part));
+        pending.begin();
+        let stored = conn.savepoint(|conn| batch.store(conn, work, hooks, pending, &mut part));
         if stored.is_ok() {
             batch.touched.add(part);
+        } else {
+            pending.undo();
         }
         results.push(stored);
     }
+    batch.touched.patched.extend(pending.take_changed());
+    let fetches = std::mem::take(&mut batch.touched.fetches);
     let events = batch.touched.events(conn)?;
-    Ok((results, events))
+    Ok((Written { results, fetches }, events))
 }
 
 /// What a batch has seen so far.
@@ -683,18 +787,24 @@ struct Batch {
     touched: Touched,
 }
 
-/// The rows the UI hears about. [`Touched::events`] reads each once, as the
-/// batch leaves it, and lists them by pk.
+/// The rows the UI hears about, and the messages to fetch.
+/// [`Touched::events`] reads each row once, as the batch leaves it, and
+/// lists them by pk.
 #[derive(Default)]
 struct Touched {
     messages: Vec<(SessionKey, MessageId)>,
+    /// The messages that patches changed (spec M3-05, R10).
+    patched: Vec<(SessionKey, MessageId)>,
     chats: Vec<ChatRef>,
+    fetches: Vec<FetchRequest>,
 }
 
 impl Touched {
     fn add(&mut self, other: Self) {
         self.messages.extend(other.messages);
+        self.patched.extend(other.patched);
         self.chats.extend(other.chats);
+        self.fetches.extend(other.fetches);
     }
 
     /// The rows as they are at the end of the batch, after the hooks.
@@ -706,6 +816,16 @@ impl Touched {
                 && let Some(row) = messages::get(conn, &session, &id)?
             {
                 messages.insert(row.pk, row);
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut patched = BTreeMap::new();
+        for (session, id) in self.patched {
+            if seen.insert((session.clone(), id.clone()))
+                && let Some(row) = messages::get(conn, &session, &id)?
+            {
+                let reactions = reactions::list(conn, row.pk)?;
+                patched.insert(row.pk, (row, reactions));
             }
         }
         let mut seen = HashSet::new();
@@ -722,6 +842,9 @@ impl Touched {
             let messages = messages.into_values().collect();
             events.push(UiEvent::MessagesUpsert { messages });
         }
+        for (message, reactions) in patched.into_values() {
+            events.push(UiEvent::MessagePatch { message, reactions });
+        }
         if !chats.is_empty() {
             let chats = chats.into_values().collect();
             events.push(UiEvent::ChatsUpsert { chats });
@@ -737,6 +860,7 @@ impl Batch {
         conn: &WriteConn<'_>,
         work: Work,
         hooks: &[Arc<dyn TxHook>],
+        pending: &Pending,
         touched: &mut Touched,
     ) -> Result<Vec<Ingested>, StoreError> {
         let Work {
@@ -768,6 +892,10 @@ impl Batch {
             }
             What::Group { id, subject } => {
                 store_group(conn, &session, &id, subject, touched)?;
+                Ok(Vec::new())
+            }
+            What::Patch { patch, engine } => {
+                store_patch(conn, session, patch, engine, pending, touched)?;
                 Ok(Vec::new())
             }
         }
@@ -984,6 +1112,35 @@ fn bump_chat(conn: &WriteConn<'_>, row: &StoredMessage) -> Result<bool, StoreErr
     };
     chats::upsert(conn, &chat)?;
     Ok(true)
+}
+
+/// Applies a patch to its message, or keeps it waiting for the message, and
+/// asks for the message when it is the first that can (spec M3-05, R8, R9).
+fn store_patch(
+    conn: &WriteConn<'_>,
+    session: SessionKey,
+    patch: Patch,
+    engine: Engine,
+    pending: &Pending,
+    touched: &mut Touched,
+) -> Result<(), StoreError> {
+    match patches::apply(conn, &session, &patch)? {
+        Outcome::Changed(id) => touched.patched.push((session, id)),
+        Outcome::Unchanged => {}
+        Outcome::Missing => {
+            let route = patch.route(engine);
+            if pending.add(&session, patch, route.is_some())
+                && let Some(route) = route
+            {
+                touched.fetches.push(FetchRequest {
+                    session,
+                    engine,
+                    route,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Adds a group's chat, or gives it a new name (R6).

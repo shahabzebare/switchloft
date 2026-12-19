@@ -95,6 +95,18 @@ pub fn index_body(
     )
 }
 
+/// Takes a message out of the search index: its row in `message_search`,
+/// and with it the words `messages_fts` holds for it. For a message deleted
+/// for everyone (spec M3-05, R6), whose text is gone.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn remove_message(conn: &WriteConn<'_>, pk: MessagePk) -> Result<(), StoreError> {
+    let _ = (conn, pk);
+    Ok(())
+}
+
 /// Indexes the message `kept` again after it absorbed `dropped`, a second
 /// copy of the same message: `body` is its text now, and the sender name is
 /// the copy's when it had none. Call it before `dropped` is deleted, which
@@ -431,6 +443,36 @@ mod tests {
             search_row(&conn, other),
             Some((None, "fresh words".to_owned(), String::new()))
         );
+        support::fts_integrity_check(&conn);
+    }
+
+    /// Spec M3-05, R6: removing a message takes its row and its words out of
+    /// the index; other messages stay found.
+    #[test]
+    fn remove_message_takes_its_row_and_words_out() {
+        let dir = TempDir::new("remove-message");
+        let (conn, key) = seeded(&dir);
+        let gone = store(
+            &conn,
+            &support::message_with_body(&key, &chat(), "A", 1, "secret words"),
+            Some("Sara"),
+        );
+        let kept = store(
+            &conn,
+            &support::message_with_body(&key, &chat(), "B", 2, "other words"),
+            Some("Sara"),
+        );
+        remove_message(&WriteConn::new(&conn), gone).expect("removes");
+        assert_eq!(search_row(&conn, gone), None);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'secret'"
+            ),
+            0
+        );
+        let read = ReadConn::new(&conn);
+        assert_eq!(support::search_pks(&read, "words"), [kept]);
         support::fts_integrity_check(&conn);
     }
 

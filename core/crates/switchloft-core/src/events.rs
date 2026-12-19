@@ -20,6 +20,7 @@ use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
 
 pub use switchloft_store::repo::chats::StoredChat;
 pub use switchloft_store::repo::messages::StoredMessage;
+pub use switchloft_store::repo::reactions::Reaction;
 pub use switchloft_store::repo::servers::Server;
 
 use crate::servers::ServerState;
@@ -89,6 +90,17 @@ pub enum UiEvent {
     MessagesUpsert {
         /// The messages as they are stored now.
         messages: Vec<StoredMessage>,
+    },
+    /// This message's ticks, text, deletion, reactions or group receipts
+    /// changed (spec M3-05, R10). A burst for one message within ingest's
+    /// batch window is one of these.
+    MessagePatch {
+        /// The message as it is stored now.
+        message: StoredMessage,
+        /// Its reactions, as [`reactions::list`] gives them.
+        ///
+        /// [`reactions::list`]: switchloft_store::repo::reactions::list
+        reactions: Vec<Reaction>,
     },
     /// This chat is gone.
     ChatRemoved {

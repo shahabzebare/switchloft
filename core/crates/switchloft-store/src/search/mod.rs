@@ -44,7 +44,7 @@ mod query;
 mod corpus_tests;
 
 pub(crate) use index::{IndexMarker, ensure_current, index_merged};
-pub use index::{index_body, index_message};
+pub use index::{index_body, index_message, remove_message};
 pub use normalize::{NORMALIZE_VERSION, NormalizeOptions, normalize_for_search};
 pub use query::{
     MAX_QUERY_CHARS, MAX_QUERY_TERMS, SNIPPET_END, SNIPPET_START, SearchHit, SearchQuery, search,

@@ -490,6 +490,193 @@ async fn a_message_from_the_socket_lands_in_the_store() {
     assert_eq!(stored.message.chat_id.to_string(), ENGLISH_CHAT);
 }
 
+// ---- Patches (spec M3-05) -----------------------------------------------------
+
+/// The core with a server added on a mock that runs `engine`, once the
+/// server's socket is open. `before` runs on the mock before the server is
+/// added: what it sends then reaches no socket.
+async fn connected_to(
+    dir: &TempDir,
+    engine: waha_mock::Engine,
+    before: impl FnOnce(&MockHandle),
+) -> (App, mpsc::Receiver<UiEvent>, MockHandle, ServerId) {
+    let (app, mut events) = start(dir).await;
+    let config = MockConfig {
+        engine,
+        ..MockConfig::default()
+    };
+    let mock = MockServer::start(config).await.expect("the mock starts");
+    before(&mock);
+    let added = within("the add", app.servers().add(add(&mock), |_, _| {}))
+        .await
+        .expect("adds");
+    within("the socket opens", async {
+        loop {
+            let event = events.recv().await.expect("the core runs");
+            if matches!(&event, UiEvent::ServerChanged { server }
+                if server.state == Some(ServerState::Connected))
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    (app, events, mock, added.id)
+}
+
+/// The edit of a message the core never stored: `editedMessageId` is
+/// `bare`, and the edit's own id is the action's.
+fn edit_of(mock: &MockHandle, bare: &str, body: &str) -> Value {
+    use waha_mock::seed::{ENGLISH_CHAT, ME};
+    json!({
+        "id": format!("false_{ENGLISH_CHAT}_3EB0EDITACTION"), "timestamp": mock.now_ms() / 1000,
+        "from": ENGLISH_CHAT, "fromMe": false, "to": ME, "body": body, "hasMedia": false,
+        "editedMessageId": bare, "_data": {},
+    })
+}
+
+/// The message `bare` in the mock's English chat.
+fn original(mock: &MockHandle, bare: &str) -> Value {
+    use waha_mock::seed::{ENGLISH_CHAT, ME};
+    json!({
+        "id": format!("false_{ENGLISH_CHAT}_{bare}"), "timestamp": mock.now_ms() / 1000 - 60,
+        "from": ENGLISH_CHAT, "fromMe": false, "to": ME, "body": "as first sent",
+        "hasMedia": false, "_data": {},
+    })
+}
+
+/// The requests whose path names `bare`.
+fn asked_for(mock: &MockHandle, bare: &str) -> Vec<(String, String, Vec<(String, String)>)> {
+    mock.requests()
+        .into_iter()
+        .filter(|request| request.path.contains(bare))
+        .map(|request| (request.method, request.path, request.query))
+        .collect()
+}
+
+/// AC5 (R9): on GOWS, an edit and a reaction for a message the core never
+/// stored make one `chats/all/messages/{bareId}` call, without media. The
+/// message goes in, and both apply to it.
+#[tokio::test]
+async fn on_gows_an_uncached_edit_fetches_its_message_once_and_applies() {
+    use switchloft_store::repo::{messages, reactions};
+    use waha_mock::seed::{ENGLISH_CHAT, ME};
+    use waha_types::MessageId;
+
+    let bare = "3EB0UNCACHED01";
+    let dir = TempDir::new();
+    let (app, mut events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |mock| {
+        mock.emit(SESSION, "message.any", original(mock, bare))
+            .expect("the mock stores the message");
+    })
+    .await;
+    let id = format!("false_{ENGLISH_CHAT}_{bare}");
+    mock.emit(
+        SESSION,
+        "message.edited",
+        edit_of(&mock, bare, "edited on the phone"),
+    )
+    .expect("emits");
+    mock.emit(
+        SESSION,
+        "message.reaction",
+        json!({
+            "id": format!("false_{ENGLISH_CHAT}_3EB0REACTION"), "from": ENGLISH_CHAT,
+            "fromMe": false, "participant": ENGLISH_CHAT, "to": ME,
+            "timestamp": mock.now_ms() / 1000, "reaction": { "text": "👍", "messageId": id },
+        }),
+    )
+    .expect("emits");
+
+    let wanted = MessageId::parse(&id).expect("an id");
+    within("both patches", async {
+        loop {
+            let event = events.recv().await.expect("the core runs");
+            if let UiEvent::MessagePatch { message, reactions } = &event
+                && message.message.id == wanted
+                && message.message.body.as_deref() == Some("edited on the phone")
+                && reactions.len() == 1
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    let key = SessionKey {
+        server,
+        name: SESSION.to_owned(),
+    };
+    let (stored, reactions) = app
+        .store
+        .read(move |conn| {
+            let row = messages::get(conn, &key, &wanted)?.expect("stored");
+            let reactions = reactions::list(conn, row.pk)?;
+            Ok((row, reactions))
+        })
+        .await
+        .expect("reads");
+    assert_eq!(stored.message.edited_at, Some(mock.now_ms() / 1000));
+    assert_eq!(reactions[0].emoji, "👍");
+    assert_eq!(
+        asked_for(&mock, bare),
+        [(
+            "GET".to_owned(),
+            format!("/api/{SESSION}/chats/all/messages/{bare}"),
+            vec![
+                ("downloadMedia".to_owned(), "false".to_owned()),
+                ("merge".to_owned(), "true".to_owned())
+            ],
+        )]
+    );
+}
+
+/// AC5 (R9): on WEBJS, an edit for a message the core never stored asks
+/// nothing: WEBJS has no bare-id lookup. It applies when the message comes.
+#[tokio::test]
+async fn on_webjs_an_uncached_edit_waits_for_its_message_without_a_call() {
+    use switchloft_store::repo::messages;
+    use waha_mock::seed::ENGLISH_CHAT;
+    use waha_types::MessageId;
+
+    let bare = "3EB0UNCACHED02";
+    let dir = TempDir::new();
+    let (app, mut events, mock, server) =
+        connected_to(&dir, waha_mock::Engine::Webjs, |_| {}).await;
+    mock.emit(
+        SESSION,
+        "message.edited",
+        edit_of(&mock, bare, "edited on the phone"),
+    )
+    .expect("emits");
+    mock.emit(SESSION, "message.any", original(&mock, bare))
+        .expect("emits");
+    let id = MessageId::parse(&format!("false_{ENGLISH_CHAT}_{bare}")).expect("an id");
+    let wanted = id.clone();
+    within("the message", async {
+        loop {
+            let event = events.recv().await.expect("the core runs");
+            if let UiEvent::MessagesUpsert { messages } = &event
+                && messages.iter().any(|row| row.message.id == wanted)
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    let key = SessionKey {
+        server,
+        name: SESSION.to_owned(),
+    };
+    let stored = app
+        .store
+        .read(move |conn| messages::get(conn, &key, &id))
+        .await
+        .expect("reads")
+        .expect("stored");
+    assert_eq!(stored.message.body.as_deref(), Some("edited on the phone"));
+    assert_eq!(asked_for(&mock, bare), []);
+}
+
 // ---- Settings -------------------------------------------------------------------
 
 /// R1: the user's settings. What the core keeps in the same table can't be
