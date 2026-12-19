@@ -925,6 +925,43 @@ async fn a_copy_without_a_body_keeps_the_stored_text() {
     assert_eq!(h.found("kept").await, [row.pk]);
 }
 
+/// R3, R4: a REST page fetched without `downloadMedia` (servers before
+/// 2026.8.2, research apps-integrations-releases) says `hasMedia: true` and
+/// has no `media`. Alone it is stored as `unknown` with media. It never
+/// replaces the kind a socket copy gave, nor clears the media flag.
+#[tokio::test]
+async fn a_page_with_media_but_no_media_object_keeps_a_known_kind() {
+    let h = Harness::new().await;
+    let alone = format!("false_{CONTACT}_HM1");
+    let bare = |id: &str, ts: i64| {
+        wa_message(json!({
+            "id": id, "timestamp": ts, "body": null, "hasMedia": true,
+            "ack": 3, "ackName": "READ",
+        }))
+    };
+    h.page(Origin::History, vec![bare(&alone, 90)]).await;
+    let row = h.message(&alone).await.expect("stored").message;
+    assert_eq!(row.kind, "unknown");
+    assert!(row.has_media);
+
+    let known = format!("false_{CONTACT}_HM2");
+    h.live(any(wa_message(json!({
+        "id": known, "timestamp": 91, "body": null, "hasMedia": true,
+        "media": { "url": null, "mimetype": "image/jpeg" },
+    }))))
+    .await;
+    h.settle().await;
+    assert_eq!(
+        h.message(&known).await.expect("stored").message.kind,
+        "image"
+    );
+    h.page(Origin::History, vec![bare(&known, 91)]).await;
+    let row = h.message(&known).await.expect("stored").message;
+    assert_eq!(row.kind, "image", "unknown never replaces a known kind");
+    assert!(row.has_media);
+    assert_eq!(row.ack, Some(Ack::Read), "the ack rises");
+}
+
 /// R4, as M3-03 does when two chats merge (`fold_messages`): a message
 /// deleted for everyone whose text is gone gets none of its content back
 /// from a later copy. Not its text (in `raw_json`), its quote, its location
