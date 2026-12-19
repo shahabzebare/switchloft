@@ -835,7 +835,8 @@ async fn a_temporarily_banned_session_has_its_failure_as_it_was_sent() {
 
 /// AC4 (R8): the detail of a session whose config has a proxy password and a
 /// webhook's HMAC key holds neither, and no API key, also when it is
-/// serialized whole.
+/// serialized whole. Since WAHA 2026.11.1 the proxy's server can hold a user
+/// name and password too (the owner's note on #46, from #200).
 #[tokio::test]
 async fn the_detail_holds_no_secret_of_the_config() {
     let mock = mock().await;
@@ -849,7 +850,11 @@ async fn the_detail_holds_no_secret_of_the_config() {
     stored_at(&mut stream, working, mock.now_ms(), "the resync").await;
     let config = json!({
         "metadata": { "team": "sales" },
-        "proxy": { "server": "proxy:3128", "username": "me", "password": "PROXY-PASSWORD-9" },
+        "proxy": {
+            "server": "http://PROXY-USER-9:PROXY-INLINE-9@proxy:3128",
+            "username": "me",
+            "password": "PROXY-PASSWORD-9"
+        },
         "webhooks": [{ "url": "https://example.com/hook", "hmac": { "key": "HMAC-KEY-9" } }]
     });
     dir.sql(&format!(
@@ -863,6 +868,8 @@ async fn the_detail_holds_no_secret_of_the_config() {
     let serialized = serde_json::to_string(&detail).expect("serializes");
     for secret in [
         "PROXY-PASSWORD-9",
+        "PROXY-INLINE-9",
+        "PROXY-USER-9",
         "HMAC-KEY-9",
         "proxy:3128",
         "example.com/hook",

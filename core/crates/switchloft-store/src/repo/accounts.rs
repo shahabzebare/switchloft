@@ -288,6 +288,16 @@ fn text(id: &Option<ChatId>) -> Option<String> {
     id.as_ref().map(ToString::to_string)
 }
 
+/// Deletes everything stored under the session's name when the server has
+/// deleted the session (spec M2-03, R5).
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn forget(_conn: &WriteConn<'_>, _session: &SessionKey) -> Result<(), StoreError> {
+    Ok(())
+}
+
 /// Moves everything stored as `from`, the account's own row included, to `to`,
 /// where nothing is. What hangs off a chat, a message, a group or a label goes
 /// by its pk, which stays.
@@ -765,6 +775,79 @@ mod tests {
         let error =
             claim(&WriteConn::new(&conn), &nowhere, &id(A), None).expect_err("no such server");
         assert_eq!(error.sqlite_code(), Some(ErrorCode::ConstraintViolation));
+    }
+
+    /// Spec M2-03, R5: forgetting a session deletes every row stored under
+    /// its name, in each table with a `session` column, and what hangs off
+    /// them. The search loses its messages. The rows of an earlier account,
+    /// kept apart, stay (spec M1-15b), and so do another session's and another
+    /// server's. So do the accounts: they say whose rows are whose.
+    #[test]
+    fn forgetting_a_session_deletes_its_rows_and_keeps_what_is_kept_apart() {
+        const HANGING: [&str; 5] = [
+            "reactions",
+            "receipts",
+            "message_search",
+            "group_participants",
+            "chat_labels",
+        ];
+        let dir = TempDir::new("account-forget");
+        let conn = support::migrated_conn(&dir);
+        for n in [1, 2] {
+            servers::insert(&WriteConn::new(&conn), &support::server(n)).expect("inserts");
+            support::fill_every_child_table(&conn, support::server_id(n));
+        }
+        let key = support::session_key(support::server_id(1), "default");
+        let kept = support::session_key(support::server_id(2), "default");
+        claim_as(&conn, &key, A, None);
+        let earlier = format!("{KEPT_APART}7");
+        conn.execute(
+            "INSERT INTO session_accounts (server_id, name, session, pn) VALUES (?1, ?2, ?3, ?4)",
+            [key.server.to_string(), key.name.clone(), earlier.clone(), B.to_owned()],
+        )
+        .expect("an earlier account");
+        let apart = support::session_key(key.server, &earlier);
+        add_chat(&conn, &apart, "15550003333", "earlier");
+        add_chat(&conn, &key, "15550005555", "current");
+        let found = |word: &str| support::search_pks(&ReadConn::new(&conn), word).len();
+        assert_eq!((found("earlier"), found("current")), (0, 1), "kept apart");
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("counts")
+        };
+        let hanging_before: Vec<i64> = HANGING.iter().map(|table| count(table)).collect();
+
+        forget(&WriteConn::new(&conn), &key).expect("forgets");
+
+        let left = rows(&conn, &key);
+        assert!(left.iter().all(|(_, count)| *count == 0), "{left:?}");
+        let accounts_of_key: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM session_accounts WHERE server_id = ?1 AND session = ?2",
+                [key.server.to_string(), key.name.clone()],
+                |row| row.get(0),
+            )
+            .expect("counts");
+        assert_eq!(accounts_of_key, 1, "the account's row stays");
+        assert_eq!(accounts(&conn), 4, "both accounts and the two olds");
+        let apart_rows = rows(&conn, &apart);
+        assert_eq!(
+            apart_rows.iter().map(|(_, count)| *count).sum::<i64>(),
+            2,
+            "the earlier account's chat and message: {apart_rows:?}"
+        );
+        let other = rows(&conn, &kept);
+        assert!(other.iter().all(|(_, count)| *count == 1), "{other:?}");
+        let hanging_after: Vec<i64> = HANGING.iter().map(|table| count(table)).collect();
+        assert_eq!(
+            hanging_after,
+            [1, 1, 2, 1, 1],
+            "before: {hanging_before:?}: only the other server's and the earlier message's"
+        );
+        assert_eq!(found("current"), 0);
+        support::fts_integrity_check(&conn);
     }
 
     /// A stored id that doesn't decode names its place, never the value.

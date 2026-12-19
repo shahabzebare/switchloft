@@ -1280,10 +1280,9 @@ async fn a_failed_request_changes_nothing() {
     }
 }
 
-/// R8 with spec M1-15b: after a Delete the row is gone, and the count with
-/// it. The chats stay with the server, kept by account: they come back only
-/// with their own account. A STOPPED that comes late doesn't bring the
-/// session back.
+/// R8: after a Delete the row is gone, and the count with it. A STOPPED that
+/// comes late doesn't bring the session back. Spec M2-03, R5: the session's
+/// chats go too, so they don't come back with its account either.
 #[tokio::test]
 async fn a_deleted_session_is_gone_and_a_late_stopped_does_not_bring_it_back() {
     let db = Db::new().await;
@@ -1303,10 +1302,11 @@ async fn a_deleted_session_is_gone_and_a_late_stopped_does_not_bring_it_back() {
         .await;
     assert_eq!(db.names().await, [""; 0], "a late STOPPED");
 
+    assert_eq!(db.chats().await, [""; 0], "deleted");
     db.list(listed(json!({ "me": { "id": OTHER } }))).await;
     assert_eq!(db.chats().await, [""; 0], "another account");
     db.list(listed(json!({ "me": { "id": ME } }))).await;
-    assert_eq!(db.chats().await, ["mine"], "the same account");
+    assert_eq!(db.chats().await, [""; 0], "the same account");
 }
 
 /// R8: a list that is on its way when a Delete lands can be older than the
@@ -1768,6 +1768,48 @@ async fn a_delete_removes_the_history_and_tells_the_ui_once() {
         session: db.key("default"),
     };
     assert_eq!(told(&mut events), [removed]);
+}
+
+/// R5: a Delete removes every row stored under the session's name with the
+/// row, in the same write: its chats, also from the unified inbox. Another
+/// session's chats and those of an earlier account, kept apart, stay.
+#[tokio::test]
+async fn a_delete_removes_the_sessions_chats_and_keeps_the_others() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let names = |filter: ChatFilter| {
+        let reading = db.store.read(move |conn| chats::page(conn, &filter, None, 100));
+        async {
+            let page = reading.await.expect("reads");
+            let names = page.items.into_iter().filter_map(|stored| stored.chat.name);
+            names.collect::<Vec<_>>()
+        }
+    };
+    let of_default = || ChatFilter::Session(db.key("default"));
+    db.list(listed(json!({ "status": "WORKING", "me": { "id": OTHER } })))
+        .await;
+    db.add_chat("the earlier account's").await;
+    db.list(listed(json!({ "status": "WORKING", "me": { "id": ME } })))
+        .await;
+    db.add_chat("mine").await;
+    let work = chat_named(db.key("work"), "work's");
+    db.write(move |conn| chats::upsert(conn, &work)).await;
+    assert_eq!(names(of_default()).await, ["mine"]);
+
+    let heard = live.heard("default");
+    db.answer(&mut live, Call::Delete, heard, Ok(Answer::Deleted))
+        .await
+        .expect("deletes");
+    assert_eq!(names(of_default()).await, [""; 0]);
+    assert_eq!(names(ChatFilter::All).await, ["work's"]);
+
+    db.list(listed(json!({ "status": "WORKING", "me": { "id": OTHER } })))
+        .await;
+    assert_eq!(
+        names(of_default()).await,
+        ["the earlier account's"],
+        "kept apart"
+    );
 }
 
 // ---- The detail (spec M2-03, R6 to R8) ----------------------------------------------
