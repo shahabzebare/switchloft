@@ -15,7 +15,8 @@ import 'package:switchloft/src/rust/api/spike.dart';
 // P0-13 (#14), R1 to R3: mixed Arabic and English bubbles in both app
 // directions, with the real fonts from assets/fonts/. Made and compared on
 // Linux only, because text renders differently on each OS: CI's Linux job
-// compares them, and `spike-builds.yml` makes them (--update-goldens).
+// compares them, and CI's manual run with update_goldens makes them
+// (--update-goldens; see ci.yml).
 //
 // The run takes the Windows path for emoji (R4), so the bundled flags font
 // draws the flags. Other emoji show as boxes: the test renderer has no

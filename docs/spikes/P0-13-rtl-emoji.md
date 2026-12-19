@@ -36,7 +36,7 @@ The test loads the fonts from `app/assets/fonts/` (Inter, Noto Sans Arabic, JetB
 | Light | ![light, LTR](../../app/test/goldens/rtl_bubbles/light_ltr.png) | ![light, RTL](../../app/test/goldens/rtl_bubbles/light_rtl.png) |
 | Dark | ![dark, LTR](../../app/test/goldens/rtl_bubbles/dark_ltr.png) | ![dark, RTL](../../app/test/goldens/rtl_bubbles/dark_rtl.png) |
 
-- **Linux only.** Text renders differently on each OS, so the images are made and compared on Linux. The test is tagged `golden` and runs only on Linux (`@TestOn('linux')`). CI's Linux job compares the images. **Actions → Spike builds** makes them (`--update-goldens`) and uploads them as the `switchloft-goldens-<commit>` artifact.
+- **Linux only.** Text renders differently on each OS, so the images are made and compared on Linux. The test is tagged `golden` and runs only on Linux (`@TestOn('linux')`). CI's Linux job compares the images. CI's manual run with `update_goldens` makes them (`--update-goldens`) and uploads them as the `switchloft-goldens-<commit>` artifact; until M1-18 (#38), **Actions → Spike builds** did.
 - **The Windows emoji path.** The test takes that path (R4), so the bundled font draws the flags.
 - **Other emoji are boxes.** The test renderer has no system emoji font; in the app, the system font draws them on every OS.
 - **Times are in UTC,** the time zone of CI's runners.
@@ -115,7 +115,7 @@ Without a `Material` (or `Scaffold`) above it, `Text` gets Flutter's debug fallb
 
 - **Fonts:** `python3 -m venv .venv && .venv/bin/pip install 'fonttools==4.60.2'`, then `.venv/bin/python -I tools/fonts/build_emoji_flags.py <empty-download-dir>`.
 - **Goldens:**
-  1. **Actions → Spike builds → Run workflow** on the branch.
+  1. `gh workflow run ci.yml --ref <branch> -f update_goldens=true`, or **Actions → CI → Run workflow** on the branch with `update_goldens` ticked.
   2. Download the `switchloft-goldens-<commit>` artifact.
-  3. Copy its `rtl_bubbles/` folder into `app/test/goldens/`.
+  3. Unzip it into `app/test/`: its `goldens/rtl_bubbles/` folder holds these images.
 - **The flags page:** `just run`, or a spike build, then **Spikes → Emoji flags (P0-13)**.
