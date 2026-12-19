@@ -34,15 +34,16 @@ Every file is scrubbed before it is written, and scrubbing is the default: a val
 - MIME types, which the sender's app sets, the extension of a file name, and engine `type` values with the numbers that go with them (up to 99,999);
 - the form of an id (its suffix, its device number and how many digits it has) and of a text (its lines, formatting and number of words).
 
-**What stays, but moved back:** times. The read path orders messages by them, so a capture keeps the times of messages and events, `lastSeen` (when a contact was last online), and the other times WAHA sends as numbers: `timestamp`, `timestampMs`, `messageTimestamp`, `conversationTimestamp`, `timeEnforcementEnds`, `cycleStart` and `cycleEnd`, in seconds or milliseconds. But the captures are public, and exact times next to a public group's activity could hint at who sent what. So:
+**What stays, but moved back:** times. The read path orders messages by them, so a capture keeps the numbers in these fields, in seconds or milliseconds: `timestamp`, `timestampMs`, `messageTimestamp`, `conversationTimestamp`, `lastSeen` (when a contact was last online) and `timeEnforcementEnds` (when a timelock ends). A time under any other name becomes `0`, for example WEBJS's `_data.t` or a group's `creation`. But the captures are public, and exact times next to a public group's activity could hint at who sent what. So:
 
 - each run moves every time back by one random amount: from 400 days to just under 4,000 days (a little over a year to almost 11 years), in whole seconds. It is the same for every time in every file of the run, so the order of the messages and the gaps between them stay as they were. The date and the time of day don't;
-- the recorder draws the amount from the operating system when it starts, and keeps it only in memory. No file, log line or message holds it, so nobody can undo it, not you either;
+- the recorder draws the amount from the operating system when it starts, and keeps it only in memory. No file, log line or message holds it. But it is one amount for the whole run, so whoever knows the real time of any one captured event (you, your helper, a member of the group) can work it out, and with it every real time;
 - the capture date in `manifest.json` is moved the same way, so it is always more than a year before the day you recorded;
 - a time that the move would put before 2009 becomes `0`. With the longest move, that is any time before mid-December 2019;
 - the field names count in any case: GOWS's `Timestamp` is a time like `timestamp`;
 - a time with more than 6 decimals is rounded to 6;
-- times written as text, such as `2026-12-16T23:17:05+03:00`, are not kept: they all become `2026-01-01T00:00:00Z`.
+- a capping cycle's `cycleStart` and `cycleEnd` become `0`. A cycle starts and ends on calendar boundaries, such as midnight on the 1st of a month, so the gaps to it would give away the day and the time of every event;
+- times written as text, such as `2026-12-16T23:17:05+03:00`, are not kept: they all become `2026-01-01T00:00:00Z`. That is later than every moved time, so don't compare the two kinds.
 
 The gaps are real. Whoever knows when the messages of a chat were sent, for example in a public group, could still match a run of gaps against it.
 
