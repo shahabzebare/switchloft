@@ -880,6 +880,19 @@ async fn webjs_and_wpp_ask_only_for_a_reactions_message_by_its_full_id() {
     );
 }
 
+/// R9: a message that comes in the same batch as the edit that waited for it
+/// takes the edit there, and nobody asks the server for it.
+#[tokio::test(start_paused = true)]
+async fn a_message_in_the_same_batch_as_its_edit_is_not_asked_for() {
+    let h = Harness::new().await;
+    h.live(edit("A1", Some("SAMEBATCH"), "edited", 20)).await;
+    h.live(any(incoming("SAMEBATCH", 10, "first"))).await;
+    h.settle_unguarded().await;
+    let row = h.stored(&incoming_id("SAMEBATCH")).await.message;
+    assert_eq!(row.body.as_deref(), Some("edited"));
+    assert_eq!(h.fetches.asked(), []);
+}
+
 /// R9: the fetched message goes in as a page of `History`, and the patches
 /// that waited for it apply in that write.
 #[tokio::test]
