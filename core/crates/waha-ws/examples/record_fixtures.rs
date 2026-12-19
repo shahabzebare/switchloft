@@ -28,6 +28,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(USAGE_ERROR);
         }
     };
+    let check = cli::check_command(args.out.as_deref());
     let config = match config(args) {
         Ok(config) => config,
         Err(error) => {
@@ -65,7 +66,7 @@ async fn main() -> ExitCode {
         }
     };
     match result {
-        Ok(summary) => finished(&summary, &folder),
+        Ok(summary) => finished(&summary, &folder, &check),
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE
@@ -135,9 +136,9 @@ fn print_step(step: Progress) {
     }
 }
 
-fn finished(summary: &Summary, folder: &Path) -> ExitCode {
+fn finished(summary: &Summary, folder: &Path, check: &str) -> ExitCode {
     println!("{} files written under {}", summary.saved, folder.display());
-    println!("next: run `just check-fixtures`, then read every file before you commit it");
+    println!("next: run `{check}`, then read every file before you commit it");
     if summary.refused > 0 {
         eprintln!(
             "{} files were NOT saved, because they still held the API key or a blocked number",

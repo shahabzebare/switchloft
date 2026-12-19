@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tokio_tungstenite::tungstenite::http::Uri;
 use waha_types::Engine;
@@ -142,6 +142,12 @@ fn parse_engine(name: &str) -> Result<Engine, ArgsError> {
             "--engine must be WEBJS, NOWEB, GOWS or WPP".to_owned(),
         )),
     }
+}
+
+/// The command that checks what a run wrote to `out` (`--out`, or `None`
+/// for the repository's fixtures).
+pub fn check_command(_out: Option<&Path>) -> String {
+    "just check-fixtures".to_owned()
 }
 
 /// A warning when `server` is `http://` on another machine: the key and the
@@ -300,6 +306,17 @@ mod tests {
             let message = error(args);
             assert!(message.contains(part), "{args:?}: {message}");
         }
+    }
+
+    /// `just check-fixtures` checks the repository's folder only.
+    #[test]
+    fn the_check_to_run_next_looks_at_the_folder_written() {
+        assert_eq!(check_command(None), "just check-fixtures");
+        let elsewhere = check_command(Some(Path::new("/tmp/my fixtures")));
+        assert_eq!(
+            elsewhere,
+            "sh tools/checks/check-fixtures.sh '/tmp/my fixtures'"
+        );
     }
 
     #[test]
