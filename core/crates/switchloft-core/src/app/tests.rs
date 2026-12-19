@@ -351,9 +351,10 @@ async fn capabilities_go_by_the_server_and_the_sessions_config() {
 
 // ---- Events --------------------------------------------------------------------
 
-/// Nothing uses the messages of a socket yet, and a full channel would hold
-/// the socket up, and with it the sessions. So more events than the channel
-/// holds go through, and the last one still counts.
+/// Ingest stores a socket's messages and group events and ignores the rest
+/// (spec M3-04, R1); nothing uses presence events yet. A full channel would
+/// hold the socket up, and with it the sessions. So more of them than the
+/// channel holds go through, and the event after them still counts.
 #[tokio::test]
 async fn events_that_nothing_uses_yet_hold_no_socket_up() {
     let dir = TempDir::new();
@@ -391,6 +392,68 @@ async fn events_that_nothing_uses_yet_hold_no_socket_up() {
     let sessions = app.sessions(None).await.expect("lists");
     let names: Vec<_> = sessions.iter().map(|session| &session.key.name).collect();
     assert_eq!(names, [SESSION, STOPPED_SESSION]);
+}
+
+/// Spec M3-04, R1: a `message.any` from a server's socket goes through ingest
+/// into the store, and the UI hears about the message and its chat.
+#[tokio::test]
+async fn a_message_from_the_socket_lands_in_the_store() {
+    use switchloft_store::repo::messages;
+    use waha_mock::seed::{ENGLISH_CHAT, ME};
+    use waha_types::MessageId;
+
+    let dir = TempDir::new();
+    let (app, mut events) = start(&dir).await;
+    let mock = mock().await;
+    let added = within("the add", app.servers().add(add(&mock), |_, _| {}))
+        .await
+        .expect("adds");
+    let mut until = async |what: &str, found: &dyn Fn(&UiEvent) -> bool| {
+        within(what, async {
+            while !found(&events.recv().await.expect("the core runs")) {}
+        })
+        .await;
+    };
+    until("the socket opens", &|event| {
+        matches!(event, UiEvent::ServerChanged { server }
+            if server.state == Some(ServerState::Connected))
+    })
+    .await;
+
+    let id = format!("false_{ENGLISH_CHAT}_3EB0LIVE0001");
+    mock.emit(
+        SESSION,
+        "message.any",
+        json!({
+            "id": id, "timestamp": mock.now_ms() / 1000, "from": ENGLISH_CHAT,
+            "fromMe": false, "to": ME, "body": "straight from the socket",
+            "hasMedia": false, "_data": {},
+        }),
+    )
+    .expect("emits");
+    let message_id = MessageId::parse(&id).expect("an id");
+    let wanted = message_id.clone();
+    until("the message", &move |event| {
+        matches!(event, UiEvent::MessagesUpsert { messages }
+            if messages.iter().any(|row| row.message.id == wanted))
+    })
+    .await;
+    let key = SessionKey {
+        server: added.id,
+        name: SESSION.to_owned(),
+    };
+    let stored = app
+        .store
+        .read(move |conn| messages::get(conn, &key, &message_id))
+        .await
+        .expect("reads")
+        .expect("the message is stored");
+    assert_eq!(
+        stored.message.body.as_deref(),
+        Some("straight from the socket")
+    );
+    assert_eq!(stored.message.kind, "text");
+    assert_eq!(stored.message.chat_id.to_string(), ENGLISH_CHAT);
 }
 
 // ---- Settings -------------------------------------------------------------------

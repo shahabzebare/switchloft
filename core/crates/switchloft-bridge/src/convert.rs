@@ -90,7 +90,11 @@ pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
         core::UiEvent::SessionRemoved { session } => UiEvent::SessionRemoved(session_ref(session)),
         // Their variants come with the inbox (#71), and no function returns a
         // chat before that. Until then nothing is lost: the chats are stored.
-        core::UiEvent::ChatsUpsert { .. } | core::UiEvent::ChatRemoved { .. } => return None,
+        // Dart gets chats and messages with the inbox (#71) and the thread
+        // views, which bring their DTOs.
+        core::UiEvent::ChatsUpsert { .. }
+        | core::UiEvent::ChatRemoved { .. }
+        | core::UiEvent::MessagesUpsert { .. } => return None,
     })
 }
 

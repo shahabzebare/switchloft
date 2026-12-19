@@ -1,0 +1,101 @@
+{
+  "@@locale": "en",
+  "appName": "Switchloft",
+  "@appName": {
+    "description": "The app's name, shown as the wordmark. Never translate it: it is \"Switchloft\" in every language (brand/README.md)."
+  },
+  "tagline": "All your sessions under one roof.",
+  "@tagline": {
+    "description": "The brand tagline (brand/README.md), under the wordmark on the Inbox screen. A session is one WhatsApp account connected through a WAHA server."
+  },
+  "navInbox": "Inbox",
+  "@navInbox": {
+    "description": "Navigation rail item, shown as its tooltip and read by screen readers: the Inbox screen, with the chats from every session."
+  },
+  "navSessions": "Sessions",
+  "@navSessions": {
+    "description": "Navigation rail item, shown as its tooltip and read by screen readers: the Sessions screen, which lists the WhatsApp accounts (sessions) on every server."
+  },
+  "navServers": "Servers",
+  "@navServers": {
+    "description": "Navigation rail item, shown as its tooltip and read by screen readers: the Servers screen, which lists the WAHA servers the app connects to."
+  },
+  "navSettings": "Settings",
+  "@navSettings": {
+    "description": "Navigation rail item, shown as its tooltip and read by screen readers: the Settings screen."
+  },
+  "inboxEmptyTitle": "No chats yet",
+  "@inboxEmptyTitle": {
+    "description": "Heading on the Inbox screen while it has no chats."
+  },
+  "inboxEmptyMessage": "Chats from all your sessions will show here.",
+  "@inboxEmptyMessage": {
+    "description": "Line under the heading on the Inbox screen while it has no chats."
+  },
+  "sessionsEmptyTitle": "No sessions yet",
+  "@sessionsEmptyTitle": {
+    "description": "Heading on the Sessions screen while it has no sessions. A session is one WhatsApp account connected through a WAHA server."
+  },
+  "sessionsEmptyMessage": "Sessions from all your servers will show here, grouped by server.",
+  "@sessionsEmptyMessage": {
+    "description": "Line under the heading on the Sessions screen while it has no sessions."
+  },
+  "serversEmptyTitle": "No servers yet",
+  "@serversEmptyTitle": {
+    "description": "Heading on the Servers screen while no server has been added."
+  },
+  "serversEmptyMessage": "The WAHA servers you add will show here, with their health.",
+  "@serversEmptyMessage": {
+    "description": "Line under the heading on the Servers screen while no server has been added. WAHA is a product name: keep it in Latin letters. Health: whether each server works."
+  },
+  "settingsTitle": "Settings",
+  "@settingsTitle": {
+    "description": "Heading of the Settings screen."
+  },
+  "settingsEmptyMessage": "Appearance, language, notifications and privacy will show here.",
+  "@settingsEmptyMessage": {
+    "description": "Line under the heading of the Settings screen while it has no settings yet."
+  },
+  "spikesEntry": "Spikes",
+  "@spikesEntry": {
+    "description": "Debug builds only: the button on the Inbox screen that opens the Phase 0 experiment pages (spikes). Removed with them by #73."
+  },
+  "coreStarting": "Core starting",
+  "@coreStarting": {
+    "description": "Status line at the bottom of the window while the app's core (its engine, written in Rust) starts."
+  },
+  "coreReady": "Core ready · {count, plural, one{{count} server} other{{count} servers}}",
+  "@coreReady": {
+    "description": "Status line at the bottom of the window once the app's core (its engine) has started: how many WAHA servers it knows.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "2"
+      }
+    }
+  },
+  "coreError": "Core error: {code} ({message})",
+  "@coreError": {
+    "description": "Status line at the bottom of the window when the app's core (its engine) reports an error. The code and the message come from the core in English, for bug reports: keep them as they are.",
+    "placeholders": {
+      "code": {
+        "type": "String",
+        "example": "store"
+      },
+      "message": {
+        "type": "String",
+        "example": "database is locked"
+      }
+    }
+  },
+  "coreErrorOther": "Core error: {error}",
+  "@coreErrorOther": {
+    "description": "Status line at the bottom of the window when the app's core (its engine) fails in a way it has no error code for. The error comes from the app in English.",
+    "placeholders": {
+      "error": {
+        "type": "String",
+        "example": "StateError: the core is not running"
+      }
+    }
+  }
+}

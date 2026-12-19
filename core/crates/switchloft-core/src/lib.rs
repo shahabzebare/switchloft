@@ -12,6 +12,9 @@
 //!
 //! [`servers`] adds, edits, removes and connects WAHA servers (Plan §4.9,
 //! §6.2), and [`sessions`] keeps their sessions and acts on them.
+//!
+//! [`sync`] gets messages into the store: [`sync::ingest`] is the one way in
+//! (Plan §6.4).
 
 pub mod app;
 pub mod caps;
@@ -20,6 +23,7 @@ pub mod normalize;
 pub mod servers;
 pub mod sessions;
 pub mod sleep;
+pub mod sync;
 
 // For the bridge, which depends on this crate only (Plan §2).
 pub use switchloft_store::{SCHEMA_VERSION, StoreError};

@@ -5,8 +5,9 @@
 //! variants it needs.
 //!
 //! One channel carries them all: whoever starts the core makes it, gives its
-//! sender to [`Servers`](crate::servers::Servers) and
-//! [`Normalizer`](crate::normalize::Normalizer), and reads the other end.
+//! sender to [`Servers`](crate::servers::Servers),
+//! [`Normalizer`](crate::normalize::Normalizer) and
+//! [`Ingest`](crate::sync::ingest::Ingest), and reads the other end.
 
 use std::fmt;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use tracing::Instrument;
 use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
 
 pub use switchloft_store::repo::chats::StoredChat;
+pub use switchloft_store::repo::messages::StoredMessage;
 pub use switchloft_store::repo::servers::Server;
 
 use crate::servers::ServerState;
@@ -81,6 +83,12 @@ pub enum UiEvent {
     ChatsUpsert {
         /// The chats as they are stored now.
         chats: Vec<StoredChat>,
+    },
+    /// These messages are new or changed (spec M3-04, R8). Each one is in the
+    /// list once.
+    MessagesUpsert {
+        /// The messages as they are stored now.
+        messages: Vec<StoredMessage>,
     },
     /// This chat is gone.
     ChatRemoved {

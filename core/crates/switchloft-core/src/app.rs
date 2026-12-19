@@ -2,8 +2,9 @@
 //! Plan §4.10).
 //!
 //! [`App::start`] opens the database and puts the parts together: the
-//! capability registry, the normalizer and the servers with their sockets.
-//! It returns the one channel that says what changed ([`UiEvent`]).
+//! capability registry, the normalizer, ingest and the servers with their
+//! sockets, whose events ingest stores (spec M3-04). It returns the one
+//! channel that says what changed ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
 //! gives one back. A session's stored config, which can hold a proxy password,
@@ -21,15 +22,18 @@ use switchloft_store::search::NORMALIZE_SETTINGS_KEY;
 use switchloft_store::{Store, StoreError};
 use switchloft_sys::secrets::{KeyRef, Secret, SecretError, SecretStore};
 use tokio::sync::{mpsc, watch};
+use tracing::Instrument;
 use waha_types::{ServerId, SessionKey};
+use waha_ws::WsOutput;
 
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
-use crate::events::{ChatRef, SessionView, UiEvent};
+use crate::events::{Changes, ChatRef, SessionView, UiEvent};
 use crate::normalize::Normalizer;
-use crate::servers::Servers;
+use crate::servers::{ServerOutput, Servers};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
 };
+use crate::sync::ingest::Ingest;
 
 /// How many events may wait for the UI's side of the channel.
 const EVENT_CAPACITY: usize = 1024;
@@ -193,12 +197,13 @@ impl App {
         let caps = Arc::new(Caps::new());
         let (sender, events) = mpsc::channel(EVENT_CAPACITY);
         let normalizer = Normalizer::new(store.clone(), sender.clone());
+        // No hook yet: unread counts (#70) and waiting patches (#68) add
+        // theirs.
+        let changes = Changes::new(store.clone(), sender.clone());
+        let ingest = Ingest::start(changes, normalizer.clone(), Vec::new());
         let (servers, outputs) =
             Servers::new(store.clone(), keys.0, Arc::clone(&caps), normalizer, sender);
-        // Nothing uses the messages of the sockets yet. Without a receiver
-        // they are dropped once the sessions have been updated, and a full
-        // channel can't hold the sockets up.
-        drop(outputs);
+        tokio::spawn(feed(outputs, ingest).in_current_span());
         servers.load_caps().await;
         let app = Self {
             store,
@@ -326,6 +331,17 @@ impl App {
     /// What the window shows, now and after each change.
     pub fn window(&self) -> watch::Receiver<WindowState> {
         self.window.subscribe()
+    }
+}
+
+/// Hands what every socket sends to ingest, in order (spec M3-04, R1).
+/// Ingest takes the events it stores and ignores the rest: nothing else uses
+/// them yet. It ends with the sockets.
+async fn feed(mut outputs: mpsc::Receiver<ServerOutput>, ingest: Ingest) {
+    while let Some(ServerOutput { server, output }) = outputs.recv().await {
+        if let WsOutput::Event(envelope) = output {
+            ingest.event(server, *envelope).await;
+        }
     }
 }
 

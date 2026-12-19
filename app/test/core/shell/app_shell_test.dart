@@ -3,6 +3,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:switchloft/core/l10n/l10n.dart';
 import 'package:switchloft/core/routing/router.dart';
 import 'package:switchloft/core/shell/app_shell.dart';
 import 'package:switchloft/core/shell/destinations.dart';
@@ -10,6 +11,7 @@ import 'package:switchloft/core/widgets/empty_state.dart';
 import 'package:switchloft/features/inbox/ui/inbox_screen.dart';
 import 'package:switchloft/features/servers/ui/servers_screen.dart';
 import 'package:switchloft/features/sessions/ui/sessions_screen.dart';
+import 'package:switchloft/features/settings/state/locale.dart';
 import 'package:switchloft/features/settings/ui/settings_screen.dart';
 
 import '../../support/switchloft_app.dart';
@@ -21,6 +23,8 @@ const _screens = {
   AppDestination.servers: ServersScreen,
   AppDestination.settings: SettingsScreen,
 };
+
+final _en = lookupAppLocalizations(const Locale('en'));
 
 Finder _item(AppDestination destination) =>
     find.byKey(ValueKey<AppDestination>(destination));
@@ -120,7 +124,7 @@ void main() {
       expect(
         find.descendant(
           of: _item(destination),
-          matching: find.byTooltip(destination.label),
+          matching: find.byTooltip(destination.label(_en)),
         ),
         findsOneWidget,
         reason: destination.name,
@@ -227,9 +231,9 @@ void main() {
       );
     });
 
-    testWidgets('the inbox shows the wordmark and the tagline, also in '
-        'Arabic, in the theme fonts (R6)', (tester) async {
-      await pumpSwitchloft(tester);
+    testWidgets('the inbox shows the wordmark and the tagline in the app '
+        'language, in the theme fonts (R6; M1-18, R2)', (tester) async {
+      final container = await pumpSwitchloft(tester);
       TextStyle styleOf(String key) {
         final finder = find.byKey(ValueKey(key));
         final text = tester.widget<Text>(finder);
@@ -237,17 +241,31 @@ void main() {
             .merge(text.style);
       }
 
+      String textOf(String key) =>
+          tester.widget<Text>(find.byKey(ValueKey(key))).data ?? '';
+
       expect(styleOf('wordmark').fontFamily, 'BricolageGrotesque');
       expect(styleOf('wordmark').fontWeight, FontWeight.w800);
+      expect(textOf('tagline'), _en.tagline);
       expect(styleOf('tagline').fontFamily, 'Inter');
+      // One tagline, in the app's language: the Arabic one comes with it.
+      expect(find.byKey(const ValueKey('tagline-ar')), findsNothing);
+
+      container.read(localeProvider.notifier).set(AppLanguage.ar);
+      await tester.pumpAndSettle();
+      expect(textOf('wordmark'), 'Switchloft');
+      expect(
+        textOf('tagline'),
+        lookupAppLocalizations(const Locale('ar')).tagline,
+      );
       // No family of its own: Inter has no Arabic, so the fallback draws it.
-      final arabic = styleOf('tagline-ar');
+      final arabic = styleOf('tagline');
       expect(arabic.fontFamily, 'Inter');
       expect(arabic.fontFamilyFallback?.first, 'NotoSansArabic');
       expect(
-        tester
-            .widget<Text>(find.byKey(const ValueKey('tagline-ar')))
-            .textDirection,
+        Directionality.of(
+          tester.element(find.byKey(const ValueKey('tagline'))),
+        ),
         TextDirection.rtl,
       );
     });

@@ -385,7 +385,7 @@ An axum server implementing the MVP endpoint set and `/ws`, with scripted scenar
 | Emoji picker | emoji_picker_flutter | 4.5.4 | Verify RTL and desktop keyboard |
 | Video | media_kit + media_kit_video | 1.2.6 + 2.0.1 | **No release since Dec 2025**: pin and vendor a fork in `third_party/` if needed; `fvp` 0.40.0 as fallback |
 | SVG icons | flutter_svg | 2.5.1 | |
-| i18n | flutter_localizations + intl | SDK + 0.20.3 | gen-l10n with ARB files |
+| i18n | flutter_localizations + intl | SDK + 0.20.3 | gen-l10n with ARB files in `app/l10n/`; intl is the release the SDK's flutter_localizations asks for. Added by M1-18 (#38) |
 | Updates | velopack (Rust, in `switchloft-sys`) | 1.2.161 | `velopack_flutter` 0.3.3 only if the Rust route has gaps |
 
 Avoided: `scrollable_positioned_list` and `super_sliver_list` (no releases since 2023–2024; we build jump-to with a centered `CustomScrollView`), `auto_updater` (stale), `local_notifier` (stale).

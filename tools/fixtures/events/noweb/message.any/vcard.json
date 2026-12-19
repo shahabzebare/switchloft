@@ -1,0 +1,46 @@
+{
+  "id": "evt_01kdvdqaeg0atj61h9k7wa7kkm",
+  "timestamp": 1767225666000,
+  "event": "message.any",
+  "session": "default",
+  "metadata": {
+    "user.id": "123"
+  },
+  "me": {
+    "id": "11111111111@c.us",
+    "lid": "100000000000001@lid",
+    "jid": "11111111111:1@s.whatsapp.net",
+    "pushName": "Switchloft Fixture",
+    "reachoutTimelock": null,
+    "messageCapping": null
+  },
+  "payload": {
+    "id": "false_22222222222@c.us_AAAAAAAAAAAAAAAAAA13",
+    "timestamp": 1767225666,
+    "from": "22222222222@c.us",
+    "fromMe": false,
+    "to": "11111111111@c.us",
+    "participant": null,
+    "body": "",
+    "hasMedia": false,
+    "media": null,
+    "ack": 2,
+    "ackName": "DEVICE",
+    "replyTo": null,
+    "_data": {},
+    "vCards": [
+      "BEGIN:VCARD\nVERSION:3.0\nFN:Jane Doe\nORG:Company Name;\nTEL;type=CELL;type=VOICE;waid=22222222222:+22222222222\nEND:VCARD"
+    ]
+  },
+  "engine": "NOWEB",
+  "environment": {
+    "version": "2026.10.1",
+    "engine": "NOWEB",
+    "tier": "CORE",
+    "browser": null,
+    "platform": "linux/x86",
+    "worker": {
+      "id": "waha"
+    }
+  }
+}
