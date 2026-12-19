@@ -519,6 +519,69 @@ async fn an_event_while_an_empty_list_is_on_its_way_is_a_sign_of_a_session() {
     }
 }
 
+/// A server with no sessions behind it, and the task of its socket: its last
+/// list was empty, and its rows are still there.
+async fn after_one_empty_list(app: &App, mock: &MockHandle) -> (Server, Pump, WahaClient) {
+    let (server, mut pump, client) = by_hand(app, mock).await;
+    resync(&mut pump, server.id).await;
+    for name in [SESSION, STOPPED_SESSION] {
+        mock.remove_session(name).expect("removes");
+    }
+    resync(&mut pump, server.id).await;
+    let names = app.names(server.id).await;
+    assert_eq!(names, [SESSION, STOPPED_SESSION], "it may be starting");
+    (server, pump, client)
+}
+
+/// R1 (M1-15b): the store remembers the empty list. So the second one deletes
+/// also after the app was closed in between, or after a change of the server
+/// started its socket's task again. Otherwise a server whose sessions were
+/// deleted while the app was closed would show them on every start. A sign
+/// of a session in between is remembered too.
+#[tokio::test]
+async fn an_empty_list_is_remembered_after_a_restart() {
+    for (restarts, with_an_event) in [(true, false), (false, false), (true, true)] {
+        let mock = mock().await;
+        let mut app = App::start().await;
+        let (server, mut pump, client) = after_one_empty_list(&app, &mock).await;
+        if with_an_event {
+            pump.handle(WsOutput::Event(Box::new(envelope()))).await;
+        }
+        drop(pump);
+        if restarts {
+            app = app.restart();
+        }
+        let mut pump = Pump::new(&app.servers.inner, &server, KeyScope::Admin, client);
+        resync(&mut pump, server.id).await;
+        if with_an_event {
+            let names = app.names(server.id).await;
+            assert_eq!(names, [SESSION, STOPPED_SESSION], "a sign of a session");
+            resync(&mut pump, server.id).await;
+        }
+        assert_eq!(app.names(server.id).await, [""; 0], "restarts: {restarts}");
+    }
+}
+
+/// R7 of M1-14 with R1 of M1-15b: what the store remembers about the last
+/// list goes with the server.
+#[tokio::test]
+async fn a_removed_server_leaves_no_mark_of_an_empty_list() {
+    let mock = mock().await;
+    let app = App::start().await;
+    let (server, pump, _) = after_one_empty_list(&app, &mock).await;
+    drop(pump);
+    let is_marked = |app: &App| {
+        let rows = rows_about(&app.sql(), server.id);
+        rows.iter().any(|(table, _)| table == "settings")
+    };
+    assert!(is_marked(&app), "there is something to remove");
+
+    within("the remove finishes", app.servers.remove(server.id))
+        .await
+        .expect("removes");
+    assert!(!is_marked(&app));
+}
+
 /// Note on M1-14: the old key saw one session, and the new one sees them all.
 #[tokio::test]
 async fn a_wider_key_brings_the_other_sessions() {
