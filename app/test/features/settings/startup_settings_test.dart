@@ -165,6 +165,15 @@ void main() {
         expect(await readStartupSettings(core), const StartupSettings());
       },
     );
+
+    test('readStartupSettings: any other failure is system too (R4)', () async {
+      // For example a panic of the generated bindings: the app must still
+      // draw its first frame.
+      expect(
+        await readStartupSettings(_SettingsFailCore(StateError('panic'))),
+        const StartupSettings(),
+      );
+    });
   });
 
   group('startSwitchloft (R4, AC2)', () {
@@ -291,4 +300,15 @@ void main() {
       expect(packages, containsAll(['Switchloft', ...fontLicenseAssets.keys]));
     });
   });
+}
+
+/// A core whose `getSettings` fails with something other than a
+/// [BridgeError].
+class _SettingsFailCore extends FakeCoreApi {
+  _SettingsFailCore(this.error);
+
+  final Object error;
+
+  @override
+  Future<List<SettingDto>> getSettings() => Future.error(error);
 }
