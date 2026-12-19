@@ -1,7 +1,7 @@
 //! What Dart gets, and what it never gets (spec M1-16, R3 and R5).
 
 use serde_json::{Value, json};
-use switchloft_core::events::StoredChat;
+use switchloft_core::events::{StoredChat, StoredMessage};
 
 use super::*;
 use crate::dto::{AppInfo, CapsDto, SettingDto, UiEventBatch};
@@ -340,6 +340,8 @@ fn the_other_events_name_their_session_and_chats_wait_for_the_inbox() {
 
     let chats: Vec<StoredChat> = Vec::new();
     assert_eq!(event(core::UiEvent::ChatsUpsert { chats }), None);
+    let messages: Vec<StoredMessage> = Vec::new();
+    assert_eq!(event(core::UiEvent::MessagesUpsert { messages }), None);
     let chat = core::ChatRef {
         session: key(),
         chat_id: "15550001111@c.us".parse().expect("an id"),

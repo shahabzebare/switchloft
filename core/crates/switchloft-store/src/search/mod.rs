@@ -42,7 +42,7 @@ mod query;
 #[cfg(test)]
 mod corpus_tests;
 
-pub use index::index_message;
+pub use index::{index_body, index_message};
 pub(crate) use index::{IndexMarker, ensure_current, index_merged};
 pub use normalize::{NORMALIZE_VERSION, NormalizeOptions, normalize_for_search};
 pub use query::{
