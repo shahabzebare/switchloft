@@ -27,8 +27,10 @@ abstract class CoreApi {
 
   /// Everything that changes, in batches. A new call ends the stream before.
   ///
-  /// What goes wrong comes as a [UiEvent_Error]. Before [init] has finished,
-  /// that is all that comes: [ErrorCode.notInitialized], and the stream ends.
+  /// What goes wrong comes as a [UiEvent_Error]. Call it after [init]:
+  /// [RustCoreApi] throws a [StateError] if [init] was never called, and
+  /// until [init] has succeeded its stream gets only
+  /// [ErrorCode.notInitialized], then ends. `FakeCoreApi` needs no [init].
   Stream<UiEventBatch> uiEvents();
 
   /// Says whether the window is on screen, and which chat the user looks at.
