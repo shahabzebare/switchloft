@@ -562,6 +562,27 @@ async fn an_empty_list_is_remembered_after_a_restart() {
     }
 }
 
+/// R1 (M1-15b): an event shows a session also when the store can't delete the
+/// mark. Until it can, the run itself remembers the event.
+#[tokio::test]
+async fn an_event_counts_when_the_mark_is_not_deleted() {
+    let mock = mock().await;
+    let app = App::start().await;
+    let (server, mut pump, _) = after_one_empty_list(&app, &mock).await;
+    app.change(
+        "CREATE TRIGGER keep_settings BEFORE DELETE ON settings
+         BEGIN SELECT RAISE(ABORT, 'kept'); END",
+    );
+    pump.handle(WsOutput::Event(Box::new(envelope()))).await;
+    resync(&mut pump, server.id).await;
+    let names = app.names(server.id).await;
+    assert_eq!(names, [SESSION, STOPPED_SESSION], "a sign of a session");
+
+    app.change("DROP TRIGGER keep_settings");
+    resync(&mut pump, server.id).await;
+    assert_eq!(app.names(server.id).await, [""; 0], "nothing since");
+}
+
 /// R1 (M1-15b): a mark that doesn't decode is no mark. It never stops a list
 /// from being stored, and the list writes over it.
 #[tokio::test]
