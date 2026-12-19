@@ -252,6 +252,40 @@ async fn the_stored_servers_and_sessions_are_there_after_a_start() {
     assert_eq!(names(Some(server(3).id)).await, []);
 }
 
+/// Spec M2-03b, R1: a Delete's mark lasts until the app starts again. No
+/// late event of the deleted session outlives the app, and a session created
+/// again under that name while the app was closed must store its events
+/// before the first list arrives.
+#[tokio::test]
+async fn a_start_forgets_the_marks_of_deleted_sessions() {
+    let one = server(1);
+    let dir = seeded(vec![one.clone()], Vec::new()).await;
+    let key = SessionKey {
+        server: one.id,
+        name: "default".to_owned(),
+    };
+    {
+        let store = Store::open(&dir.0).await.expect("opens");
+        let marked = key.clone();
+        let stored = store
+            .write(move |conn| {
+                sessions_repo::mark_deleted(conn, &marked, 1_767_225_647_123)?;
+                sessions_repo::is_deleted(conn, &marked)
+            })
+            .await
+            .expect("marks");
+        assert!(stored, "the earlier run marked it");
+    }
+    let (app, _events) = start(&dir).await;
+
+    let marked = app
+        .store
+        .read(move |conn| sessions_repo::is_deleted(conn, &key))
+        .await
+        .expect("reads");
+    assert!(!marked, "the mark of the earlier run is gone");
+}
+
 /// A keychain can ask the user for access and wait for the answer. What was
 /// learned about a server counts before that.
 #[tokio::test]

@@ -1927,7 +1927,8 @@ fn rows_about(conn: &rusqlite::Connection, server: ServerId) -> Vec<(String, i64
 }
 
 /// AC4 (R7): the socket, the key, the row, its cached data and what caps
-/// learned are gone. Another server keeps everything.
+/// learned are gone. Another server keeps everything. Spec M2-03b, R4: so
+/// do the marks of its deleted sessions.
 #[tokio::test]
 async fn a_remove_leaves_nothing_behind() {
     let (doomed_mock, kept_mock) = (mock().await, mock().await);
@@ -1960,6 +1961,13 @@ async fn a_remove_leaves_nothing_behind() {
                 [server.id.to_string()],
             )
             .expect("caches a chat");
+        // Spec M2-03b, R4: the mark of a session a Delete removed goes too.
+        app.sql()
+            .execute(
+                "INSERT INTO deleted_sessions (server_id, name, deleted_at) VALUES (?1, 'gone', 1)",
+                [server.id.to_string()],
+            )
+            .expect("marks a deleted session");
     }
     let tables = |server: &Server| -> Vec<String> {
         let mut tables: Vec<String> = rows_about(&app.sql(), server.id)
@@ -1972,6 +1980,7 @@ async fn a_remove_leaves_nothing_behind() {
     let full = [
         "chat_aliases",
         "chats",
+        "deleted_sessions",
         "servers",
         "session_accounts",
         "session_status_history",

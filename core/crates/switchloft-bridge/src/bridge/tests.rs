@@ -172,7 +172,7 @@ async fn init_twice_gives_the_same_info_and_starts_the_log() {
         AppInfo {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             core_version: switchloft_core::VERSION.to_owned(),
-            schema_version: 6,
+            schema_version: 7,
         }
     );
 

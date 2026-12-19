@@ -92,20 +92,31 @@ pub(super) fn store(
 /// A `WORKING` session that has another account now keeps its status, but
 /// not what the old account's `WORKING` brought: its restrictions are that
 /// account's (spec M2-03, R7).
+///
+/// A session that was deleted, and that nothing has brought back since,
+/// takes no account (spec M2-03b, R1): the event came late. Its account
+/// would be the first one of the name, and would claim what the next
+/// account stores under it.
+///
+/// Returns `None` then, when nothing is stored. Otherwise what the UI hears
+/// about it, if anything.
 pub(super) fn store_account(
     conn: &WriteConn<'_>,
     key: &SessionKey,
     account: &Account,
-) -> Result<Option<UiEvent>, StoreError> {
+) -> Result<Option<Option<UiEvent>>, StoreError> {
     let Some(stored) = sessions::get(conn, key)? else {
+        if sessions::is_deleted(conn, key)? {
+            return Ok(None);
+        }
         account.claim(conn, key)?;
-        return Ok(None);
+        return Ok(Some(None));
     };
     let mut row = stored.clone();
     if account.log_in(conn, &mut row)? && row.status == SessionStatus::Working {
         row.status_data_json = None;
     }
-    put(conn, Some(&stored), &row)
+    put(conn, Some(&stored), &row).map(Some)
 }
 
 /// Drops what came with a passkey status of the server's sessions. The status

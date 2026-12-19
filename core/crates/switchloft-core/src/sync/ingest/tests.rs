@@ -1538,3 +1538,203 @@ async fn rest_pages_from_the_mock_are_stored_with_their_origin() {
         .collect();
     assert_eq!(published, returned);
 }
+
+// ---- Late events after a Delete (spec M2-03b) ------------------------------
+
+impl Harness {
+    /// A second server in the same store.
+    async fn add_server(&self) -> ServerId {
+        let id = ServerId::new();
+        let row = Server {
+            id,
+            name: "Other".to_owned(),
+            base_url: "http://localhost:3001".to_owned(),
+            engine: Engine::Gows,
+            version: None,
+            tier: Tier::Core,
+            worker_id: None,
+            key_ref: None,
+            key_scope: None,
+            tls_mode: None,
+            insecure_http: false,
+            ssh_profile_id: None,
+            last_seen_at: None,
+        };
+        self.store
+            .write(move |conn| servers::insert(conn, &row))
+            .await
+            .expect("stores the server");
+        id
+    }
+
+    /// Stores what a list of the server's sessions says about these names.
+    async fn list(&self, server: ServerId, names: &[&str]) {
+        let listed: Vec<Value> = names
+            .iter()
+            .map(|name| json!({ "name": name, "status": "WORKING", "me": null }))
+            .collect();
+        let listed = serde_json::from_value(Value::Array(listed)).expect("a list");
+        self.store
+            .write(move |conn| crate::sessions::reconcile(conn, server, listed, false, 1))
+            .await
+            .expect("stores the list");
+    }
+
+    /// Stores the answer to a Delete of the session `name`, as the socket's
+    /// task stores it.
+    async fn delete(&self, name: &str) {
+        let key = SessionKey {
+            server: self.server,
+            name: name.to_owned(),
+        };
+        self.store
+            .write(move |conn| crate::sessions::forget_session(conn, key, 1))
+            .await
+            .expect("deletes the session");
+    }
+
+    /// Queues an event of the session `name` of `server`, as GOWS sends it.
+    async fn live_in(&self, server: ServerId, name: &str, payload: Event) {
+        let envelope = Envelope {
+            session: name.to_owned(),
+            ..envelope(Engine::Gows, None, payload)
+        };
+        self.ingest.event(server, envelope).await;
+    }
+
+    /// The bare ids of the messages stored for the session `name` of
+    /// `server`.
+    async fn ids_in(&self, server: ServerId, name: &str) -> Vec<String> {
+        let session = SessionKey {
+            server,
+            name: name.to_owned(),
+        };
+        let filter = ChatFilter::Session(session.clone());
+        self.read(move |conn| {
+            let mut ids = Vec::new();
+            for chat in chats::page(conn, &filter, None, 500)?.items {
+                let page = messages::page(
+                    conn,
+                    &session,
+                    &chat.chat.chat_id,
+                    None,
+                    Direction::Newer,
+                    500,
+                )?;
+                let bare = page
+                    .items
+                    .iter()
+                    .map(|row| row.message.id.bare().to_owned());
+                ids.extend(bare);
+            }
+            Ok(ids)
+        })
+        .await
+    }
+}
+
+/// AC1 (R1, R2): a `message.any` that waits in ingest's window while the
+/// Delete's answer is stored, and one that comes after it, store nothing for
+/// the name: no chat, no message, nothing the search finds and no pair of
+/// ids. Neither do a group's event and a page from REST that come late.
+/// Ingest checks in its own write, which runs after the Delete's. The clock
+/// is paused, so the window stays open until the Delete's write is queued.
+#[tokio::test(start_paused = true)]
+async fn messages_queued_before_a_delete_and_sent_after_it_store_nothing() {
+    let mut h = Harness::new().await;
+    h.list(h.server, &["default"]).await;
+    let lid = "100000000000022@lid";
+    h.live(any(text("QUEUED", 60, "queued before the delete")))
+        .await;
+    h.live(any(wa_message(json!({
+        "id": format!("false_{lid}_PAIR"), "timestamp": 61, "from": lid,
+        "body": "a pair before the delete",
+        "_data": { "Info": { "SenderAlt": "22222222222@s.whatsapp.net" } },
+    }))))
+    .await;
+    h.delete("default").await;
+
+    h.live(any(text("LATE", 62, "sent after the delete"))).await;
+    h.live(group_event(
+        json!({ "timestamp": 63, "group": { "id": GROUP, "subject": "Late" } }),
+        |join: GroupJoin| Event::GroupJoin(Box::new(join)),
+    ))
+    .await;
+    let page = h
+        .ingest
+        .page(
+            h.session(),
+            Engine::Gows,
+            Origin::GapFill,
+            vec![text("PAGE", 64, "a page after the delete")],
+        )
+        .await
+        .expect("ingest runs");
+    h.settle_unguarded().await;
+
+    assert_eq!(h.ids_in(h.server, "default").await, [""; 0]);
+    assert_eq!(h.messages().await, []);
+    assert_eq!(h.chats().await, []);
+    assert_eq!(page, []);
+    assert_eq!(h.found("delete").await, []);
+    let session = h.session();
+    let canonical = h
+        .read(move |conn| aliases::canonical(conn, &session, &chat_id(lid)))
+        .await;
+    assert_eq!(canonical, chat_id(lid), "no pair");
+    assert_eq!(upserts(h.events()), (Vec::new(), Vec::new()));
+    assert_eq!(h.signals(), []);
+}
+
+/// AC3 (R1): a session that a list brings back under the name after a Delete
+/// stores its events again.
+#[tokio::test]
+async fn a_session_that_comes_back_after_a_delete_stores_its_events_again() {
+    let h = Harness::new().await;
+    h.list(h.server, &["default"]).await;
+    h.delete("default").await;
+    h.list(h.server, &["default"]).await;
+    h.live(any(text("BACK", 70, "back again"))).await;
+    h.settle().await;
+    assert_eq!(h.ids_in(h.server, "default").await, ["BACK"]);
+    assert_eq!(h.found("back").await.len(), 1);
+}
+
+/// AC3 (R3): the events of a session that has no row yet, as before the
+/// first list after a connect, are stored as they always were.
+#[tokio::test]
+async fn a_session_without_a_row_yet_still_stores_its_events() {
+    let h = Harness::new().await;
+    let session = h.session();
+    let row = h.read(move |conn| sessions_repo::get(conn, &session)).await;
+    assert_eq!(row, None, "no list has come");
+    h.live(any(text("EARLY", 75, "before the first list")))
+        .await;
+    h.settle().await;
+    assert_eq!(h.ids_in(h.server, "default").await, ["EARLY"]);
+}
+
+/// AC4 (R4): a Delete of one session leaves the server's other sessions, and
+/// the session of the same name on another server, as they were.
+#[tokio::test]
+async fn a_delete_leaves_other_sessions_and_servers_alone() {
+    let h = Harness::new().await;
+    let elsewhere = h.add_server().await;
+    h.list(h.server, &["default", "work"]).await;
+    h.list(elsewhere, &["default"]).await;
+    h.delete("default").await;
+
+    h.live_in(h.server, "work", any(text("WORK", 80, "work")))
+        .await;
+    h.live_in(
+        elsewhere,
+        "default",
+        any(text("ELSEWHERE", 81, "elsewhere")),
+    )
+    .await;
+    h.live(any(text("GONE", 82, "gone"))).await;
+    h.settle().await;
+    assert_eq!(h.ids_in(h.server, "work").await, ["WORK"]);
+    assert_eq!(h.ids_in(elsewhere, "default").await, ["ELSEWHERE"]);
+    assert_eq!(h.ids_in(h.server, "default").await, [""; 0]);
+}

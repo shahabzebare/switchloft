@@ -39,6 +39,15 @@
 //! the new account's chats. A page has no `me`; its caller fetched it for the
 //! account the session has.
 //!
+//! **Deleted sessions.** Nothing is stored for a session that was deleted on
+//! its server, until something brings it back under its name or the app
+//! starts again (spec M2-03b):
+//! an event that waited in the window, or came on the socket, while the
+//! Delete was stored, and a page that was on its way. Its rows would belong
+//! to no session, and the next account of the name would take them over. The
+//! check is in the batch's write, so it sees the Delete in order. A session
+//! that never had a row, as before the first list, is not deleted.
+//!
 //! **Privacy:** what goes through here is message text and phone numbers. It
 //! is logged at `debug` at most, and never its content.
 
@@ -54,6 +63,7 @@ use sha2::{Digest, Sha256};
 use switchloft_store::repo::aliases;
 use switchloft_store::repo::chats::{self, Chat, StoredChat};
 use switchloft_store::repo::messages::{self, Message, MessagePk};
+use switchloft_store::repo::sessions;
 use switchloft_store::search;
 use switchloft_store::{StoreError, WriteConn};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -251,7 +261,9 @@ impl Ingest {
     /// Stores a page of messages from REST, and returns the rows that are new
     /// or changed once it is committed. A message without an id that can name
     /// it is left out; an empty page waits for what was queued before it.
-    /// Once queued, the page is stored even when the caller stops waiting.
+    /// Once queued, the page is stored even when the caller stops waiting. A
+    /// page of a session that was deleted meanwhile stores nothing (spec
+    /// M2-03b).
     ///
     /// # Errors
     ///
@@ -664,6 +676,8 @@ fn write_batch(
 /// What a batch has seen so far.
 #[derive(Default)]
 struct Batch {
+    /// Whether a session was deleted. Nothing in the batch changes it.
+    deleted: HashMap<SessionKey, bool>,
     /// Whether an account is the session's, by session and account id.
     accounts: HashMap<(SessionKey, String), bool>,
     touched: Touched,
@@ -731,6 +745,11 @@ impl Batch {
             account,
             what,
         } = work;
+        if self.is_deleted(conn, &session)? {
+            let server = session.server;
+            tracing::debug!(%server, "what came for a deleted session was left out");
+            return Ok(Vec::new());
+        }
         if let Some(me) = account
             && !self.is_current(conn, &session, &me)?
         {
@@ -752,6 +771,19 @@ impl Batch {
                 Ok(Vec::new())
             }
         }
+    }
+
+    fn is_deleted(
+        &mut self,
+        conn: &WriteConn<'_>,
+        session: &SessionKey,
+    ) -> Result<bool, StoreError> {
+        if let Some(known) = self.deleted.get(session) {
+            return Ok(*known);
+        }
+        let deleted = sessions::is_deleted(conn, session)?;
+        self.deleted.insert(session.clone(), deleted);
+        Ok(deleted)
     }
 
     fn is_current(

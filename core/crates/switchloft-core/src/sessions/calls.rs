@@ -239,8 +239,15 @@ impl LiveSessions {
     /// does the answer to a request that was sent before this is stored.
     ///
     /// What the last events named as the session's account is forgotten
-    /// too: its pair of ids goes with the aliases, and the next event that
-    /// names it stores it again.
+    /// too: its pair of ids goes with the aliases. An event that names it
+    /// stores it again only once something has brought the session back
+    /// (spec M2-03b).
+    ///
+    /// The same write marks the session as deleted (spec M2-03b, R1): an
+    /// event that was on its way, on the socket or in ingest's window, stores
+    /// nothing under the name. A status or a list entry that brings the
+    /// session back clears the mark, and so do removing the server and the
+    /// app's next start.
     async fn store_deleted(&mut self, name: String) {
         let heard = self.heard.entry(name.clone()).or_default();
         heard.deletes = heard.deletes.wrapping_add(1);
@@ -248,18 +255,30 @@ impl LiveSessions {
         self.removed.insert(name.clone());
         self.accounts.remove(&name);
         let key = self.key(name);
+        let now_ms = self.now_ms();
         let deleted = self
-            .write(move |conn| {
-                let is_deleted = sessions::delete(conn, &key)?;
-                accounts::forget(conn, &key)?;
-                let removed = UiEvent::SessionRemoved { session: key };
-                Ok(((), is_deleted.then_some(removed).into_iter().collect()))
-            })
+            .write(move |conn| Ok(((), forget_session(conn, key, now_ms)?.into_iter().collect())))
             .await;
         if let Err(error) = deleted {
             tracing::warn!(server = %self.server, %error, "a deleted session's row was not deleted");
         }
     }
+}
+
+/// The write that stores the answer to a Delete of the session (R8; see
+/// [`LiveSessions::store_deleted`]): the session's row and every row under
+/// its name go, and the session is marked as deleted at `now_ms`, by this
+/// computer's clock (spec M2-03b). Returns the `SessionRemoved` for the UI
+/// when the session had a row.
+pub(crate) fn forget_session(
+    conn: &WriteConn<'_>,
+    key: SessionKey,
+    now_ms: i64,
+) -> Result<Option<UiEvent>, StoreError> {
+    let is_deleted = sessions::delete(conn, &key)?;
+    accounts::forget(conn, &key)?;
+    sessions::mark_deleted(conn, &key, now_ms)?;
+    Ok(is_deleted.then_some(UiEvent::SessionRemoved { session: key }))
 }
 
 /// Stores the session as an answer has it, and returns the `SessionUpsert`
