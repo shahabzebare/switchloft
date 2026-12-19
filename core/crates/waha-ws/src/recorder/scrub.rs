@@ -165,8 +165,8 @@ impl Scrubber {
         match value {
             Value::Null | Value::Bool(_) => value,
             Value::Number(number) => {
-                if place.field.is_some_and(|f| allowed::number(f, &number)) {
-                    Value::Number(number)
+                if let Some(kept) = place.field.and_then(|f| allowed::number(f, &number)) {
+                    Value::Number(kept)
                 } else if number.is_f64() {
                     json!(0.0)
                 } else {

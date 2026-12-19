@@ -31,6 +31,9 @@ const TIMES: [&str; 8] = [
 /// number with its country code is like that: after +1 come ten more digits.
 const TIME_RANGE: std::ops::RangeInclusive<f64> = 1.230_768e9..=2.0e9;
 
+/// The most decimals a time keeps: `just check-fixtures` accepts no more.
+const TIME_DECIMALS: usize = 6;
+
 /// Fields that hold an enum or a small count.
 const SMALL_NUMBERS: [&str; 5] = ["ack", "color", "totalQuota", "usedQuota", "extraGuestCount"];
 
@@ -43,17 +46,30 @@ const MARKERS: [&str; 4] = ["type", "subtype", "messageStubType", "mediaType"];
 /// direction.
 const SMALL: i64 = 99_999;
 
-/// Whether `number` may stay under `field`.
-pub(super) fn number(field: &str, number: &Number) -> bool {
+/// `number` if it may stay under `field`, rounded where a time has more
+/// decimals than [`TIME_DECIMALS`].
+pub(super) fn number(field: &str, number: &Number) -> Option<Number> {
     if TIMES.contains(&field) {
-        return number
-            .as_f64()
-            .is_some_and(|n| TIME_RANGE.contains(&n) || TIME_RANGE.contains(&(n / 1000.0)));
+        let n = number.as_f64()?;
+        if !(TIME_RANGE.contains(&n) || TIME_RANGE.contains(&(n / 1000.0))) {
+            return None;
+        }
+        let decimals = number
+            .to_string()
+            .split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len());
+        if decimals <= TIME_DECIMALS {
+            return Some(number.clone());
+        }
+        // Rounded from the exact value. A step of 1e-6 is wider than an f64's
+        // at these sizes, so the result is written with 6 decimals at most.
+        let rounded = format!("{n:.TIME_DECIMALS$}").parse().ok()?;
+        return Number::from_f64(rounded);
     }
-    (SMALL_NUMBERS.contains(&field) || is_marker(field))
-        && number
-            .as_i64()
-            .is_some_and(|n| (-SMALL..=SMALL).contains(&n))
+    let small = number
+        .as_i64()
+        .is_some_and(|n| (-SMALL..=SMALL).contains(&n));
+    ((SMALL_NUMBERS.contains(&field) || is_marker(field)) && small).then(|| number.clone())
 }
 
 /// Whether `text` may stay under `field`.
@@ -135,7 +151,8 @@ fn is_mimetype(text: &str) -> bool {
 }
 
 /// `poll_creation`, `gp2` or `CIPHERTEXT`: one word in one case with at most
-/// two digits. `Buffer` is how Node.js marks bytes in JSON.
+/// two digits, up to 32 characters, or 64 in capitals
+/// (`GROUP_PARTICIPANT_LINKED_GROUP_JOIN`). `Buffer` is how Node.js marks bytes in JSON.
 fn is_enum_name(text: &str) -> bool {
     let one_case = |is_letter: fn(&u8) -> bool| {
         text.as_bytes().first().is_some_and(is_letter)
@@ -144,9 +161,9 @@ fn is_enum_name(text: &str) -> bool {
                 .all(|b| is_letter(&b) || b.is_ascii_digit() || b == b'_')
     };
     text == "Buffer"
-        || (text.len() <= 32
-            && count_digits(text) <= 2
-            && (one_case(u8::is_ascii_lowercase) || one_case(u8::is_ascii_uppercase)))
+        || (count_digits(text) <= 2
+            && ((text.len() <= 32 && one_case(u8::is_ascii_lowercase))
+                || (text.len() <= 64 && one_case(u8::is_ascii_uppercase))))
 }
 
 #[cfg(test)]
