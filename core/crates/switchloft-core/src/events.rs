@@ -5,8 +5,9 @@
 //! variants it needs.
 //!
 //! One channel carries them all: whoever starts the core makes it, gives its
-//! sender to [`Servers`](crate::servers::Servers) and
-//! [`Normalizer`](crate::normalize::Normalizer), and reads the other end.
+//! sender to [`Servers`](crate::servers::Servers),
+//! [`Normalizer`](crate::normalize::Normalizer) and
+//! [`Ingest`](crate::sync::ingest::Ingest), and reads the other end.
 
 use std::fmt;
 use std::sync::Arc;
