@@ -1051,8 +1051,9 @@ fn a_time_field_counts_in_any_case() {
             "TimestampMS": moved(real) * 1000 + 1,
         })
     );
-    let phone = scrub(json!({ "Timestamp": 12_025_550_143_i64, "LASTSEEN": 2_025_550_143 }));
-    assert_eq!(phone, json!({ "Timestamp": 0, "LASTSEEN": 0 }));
+    // `LASTSEEN` would lose its name: in capitals it is one unknown word.
+    let phone = scrub(json!({ "Timestamp": 12_025_550_143_i64, "LastSeen": 2_025_550_143 }));
+    assert_eq!(phone, json!({ "Timestamp": 0, "LastSeen": 0 }));
 }
 
 /// A time that the shift would move before 2009 isn't kept: it becomes 0,

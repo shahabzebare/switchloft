@@ -16,7 +16,8 @@ use super::{SUFFIXES, count_digits};
 use crate::config::DEFAULT_EVENTS;
 
 /// Fields that hold a Unix time, in seconds or milliseconds. What they hold
-/// is kept, moved back by the run's [`super::TimeShift`].
+/// is kept, moved back by the run's [`super::TimeShift`]. Their case doesn't
+/// count, as with [`MARKERS`]: GOWS writes `Timestamp`.
 const TIMES: [&str; 8] = [
     "timestamp",
     "timestampMs",
@@ -40,9 +41,9 @@ const MARKERS: [&str; 4] = ["type", "subtype", "messageStubType", "mediaType"];
 /// direction.
 const SMALL: i64 = 99_999;
 
-/// Whether `field` holds a time.
+/// Whether `field`, in any case, holds a time.
 pub(super) fn is_time(field: &str) -> bool {
-    TIMES.contains(&field)
+    TIMES.iter().any(|time| time.eq_ignore_ascii_case(field))
 }
 
 /// `number` if it may stay under `field`, which holds no time.

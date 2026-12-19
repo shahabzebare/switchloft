@@ -12,7 +12,8 @@
 # A recorded file fails on
 # - a run of 6 or more digits that isn't a fake: 000 or more zeros and at most
 #   5 other digits. The one exception is a Unix time between 2009 and 2033: a
-#   JSON number, alone on its line, in a field that holds times;
+#   JSON number, alone on its line, in a field that holds times, whatever the
+#   case of its name (`Timestamp`);
 # - 7 or more digits with only spaces, dots, dashes, brackets, `/`, `+`, `,`,
 #   `_`, formatting marks or line breaks between them ("+1 202 555 0143"),
 #   once fakes, zeros, list numbers, the version and the dates that the
@@ -27,7 +28,7 @@
 # because nobody would look at what it points to.
 #
 # Usage: check-fixtures.sh [DIR]   (default: tools/fixtures)
-# POSIX sh; needs find, sed, grep, tr, cut, sort, uniq and dirname. It prints
+# POSIX sh; needs find, sed, grep, awk, tr, cut, sort, uniq and dirname. It prints
 # the file and the line, never the value. Fails closed if anything can't be
 # read.
 set -u
@@ -50,8 +51,18 @@ fi
 # The fields where the scrubber keeps a time: TIMES in
 # core/crates/waha-ws/src/recorder/scrub/allowed.rs. A test compares them.
 time_fields='timestamp|timestampMs|messageTimestamp|conversationTimestamp|lastSeen|timeEnforcementEnds|cycleStart|cycleEnd'
+# The same in any case, as the scrubber reads them: `[Tt][Ii]…`. POSIX sed has
+# no flag for that.
+any_case_time_fields=$(printf '%s\n' "$time_fields" | awk '{
+  out = ""
+  for (i = 1; i <= length($0); i++) {
+    c = substr($0, i, 1)
+    if (c ~ /[A-Za-z]/) out = out "[" toupper(c) tolower(c) "]"; else out = out c
+  }
+  print out
+}')
 seconds='1(2[3-9]|[3-9][0-9])[0-9]{7}'
-time_field="s/^( *\"($time_fields)\": )$seconds([0-9]{3})?(\.[0-9]{1,6})?(,?)\$/\1time\6/"
+time_field="s/^( *\"($any_case_time_fields)\": )$seconds([0-9]{3})?(\.[0-9]{1,6})?(,?)\$/\1time\6/"
 key='[Xx]-[Aa][Pp][Ii]-[Kk][Ee][Yy]'
 # `#`, not `/`: GNU and BSD sed read `\/` in brackets differently.
 masked_key='s#"'"$key"'": ("\*\*\*"|""|null)##g; s#'"$key"'=\*\*\*([^A-Za-z0-9*%._~+/=\\-]|$)#\1#g'
