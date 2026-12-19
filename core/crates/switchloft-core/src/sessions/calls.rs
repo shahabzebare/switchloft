@@ -2,7 +2,7 @@
 //! and what their answers do to the `sessions` table (spec M2-02, R2, R7 and
 //! R8).
 
-use switchloft_store::repo::sessions;
+use switchloft_store::repo::{accounts, sessions};
 use switchloft_store::{StoreError, WriteConn};
 use tokio::sync::oneshot;
 use tracing::Instrument;
@@ -226,14 +226,15 @@ impl LiveSessions {
         }
     }
 
-    /// Deletes the row of a session the server deleted (R8), and its status
-    /// history with it (spec M2-03, R5): the history's rows go with the row.
-    /// In the same write, the UI hears `SessionRemoved`, once: a session that
-    /// is gone already, as after a list that removed it, was told then.
+    /// Deletes the row of a session the server deleted (R8), and with it
+    /// every row stored under its name (spec M2-03, R5): its status history,
+    /// chats, messages and the rest. In the same write, the UI hears
+    /// `SessionRemoved`, once: a session that is gone already, as after a
+    /// list that removed it, was told then. Its rows go all the same.
     ///
-    /// The chats stay with the server, kept by account (spec M1-15b, R2), and
-    /// the mark of an empty list stays as it was. A status that waits for a
-    /// resync, or a STOPPED that comes late, doesn't bring the session back
+    /// The rows of an earlier account, kept apart, stay (spec M1-15b, R2),
+    /// and the mark of an empty list stays as it was. A status that waits for
+    /// a resync, or a STOPPED that comes late, doesn't bring the session back
     /// (spec M1-15b, R3); a list that is on its way leaves it out too, and so
     /// does the answer to a request that was sent before this is stored.
     async fn store_deleted(&mut self, name: String) {
@@ -245,6 +246,7 @@ impl LiveSessions {
         let deleted = self
             .write(move |conn| {
                 let is_deleted = sessions::delete(conn, &key)?;
+                accounts::forget(conn, &key)?;
                 let removed = UiEvent::SessionRemoved { session: key };
                 Ok(((), is_deleted.then_some(removed).into_iter().collect()))
             })

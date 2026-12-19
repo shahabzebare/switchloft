@@ -14,6 +14,9 @@
 //! without knowing about any of this. A query over more than one session must
 //! leave out what is kept apart, with `of_a_current_account!`.
 //!
+//! [`forget`] deletes the rows stored under a session's name, once the server
+//! has deleted the session (spec M2-03, R5). The rows kept apart stay.
+//!
 //! What was received under one account and is stored later, such as a message
 //! that waited in a channel or the answer to a sync, can come after the change.
 //! Whoever stores it must check in the same write that the session still has
@@ -288,13 +291,32 @@ fn text(id: &Option<ChatId>) -> Option<String> {
     id.as_ref().map(ToString::to_string)
 }
 
-/// Deletes everything stored under the session's name when the server has
-/// deleted the session (spec M2-03, R5).
+/// Deletes everything stored under the session's name, for a session the
+/// server has deleted (spec M2-03, R5): its chats, aliases, messages,
+/// contacts, groups, labels, queued sends and sync position, and what hangs
+/// off them, such as reactions and the search index of the messages.
+///
+/// The rows of an earlier account, kept apart, stay: they come back when
+/// that account logs in under this name again (spec M1-15b). So do the
+/// accounts in `session_accounts`, which say whose rows are whose. The
+/// session's own row and its status history are [`sessions::delete`]'s.
+///
+/// Call it in the write that deletes the session's row.
+///
+/// [`sessions::delete`]: crate::repo::sessions::delete
 ///
 /// # Errors
 ///
 /// Any SQLite error.
-pub fn forget(_conn: &WriteConn<'_>, _session: &SessionKey) -> Result<(), StoreError> {
+pub fn forget(conn: &WriteConn<'_>, session: &SessionKey) -> Result<(), StoreError> {
+    let server = session.server.to_string();
+    for table in TABLES {
+        // Not cached: it is rare, and the cache is for what runs often.
+        conn.inner.execute(
+            &format!("DELETE FROM {table} WHERE server_id = ?1 AND session = ?2"),
+            [server.as_str(), session.name.as_str()],
+        )?;
+    }
     Ok(())
 }
 
@@ -803,7 +825,12 @@ mod tests {
         let earlier = format!("{KEPT_APART}7");
         conn.execute(
             "INSERT INTO session_accounts (server_id, name, session, pn) VALUES (?1, ?2, ?3, ?4)",
-            [key.server.to_string(), key.name.clone(), earlier.clone(), B.to_owned()],
+            [
+                key.server.to_string(),
+                key.name.clone(),
+                earlier.clone(),
+                B.to_owned(),
+            ],
         )
         .expect("an earlier account");
         let apart = support::session_key(key.server, &earlier);

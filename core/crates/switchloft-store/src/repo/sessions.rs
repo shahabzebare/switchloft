@@ -229,10 +229,12 @@ pub fn newest_color(conn: &ReadConn<'_>) -> Result<Option<u8>, StoreError> {
 /// Deletes the session row. Returns whether one was deleted.
 ///
 /// Its status history goes with it ([`status_history`]). Cached chats and
-/// messages stay: they hang off the server, not the session (an open
-/// question on #30 and #35).
+/// messages stay: they hang off the server, not the session, and a session
+/// that a list leaves out may come back. When the server has deleted the
+/// session, [`accounts::forget`] deletes them too (spec M2-03, R5).
 ///
 /// [`status_history`]: crate::repo::status_history
+/// [`accounts::forget`]: crate::repo::accounts::forget
 ///
 /// # Errors
 ///

@@ -1778,7 +1778,9 @@ async fn a_delete_removes_the_sessions_chats_and_keeps_the_others() {
     let db = Db::new().await;
     let (mut live, _events) = db.live();
     let names = |filter: ChatFilter| {
-        let reading = db.store.read(move |conn| chats::page(conn, &filter, None, 100));
+        let reading = db
+            .store
+            .read(move |conn| chats::page(conn, &filter, None, 100));
         async {
             let page = reading.await.expect("reads");
             let names = page.items.into_iter().filter_map(|stored| stored.chat.name);
@@ -1786,8 +1788,10 @@ async fn a_delete_removes_the_sessions_chats_and_keeps_the_others() {
         }
     };
     let of_default = || ChatFilter::Session(db.key("default"));
-    db.list(listed(json!({ "status": "WORKING", "me": { "id": OTHER } })))
-        .await;
+    db.list(listed(
+        json!({ "status": "WORKING", "me": { "id": OTHER } }),
+    ))
+    .await;
     db.add_chat("the earlier account's").await;
     db.list(listed(json!({ "status": "WORKING", "me": { "id": ME } })))
         .await;
@@ -1803,8 +1807,10 @@ async fn a_delete_removes_the_sessions_chats_and_keeps_the_others() {
     assert_eq!(names(of_default()).await, [""; 0]);
     assert_eq!(names(ChatFilter::All).await, ["work's"]);
 
-    db.list(listed(json!({ "status": "WORKING", "me": { "id": OTHER } })))
-        .await;
+    db.list(listed(
+        json!({ "status": "WORKING", "me": { "id": OTHER } }),
+    ))
+    .await;
     assert_eq!(
         names(of_default()).await,
         ["the earlier account's"],
