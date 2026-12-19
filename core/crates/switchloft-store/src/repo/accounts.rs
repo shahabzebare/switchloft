@@ -75,9 +75,13 @@ const SET_IDS: &str = "UPDATE session_accounts SET pn = ?2, lid = ?3 WHERE pk = 
 ///
 /// The ids must come without a device number. Two accounts are compared by
 /// their phone numbers. A missing one is looked up in the aliases of the
-/// session, and when it isn't there, the LIDs are compared. When those can't be
-/// compared either, it isn't certain that the account is another one, and
-/// nothing changes. Nothing changes either when `id` isn't a person's.
+/// session, and when it isn't there, the LIDs are compared. An account kept
+/// apart is compared the same way, with the aliases it took along.
+///
+/// When the current account can't be compared with `id`, it can still be
+/// certain that `id` is another one: an account kept apart is certainly the
+/// one of `id`, and certainly not the current one. Otherwise nothing changes.
+/// Nothing changes either when `id` isn't a person's.
 ///
 /// It takes longer the more the two accounts have stored, and no other write
 /// runs meanwhile. That is rare: somebody has to log in as someone else.
@@ -102,27 +106,50 @@ pub fn claim(
         insert(conn, session, &ids)?;
         return Ok(false);
     };
-    match current.ids.is_same(&ids) {
-        None => return Ok(false),
-        Some(true) => {
-            current.learn(conn, ids)?;
+    let is_same = current.ids.is_same(&ids);
+    if is_same == Some(true) {
+        current.learn(conn, ids)?;
+        return Ok(false);
+    }
+    let returning = returning(conn, session, &known, current, &ids)?;
+    if is_same.is_none() {
+        // Only an account kept apart can tell: what it knows of the new one
+        // can be compared with the current one.
+        let is_other = |(returning, ids): &(&Known, Ids)| {
+            current.ids.is_same(&ids.clone().or(&returning.ids)) == Some(false)
+        };
+        if !returning.as_ref().is_some_and(is_other) {
             return Ok(false);
         }
-        Some(false) => {}
     }
     let apart = format!("{KEPT_APART}{}", current.pk);
     move_rows(conn, session, &session.name, &apart)?;
-    let returning = known
-        .iter()
-        .find(|known| known.pk != current.pk && known.ids.is_same(&ids) == Some(true));
     match returning {
-        Some(returning) => {
+        Some((returning, ids)) => {
             move_rows(conn, session, &returning.stored_as, &session.name)?;
             returning.learn(conn, ids)?;
         }
         None => insert(conn, session, &ids)?,
     }
     Ok(true)
+}
+
+/// The account kept apart that `ids` certainly are, and `ids` with the phone
+/// id that its aliases know for the LID. The newest one, if there are more.
+fn returning<'a>(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    known: &'a [Known],
+    current: &Known,
+    ids: &Ids,
+) -> Result<Option<(&'a Known, Ids)>, StoreError> {
+    for known in known.iter().filter(|known| known.pk != current.pk) {
+        let ids = ids.clone().with_phone_id(conn, &known.rows(session))?;
+        if known.ids.is_same(&ids) == Some(true) {
+            return Ok(Some((known, ids)));
+        }
+    }
+    Ok(None)
 }
 
 /// The ids of one account. At least one is known.
@@ -170,6 +197,15 @@ impl Ids {
             |one: &Option<ChatId>, other: &Option<ChatId>| Some(one.as_ref()? == other.as_ref()?);
         compare(&self.pn, &other.pn).or_else(|| compare(&self.lid, &other.lid))
     }
+
+    /// These ids, and those of `other` that these don't have. Both must be
+    /// the same account's.
+    fn or(self, other: &Self) -> Self {
+        Self {
+            pn: self.pn.or_else(|| other.pn.clone()),
+            lid: self.lid.or_else(|| other.lid.clone()),
+        }
+    }
 }
 
 /// One account a session has had.
@@ -182,12 +218,17 @@ struct Known {
 }
 
 impl Known {
+    /// The key its rows are stored under, in `session`'s server.
+    fn rows(&self, session: &SessionKey) -> SessionKey {
+        SessionKey {
+            server: session.server,
+            name: self.stored_as.clone(),
+        }
+    }
+
     /// Stores what is new in `ids`, the same account's.
     fn learn(&self, conn: &WriteConn<'_>, ids: Ids) -> Result<(), StoreError> {
-        let ids = Ids {
-            pn: ids.pn.or_else(|| self.ids.pn.clone()),
-            lid: ids.lid.or_else(|| self.ids.lid.clone()),
-        };
+        let ids = ids.or(&self.ids);
         if ids != self.ids {
             let (pn, lid) = (text(&ids.pn), text(&ids.lid));
             conn.inner
