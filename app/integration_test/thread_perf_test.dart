@@ -2,10 +2,13 @@
 // AC5). Run with `just spike-thread-perf`: a profile build driven by
 // `flutter drive`; test_driver/spike_driver.dart writes the numbers into
 // docs/spikes/P0-10-thread.md on the host.
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/app.dart';
+import 'package:switchloft/core/bridge/core_providers.dart';
+import 'package:switchloft/core/bridge/fake_core_api.dart';
 import 'package:switchloft/spikes/thread/thread_screen.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -18,8 +21,13 @@ void main() {
     'scrolls the 10k chat to the oldest message and back, measuring frames',
     (tester) async {
       await startApp(tester); // Rust core and the 1280×800 window
-      // The same app without the demo ticker, so it adds no rebuilds.
-      await tester.pumpWidget(const SwitchloftApp());
+      // The same app on a core that sends nothing, so it adds no rebuilds.
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [coreApiProvider.overrideWithValue(FakeCoreApi())],
+          child: const SwitchloftApp(),
+        ),
+      );
       await pumpFor(tester);
       await tester.tap(find.byKey(const ValueKey('spikes')));
       await pumpUntil(

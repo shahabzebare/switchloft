@@ -20,7 +20,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:switchloft/app.dart';
+import 'package:switchloft/core/theme/theme.dart';
 import 'package:switchloft/spikes/fixture_dir.dart';
 import 'package:switchloft/spikes/thread/jump_report.dart';
 import 'package:switchloft/spikes/thread/thread_screen.dart';

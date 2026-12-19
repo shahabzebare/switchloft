@@ -1,0 +1,35 @@
+// Starts the whole app in a widget test, on a FakeCoreApi. Not a test file.
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:switchloft/app.dart';
+import 'package:switchloft/core/bridge/core_api.dart';
+import 'package:switchloft/core/bridge/core_providers.dart';
+import 'package:switchloft/core/bridge/fake_core_api.dart';
+import 'package:switchloft/core/window.dart';
+import 'package:switchloft/spikes/spike_flags.dart';
+
+/// Pumps [SwitchloftApp] as `runSwitchloft` starts it, in a new window's
+/// size, and returns its providers. The first list of servers has come back
+/// when it returns.
+Future<ProviderContainer> pumpSwitchloft(
+  WidgetTester tester, {
+  CoreApi? core,
+  BridgeError? startError,
+  bool showSpikes = false,
+}) async {
+  tester.view.physicalSize = kDefaultWindowSize;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        coreApiProvider.overrideWithValue(core ?? FakeCoreApi()),
+        coreStartErrorProvider.overrideWithValue(startError),
+        showSpikesProvider.overrideWithValue(showSpikes),
+      ],
+      child: const SwitchloftApp(),
+    ),
+  );
+  await tester.pump();
+  return tester.container();
+}

@@ -24,6 +24,11 @@ dependencies:
   # Compiles and bundles the Rust core (core/crates/switchloft-bridge).
   switchloft_bridge:
     path: rust_builder
+  # The shell's routes: the rail beside routed content (spec M1-17, R1).
+  go_router: 18.1.4
+  # State, with providers written by riverpod_generator (spec M1-17, R4).
+  flutter_riverpod: 3.5.0
+  riverpod_annotation: 4.0.8
 
 dev_dependencies:
   flutter_test:
@@ -37,6 +42,9 @@ dev_dependencies:
   # `just codegen` writes the freezed classes with these two.
   freezed: 4.0.3
   build_runner: 2.17.2
+  # Writes the Riverpod providers; 4.0.10 is the release for
+  # riverpod_annotation 4.0.8 (spec M1-17, R4).
+  riverpod_generator: 4.0.10
 
 flutter:
   uses-material-design: true
