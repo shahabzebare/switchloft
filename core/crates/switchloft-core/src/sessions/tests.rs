@@ -1272,6 +1272,33 @@ async fn a_deleted_session_is_gone_and_a_late_stopped_does_not_bring_it_back() {
     assert_eq!(db.chats().await, ["mine"], "the same account");
 }
 
+/// R8: a list that is on its way when a Delete lands can be older than the
+/// Delete, and still name the session. It doesn't bring the row back, and
+/// neither does a STOPPED that comes after it.
+#[tokio::test]
+async fn a_list_on_its_way_when_a_delete_lands_does_not_bring_the_session_back() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+
+    live.start_resync().await;
+    let heard = live.heard("default");
+    db.answer(&mut live, Call::Delete, heard, Ok(Answer::Deleted))
+        .await
+        .expect("deletes");
+    // The server answered before the Delete, with the session. The client's
+    // address has nothing behind it, so the request is dropped, and its
+    // answer is handed in as the socket's task hands in what `listed` gives.
+    live.request = JoinSet::new();
+    let older = serde_json::from_value(listed(json!({ "status": "WORKING" })));
+    live.finish_resync(Ok(Ok(older.expect("a list")))).await;
+    assert_eq!(db.names().await, [""; 0], "the list that was on its way");
+
+    live.on_event(&status_event(AT, json!({ "status": "STOPPED" })))
+        .await;
+    assert_eq!(db.names().await, [""; 0], "a STOPPED after that list");
+}
+
 /// Spec M1-15b, R1: a Delete leaves the mark of an empty list as it was. An
 /// answer shows a session, as an event does, so the mark goes.
 #[tokio::test]
