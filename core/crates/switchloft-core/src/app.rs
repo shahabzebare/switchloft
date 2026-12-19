@@ -194,6 +194,10 @@ impl App {
         keys: Keys,
     ) -> Result<(Self, mpsc::Receiver<UiEvent>), StoreError> {
         let store = Store::open(data_dir).await?;
+        // A Delete's mark lasts until the app starts again (spec M2-03b, R1).
+        store
+            .write(|conn| sessions::forget_deleted_marks(conn).map(drop))
+            .await?;
         let caps = Arc::new(Caps::new());
         let (sender, events) = mpsc::channel(EVENT_CAPACITY);
         let normalizer = Normalizer::new(store.clone(), sender.clone());

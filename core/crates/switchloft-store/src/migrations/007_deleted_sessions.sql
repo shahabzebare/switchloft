@@ -5,7 +5,8 @@
 -- store rows under the name again: rows no session shows, and that the next
 -- account of the name would take over. So the Delete leaves a row here, and
 -- whoever stores what such an event brings checks it in the same write. The
--- row goes when a session of that name is stored again, and with its server.
+-- row goes when a session of that name is stored again, with its server, and
+-- when the app starts again: no late event outlives the app.
 
 CREATE TABLE deleted_sessions (
     server_id  TEXT    NOT NULL REFERENCES servers (id) ON DELETE CASCADE,

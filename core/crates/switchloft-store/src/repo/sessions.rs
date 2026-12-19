@@ -69,6 +69,8 @@ const UNMARK_DELETED: &str = "DELETE FROM deleted_sessions WHERE server_id = ?1 
 
 const IS_DELETED: &str = "SELECT 1 FROM deleted_sessions WHERE server_id = ?1 AND name = ?2";
 
+const FORGET_DELETED: &str = "DELETE FROM deleted_sessions";
+
 /// A session row.
 ///
 /// **Privacy:** `me_id`, `me_lid`, `me_jid` and `me_pushname` identify the
@@ -284,7 +286,8 @@ pub fn delete(conn: &WriteConn<'_>, key: &SessionKey) -> Result<bool, StoreError
 /// and would store rows under the session's name again. Whoever stores what
 /// an event brings checks [`is_deleted`] in the same write, and stores
 /// nothing while the mark is there. It goes when the session is stored again
-/// ([`upsert`]), and with its server.
+/// ([`upsert`]), with its server, and when the app starts again
+/// ([`forget_deleted_marks`]).
 ///
 /// Call it in the write that deletes the session's row and its rows
 /// ([`delete`], [`accounts::forget`]).
@@ -300,6 +303,19 @@ pub fn mark_deleted(conn: &WriteConn<'_>, key: &SessionKey, at_ms: i64) -> Resul
         .prepare_cached(MARK_DELETED)?
         .execute(rusqlite::params![key.server.to_string(), key.name, at_ms])?;
     Ok(())
+}
+
+/// Forgets every [`mark_deleted`] mark, and says how many there were. The
+/// core calls it once when the app starts: no late event of a session deleted
+/// in an earlier run can come any more, and a session created again under
+/// that name while the app was closed must store its events before the first
+/// list (spec M2-03b, R1).
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn forget_deleted_marks(conn: &WriteConn<'_>) -> Result<usize, StoreError> {
+    Ok(conn.inner.execute(FORGET_DELETED, [])?)
 }
 
 /// Whether the session was deleted on its server, and hasn't been stored
