@@ -14,12 +14,18 @@ failed=0
 # Makes a recorder folder with one clean event in $tmp/$1/gows.
 folder() {
   mkdir -p "$tmp/$1/gows/events/message.any"
-  printf '{\n  "captured": "2026-01-01",\n  "engine": "GOWS"\n}\n' > "$tmp/$1/gows/manifest.json"
+  printf '{\n  "captured": "2026-12-19",\n  "engine": "GOWS",\n  "version": "2026.11.1"\n}\n' \
+    > "$tmp/$1/gows/manifest.json"
   cat > "$tmp/$1/gows/events/message.any/001.json" <<'JSON'
 {
   "id": "evt_00000000000000000000000001",
   "payload": {
-    "body": "textA @000000000000001 +00000000001 lorem",
+    "body": "textA @000000000000001 +00000000001 lorem\\n1. ipsum *dolor* 👍",
+    "caption": "textB 00000000001 00000000002 00000000003",
+    "edited": "2026-01-01T00:00:00Z",
+    "location": { "latitude": 0.0, "longitude": "0.0" },
+    "media": { "mimetype": "video/3gpp", "url": "https://example.invalid/file" },
+    "messageId": "AAAAAAAAAAAAAAA12345",
     "from": "00000000001@c.us",
     "id": "false_000000000000000001@g.us_AAAAAAAAAAAAAAA00001_000000000000001@lid",
     "jid": "00000000001:12@s.whatsapp.net",
@@ -88,6 +94,14 @@ plant "a number of 13 digits like a time, in another field" '  "phone": 17123456
 plant "a time field with a number that is no time" '  "timestamp": 1202555014,' 1202555014
 plant "a time field with a long fraction" '  "timestamp": 1767225643.2025550143' 2025550143
 plant "a time field written as text" '  "timestamp": "1767225643"' 1767225643
+plant "a spelled-out number" '  "body": "call +1 202 555 0143"' "555 0143"
+plant "a number without its area code" '  "body": "textA 555-0143"' "555-0143"
+plant "Arabic digits" '  "body": "١٢٠٢٥٥٥٠١٤٣"' "١٢٠٢"
+plant "a name in Arabic" '  "name": "ليلى"' "ليلى"
+plant "an accented name" '  "name": "Zoë"' "Zoë"
+plant "a no-break space" '  "body": "textA lorem"' ""
+plant "a key behind stars" '  "url": "https://example.invalid/?x-api-key=***s3cr3t"' s3cr3t
+plant "a number behind 000" "  \"from\": \"000$phone@c.us\"" "$phone"
 plant "a number after two zeros" "  \"from\": \"00$phone@c.us\"" "$phone"
 plant "two numbers, the first one fake" "  \"body\": \"@00000000001 @$phone\"" "$phone"
 plant "an API key field" '  "x-api-key": "s3cr3t"' s3cr3t
@@ -115,6 +129,12 @@ expect_fail name-folder "a number in a folder name" "$phone"
 folder name-and-content
 printf '{ "from": "%s@c.us" }\n' "$phone" > "$tmp/name-and-content/gows/$phone.json"
 expect_fail name-and-content "a number in a file and in its name" "$phone"
+folder name-arabic
+: > "$tmp/name-arabic/gows/ليلى.json"
+expect_fail name-arabic "a name in another script" "ليلى"
+folder name-commas
+: > "$tmp/name-commas/gows/+1,202,555,0143.vcf"
+expect_fail name-commas "a number with commas in a file name" 555
 folder name-key
 : > "$tmp/name-key/gows/x-api-key=s3cr3t.json"
 expect_fail name-key "an API key in a file name" s3cr3t
@@ -135,6 +155,14 @@ leak in-synthetic/events/today/002.json
 expect_fail in-synthetic "a capture among the synthetic fixtures" "$phone"
 leak loose/copy/message.any/001.json
 expect_fail loose "a folder copied out of a capture" "$phone"
+folder binary
+printf '\377\330\377\340\000\020JFIF\000' > "$tmp/binary/gows/photo.jpg"
+expect_fail binary "a binary file in a capture"
+# The synthetic folders hold their own made-up numbers only.
+leak in-events/events/gows/message.any/real.json
+expect_fail in-events "a real payload among the synthetic fixtures" "$phone"
+leak in-voice/voice/notes.json
+expect_fail in-voice "a real payload among the voice notes" "$phone"
 leak hidden/.old/001.json
 expect_fail hidden "a number in a hidden folder" "$phone"
 
@@ -156,6 +184,8 @@ folder link-folder
 link link-folder/gows/rest "$tmp/elsewhere" "a linked folder"
 mkdir "$tmp/link-engine"
 link link-engine/gows "$tmp/elsewhere/gows" "a linked engine folder"
+mkdir -p "$tmp/link-generated" "$tmp/elsewhere-generated"
+link link-generated/generated "$tmp/elsewhere-generated" "a link called generated"
 folder link-dangling
 link link-dangling/gows/rest.json /does/not/exist "a link to nothing"
 
