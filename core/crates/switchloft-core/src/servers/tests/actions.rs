@@ -383,7 +383,8 @@ async fn an_unknown_session_or_server_sends_nothing() {
     assert_eq!(changes_since(&mock, before), []);
 }
 
-/// A server without a running connection can't be asked.
+/// A server without a running connection can't be asked. R9: an action that
+/// was never sent isn't recorded as started.
 #[tokio::test]
 async fn a_server_without_a_connection_sends_nothing() {
     let mock = mock().await;
@@ -396,4 +397,6 @@ async fn a_server_without_a_connection_sends_nothing() {
     let error = app.act(server.id, SESSION, SessionAction::Stop).await;
     assert!(matches!(error, Err(ActionError::NoConnection)), "{error:?}");
     assert_eq!(changes_since(&mock, before), []);
+    let session = key(server.id, SESSION);
+    assert_eq!(app.servers.started_action(&session), None);
 }
