@@ -176,7 +176,8 @@ impl Db {
     }
 
     /// What a socket's task does with the server's events, without a
-    /// socket. It never asks the server. Keep the receiver: the UI's events
+    /// socket. Its client's address is never dialled: only a resync asks the
+    /// server, and these tests start none. Keep the receiver: the UI's events
     /// go there.
     fn live(&self) -> (LiveSessions, mpsc::Receiver<UiEvent>) {
         let (sender, events) = mpsc::channel(1024);
@@ -880,7 +881,7 @@ async fn a_session_that_comes_back_shows_the_chats_of_its_own_account_only() {
 #[tokio::test]
 async fn a_lid_alone_brings_back_the_account_that_has_it() {
     let db = Db::new().await;
-    let (mut live, _events) = db.live();
+    let (mut live, mut events) = db.live();
     let key = db.key("default");
     db.status(AT, json!({ "status": "WORKING" })).await;
     live.on_event(&event_of(json!({ "id": OTHER, "lid": OTHER_LID })))
@@ -892,9 +893,16 @@ async fn a_lid_alone_brings_back_the_account_that_has_it() {
     let canonical = live.normalizer.canonical(&key, &other_lid).await;
     assert_eq!(canonical.ok(), Some(other_lid), "the pair went apart");
 
+    while events.try_recv().is_ok() {}
     live.on_event(&event_of(json!({ "id": OTHER_LID }))).await;
     assert_eq!(db.chats().await, ["the other's"]);
     assert_eq!(db.row().await.me_id, chat(OTHER_LID));
+    let told: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert!(
+        told.iter().any(|event| matches!(event,
+            UiEvent::SessionUpsert { session } if session.me_id == chat(OTHER_LID))),
+        "the UI reads the chats again: {told:?}"
+    );
     live.on_event(&event_of(json!({ "id": ME }))).await;
     assert_eq!(db.chats().await, ["mine"]);
 }

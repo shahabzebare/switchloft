@@ -322,7 +322,14 @@ mod tests {
     const A_LID: &str = "100000000000001@lid";
     const B: &str = "15550002222@c.us";
     const B_LID: &str = "100000000000002@lid";
+    const C: &str = "15550004444@c.us";
     const C_LID: &str = "100000000000003@lid";
+
+    /// The ids one claim names.
+    type Claim = (&'static str, Option<&'static str>);
+
+    /// A LID and the phone id an alias pairs it with.
+    type Alias = (&'static str, &'static str);
 
     fn id(text: &str) -> ChatId {
         ChatId::parse(text).expect("a valid chat id")
@@ -587,8 +594,8 @@ mod tests {
 
     /// R2: `me` can name a returning account by its LID alone. The current
     /// account can't be compared with it, but the one kept apart has that
-    /// LID, and its phone number isn't the current one's. B's own pair went
-    /// apart with B's rows, so the session's aliases can't tell.
+    /// LID, and its phone number isn't the current one's. No alias pairs the
+    /// LID with a phone id: B is found by the LID stored for it.
     #[test]
     fn a_lid_alone_brings_back_the_kept_apart_account_that_has_it() {
         let dir = TempDir::new("account-lid-returns");
@@ -638,27 +645,39 @@ mod tests {
     /// an id that no account kept apart certainly has.
     #[test]
     fn an_id_that_no_kept_apart_account_has_changes_nothing() {
-        for (n, (b_lid, me)) in [
+        // B's claim, an alias learned while B is logged in, the claims after
+        // it, and the id after A's.
+        let cases: [(Claim, Option<Alias>, &[Claim], &str); 4] = [
             // Another LID.
-            (Some(B_LID), C_LID),
+            ((B, Some(B_LID)), None, &[], C_LID),
             // B is kept apart by its phone id alone, and nothing says that
             // the LID is B's.
-            (None, B_LID),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+            ((B, None), None, &[], B_LID),
+            // B's own aliases say that the LID is A's.
+            ((B, None), Some((A_LID, A)), &[], A_LID),
+            // B is kept apart by its LID alone, which may be A's.
+            ((B_LID, None), None, &[(C, Some(C_LID))], B_LID),
+        ];
+        for (n, ((b, b_lid), alias, between, me)) in cases.into_iter().enumerate() {
             let dir = TempDir::new("account-apart-unknown");
             let (conn, key) = seeded(&dir);
-            claim_as(&conn, &key, B, b_lid);
+            claim_as(&conn, &key, b, b_lid);
             add_chat(&conn, &key, "15550003333", "beta");
+            if let Some((lid, pn)) = alias {
+                let w = WriteConn::new(&conn);
+                aliases::upsert(&w, &key, &id(lid), &id(pn)).expect("stores");
+            }
+            for &(one, lid) in between {
+                assert!(claim_as(&conn, &key, one, lid), "case {n}: {one}");
+            }
             assert!(claim_as(&conn, &key, A, None), "case {n}");
             add_chat(&conn, &key, "15550003333", "alpha");
 
             assert!(!claim_as(&conn, &key, me, None), "case {n}");
             let kept = drafts(&conn, &ChatFilter::Session(key));
             assert_eq!(kept, ["draft alpha"], "case {n}");
-            assert_eq!(accounts(&conn), 2, "case {n}: no account was added");
+            let added = 2 + i64::try_from(between.len()).expect("a few");
+            assert_eq!(accounts(&conn), added, "case {n}: no account was added");
         }
     }
 
