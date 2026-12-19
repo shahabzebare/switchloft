@@ -13,11 +13,13 @@
 # - a run of 6 or more digits that isn't a fake: 000 or more zeros and at most
 #   5 other digits. The one exception is a Unix time between 2009 and 2033: a
 #   JSON number, alone on its line, in a field that holds times;
-# - 7 or more digits with only spaces, dots, dashes, brackets, `/` or `+`
-#   between them ("+1 202 555 0143"), once fakes, the version and the dates
-#   that the recorder writes are left out;
+# - 7 or more digits with only spaces, dots, dashes, brackets, `/`, `+`, `,`,
+#   `_`, formatting marks or line breaks between them ("+1 202 555 0143"),
+#   once fakes, zeros, list numbers, the version and the dates that the
+#   recorder writes are left out;
 # - any character but printable ASCII and 👍, which is all the scrubber writes:
 #   a name in another script, other digits, a no-break space, binary data;
+# - a `\u` escape, which the recorder never writes either;
 # - an `x-api-key` with a value other than ***.
 #
 # Names count as well: a file or folder may have no number in its name, not
@@ -51,14 +53,19 @@ time_fields='timestamp|timestampMs|messageTimestamp|conversationTimestamp|lastSe
 seconds='1(2[3-9]|[3-9][0-9])[0-9]{7}'
 time_field="s/^( *\"($time_fields)\": )$seconds([0-9]{3})?(\.[0-9]{1,6})?(,?)\$/\1time\6/"
 key='[Xx]-[Aa][Pp][Ii]-[Kk][Ee][Yy]'
-masked_key="s/\"$key\": (\"\*\*\*\"|\"\"|null)//g; s/$key=\*\*\*([^A-Za-z0-9*%._~+\/=-]|\$)/\1/g"
+# `#`, not `/`: GNU and BSD sed read `\/` in brackets differently.
+masked_key='s#"'"$key"'": ("\*\*\*"|""|null)##g; s#'"$key"'=\*\*\*([^A-Za-z0-9*%._~+/=\\-]|$)#\1#g'
 # How the recorder writes a fake number, a message id's counter or hex: 000
 # or more zeros, then a counter of up to 5 digits.
 fake='0{3,}[0-9]{0,5}'
 no_fakes="s/(^|[^0-9])$fake([^0-9]|\$)/\1\2/g"
 # The version and dates in the manifest and the environment, and the date
 # that stands for every other one.
-no_dates='s/^( *"(version|captured)": )"[0-9.-]*"(,?)$/\1""\3/; s/2026-01-01T00:00:00Z//g'
+no_dates='s/^( *"version": )"20[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,3}"(,?)$/\1""\2/'
+no_dates="$no_dates; "'s/^( *"captured": )"20[0-9]{2}-[0-9]{2}-[0-9]{2}"(,?)$/\1""\2/; s/2026-01-01T00:00:00Z//g'
+# Zeros and `0.0` stand for any other number, and a list is numbered again.
+no_zeros='s/(^|[^0-9.])0(\.0)?([^0-9.]|$)/\1\3/g'
+no_list_numbers='s/(^|"|\\n)[0-9]{1,2}\. /\1/g'
 thumbs_up=$(printf '\360\237\221\215')
 # The made-up numbers of tools/fixtures/events/make_synthetic.py.
 made_up='11111111111|22222222222|100000000000001|100000000000099|120363000000000001|86400000000000|1782874800|1784477333|1785553199'
@@ -122,8 +129,13 @@ scan() {
   for line in $(printf '%s\n' "$text" | grep -anE '[^ -~]' | cut -d: -f1); do
     echo "FAIL  $(shown "$1"):$line: a character the recorder never writes (a name, other digits or binary data)"
   done
-  spelled=$(printf '%s\n' "$text" | sed -E -e "$no_fakes" -e "$no_fakes" -e "$no_dates")
-  for line in $(printf '%s\n' "$spelled" | grep -anE '[0-9]([ .()/+-]*[0-9]){6,}' | cut -d: -f1); do
+  for line in $(printf '%s\n' "$text" | grep -anE '\\u[0-9A-Fa-f]{4}' | cut -d: -f1); do
+    echo "FAIL  $(shown "$1"):$line: a \\u escape, which the recorder never writes"
+  done
+  spelled=$(printf '%s\n' "$text" | sed -E -e "$no_fakes" -e "$no_fakes" -e "$no_dates" \
+    -e "$no_zeros" -e "$no_zeros" -e "$no_list_numbers")
+  joined='[0-9](([ .()/+,_*~-]|\\[nt])*[0-9]){6,}'
+  for line in $(printf '%s\n' "$spelled" | grep -anE "$joined" | cut -d: -f1); do
     echo "FAIL  $(shown "$1"):$line: 7 or more digits with spaces or dashes between them"
   done
 }
