@@ -193,8 +193,9 @@ impl Core {
         session: SessionRef,
         action: SessionActionDto,
     ) -> Result<(), BridgeError> {
-        let _ = (session, action);
-        Ok(())
+        let session = convert::session_key(session)?;
+        let action = convert::session_action(action);
+        Ok(self.app.session_action(&session, action).await?)
     }
 
     pub(crate) async fn capabilities(&self, session: SessionRef) -> Result<CapsDto, BridgeError> {

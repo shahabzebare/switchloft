@@ -28,8 +28,13 @@ use crate::dto::{
 
 /// The core's action for the one Dart names.
 pub(crate) fn session_action(action: SessionActionDto) -> SessionAction {
-    let _ = action;
-    SessionAction::Start
+    match action {
+        SessionActionDto::Start => SessionAction::Start,
+        SessionActionDto::Stop => SessionAction::Stop,
+        SessionActionDto::Restart => SessionAction::Restart,
+        SessionActionDto::Logout { purge_apps } => SessionAction::Logout { purge_apps },
+        SessionActionDto::Delete => SessionAction::Delete,
+    }
 }
 
 /// The server with this id.

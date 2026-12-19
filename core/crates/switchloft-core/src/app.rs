@@ -23,7 +23,7 @@ use switchloft_sys::secrets::{KeyRef, Secret, SecretError, SecretStore};
 use tokio::sync::{mpsc, watch};
 use waha_types::{ServerId, SessionKey};
 
-use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX, ServerFacts, SessionFacts};
+use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
 use crate::events::{ChatRef, SessionView, UiEvent};
 use crate::normalize::Normalizer;
 use crate::servers::Servers;
@@ -244,18 +244,8 @@ impl App {
         &self,
         session: SessionKey,
     ) -> Result<Option<Vec<(Action, Capability)>>, StoreError> {
-        let facts = self.store.read(move |conn| {
-            let server = servers::get(conn, session.server)?;
-            let session = sessions::get(conn, &session)?;
-            Ok(server.zip(session).map(|(server, session)| {
-                let config = session.config_json.as_deref();
-                (
-                    ServerFacts::of(&server),
-                    SessionFacts::from_config_json(config),
-                )
-            }))
-        });
-        Ok(facts.await?.map(|(server, session)| {
+        let facts = self.servers.facts(session).await?;
+        Ok(facts.map(|(server, session)| {
             Action::ALL
                 .map(|action| (action, self.caps.can(&server, Some(&session), action)))
                 .to_vec()

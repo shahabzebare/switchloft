@@ -23,6 +23,14 @@ impl App {
         within("the action", sessions::action(&self.servers, &session, action)).await
     }
 
+    /// Returns once the socket's task has stored every event the mock has
+    /// sent so far: the events of one socket are handled in order.
+    async fn caught_up(&mut self, mock: &MockHandle) {
+        let marker = json!({ "id": ENGLISH_CHAT });
+        let id = mock.emit(SESSION, "presence.update", marker).expect("emit");
+        self.handled(&id).await;
+    }
+
     /// What the registry says now about `action` on `server`.
     async fn can(&self, server: ServerId, action: Action) -> Capability {
         let facts = ServerFacts::of(&self.row(server).await);
@@ -127,13 +135,16 @@ async fn each_action_sends_its_request_and_stores_the_answer() {
             [("POST".to_owned(), path, body)],
             "{action:?}"
         );
-        let now = status_on(&mock, name).await;
+        // The answer is stored and told by the time the call returns. Its
+        // status may be older than an event that came meanwhile.
         let told = app.told();
-        assert_eq!(upserted(&told, name).last(), Some(&now), "{action:?}");
+        assert!(!upserted(&told, name).is_empty(), "{action:?}: {told:?}");
+        // With every event of the action stored, the status is the server's.
+        app.caught_up(&mock).await;
         let stored = app.sessions(server.id).await;
         let row = stored.iter().find(|row| row.key.name == name);
         let row = row.expect("the session is stored");
-        assert_eq!(row.status, now, "{action:?}");
+        assert_eq!(row.status, status_on(&mock, name).await, "{action:?}");
         assert!(row.config_hash.is_some(), "{action:?}");
     }
     assert_eq!(mock.purged_apps(), [SESSION]);
@@ -149,7 +160,11 @@ async fn each_action_sends_its_request_and_stores_the_answer() {
         [("DELETE".to_owned(), path, None)]
     );
     assert_eq!(app.names(server.id).await, [SESSION]);
-    assert_eq!(app.told_counts().last(), Some(&1), "one session is left");
+    let counts = app.told().into_iter().filter_map(|event| match event {
+        UiEvent::ServerChanged { server } => Some(server.session_count),
+        _ => None,
+    });
+    assert_eq!(counts.collect::<Vec<_>>(), [1], "one session is left");
 }
 
 /// AC2 (R3, R4): a server before 2024.9.1 starts and stops through the

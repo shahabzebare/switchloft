@@ -105,14 +105,13 @@ pub(crate) struct LiveSessions {
     /// Whether an event has come since the last list was stored. The mark
     /// says so too, unless deleting it failed.
     event_since_list: bool,
-    /// The names of the sessions the last list removed, as long as nothing
-    /// says that there is one again (spec M1-15b, R3).
+    /// The names of the sessions the last list removed, or that were deleted
+    /// since (spec M2-02, R8), as long as nothing says that there is one
+    /// again (spec M1-15b, R3).
     removed: HashSet<String>,
-    /// The lifecycle requests that are out, each in a task of its own (spec
-    /// M2-02).
-    calls: JoinSet<Called>,
     /// How many `session.status` events of each session have come, so that
-    /// an answer can tell whether one came after its request was sent.
+    /// the answer to a lifecycle request can tell whether one came after the
+    /// request was sent (spec M2-02).
     heard: HashMap<String, u64>,
 }
 
@@ -146,7 +145,6 @@ impl LiveSessions {
             saw_event: false,
             event_since_list: false,
             removed: HashSet::new(),
-            calls: JoinSet::new(),
             heard: HashMap::new(),
         }
     }
@@ -228,15 +226,12 @@ impl LiveSessions {
     pub(crate) async fn on_event(&mut self, envelope: &Envelope) {
         let key = self.key(envelope.session.clone());
         let me = envelope.me.as_ref();
-        self.saw_event = true;
-        self.event_since_list = true;
-        if self.may_be_marked {
-            self.may_be_marked = !self.unmark_empty().await;
-        }
+        self.shown().await;
         if let Some(account) = me.and_then(Account::of) {
             self.on_account(&key, account).await;
         }
         if let Event::SessionStatus(body) = &envelope.payload {
+            self.hear(&key.name);
             // It can come just after the list that removed the session.
             if body.status == SessionStatus::Stopped && self.removed.contains(&key.name) {
                 return;
@@ -248,6 +243,18 @@ impl LiveSessions {
             } else {
                 self.waiting.push(report);
             }
+        }
+    }
+
+    /// Something has shown that the server has a session: an event, or the
+    /// answer to a lifecycle request. A list that is on its way may be older,
+    /// so an empty one isn't the last word, and the mark of an empty list goes
+    /// (spec M1-15b, R1).
+    async fn shown(&mut self) {
+        self.saw_event = true;
+        self.event_since_list = true;
+        if self.may_be_marked {
+            self.may_be_marked = !self.unmark_empty().await;
         }
     }
 
@@ -304,6 +311,10 @@ impl LiveSessions {
         let is_empty = listed.is_empty();
         // An event that came in the meantime may be newer than the answer.
         let marks = is_empty && !self.saw_event;
+        // The sessions deleted since the request was sent (spec M2-02, R8):
+        // the answer can be older than that.
+        let deleted = self.removed.clone();
+        listed.retain(|info| !deleted.contains(&info.name));
         for info in &mut listed {
             // An event has named another account since the request was sent.
             // The old one must not come back, not even until the events are
@@ -344,6 +355,7 @@ impl LiveSessions {
         match stored {
             Ok((removed, is_first_empty)) => {
                 self.removed = removed;
+                self.removed.extend(deleted);
                 self.may_be_marked = marks;
                 self.event_since_list = false;
                 tracing::debug!(%server, is_first_empty, "the sessions were resynced");

@@ -1,7 +1,8 @@
 //! The Plan §7 capability matrix as data (spec R2).
 //!
 //! One [`Rule`] per [`Action`], each with a comment quoting its Plan §7
-//! row, so a WAHA change is reviewed in this one file. The rules follow
+//! row (or, for the session lifecycle, its research source), so a WAHA
+//! change is reviewed in this one file. The rules follow
 //! Plan §7, except where the spec (#33) lets research override it: delete
 //! chat on NOWEB. Where research disagrees elsewhere, the rule still
 //! follows Plan §7, and its comment and the [`Action`] docs say how.
@@ -232,14 +233,45 @@ pub(crate) static TABLE: &[Rule] = &[
     // 2026.6 the CORE tier allowed 1 session and no media" (media).
     Rule::new(Action::SendMedia, [Y, Y, Y, Y], None, CORE_BEFORE_2026_6_1),
     // The session lifecycle (spec M2-02) isn't in Plan §7. Research sessions
-    // §2.3 and §3.1 give every engine each action.
+    // §3.1 gives every engine each route ("WPNG"), and apps §8.3 dates the
+    // per-session ones: "Granular Sessions API
+    // (create/update/start/stop/logout/restart) | 2024.9.1". Start and stop
+    // have a deprecated route before that (sessions §3.1); the others have
+    // none that keeps the session (spec M2-02, R3).
     Rule::new(Action::StartSession, [Y, Y, Y, Y], None, None),
     Rule::new(Action::StopSession, [Y, Y, Y, Y], None, None),
-    Rule::new(Action::RestartSession, [Y, Y, Y, Y], None, None),
-    Rule::new(Action::LogoutSession, [Y, Y, Y, Y], None, None),
-    Rule::new(Action::LogoutPurgeApps, [Y, Y, Y, Y], None, None),
-    Rule::new(Action::DeleteSession, [Y, Y, Y, Y], None, None),
-    Rule::new(Action::LifecycleRoutes, [Y, Y, Y, Y], None, None),
+    Rule::new(
+        Action::RestartSession,
+        [Y, Y, Y, Y],
+        Some(WahaVersion::V2024_9_1),
+        None,
+    ),
+    Rule::new(
+        Action::LogoutSession,
+        [Y, Y, Y, Y],
+        Some(WahaVersion::V2024_9_1),
+        None,
+    ),
+    // Research apps §2.2: logout with `{"apps":{"purge":true}}`, "Since
+    // 2026.8.2".
+    Rule::new(
+        Action::LogoutPurgeApps,
+        [Y, Y, Y, Y],
+        Some(WahaVersion::V2026_8_2),
+        None,
+    ),
+    Rule::new(
+        Action::DeleteSession,
+        [Y, Y, Y, Y],
+        Some(WahaVersion::V2024_9_1),
+        None,
+    ),
+    Rule::new(
+        Action::LifecycleRoutes,
+        [Y, Y, Y, Y],
+        Some(WahaVersion::V2024_9_1),
+        None,
+    ),
 ];
 
 /// The rule for `action`. Tests check that every action has exactly one,

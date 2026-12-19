@@ -488,6 +488,10 @@ impl Caps {
     /// server's engine or version (a `?` cell, an unknown engine, or an
     /// unknown version where a minimum applies) into Yes, but it never
     /// lifts a definite No or a session's config condition.
+    ///
+    /// An action the server's key may not do ([`Caps::forbid`]) is
+    /// `No(KeyScope)` where the table and the learned answers would say Yes
+    /// or Unknown.
     pub fn can(
         &self,
         server: &ServerFacts,
@@ -497,9 +501,15 @@ impl Caps {
         let learned = self.learned_answer(server, action);
         let rule = table::rule(action);
         debug_assert!(rule.is_some(), "{action:?} has no rule in the table");
-        rule.map_or(Capability::Unknown, |rule| {
+        let answer = rule.map_or(Capability::Unknown, |rule| {
             table::evaluate(rule, server, session, learned)
-        })
+        });
+        match answer {
+            Capability::Yes | Capability::Unknown if self.is_forbidden(server.id, action) => {
+                Capability::No(Reason::KeyScope)
+            }
+            answer => answer,
+        }
     }
 
     /// Restores the answers saved for `server`, for example after a
@@ -601,6 +611,7 @@ impl Caps {
         let mut unsaved = self.persist.lock().await;
         unsaved.insert(server, Unsaved::Forgotten);
         self.slots_mut().remove(&server);
+        self.clear_forbidden(server);
     }
 
     /// Records that the server's API key may not do `action`: the server
@@ -608,13 +619,32 @@ impl Caps {
     /// `No(KeyScope)` for it, unless the table has a reason of its own,
     /// until [`Caps::clear_forbidden`].
     pub(crate) fn forbid(&self, server: ServerId, action: Action) {
-        let _ = (server, action);
+        self.forbidden_mut()
+            .entry(server)
+            .or_default()
+            .insert(action);
     }
 
     /// Forgets what the server's key may not do: it has another key or URL
     /// now, or none.
     pub(crate) fn clear_forbidden(&self, server: ServerId) {
-        let _ = server;
+        self.forbidden_mut().remove(&server);
+    }
+
+    /// Whether the server's key may not do `action` ([`Caps::forbid`]).
+    fn is_forbidden(&self, server: ServerId, action: Action) -> bool {
+        let forbidden = self.forbidden.read().unwrap_or_else(PoisonError::into_inner);
+        forbidden
+            .get(&server)
+            .is_some_and(|actions| actions.contains(&action))
+    }
+
+    /// What each server's key may not do, for writing. A poisoned lock is
+    /// recovered: every change is a single map operation.
+    fn forbidden_mut(&self) -> RwLockWriteGuard<'_, HashMap<ServerId, BTreeSet<Action>>> {
+        self.forbidden
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The answer learned for `action` on `server`, if its set's tag

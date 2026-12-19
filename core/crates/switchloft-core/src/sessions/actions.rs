@@ -21,7 +21,8 @@ use switchloft_store::StoreError;
 use waha_api::ApiError;
 use waha_types::SessionKey;
 
-use crate::caps::Reason;
+use super::Call;
+use crate::caps::{Action, Capability, Reason};
 use crate::servers::Servers;
 
 /// What the user can do to a session (R1).
@@ -95,7 +96,14 @@ pub(crate) struct ActionLog {
 impl ActionLog {
     /// Records that `action` starts now on `session`.
     pub(crate) fn record(&self, session: &SessionKey, action: SessionAction) {
-        let _ = (session, action, now_ms());
+        let started = StartedAction {
+            action,
+            at_ms: now_ms(),
+        };
+        self.started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(session.clone(), started);
     }
 
     /// The last action started on `session`, if any.
@@ -128,6 +136,38 @@ pub(crate) async fn action(
     session: &SessionKey,
     action: SessionAction,
 ) -> Result<(), ActionError> {
-    let _ = (servers, session, action);
-    Ok(())
+    let (server, facts) = servers
+        .facts(session.clone())
+        .await?
+        .ok_or(ActionError::UnknownSession)?;
+    let caps = servers.caps();
+    for &needed in needs(action) {
+        if let Capability::No(reason) = caps.can(&server, Some(&facts), needed) {
+            return Err(ActionError::NotAllowed(reason));
+        }
+    }
+    let routes = caps.can(&server, Some(&facts), Action::LifecycleRoutes);
+    let call = Call::of(action, &routes);
+    servers.action_log().record(session, action);
+    tracing::info!(server = %session.server, ?call, "a session action starts");
+    match servers.call(session, call).await {
+        None => Err(ActionError::NoConnection),
+        Some(Ok(())) => Ok(()),
+        Some(Err(error @ ApiError::Forbidden { .. })) => Err(ActionError::Forbidden(error)),
+        Some(Err(error)) => Err(ActionError::Api(error)),
+    }
+}
+
+/// What the registry must allow for `action` (R5).
+fn needs(action: SessionAction) -> &'static [Action] {
+    match action {
+        SessionAction::Start => &[Action::StartSession],
+        SessionAction::Stop => &[Action::StopSession],
+        SessionAction::Restart => &[Action::RestartSession],
+        SessionAction::Logout { purge_apps: false } => &[Action::LogoutSession],
+        SessionAction::Logout { purge_apps: true } => {
+            &[Action::LogoutSession, Action::LogoutPurgeApps]
+        }
+        SessionAction::Delete => &[Action::DeleteSession],
+    }
 }

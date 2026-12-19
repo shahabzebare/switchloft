@@ -11,6 +11,7 @@ use std::error::Error as _;
 
 use switchloft_core::StoreError;
 use switchloft_core::app::SettingError;
+use switchloft_core::caps::Reason;
 use switchloft_core::sessions::ActionError;
 use switchloft_core::servers::{
     AddServerError, ApiError, NetworkKind, ProbeStep, ServersError, UpdateServerError,
@@ -114,8 +115,29 @@ impl From<UpdateServerError> for BridgeError {
 }
 
 impl From<ActionError> for BridgeError {
+    /// The reason an action isn't allowed is in the message. A key that may
+    /// not do it is `Forbidden`, whether the server said so now or before.
     fn from(error: ActionError) -> Self {
-        Self::new(ErrorCode::Internal, error)
+        let code = match error {
+            ActionError::Api(error) => return error.into(),
+            ActionError::Store(error) => return error.into(),
+            ActionError::UnknownSession => ErrorCode::NotFound,
+            ActionError::NotAllowed(Reason::KeyScope) | ActionError::Forbidden(_) => {
+                ErrorCode::Forbidden
+            }
+            ActionError::NotAllowed(_) => ErrorCode::Unsupported,
+            ActionError::NoConnection => ErrorCode::Unreachable,
+            // `ActionError` can get more cases.
+            _ => ErrorCode::Internal,
+        };
+        let trace_id = match &error {
+            ActionError::Forbidden(source) => source.trace_id().map(str::to_owned),
+            _ => None,
+        };
+        Self {
+            trace_id,
+            ..Self::new(code, error)
+        }
     }
 }
 

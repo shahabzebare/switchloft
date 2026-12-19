@@ -69,7 +69,7 @@ impl App {
 
     /// The session counts the UI has been told about and nobody has read. No
     /// other event may come after the last one.
-    pub(super) fn told_counts(&mut self) -> Vec<u32> {
+    fn told_counts(&mut self) -> Vec<u32> {
         let told = self.told();
         if told
             .iter()
@@ -161,7 +161,7 @@ impl App {
 
     /// The event the mock has just sent, as the rest of the core gets it. By
     /// then it has been handled.
-    async fn handled(&mut self, id: &str) {
+    pub(super) async fn handled(&mut self, id: &str) {
         within("the event arrives", async {
             loop {
                 let item = self.outputs.recv().await.expect("the channel is open");
