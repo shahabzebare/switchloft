@@ -246,7 +246,6 @@ fn fixtures_lose_their_personal_data_and_keep_their_structure() {
             ("/payload/statuses/0/timestamp", 1000),
             ("/payload/statuses/2/timestamp", 1000),
             ("/me/reachoutTimelock/timeEnforcementEnds", 1),
-            ("/me/messageCapping/cycleEnd", 1),
         ] {
             let Some(before) = fixture.pointer(time).and_then(Value::as_i64) else {
                 continue;
@@ -257,6 +256,14 @@ fn fixtures_lose_their_personal_data_and_keep_their_structure() {
                 Some(before - shift().seconds() * per_second),
                 "{name}{time}"
             );
+        }
+        for cycle in [
+            "/me/messageCapping/cycleStart",
+            "/me/messageCapping/cycleEnd",
+        ] {
+            if fixture.pointer(cycle).is_some() {
+                assert_eq!(scrubbed.pointer(cycle), Some(&json!(0)), "{name}{cycle}");
+            }
         }
     }
 }
@@ -619,7 +626,6 @@ fn times_and_small_structural_numbers_are_kept() {
         "timestamp": 1_767_225_643_000_i64, "messageTimestamp": 1_767_225_643,
         "lastSeen": 1_767_225_000, "conversationTimestamp": 1_767_225_643,
         "timestampMs": 1_767_225_643_001_i64, "timeEnforcementEnds": 1_784_477_333,
-        "cycleStart": 1_782_874_800, "cycleEnd": 1_785_553_199,
         "statuses": [{ "status": "WORKING", "timestamp": 1_767_225_643_000_i64 }],
     });
     assert_eq!(
@@ -628,7 +634,6 @@ fn times_and_small_structural_numbers_are_kept() {
             "timestamp": moved(1_767_225_643) * 1000, "messageTimestamp": moved(1_767_225_643),
             "lastSeen": moved(1_767_225_000), "conversationTimestamp": moved(1_767_225_643),
             "timestampMs": moved(1_767_225_643) * 1000 + 1, "timeEnforcementEnds": moved(1_784_477_333),
-            "cycleStart": moved(1_782_874_800), "cycleEnd": moved(1_785_553_199),
             "statuses": [{ "status": "WORKING", "timestamp": moved(1_767_225_643) * 1000 }],
         })
     );
@@ -1054,6 +1059,37 @@ fn a_time_field_counts_in_any_case() {
     // `LASTSEEN` would lose its name: in capitals it is one unknown word.
     let phone = scrub(json!({ "Timestamp": 12_025_550_143_i64, "LastSeen": 2_025_550_143 }));
     assert_eq!(phone, json!({ "Timestamp": 0, "LastSeen": 0 }));
+}
+
+/// A capping cycle starts and ends on calendar boundaries: the research's
+/// example is one month from midnight in UTC+3. Kept and moved with the other
+/// times, the gaps to it would give away the day of the month and the local
+/// time of every event, and with them the shift. So it isn't kept. A
+/// timelock's end has no such boundary, and is.
+#[test]
+fn a_capping_cycle_loses_its_times() {
+    let scrubbed = scrub(json!({
+        "messageCapping": { "cycleStart": 1_782_874_800, "cycleEnd": 1_785_553_199, "CycleEnd": 1_785_553_199 },
+        "reachoutTimelock": { "timeEnforcementEnds": 1_784_477_333 },
+    }));
+    assert_eq!(
+        scrubbed,
+        json!({
+            "messageCapping": { "cycleStart": 0, "cycleEnd": 0, "CycleEnd": 0 },
+            "reachoutTimelock": { "timeEnforcementEnds": moved(1_784_477_333) },
+        })
+    );
+}
+
+/// A key that loses its name loses what its name allowed. `LASTSEEN` is one
+/// unknown word, so it becomes `key-A`; a time there would be a number that
+/// `just check-fixtures` rejects, in a file the recorder wrote itself.
+#[test]
+fn a_value_under_a_key_that_loses_its_name_is_not_kept() {
+    let scrubbed = scrub(json!({
+        "LASTSEEN": 1_767_225_643, "MESSAGETIMESTAMP": 1_767_225_643_000_i64,
+    }));
+    assert_eq!(scrubbed, json!({ "key-A": 0, "key-B": 0 }));
 }
 
 /// A time that the shift would move before 2009 isn't kept: it becomes 0,

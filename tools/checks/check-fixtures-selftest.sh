@@ -96,6 +96,7 @@ plant "a number of 10 digits like a time, in another field" '  "user": 171234567
 plant "a number of 13 digits like a time, in another field" '  "phone": 1712345678901' 1712345678901
 plant "a time field with a number that is no time" '  "timestamp": 1202555014,' 1202555014
 plant "a time field in capitals with a number that is no time" '  "Timestamp": 1202555014,' 1202555014
+plant "a capping cycle's time, which would give away the calendar" '  "cycleStart": 1782874800,' 1782874800
 plant "a time field with a long fraction" '  "timestamp": 1767225643.2025550143' 2025550143
 plant "a time field written as text" '  "timestamp": "1767225643"' 1767225643
 plant "a spelled-out number" '  "body": "call +1 202 555 0143"' "555 0143"
