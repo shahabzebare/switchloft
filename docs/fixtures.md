@@ -10,7 +10,7 @@ Real payloads from WEBJS, NOWEB and GOWS servers, scrubbed of personal data, in 
 
 | File | What |
 |---|---|
-| `<engine>/manifest.json` | Engine, WAHA version, tier and capture date |
+| `<engine>/manifest.json` | Engine, WAHA version, tier and capture date. The date is moved back like the times (see below): it is not the day you recorded |
 | `<engine>/events/<event>/<NNN>.json` | Whole event envelopes from `/ws`, at most 5 per event and message kind |
 | `<engine>/rest/*.json` | With `--rest`: the chats overview, the messages of the newest direct chat and the newest group, that group and its members, contacts and LIDs, 20 items each |
 
@@ -30,10 +30,21 @@ Every file is scrubbed before it is written, and scrubbing is the default: a val
 **What stays as it was:**
 
 - field names (see "Review before you commit" for what can pass for one), `true`, `false`, `null` and empty texts;
-- the times of messages and events, and `lastSeen`: when a contact was last online. A time with more than 6 decimals is rounded to 6;
 - WAHA's own words: event, engine, tier, ack, status and role names, the kind of a timelock or quota (any word in capitals there), the version and the platform;
 - MIME types, which the sender's app sets, the extension of a file name, and engine `type` values with the numbers that go with them (up to 99,999);
 - the form of an id (its suffix, its device number and how many digits it has) and of a text (its lines, formatting and number of words).
+
+**What stays, but moved back:** times. The read path orders messages by them, so a capture keeps the times of messages and events, `lastSeen` (when a contact was last online), and the other times WAHA sends as numbers: `timestamp`, `timestampMs`, `messageTimestamp`, `conversationTimestamp`, `timeEnforcementEnds`, `cycleStart` and `cycleEnd`, in seconds or milliseconds. But the captures are public, and exact times next to a public group's activity could hint at who sent what. So:
+
+- each run moves every time back by one random amount: from 400 days to just under 4,000 days (a little over a year to almost 11 years), in whole seconds. It is the same for every time in every file of the run, so the order of the messages and the gaps between them stay as they were. The date and the time of day don't;
+- the recorder draws the amount from the operating system when it starts, and keeps it only in memory. No file, log line or message holds it, so nobody can undo it, not you either;
+- the capture date in `manifest.json` is moved the same way, so it is always more than a year before the day you recorded;
+- a time that the move would put before 2009 becomes `0`. With the longest move, that is any time before mid-December 2019;
+- the field names count in any case: GOWS's `Timestamp` is a time like `timestamp`;
+- a time with more than 6 decimals is rounded to 6;
+- times written as text, such as `2026-12-16T23:17:05+03:00`, are not kept: they all become `2026-01-01T00:00:00Z`.
+
+The gaps are real. Whoever knows when the messages of a chat were sent, for example in a public group, could still match a run of gaps against it.
 
 Media is never downloaded.
 
@@ -126,7 +137,8 @@ The scrubber and the checks can't know what a person would recognise. Read every
    - `type`, `mediaType`, `subtype` and `messageStubType`, in any case (`Type`): a value that looks like an enum name, such as `poll_creation`, is kept there;
    - `mimetype`: the sender's app sets it, so `application/x-alice` would stay;
    - `enforcementType`, `cappingStatus`, `mvStatus` and `oteStatus`: any word in capitals is kept there;
-   - `lastSeen`: decide whether a contact's last time online may be public.
+   - the **capture date** in `manifest.json`: it must be more than a year before the day you recorded. If it is that day, or close to it, the times were not moved: don't commit;
+   - `lastSeen` and the other times: they are moved, but the gaps between them are real. Decide whether a contact's last time online, and the rhythm of a chat that others can see, may be public.
 4. If you find something, don't commit the file. Open an issue that says **which field** it was, never the value.
 5. Fill in the table below, and commit the folder.
 
