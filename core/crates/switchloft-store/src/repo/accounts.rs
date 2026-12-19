@@ -327,9 +327,12 @@ pub fn forget(conn: &WriteConn<'_>, session: &SessionKey) -> Result<(), StoreErr
 /// server `?1`: under its own name, and the names of its accounts, which are
 /// kept apart but for the current one's.
 fn forget_sql(table: &str) -> String {
+    // One `IN` list, not `session = ?2 OR …`: SQLite then searches the
+    // session index for each name, rather than the whole server.
     format!(
-        "DELETE FROM {table} WHERE server_id = ?1 AND (session = ?2 OR session IN \
-         (SELECT session FROM session_accounts WHERE server_id = ?1 AND name = ?2))"
+        "DELETE FROM {table} WHERE server_id = ?1 AND session IN \
+         (SELECT ?2 UNION ALL \
+          SELECT session FROM session_accounts WHERE server_id = ?1 AND name = ?2)"
     )
 }
 
