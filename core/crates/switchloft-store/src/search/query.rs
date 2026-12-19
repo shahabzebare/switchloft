@@ -3,6 +3,7 @@
 use rusqlite::Row;
 use waha_types::{ChatId, ServerId, SessionKey};
 
+use crate::repo::accounts::of_a_current_account;
 use crate::repo::messages::{MessageCursor, MessagePk};
 use crate::repo::{Page, corrupt, fetch_limit, into_page, page_limit};
 use crate::search::normalize::{has_letter_or_digit, normalize_for_search};
@@ -102,7 +103,7 @@ impl SearchHit {
 
 /// One search page. `?1` is the FTS5 expression; `?2` to `?5` the filters,
 /// NULL when unset; `?6`, `?7` the cursor; `?8` the fetch limit. Revoked
-/// messages are left out.
+/// messages are left out, and so is what is kept apart of an earlier account.
 ///
 /// It runs in two steps, so only the page's rows pay for a snippet.
 /// `page` finds the page's rows, with no snippet: SQLite computes every
@@ -112,12 +113,14 @@ impl SearchHit {
 /// the snippets for those rows only. Both steps run in one statement, so
 /// they see the same rows. Every match is still read and sorted by
 /// `(ts, pk)`, which no index can give.
-pub(crate) const SEARCH: &str = "WITH page AS MATERIALIZED (\
+pub(crate) const SEARCH: &str = concat!(
+    "WITH page AS MATERIALIZED (\
      SELECT m.pk, m.server_id, m.session, m.chat_id, m.ts \
      FROM messages_fts JOIN messages AS m ON m.pk = messages_fts.rowid \
      WHERE messages_fts MATCH ?1 \
-     AND m.revoked = 0 \
-     AND (?2 IS NULL OR m.server_id = ?2) \
+     AND m.revoked = 0 AND ",
+    of_a_current_account!("m.session"),
+    " AND (?2 IS NULL OR m.server_id = ?2) \
      AND (?3 IS NULL OR (m.server_id = ?3 AND m.session = ?4)) \
      AND (?5 IS NULL OR m.chat_id = ?5) \
      AND (?6 IS NULL OR (m.ts, m.pk) < (?6, ?7)) \
@@ -126,7 +129,8 @@ pub(crate) const SEARCH: &str = "WITH page AS MATERIALIZED (\
      snippet(messages_fts, -1, char(2), char(3), '…', 12) \
      FROM messages_fts CROSS JOIN page ON page.pk = messages_fts.rowid \
      WHERE messages_fts MATCH ?1 \
-     ORDER BY page.ts DESC, page.pk DESC";
+     ORDER BY page.ts DESC, page.pk DESC"
+);
 
 /// The words of the query's first [`MAX_QUERY_CHARS`] characters, without
 /// those that are exactly one of FTS5's operator words, which are query
@@ -179,7 +183,8 @@ pub(crate) fn match_expression(normalized: &str) -> Option<String> {
 /// repeated.
 ///
 /// Revoked messages ("deleted for everyone") are never found, though their
-/// search rows are kept.
+/// search rows are kept. Neither are the messages of an account its session
+/// had before ([`accounts`](crate::repo::accounts)).
 ///
 /// Only the first [`MAX_QUERY_CHARS`] characters of the text are read.
 ///

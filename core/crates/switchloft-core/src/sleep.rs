@@ -5,17 +5,21 @@
 //! the wall clock doesn't, so a timer that ticks too late by the wall clock
 //! says that it slept. [`Servers`](crate::servers::Servers) then opens every
 //! socket again.
+//!
+//! The OS can say it too. Both go through `Wakes`, so that one wake-up
+//! counts once, whoever notices it first (spec M1-15b, R4).
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 /// How often the wall clock is looked at.
 const TICK: Duration = Duration::from_secs(5);
 
 /// The longest time between two ticks that isn't a sleep: a busy computer
-/// can run a timer late.
+/// can run a timer late. Within the same time, the timer and the OS speak of
+/// the same wake-up.
 const MAX_GAP: Duration = Duration::from_secs(15);
 
 /// The time, so that tests can make a computer sleep.
@@ -41,21 +45,94 @@ impl Clock for SystemClock {
     }
 }
 
+/// Tells each wake-up of the computer once.
+pub(crate) struct Wakes {
+    clock: Arc<dyn Clock>,
+    seen: Mutex<Seen>,
+}
+
+/// What is known so far, by the wall clock.
+struct Seen {
+    /// When the computer was last seen awake. A gap after it is a sleep.
+    awake: SystemTime,
+    /// The last wake-up.
+    woke: Option<SystemTime>,
+}
+
+impl Wakes {
+    pub(crate) fn new(clock: Arc<dyn Clock>) -> Self {
+        let seen = Seen {
+            awake: clock.now(),
+            woke: None,
+        };
+        Self {
+            clock,
+            seen: Mutex::new(seen),
+        }
+    }
+
+    /// The wall-clock time now.
+    pub(crate) fn now(&self) -> SystemTime {
+        self.clock.now()
+    }
+
+    /// A poisoned lock is recovered: nothing panics while it is held.
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The timer starts now: the time before says nothing.
+    fn start(&self) {
+        let now = self.now();
+        self.seen().awake = now;
+    }
+
+    /// The timer ticked. Returns whether the computer slept since it was last
+    /// seen awake, by the timer or by [`Wakes::resume`].
+    fn tick(&self) -> bool {
+        let now = self.now();
+        let mut seen = self.seen();
+        // An error means that the clock was set back.
+        let gap = now.duration_since(seen.awake);
+        let is_sleep = gap.is_ok_and(|gap| gap > MAX_GAP);
+        seen.awake = now;
+        if is_sleep {
+            seen.woke = Some(now);
+        }
+        is_sleep
+    }
+
+    /// The OS said at `at`, a time from [`Wakes::now`], that the computer woke
+    /// up. Returns whether that is news. The timer doesn't notice the same
+    /// wake-up any more.
+    pub(crate) fn resume(&self, at: SystemTime) -> bool {
+        let mut seen = self.seen();
+        // The caller may have waited since `at`, so it can be the earlier one.
+        let is_known = seen.woke.is_some_and(|woke| {
+            let apart = at
+                .duration_since(woke)
+                .unwrap_or_else(|error| error.duration());
+            apart <= MAX_GAP
+        });
+        seen.awake = seen.awake.max(at);
+        if !is_known {
+            seen.woke = Some(at);
+        }
+        !is_known
+    }
+}
+
 /// Calls `woke` after each sleep, forever. The time it takes counts towards
 /// the next gap, so a sleep while it runs is noticed too.
-pub(crate) async fn watch<W, F>(clock: Arc<dyn Clock>, mut woke: W)
+pub(crate) async fn watch<W, F>(wakes: Arc<Wakes>, mut woke: W)
 where
     W: FnMut() -> F,
     F: Future<Output = ()>,
 {
-    let mut last = clock.now();
+    wakes.start();
     loop {
-        clock.sleep(TICK).await;
-        let now = clock.now();
-        // An error means that the clock was set back.
-        let is_sleep = now.duration_since(last).is_ok_and(|gap| gap > MAX_GAP);
-        last = now;
-        if is_sleep {
+        wakes.clock.sleep(TICK).await;
+        if wakes.tick() {
             woke().await;
         }
     }
@@ -64,7 +141,6 @@ where
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Mutex, PoisonError};
 
     use tokio::sync::mpsc;
 
@@ -101,7 +177,8 @@ pub(crate) mod tests {
             (Arc::new(clock), hands)
         }
 
-        fn move_by(&self, gap: Duration) {
+        /// Lets time pass without the timer, as while the computer sleeps.
+        pub(crate) fn move_by(&self, gap: Duration) {
             *self.now.lock().unwrap_or_else(PoisonError::into_inner) += gap;
         }
     }
@@ -145,7 +222,7 @@ pub(crate) mod tests {
     async fn watched(test: impl AsyncFnOnce(Hands, &AtomicUsize)) {
         let (clock, mut hands) = FakeClock::new();
         let woken = AtomicUsize::new(0);
-        let watching = watch(clock, || async {
+        let watching = watch(Arc::new(Wakes::new(clock)), || async {
             woken.fetch_add(1, Ordering::SeqCst);
         });
         let testing = async {
@@ -193,7 +270,8 @@ pub(crate) mod tests {
     async fn a_clock_that_is_set_back_is_not_a_sleep() {
         let (clock, mut hands) = FakeClock::new();
         let woken = AtomicUsize::new(0);
-        let watching = watch(Arc::clone(&clock) as Arc<dyn Clock>, || async {
+        let wakes = Wakes::new(Arc::clone(&clock) as Arc<dyn Clock>);
+        let watching = watch(Arc::new(wakes), || async {
             woken.fetch_add(1, Ordering::SeqCst);
         });
         let testing = async {
@@ -213,6 +291,53 @@ pub(crate) mod tests {
         tokio::time::timeout(Duration::from_secs(10), both)
             .await
             .expect("the watch ticks");
+    }
+
+    /// Spec M1-15b, R4: the timer and the OS notice the same wake-up, and
+    /// either can be first. The OS can say it twice, too.
+    #[test]
+    fn one_wake_up_counts_once_whoever_notices_it() {
+        let (clock, _hands) = FakeClock::new();
+        let wakes = Wakes::new(Arc::clone(&clock) as Arc<dyn Clock>);
+        let resume = || wakes.resume(wakes.now());
+        clock.move_by(Duration::from_secs(600));
+        assert!(resume(), "the OS is first");
+        clock.move_by(Duration::from_secs(5));
+        assert!(!wakes.tick(), "the same sleep");
+        assert!(!resume(), "the OS again");
+
+        clock.move_by(Duration::from_secs(600));
+        assert!(wakes.tick(), "the timer is first");
+        clock.move_by(Duration::from_secs(15));
+        assert!(!resume(), "the same sleep");
+        clock.move_by(Duration::from_millis(1));
+        assert!(resume(), "another one, too short for the timer");
+        assert!(!wakes.tick());
+    }
+
+    /// The OS's signal can wait for its turn while the timer ticks.
+    #[test]
+    fn a_resume_that_waited_for_the_timer_is_the_same_wake_up() {
+        let (clock, _hands) = FakeClock::new();
+        let wakes = Wakes::new(Arc::clone(&clock) as Arc<dyn Clock>);
+        clock.move_by(Duration::from_secs(600));
+        let at = wakes.now();
+        clock.move_by(Duration::from_secs(14));
+        assert!(wakes.tick());
+        assert!(!wakes.resume(at));
+        clock.move_by(Duration::from_secs(5));
+        assert!(!wakes.tick(), "19 s after the signal, 5 s after the tick");
+    }
+
+    /// A wake-up that seems to be in the future says nothing about this one.
+    #[test]
+    fn after_the_clock_was_set_back_a_resume_still_counts() {
+        let (clock, _hands) = FakeClock::new();
+        let wakes = Wakes::new(Arc::clone(&clock) as Arc<dyn Clock>);
+        clock.move_by(Duration::from_secs(600));
+        assert!(wakes.tick());
+        *clock.now.lock().unwrap_or_else(PoisonError::into_inner) -= Duration::from_secs(3600);
+        assert!(wakes.resume(wakes.now()));
     }
 
     /// The real timer runs on Tokio's clock, which a sleeping computer stops.

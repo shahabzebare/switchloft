@@ -12,6 +12,7 @@
 //! [`Store::read`]: crate::Store::read
 //! [`Store::write`]: crate::Store::write
 
+pub mod accounts;
 pub mod aliases;
 pub mod chats;
 mod merge;

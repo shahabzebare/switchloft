@@ -345,8 +345,9 @@ mod tests {
     /// none of them. Another server's rows, media and settings stay.
     #[test]
     fn deleting_a_server_cascades_to_every_child_table() {
-        const CHILD_TABLES: [&str; 14] = [
+        const CHILD_TABLES: [&str; 15] = [
             "sessions",
+            "session_accounts",
             "chats",
             "chat_aliases",
             "messages",

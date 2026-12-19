@@ -45,12 +45,16 @@ pub(crate) fn reconcile(
             Some(stored) => stored.clone(),
             None => new_row(conn, key, info.status.clone())?,
         };
-        events.extend(put(conn, stored.as_ref(), &listed_row(row, &info))?);
+        let mut row = listed_row(row, &info);
+        if let Some(account) = info.me.as_ref().and_then(Account::of) {
+            account.log_in(conn, &mut row)?;
+        }
+        events.extend(put(conn, stored.as_ref(), &row)?);
     }
     Ok(events)
 }
 
-/// `row` with what the server says about the session now.
+/// `row` with what the server says about the session now, but for the account.
 fn listed_row(mut row: Session, info: &SessionInfo) -> Session {
     let data = if info.status == SessionStatus::Working {
         // The list has no `data`, but `me` has what comes with WORKING.
@@ -67,9 +71,6 @@ fn listed_row(mut row: Session, info: &SessionInfo) -> Session {
     }
     row.status = info.status.clone();
     row.status_data_json = data;
-    if let Some(account) = info.me.as_ref().and_then(Account::of) {
-        account.apply_to(&mut row);
-    }
     let config = info.config.as_ref();
     row.metadata_json = config
         .and_then(|config| config.metadata.get())

@@ -52,7 +52,9 @@ pub enum UiEvent {
         /// in this run.
         state: Option<ServerState>,
     },
-    /// This session is new, or more than its status changed.
+    /// This session is new, or more than its status changed. When it belongs to
+    /// another account than before, its chats are other ones now: a view that
+    /// shows them reads them again (spec M1-15b, R2).
     SessionUpsert {
         /// The session as it is stored now, its status included.
         session: SessionView,
