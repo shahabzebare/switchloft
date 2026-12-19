@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 // Switchloft's design tokens (spec M1-17, R5 and R6; plan §5.5). The values
@@ -142,44 +143,89 @@ class SwitchloftColors extends ThemeExtension<SwitchloftColors> {
   final List<Color> sessions;
 
   /// The light theme's palette.
-  static const SwitchloftColors light = _unset;
+  static const SwitchloftColors light = SwitchloftColors(
+    bg: Color(0xFFF0F2F5),
+    surface: Color(0xFFFFFFFF),
+    surface2: Color(0xFFE9EDEF),
+    surface3: Color(0xFFDDE3E6),
+    line: Color(0xFFD1D7DB),
+    line2: Color(0xFFBCC5CA),
+    ink: Color(0xFF111B21),
+    ink2: Color(0xFF3B4A54),
+    ink3: Color(0xFF5A6A74),
+    accent: Color(0xFF008069),
+    accent2: Color(0xFF006B58),
+    accentSoft: Color(0xFFEDF8F4),
+    onAccent: Color(0xFFFFFFFF),
+    ok: Color(0xFF11784A),
+    okSoft: Color(0xFFDCF2E5),
+    warn: Color(0xFF8F5D00),
+    warnSoft: Color(0xFFFAEDCF),
+    crit: Color(0xFFBE2F2F),
+    critSoft: Color(0xFFFAE1E1),
+    idle: Color(0xFF626A7F),
+    idleSoft: Color(0xFFE5E7EE),
+    info: Color(0xFF0B6EB0),
+    infoSoft: Color(0xFFE1EFF9),
+    chatBg: Color(0xFFEFEAE2),
+    bubbleIn: Color(0xFFFFFFFF),
+    bubbleOut: Color(0xFFD9FDD3),
+    tick: Color(0xFF1A8FD0),
+    sessions: [
+      Color(0xFF3F5BE8),
+      Color(0xFFC23A7B),
+      Color(0xFFBE6516),
+      Color(0xFF0E7AA6),
+      Color(0xFF7646CB),
+      Color(0xFF4A8228),
+    ],
+  );
 
-  /// The dark theme's palette.
-  static const SwitchloftColors dark = _unset;
-
-  static const SwitchloftColors _unset = SwitchloftColors(
-    bg: Color(0x00000000),
-    surface: Color(0x00000000),
-    surface2: Color(0x00000000),
-    surface3: Color(0x00000000),
-    line: Color(0x00000000),
-    line2: Color(0x00000000),
-    ink: Color(0x00000000),
-    ink2: Color(0x00000000),
-    ink3: Color(0x00000000),
-    accent: Color(0x00000000),
-    accent2: Color(0x00000000),
-    accentSoft: Color(0x00000000),
-    onAccent: Color(0x00000000),
-    ok: Color(0x00000000),
-    okSoft: Color(0x00000000),
-    warn: Color(0x00000000),
-    warnSoft: Color(0x00000000),
-    crit: Color(0x00000000),
-    critSoft: Color(0x00000000),
-    idle: Color(0x00000000),
-    idleSoft: Color(0x00000000),
-    info: Color(0x00000000),
-    infoSoft: Color(0x00000000),
-    chatBg: Color(0x00000000),
-    bubbleIn: Color(0x00000000),
-    bubbleOut: Color(0x00000000),
-    tick: Color(0x00000000),
-    sessions: [],
+  /// The dark theme's palette. Its [idleSoft] is half transparent, as in the
+  /// blueprint (`#22273280`).
+  static const SwitchloftColors dark = SwitchloftColors(
+    bg: Color(0xFF0B141A),
+    surface: Color(0xFF111B21),
+    surface2: Color(0xFF1A252C),
+    surface3: Color(0xFF233139),
+    line: Color(0xFF222E35),
+    line2: Color(0xFF34434C),
+    ink: Color(0xFFE9EDEF),
+    ink2: Color(0xFFAEBAC1),
+    ink3: Color(0xFF8D9DA7),
+    accent: Color(0xFF00A884),
+    accent2: Color(0xFF06CF9C),
+    accentSoft: Color(0xFF0B2B26),
+    onAccent: Color(0xFF0B141A),
+    ok: Color(0xFF4BCB8E),
+    okSoft: Color(0xFF11301F),
+    warn: Color(0xFFEBB24E),
+    warnSoft: Color(0xFF33270E),
+    crit: Color(0xFFF27474),
+    critSoft: Color(0xFF3A1818),
+    idle: Color(0xFF959DB2),
+    idleSoft: Color(0x80222732),
+    info: Color(0xFF53BDEB),
+    infoSoft: Color(0xFF0E2A38),
+    chatBg: Color(0xFF0B141A),
+    bubbleIn: Color(0xFF202C33),
+    bubbleOut: Color(0xFF005C4B),
+    tick: Color(0xFF53BDEB),
+    sessions: [
+      Color(0xFF8399FF),
+      Color(0xFFEE7AB1),
+      Color(0xFFF0A257),
+      Color(0xFF4CB8E6),
+      Color(0xFFB28DF4),
+      Color(0xFF8CC665),
+    ],
   );
 
   /// The palette for [brightness].
-  static SwitchloftColors of(Brightness brightness) => light;
+  static SwitchloftColors of(Brightness brightness) => switch (brightness) {
+    Brightness.light => light,
+    Brightness.dark => dark,
+  };
 
   @override
   SwitchloftColors copyWith({
@@ -211,11 +257,115 @@ class SwitchloftColors extends ThemeExtension<SwitchloftColors> {
     Color? bubbleOut,
     Color? tick,
     List<Color>? sessions,
-  }) => this;
+  }) => SwitchloftColors(
+    bg: bg ?? this.bg,
+    surface: surface ?? this.surface,
+    surface2: surface2 ?? this.surface2,
+    surface3: surface3 ?? this.surface3,
+    line: line ?? this.line,
+    line2: line2 ?? this.line2,
+    ink: ink ?? this.ink,
+    ink2: ink2 ?? this.ink2,
+    ink3: ink3 ?? this.ink3,
+    accent: accent ?? this.accent,
+    accent2: accent2 ?? this.accent2,
+    accentSoft: accentSoft ?? this.accentSoft,
+    onAccent: onAccent ?? this.onAccent,
+    ok: ok ?? this.ok,
+    okSoft: okSoft ?? this.okSoft,
+    warn: warn ?? this.warn,
+    warnSoft: warnSoft ?? this.warnSoft,
+    crit: crit ?? this.crit,
+    critSoft: critSoft ?? this.critSoft,
+    idle: idle ?? this.idle,
+    idleSoft: idleSoft ?? this.idleSoft,
+    info: info ?? this.info,
+    infoSoft: infoSoft ?? this.infoSoft,
+    chatBg: chatBg ?? this.chatBg,
+    bubbleIn: bubbleIn ?? this.bubbleIn,
+    bubbleOut: bubbleOut ?? this.bubbleOut,
+    tick: tick ?? this.tick,
+    sessions: sessions ?? this.sessions,
+  );
 
   @override
   SwitchloftColors lerp(
     covariant ThemeExtension<SwitchloftColors>? other,
     double t,
-  ) => this;
+  ) {
+    if (other is! SwitchloftColors) return this;
+    // Color.lerp gives a color whenever both colors are there.
+    Color mix(Color a, Color b) => Color.lerp(a, b, t) ?? b;
+    return SwitchloftColors(
+      bg: mix(bg, other.bg),
+      surface: mix(surface, other.surface),
+      surface2: mix(surface2, other.surface2),
+      surface3: mix(surface3, other.surface3),
+      line: mix(line, other.line),
+      line2: mix(line2, other.line2),
+      ink: mix(ink, other.ink),
+      ink2: mix(ink2, other.ink2),
+      ink3: mix(ink3, other.ink3),
+      accent: mix(accent, other.accent),
+      accent2: mix(accent2, other.accent2),
+      accentSoft: mix(accentSoft, other.accentSoft),
+      onAccent: mix(onAccent, other.onAccent),
+      ok: mix(ok, other.ok),
+      okSoft: mix(okSoft, other.okSoft),
+      warn: mix(warn, other.warn),
+      warnSoft: mix(warnSoft, other.warnSoft),
+      crit: mix(crit, other.crit),
+      critSoft: mix(critSoft, other.critSoft),
+      idle: mix(idle, other.idle),
+      idleSoft: mix(idleSoft, other.idleSoft),
+      info: mix(info, other.info),
+      infoSoft: mix(infoSoft, other.infoSoft),
+      chatBg: mix(chatBg, other.chatBg),
+      bubbleIn: mix(bubbleIn, other.bubbleIn),
+      bubbleOut: mix(bubbleOut, other.bubbleOut),
+      tick: mix(tick, other.tick),
+      sessions: [
+        for (var i = 0; i < sessions.length && i < other.sessions.length; i++)
+          mix(sessions[i], other.sessions[i]),
+      ],
+    );
+  }
+
+  List<Object> get _values => [
+    bg,
+    surface,
+    surface2,
+    surface3,
+    line,
+    line2,
+    ink,
+    ink2,
+    ink3,
+    accent,
+    accent2,
+    accentSoft,
+    onAccent,
+    ok,
+    okSoft,
+    warn,
+    warnSoft,
+    crit,
+    critSoft,
+    idle,
+    idleSoft,
+    info,
+    infoSoft,
+    chatBg,
+    bubbleIn,
+    bubbleOut,
+    tick,
+    ...sessions,
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      other is SwitchloftColors && listEquals(_values, other._values);
+
+  @override
+  int get hashCode => Object.hashAll(_values);
 }
