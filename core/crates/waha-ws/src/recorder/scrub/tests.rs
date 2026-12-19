@@ -227,7 +227,8 @@ fn fixtures_lose_their_personal_data_and_keep_their_structure() {
             "/payload/ackName",
             "/payload/source",
             "/payload/status",
-            "/payload/statuses",
+            "/payload/statuses/0/status",
+            "/payload/statuses/2/status",
             "/payload/media/mimetype",
             "/payload/media/error",
             "/me/reachoutTimelock/enforcementType",
@@ -242,6 +243,8 @@ fn fixtures_lose_their_personal_data_and_keep_their_structure() {
         for (time, per_second) in [
             ("/timestamp", 1000),
             ("/payload/timestamp", 1),
+            ("/payload/statuses/0/timestamp", 1000),
+            ("/payload/statuses/2/timestamp", 1000),
             ("/me/reachoutTimelock/timeEnforcementEnds", 1),
             ("/me/messageCapping/cycleEnd", 1),
         ] {
@@ -999,7 +1002,7 @@ fn no_kept_time_is_its_real_one_and_each_moves_back_at_least_the_minimum() {
             }
         }
         assert!(
-            seconds > 50 && milliseconds > 50,
+            seconds >= 40 && milliseconds >= 100,
             "{seconds} and {milliseconds} times"
         );
     }

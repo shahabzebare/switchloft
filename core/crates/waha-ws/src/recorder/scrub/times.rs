@@ -9,6 +9,19 @@
 //! starts and is only ever in memory. No file, log line or error holds it, so
 //! nobody can undo it, not even whoever recorded.
 
+use std::ops::RangeInclusive;
+
+use serde_json::Number;
+
+/// Unix seconds a time may have: 2009, when WhatsApp started, to 2033. In
+/// seconds or milliseconds that is 10 or 13 digits starting with 1. No phone
+/// number with its country code is like that: after +1 come ten more digits.
+/// A time stays one after it moved, or it isn't kept.
+const TIME_RANGE: RangeInclusive<f64> = 1.230_768e9..=2.0e9;
+
+/// The most decimals a time keeps: `just check-fixtures` accepts no more.
+const TIME_DECIMALS: usize = 6;
+
 /// Seconds in a day.
 const DAY: u32 = 86_400;
 
@@ -67,9 +80,62 @@ impl TimeShift {
         }
     }
 
+    /// `number` moved back, if it is a Unix time in seconds or milliseconds
+    /// and still one after the move. `None` otherwise: the scrubber writes 0.
+    /// A whole number stays whole; a fraction keeps up to [`TIME_DECIMALS`].
+    pub(super) fn time(self, number: &Number) -> Option<Number> {
+        let per_second = units_per_second(number.as_f64()?)?;
+        let moved = if let Some(n) = number.as_i64() {
+            Number::from(n.checked_sub(i64::from(self.seconds) * i64::from(per_second))?)
+        } else if number.is_f64() {
+            // Exact: before and after are in one binade of `TIME_RANGE`,
+            // where a whole number of seconds is a whole number of steps.
+            let by = f64::from(self.seconds) * f64::from(per_second);
+            rounded(number.as_f64()? - by)?
+        } else {
+            // A `u64` above `i64::MAX` is no time.
+            return None;
+        };
+        (units_per_second(moved.as_f64()?) == Some(per_second)).then_some(moved)
+    }
+
+    /// `ms`, a Unix time in milliseconds, moved back like [`Self::time`]
+    /// moves one, or `None` if it isn't one before or after.
+    pub(super) fn millis(self, ms: i64) -> Option<i64> {
+        self.time(&Number::from(ms))
+            .filter(|_| units_per_second(ms as f64) == Some(1000))?
+            .as_i64()
+    }
+
     /// The shift in seconds, for the tests to compare with.
     #[cfg(test)]
     pub(crate) fn seconds(self) -> i64 {
         i64::from(self.seconds)
     }
+}
+
+/// 1 if `n` is a Unix time in seconds, 1000 if it is one in milliseconds.
+fn units_per_second(n: f64) -> Option<u32> {
+    if TIME_RANGE.contains(&n) {
+        Some(1)
+    } else if TIME_RANGE.contains(&(n / 1000.0)) {
+        Some(1000)
+    } else {
+        None
+    }
+}
+
+/// `n` with at most [`TIME_DECIMALS`] decimals, rounded from the exact value.
+/// A step of 1e-6 is wider than an f64's at these sizes, so the result is
+/// written with 6 decimals at most.
+fn rounded(n: f64) -> Option<Number> {
+    let number = Number::from_f64(n)?;
+    let decimals = number
+        .to_string()
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len());
+    if decimals <= TIME_DECIMALS {
+        return Some(number);
+    }
+    Number::from_f64(format!("{n:.TIME_DECIMALS$}").parse().ok()?)
 }

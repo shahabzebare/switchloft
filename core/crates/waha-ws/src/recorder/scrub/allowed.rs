@@ -1,6 +1,7 @@
 //! The allow-list (spec M3-01, R3): the only values a scrubbed file keeps as
-//! they came. Each entry needs a known field **and** a value of the expected
-//! form, because names repeat: a contact's "about" text is a `status` too.
+//! they came, and the fields whose times it keeps moved ([`is_time`]). Each
+//! entry needs a known field **and** a value of the expected form, because
+//! names repeat: a contact's "about" text is a `status` too.
 //!
 //! The names and values come from `docs/research/` (receiving §2 to §5,
 //! sessions §4, contacts §4). The [`MARKERS`] are the exceptions: engines mark
@@ -11,10 +12,11 @@
 use serde_json::Number;
 use waha_types::WahaVersion;
 
-use super::{SUFFIXES, TimeShift, count_digits};
+use super::{SUFFIXES, count_digits};
 use crate::config::DEFAULT_EVENTS;
 
-/// Fields that hold a Unix time, in seconds or milliseconds.
+/// Fields that hold a Unix time, in seconds or milliseconds. What they hold
+/// is kept, moved back by the run's [`super::TimeShift`].
 const TIMES: [&str; 8] = [
     "timestamp",
     "timestampMs",
@@ -25,14 +27,6 @@ const TIMES: [&str; 8] = [
     "cycleStart",
     "cycleEnd",
 ];
-
-/// Unix seconds a time may have: 2009, when WhatsApp started, to 2033. In
-/// seconds or milliseconds that is 10 or 13 digits starting with 1. No phone
-/// number with its country code is like that: after +1 come ten more digits.
-const TIME_RANGE: std::ops::RangeInclusive<f64> = 1.230_768e9..=2.0e9;
-
-/// The most decimals a time keeps: `just check-fixtures` accepts no more.
-const TIME_DECIMALS: usize = 6;
 
 /// Fields that hold an enum or a small count.
 const SMALL_NUMBERS: [&str; 5] = ["ack", "color", "totalQuota", "usedQuota", "extraGuestCount"];
@@ -46,26 +40,13 @@ const MARKERS: [&str; 4] = ["type", "subtype", "messageStubType", "mediaType"];
 /// direction.
 const SMALL: i64 = 99_999;
 
-/// `number` if it may stay under `field`, rounded where a time has more
-/// decimals than [`TIME_DECIMALS`].
-pub(super) fn number(field: &str, number: &Number, _shift: TimeShift) -> Option<Number> {
-    if TIMES.contains(&field) {
-        let n = number.as_f64()?;
-        if !(TIME_RANGE.contains(&n) || TIME_RANGE.contains(&(n / 1000.0))) {
-            return None;
-        }
-        let decimals = number
-            .to_string()
-            .split_once('.')
-            .map_or(0, |(_, fraction)| fraction.len());
-        if decimals <= TIME_DECIMALS {
-            return Some(number.clone());
-        }
-        // Rounded from the exact value. A step of 1e-6 is wider than an f64's
-        // at these sizes, so the result is written with 6 decimals at most.
-        let rounded = format!("{n:.TIME_DECIMALS$}").parse().ok()?;
-        return Number::from_f64(rounded);
-    }
+/// Whether `field` holds a time.
+pub(super) fn is_time(field: &str) -> bool {
+    TIMES.contains(&field)
+}
+
+/// `number` if it may stay under `field`, which holds no time.
+pub(super) fn number(field: &str, number: &Number) -> Option<Number> {
     let small = number
         .as_i64()
         .is_some_and(|n| (-SMALL..=SMALL).contains(&n));

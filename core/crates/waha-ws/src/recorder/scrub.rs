@@ -2,8 +2,9 @@
 //!
 //! **Scrubbed by default.** The walk looks at each value's field name and
 //! form. A value stays as it came only if the allow-list in [`allowed`] names
-//! its field and its form. Everything else is replaced by a placeholder of
-//! the same JSON type, so a field WAHA adds tomorrow is scrubbed too:
+//! its field and its form, and a Unix time under a field that holds one is
+//! kept, moved (below). Everything else is replaced by a placeholder of the
+//! same JSON type, so a field WAHA adds tomorrow is scrubbed too:
 //! - a phone number or LID becomes a fake number of the same length that
 //!   starts with `000`, and the same one everywhere in the run: in ids, full
 //!   message ids, object keys, `@` mentions, free text, vCards and JSON
@@ -18,6 +19,12 @@
 //! **Fakes are counters, never hashes.** There are few enough phone numbers
 //! to hash them all and look one up, so a hash would not hide anything. The
 //! order in which values were first seen is all a fake says.
+//!
+//! **Times move back together.** A run moves every time it keeps back by one
+//! [`TimeShift`] of 400 to 4,000 days, drawn from the operating system when
+//! it starts and never written anywhere ([`times`]). The order of messages
+//! and the gaps between them stay; their real date and time of day don't. A
+//! time that the shift would move before 2009 becomes 0.
 //!
 //! **Field names stay**, because finding them is what the captures are for.
 //! [`field_names`] says which keys are field names, and which names of people
@@ -181,12 +188,24 @@ impl Scrubber {
         self.value(Place::default(), value)
     }
 
+    /// `ms`, a Unix time in milliseconds, moved back like every time this
+    /// scrubber keeps, or `None` if it isn't one before or after.
+    pub(super) fn millis(&self, ms: i64) -> Option<i64> {
+        self.shift.millis(ms)
+    }
+
     fn value(&mut self, place: Place<'_>, value: Value) -> Value {
         match value {
             Value::Null | Value::Bool(_) => value,
             Value::Number(number) => {
-                let shift = self.shift;
-                if let Some(kept) = place.field.and_then(|f| allowed::number(f, &number, shift)) {
+                let kept = place.field.and_then(|field| {
+                    if allowed::is_time(field) {
+                        self.shift.time(&number)
+                    } else {
+                        allowed::number(field, &number)
+                    }
+                });
+                if let Some(kept) = kept {
                     Value::Number(kept)
                 } else if number.is_f64() {
                     json!(0.0)

@@ -3,17 +3,18 @@
 //!
 //! [`record`] opens one socket to a WAHA server (`session=*`, the Plan §4.4
 //! events) and writes, under `<out>/<engine>/`:
-//! - `manifest.json`: engine, WAHA version, tier and capture date. It is
-//!   written first, because `just check-fixtures` checks the folders that
-//!   have one;
+//! - `manifest.json`: engine, WAHA version, tier and capture date, which is
+//!   moved back like every time in the files. It is written first, because
+//!   `just check-fixtures` checks the folders that have one;
 //! - `events/<event>/<NNN>.json`: whole envelopes, at most
 //!   [`SAMPLES_PER_KIND`] per event and message kind;
 //! - `rest/*.json`, if asked: one response of each endpoint in spec R2, taken
 //!   after the events so that it holds the messages just sent.
 //!
-//! Every value goes through one [`Scrubber`]. Then each file's text is
-//! searched for the API key and for the numbers of the local [`BlockList`],
-//! and a file with a hit is not written. Media is never downloaded.
+//! Every value goes through one [`Scrubber`], which also moves every time it
+//! keeps back by one random shift per run. Then each file's text is searched
+//! for the API key and for the numbers of the local [`BlockList`], and a file
+//! with a hit is not written. Media is never downloaded.
 
 pub mod cli;
 
@@ -346,7 +347,8 @@ impl Capture {
         Ok(())
     }
 
-    /// Writes `manifest.json` (R4). The date is the first envelope's.
+    /// Writes `manifest.json` (R4). The date is the first envelope's, moved
+    /// back like every time in the files; `unknown` if it isn't one.
     async fn manifest(
         &mut self,
         environment: &WahaEnvironment,
@@ -355,6 +357,7 @@ impl Capture {
     ) -> Result<(), RecorderError> {
         // Only a CalVer version: any other text could be anything.
         let version = environment.version.as_deref();
+        let captured = self.scrubber.millis(timestamp);
         let manifest = json!({
             "engine": engine_name(self.config.engine),
             "version": version.filter(|text| scrub::is_version(text)).unwrap_or("unknown"),
@@ -363,7 +366,7 @@ impl Capture {
                 Tier::Plus => "PLUS",
                 Tier::Unknown => "unknown",
             },
-            "captured": utc_date(timestamp),
+            "captured": captured.map_or_else(|| "unknown".to_owned(), utc_date),
         });
         self.save("manifest.json".to_owned(), &manifest, report)
             .await?
