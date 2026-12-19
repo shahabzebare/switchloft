@@ -89,7 +89,9 @@ use super::pending::Pending;
 use crate::events::{Changes, ChatRef, StoredMessage, UiEvent};
 use crate::normalize::{AliasSource, Normalizer, sender_lid_pair, without_device};
 use crate::sessions::is_current_account;
-use crate::sleep::{Clock, SystemClock};
+use crate::sleep::Clock;
+#[cfg(test)]
+use crate::sleep::SystemClock;
 use switchloft_store::repo::reactions;
 use tracing::Instrument;
 
@@ -699,7 +701,34 @@ impl Worker {
     /// task of its own, and stores what comes as a page of
     /// [`Origin::History`], whose write applies them (spec M3-05, R9).
     fn fetch(&self, request: FetchRequest) {
-        let _ = request;
+        let Some(fetch) = &self.fetch else {
+            return;
+        };
+        let FetchRequest {
+            session,
+            engine,
+            route,
+        } = request;
+        let fetched = fetch.message(session.clone(), route);
+        let (queue, signals) = (self.queue.clone(), self.signals.clone());
+        let task = async move {
+            let Some(message) = fetched.await else {
+                return;
+            };
+            // Gone when the app is shutting down.
+            let Some(queue) = queue.upgrade() else {
+                return;
+            };
+            let ingest = Ingest { queue, signals };
+            let server = session.server;
+            if let Err(error) = ingest
+                .page(session, engine, Origin::History, vec![message])
+                .await
+            {
+                tracing::warn!(%server, %error, "a fetched message was not stored");
+            }
+        };
+        tokio::spawn(task.in_current_span());
     }
 
     /// Learns the pairs of ids that payloads carry (#66, R3), before the

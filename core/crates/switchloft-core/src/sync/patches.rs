@@ -47,11 +47,19 @@ mod tests;
 use std::future::Future;
 use std::pin::Pin;
 
+use switchloft_store::repo::aliases;
+use switchloft_store::repo::messages::{self, StoredMessage};
+use switchloft_store::repo::reactions::{self, Reaction};
+use switchloft_store::repo::receipts::{self, Receipt};
+use switchloft_store::search;
 use switchloft_store::{StoreError, WriteConn};
 use waha_types::{Ack, ChatId, Engine, MessageId, SessionKey, WaMessage};
 use waha_ws::{MessageAck, MessageEdited, MessageReaction, MessageRevoked};
 
-use crate::servers::WeakServers;
+use super::ingest::full_id;
+use crate::caps::{Action, Capability};
+use crate::normalize::without_device;
+use crate::servers::{Servers, WeakServers};
 
 /// A change to one stored message, read from an event (R2).
 ///
@@ -96,29 +104,87 @@ impl Patch {
     /// (the envelope's time). `None` for `ack: null`, and for an id that
     /// can't name the message.
     pub(crate) fn ack(ack: MessageAck, sent_at_ms: i64) -> Option<Self> {
-        let _ = (ack, sent_at_ms);
-        None
+        // R3: `ack: null` (`ackName: "UNKNOWN"`) says nothing.
+        let value = ack.ack?;
+        let id = MessageId::parse(&ack.id).ok()?;
+        // R4: the group form names its reader, whatever the event's name.
+        let change = match non_empty(ack.participant.as_deref()) {
+            Some(participant) => Change::Receipt {
+                participant: person(participant)?,
+                ack: value,
+                ts: sent_at_ms.div_euclid(1000),
+            },
+            None => Change::Ack(value),
+        };
+        Some(Self::of(id, change))
     }
 
     /// A `message.reaction` payload. `None` when the target's id or the
     /// reactor can't be read.
     pub(crate) fn reaction(reaction: MessageReaction) -> Option<Self> {
-        let _ = reaction;
-        None
+        let id = MessageId::parse(&reaction.reaction.message_id).ok()?;
+        // R7: the reactor is `participant`, else `from`.
+        let reactor = non_empty(reaction.participant.as_deref())
+            .or(non_empty(reaction.from.as_deref()))
+            .and_then(person)?;
+        let change = Change::Reaction {
+            reactor,
+            emoji: reaction.reaction.text,
+            // WAHA sends float seconds; waha-ws reads them as milliseconds.
+            ts: reaction.timestamp_ms.map(|ms| ms.div_euclid(1000)),
+        };
+        Some(Self::of(id, change))
     }
 
     /// A `message.edited` payload. `None` without `editedMessageId` or a new
     /// text, or when the edit's chat can't be read.
     pub(crate) fn edit(edited: MessageEdited) -> Option<Self> {
-        let _ = edited;
-        None
+        let MessageEdited {
+            message,
+            edited_message_id,
+        } = edited;
+        let bare = edited_message_id.filter(|bare| !bare.is_empty())?;
+        // R5: `id` is the edit action's. Only its chat is the message's.
+        let action = full_id(&message)?;
+        let change = Change::Edit {
+            body: message.body?,
+            at: message.timestamp,
+        };
+        Some(Self {
+            chat: action.chat().clone(),
+            bare,
+            full: None,
+            change,
+        })
     }
 
     /// A `message.revoked` payload. `None` when neither `revokedMessageId`
     /// nor `after.id` names the message, or the chat can't be read.
     pub(crate) fn revoke(revoked: MessageRevoked) -> Option<Self> {
-        let _ = revoked;
-        None
+        // R6: `after.id` is the revoke action's, and names the chat. Older
+        // servers leave `revokedMessageId` out; then `after.id` is all there
+        // is (research receiving §4.6).
+        let action = full_id(revoked.after.as_ref()?)?;
+        let bare = revoked
+            .revoked_message_id
+            .filter(|bare| !bare.is_empty())
+            .unwrap_or_else(|| action.bare().to_owned());
+        Some(Self {
+            chat: action.chat().clone(),
+            bare,
+            full: None,
+            change: Change::Revoke,
+        })
+    }
+
+    /// The patch of the message `id` names.
+    fn of(id: MessageId, change: Change) -> Self {
+        Self {
+            chat: id.chat().clone(),
+            bare: id.bare().to_owned(),
+            full: Some(id),
+            change,
+        }
     }
 
     /// An ack of the message `bare` in `chat`, for tests.
@@ -141,9 +207,26 @@ impl Patch {
     /// stored (R9). `None` for an ack, which never asks, and on WEBJS and WPP
     /// for an edit or a revoke, whose full id isn't known.
     pub(crate) fn route(&self, engine: Engine) -> Option<Route> {
-        let _ = engine;
-        None
+        if matches!(self.change, Change::Ack(_) | Change::Receipt { .. }) {
+            return None;
+        }
+        match engine {
+            Engine::Gows | Engine::Noweb => Some(Route::BareId(self.bare.clone())),
+            Engine::Webjs | Engine::Wpp => self.full.clone().map(Route::FullId),
+            Engine::Unknown => None,
+        }
     }
+}
+
+/// The text, unless it is missing or empty.
+fn non_empty(text: Option<&str>) -> Option<&str> {
+    text.filter(|text| !text.is_empty())
+}
+
+/// A person's id as the core files senders: without a device number. Their
+/// canonical id is found in the write.
+fn person(text: &str) -> Option<ChatId> {
+    without_device(&ChatId::parse(text).ok()?)
 }
 
 /// What [`apply`] did.
@@ -167,8 +250,112 @@ pub(crate) fn apply(
     session: &SessionKey,
     patch: &Patch,
 ) -> Result<Outcome, StoreError> {
-    let _ = (conn, session, patch);
-    Ok(Outcome::Missing)
+    let Some(row) = find(conn, session, &patch.chat, &patch.bare)? else {
+        return Ok(Outcome::Missing);
+    };
+    let id = row.message.id.clone();
+    let changed = match &patch.change {
+        Change::Ack(ack) => set_ack(conn, row, *ack)?,
+        Change::Receipt {
+            participant,
+            ack,
+            ts,
+        } => {
+            let participant = aliases::canonical(conn, session, participant)?;
+            let receipt = Receipt {
+                participant,
+                ack: *ack,
+                ts: Some(*ts),
+            };
+            receipts::record(conn, row.pk, &receipt)?
+        }
+        Change::Edit { body, at } => edit(conn, row, body, *at)?,
+        Change::Revoke => revoke(conn, row)?,
+        Change::Reaction { reactor, emoji, ts } => {
+            let sender_id = aliases::canonical(conn, session, reactor)?;
+            if emoji.is_empty() {
+                reactions::remove(conn, row.pk, &sender_id)?
+            } else {
+                let reaction = Reaction {
+                    sender_id,
+                    emoji: emoji.clone(),
+                    ts: *ts,
+                };
+                reactions::set(conn, row.pk, &reaction)?
+            }
+        }
+    };
+    Ok(if changed {
+        Outcome::Changed(id)
+    } else {
+        Outcome::Unchanged
+    })
+}
+
+/// The session's message with this bare id in the chat, by its canonical id
+/// (R2). Bare ids aren't proven unique in a session, so the chat picks.
+fn find(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat: &ChatId,
+    bare: &str,
+) -> Result<Option<StoredMessage>, StoreError> {
+    let chat = aliases::canonical(conn, session, chat)?;
+    let rows = messages::find_by_short_id(conn, session, bare)?;
+    Ok(rows.into_iter().find(|row| row.message.chat_id == chat))
+}
+
+/// R3: the higher of the stored ack and the new one. Returns whether it
+/// changed.
+fn set_ack(conn: &WriteConn<'_>, mut row: StoredMessage, ack: Ack) -> Result<bool, StoreError> {
+    let merged = row.message.ack.map_or(ack, |stored| stored.merge(ack));
+    if row.message.ack == Some(merged) {
+        return Ok(false);
+    }
+    row.message.ack = Some(merged);
+    messages::upsert(conn, &row.message)?;
+    Ok(true)
+}
+
+/// R5: new text at `at`, unless the message is revoked or has a newer edit.
+/// Returns whether it changed.
+fn edit(
+    conn: &WriteConn<'_>,
+    mut row: StoredMessage,
+    body: &str,
+    at: i64,
+) -> Result<bool, StoreError> {
+    let message = &mut row.message;
+    let older = message.edited_at.is_some_and(|edited| at < edited);
+    if message.revoked || older {
+        return Ok(false);
+    }
+    let new_text = message.body.as_deref() != Some(body);
+    if !new_text && message.edited_at == Some(at) {
+        return Ok(false);
+    }
+    message.body = Some(body.to_owned());
+    message.edited_at = Some(at);
+    messages::upsert(conn, message)?;
+    if new_text {
+        search::index_body(conn, row.pk, Some(body))?;
+    }
+    Ok(true)
+}
+
+/// R6: deleted for everyone. The text goes, with the payload that holds it
+/// too, and so does the message's search row. Returns whether it changed.
+fn revoke(conn: &WriteConn<'_>, mut row: StoredMessage) -> Result<bool, StoreError> {
+    let message = &mut row.message;
+    if message.revoked && message.body.is_none() && message.raw_json.is_none() {
+        return Ok(false);
+    }
+    message.revoked = true;
+    message.body = None;
+    message.raw_json = None;
+    messages::upsert(conn, message)?;
+    search::remove_message(conn, row.pk)?;
+    Ok(true)
 }
 
 // ---- R9: fetching what patches wait for ----------------------------------------
@@ -196,7 +383,51 @@ pub(crate) trait Fetch: Send + Sync {
 
 impl Fetch for WeakServers {
     fn message(&self, session: SessionKey, route: Route) -> Fetched {
-        let _ = (session, route);
-        Box::pin(async { None })
+        let servers = self.clone();
+        Box::pin(async move {
+            // The app is shutting down when they are gone.
+            let servers = servers.upgrade()?;
+            fetch(&servers, &session, &route).await
+        })
+    }
+}
+
+/// Asks the session's server for the message, through the client of its
+/// socket, when the capability registry allows it.
+async fn fetch(servers: &Servers, session: &SessionKey, route: &Route) -> Option<WaMessage> {
+    let server = session.server;
+    let facts = match servers.facts(session.clone()).await {
+        Ok(facts) => facts?,
+        Err(error) => {
+            tracing::warn!(%server, %error, "a message that patches wait for was not fetched");
+            return None;
+        }
+    };
+    let (server_facts, session_facts) = facts;
+    let allowed = |action| {
+        let answer = servers
+            .caps()
+            .can(&server_facts, Some(&session_facts), action);
+        !matches!(answer, Capability::No(_))
+    };
+    // NOWEB without its store has no messages to give.
+    if !allowed(Action::ChatsApi) {
+        return None;
+    }
+    let client = servers.client(server).await?;
+    let fetched = match route {
+        // The bare-id lookup is the `all` chat's, like gap-fill's.
+        Route::BareId(bare) if allowed(Action::GapFillAllMessages) => {
+            client.message_by_bare_id(&session.name, bare).await
+        }
+        Route::BareId(_) => return None,
+        Route::FullId(id) => client.message(&session.name, id.chat(), id, false).await,
+    };
+    match fetched {
+        Ok(message) => Some(message),
+        Err(error) => {
+            tracing::debug!(%server, %error, "a message that patches wait for was not fetched");
+            None
+        }
     }
 }
