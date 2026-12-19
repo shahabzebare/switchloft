@@ -30,11 +30,15 @@ void main() {
   });
 
   test('every font family in pubspec.yaml has its OFL', () {
-    // The folders under assets/fonts/, one per family.
+    // The folders under assets/fonts/, one per family. Compared as URIs,
+    // which use `/` on every system: on Windows, listSync names them
+    // `assets/fonts\Inter`, while the asset's parent is `assets/fonts/Inter`.
     final folders = Directory('assets/fonts').listSync().whereType<Directory>();
     expect(
-      fontLicenseAssets.values.map((asset) => File(asset).parent.path).toSet(),
-      folders.map((folder) => folder.path).toSet(),
+      fontLicenseAssets.values
+          .map((asset) => File(asset).parent.uri.path)
+          .toSet(),
+      folders.map((folder) => folder.uri.path).toSet(),
     );
     for (final asset in fontLicenseAssets.values) {
       expect(
