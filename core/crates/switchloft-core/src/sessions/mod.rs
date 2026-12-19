@@ -633,6 +633,7 @@ fn new_row(
         last_activity_at: None,
         me_jid: None,
         assigned_worker: None,
+        me_restrictions_json: None,
     })
 }
 

@@ -119,6 +119,7 @@ fn session(server: ServerId, name: &str, config: Option<Value>) -> Session {
         last_activity_at: None,
         me_jid: None,
         assigned_worker: None,
+        me_restrictions_json: None,
     }
 }
 

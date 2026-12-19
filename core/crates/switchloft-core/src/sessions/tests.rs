@@ -1844,7 +1844,8 @@ async fn a_new_session_of_a_deleted_name_learns_its_accounts_pair_again() {
         .expect("deletes");
     assert_eq!(canonical().await, ME_LID, "forgotten with the session");
 
-    live.on_event(&status_event_of(AT + 1, working(), me())).await;
+    live.on_event(&status_event_of(AT + 1, working(), me()))
+        .await;
     assert_eq!(canonical().await, ME, "learned again");
 }
 
@@ -1950,11 +1951,13 @@ async fn a_session_that_is_not_stored_has_no_detail() {
     assert_eq!(db.detail().await, None);
 }
 
-/// R7: the restrictions come from the newest WORKING data. An event names only
+/// R7: the restrictions come from the latest WORKING data. An event names only
 /// what changed, and `me` has the rest. They stay known while the session is
-/// stopped, and after a WORKING that brings none.
+/// stopped. A later WORKING that brings none is the latest: what an older one
+/// brought counts no more, and only `me` is left to fall back to, also once
+/// the session is stopped again.
 #[tokio::test]
-async fn the_restrictions_come_from_the_newest_working_data() {
+async fn the_restrictions_come_from_the_latest_working_data() {
     let db = Db::new().await;
     let (mut live, _events) = db.live();
     let locked = ReachoutTimelock {
@@ -1985,13 +1988,105 @@ async fn the_restrictions_come_from_the_newest_working_data() {
     );
     assert_eq!(detail.timelock, Some(locked.clone()), "from me");
 
-    for (at, status) in [(AT + 2, "STOPPED"), (AT + 3, "WORKING")] {
+    live.on_event(&status_event(AT + 2, json!({ "status": "STOPPED" })))
+        .await;
+    let detail = db.detail().await.expect("stored");
+    assert_eq!(detail.timelock, Some(locked.clone()), "STOPPED");
+    assert!(detail.capping.is_some(), "STOPPED");
+
+    for (at, status) in [(AT + 3, "WORKING"), (AT + 4, "STOPPED")] {
         live.on_event(&status_event(at, json!({ "status": status })))
             .await;
         let detail = db.detail().await.expect("stored");
-        assert_eq!(detail.timelock, Some(locked.clone()), "{status}");
-        assert!(detail.capping.is_some(), "{status}");
+        assert_eq!(detail.timelock, Some(locked.clone()), "{status}: me has it");
+        assert_eq!(detail.capping, None, "{status}: neither has it");
     }
+}
+
+/// R7: `me` names the restrictions in every list and on every event, whatever
+/// the status. Without them in the latest WORKING data, `me`'s count: a
+/// session first listed as STOPPED has them, and so does one whose `me` comes
+/// with an event that isn't a status.
+#[tokio::test]
+async fn the_restrictions_fall_back_to_me_whatever_the_status() {
+    let db = Db::new().await;
+    let me = json!({ "id": ME, "reachoutTimelock": timelock(true), "messageCapping": capping(10) });
+    db.list(listed(json!({ "status": "STOPPED", "me": me })))
+        .await;
+    let detail = db.detail().await.expect("stored");
+    let timelock = detail.timelock.expect("from me");
+    assert_eq!(
+        (timelock.is_active, timelock.time_enforcement_ends),
+        (true, Some(1_784_477_333))
+    );
+    assert_eq!(detail.capping.map(|capping| capping.used_quota), Some(10));
+
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    live.on_event(&status_event(AT, json!({ "status": "WORKING" })))
+        .await;
+    live.on_event(&event_of(
+        json!({ "id": ME, "messageCapping": capping(20) }),
+    ))
+    .await;
+    let detail = db.detail().await.expect("stored");
+    assert_eq!(detail.timelock, None);
+    assert_eq!(detail.capping.map(|capping| capping.used_quota), Some(20));
+}
+
+/// R7: the restrictions are the account's: WhatsApp enforces them, and
+/// logging out or re-pairing doesn't lift them (research sending §8). When
+/// another account logs in to the session, what the old one's WORKING
+/// brought counts no more: not after
+/// a WORKING of the new one without data, not once it is stopped, not after a
+/// list that names the new one, and not after any other event that does.
+#[tokio::test]
+async fn the_restrictions_never_cross_an_account_change() {
+    let restricted = || {
+        json!({ "status": "WORKING", "data": {
+            "reachoutTimelock": timelock(true), "messageCapping": capping(999) } })
+    };
+    let other = || json!({ "id": OTHER });
+    let neither = |detail: SessionDetail, case: &str| {
+        let me = detail.me.map(|me| me.id.to_string());
+        assert_eq!(me.as_deref(), Some(OTHER), "{case}");
+        assert_eq!((detail.timelock, detail.capping), (None, None), "{case}");
+    };
+
+    // A WORKING of the new account without data, then a STOPPED.
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    live.on_event(&status_event_of(AT, restricted(), json!({ "id": ME })))
+        .await;
+    let detail = db.detail().await.expect("stored");
+    assert!(
+        detail.timelock.is_some() && detail.capping.is_some(),
+        "ME's"
+    );
+    let working = json!({ "status": "WORKING" });
+    live.on_event(&status_event_of(AT + 1, working, other()))
+        .await;
+    neither(db.detail().await.expect("stored"), "WORKING");
+    live.on_event(&status_event(AT + 2, json!({ "status": "STOPPED" })))
+        .await;
+    neither(db.detail().await.expect("stored"), "STOPPED");
+
+    // A list that names the new account.
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    live.on_event(&status_event_of(AT, restricted(), json!({ "id": ME })))
+        .await;
+    db.list(listed(json!({ "status": "STOPPED", "me": other() })))
+        .await;
+    neither(db.detail().await.expect("stored"), "a list");
+
+    // Any other event that names it, while the session is WORKING.
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    live.on_event(&status_event_of(AT, restricted(), json!({ "id": ME })))
+        .await;
+    live.on_event(&event_of(other())).await;
+    neither(db.detail().await.expect("stored"), "another event");
 }
 
 /// R7: without WORKING data from an event, `me`'s restrictions count. A

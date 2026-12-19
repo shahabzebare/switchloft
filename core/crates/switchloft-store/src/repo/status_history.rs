@@ -46,6 +46,14 @@ const NEWEST: &str = concat!(
      ORDER BY ts_ms DESC, pk DESC LIMIT ?3"
 );
 
+/// Red stub (spec M2-03, R7): the old query.
+const NEWEST_OF: &str = NEWEST_WITH_DATA;
+
+/// Red stub (spec M2-03, R7): a query that uses the index, and changes
+/// nothing.
+const FORGET_DATA: &str = "SELECT pk FROM session_status_history \
+     WHERE server_id = ?1 AND session = ?2 AND status = ?3";
+
 const NEWEST_WITH_DATA: &str = concat!(
     "SELECT ",
     change_columns!(),
@@ -180,6 +188,36 @@ pub fn newest(
         )?
         .collect::<Result<Vec<_>, _>>()?;
     raw.into_iter().map(RawChange::decode).collect()
+}
+
+/// The session's newest row with `status`, with or without data, if any.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn newest_of(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    status: &SessionStatus,
+) -> Result<Option<StatusChange>, StoreError> {
+    // Red stub (spec M2-03, R7): the old query.
+    newest_with_data(conn, session, status)
+}
+
+/// Forgets what the session's rows with `status` brought: their data goes,
+/// the changes stay.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn forget_data(
+    _conn: &WriteConn<'_>,
+    _session: &SessionKey,
+    _status: &SessionStatus,
+) -> Result<(), StoreError> {
+    // Red stub (spec M2-03, R7).
+    Ok(())
 }
 
 /// The session's newest row with `status` that has data, if any.
@@ -380,16 +418,17 @@ mod tests {
         );
     }
 
-    /// R7: the newest row of a status that has data, skipping newer ones
-    /// without. Unknown statuses keep their text.
+    /// R7: the newest row of a status, also when it has no data: the latest
+    /// `WORKING` is the one that counts, whatever an older one brought. Rows
+    /// of other statuses don't count. Unknown statuses keep their text.
     #[test]
-    fn the_newest_change_of_a_status_with_data_is_found() {
-        let dir = TempDir::new("history-data");
+    fn the_newest_change_of_a_status_is_found_with_or_without_data() {
+        let dir = TempDir::new("history-newest-of");
         let conn = support::migrated_conn(&dir);
         let key = support::seed_session(&conn);
         let r = ReadConn::new(&conn);
         let working = SessionStatus::Working;
-        assert_eq!(newest_with_data(&r, &key, &working).expect("reads"), None);
+        assert_eq!(newest_of(&r, &key, &working).expect("reads"), None);
 
         let with = |ts_ms, data: &str| StatusChange {
             data_json: Some(data.to_owned()),
@@ -397,18 +436,18 @@ mod tests {
         };
         add(&conn, &key, &with(1, r#"{"old":1}"#));
         add(&conn, &key, &with(2, r#"{"new":2}"#));
-        add(
-            &conn,
-            &key,
-            &change(SessionStatus::Working, 3, Source::Local),
+        assert_eq!(
+            newest_of(&r, &key, &working).expect("reads"),
+            Some(with(2, r#"{"new":2}"#))
         );
+        let without = change(SessionStatus::Working, 3, Source::Local);
+        add(&conn, &key, &without);
         add(
             &conn,
             &key,
             &change(SessionStatus::Stopped, 4, Source::Event),
         );
-        let found = newest_with_data(&r, &key, &working).expect("reads");
-        assert_eq!(found, Some(with(2, r#"{"new":2}"#)));
+        assert_eq!(newest_of(&r, &key, &working).expect("reads"), Some(without));
 
         let unknown = SessionStatus::Unknown("HIBERNATING".to_owned());
         let odd = StatusChange {
@@ -416,10 +455,48 @@ mod tests {
             ..change(unknown.clone(), 5, Source::Event)
         };
         add(&conn, &key, &odd);
+        assert_eq!(newest_of(&r, &key, &unknown).expect("reads"), Some(odd));
+    }
+
+    /// R7: the data of one status's rows can be forgotten, for one session.
+    /// The changes stay, and so does what other statuses and other sessions
+    /// brought.
+    #[test]
+    fn the_data_of_a_status_is_forgotten_and_its_changes_stay() {
+        let dir = TempDir::new("history-forget-data");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let other = second_session(&conn, &key);
+        let with = |status: SessionStatus, ts_ms, data: &str| StatusChange {
+            data_json: Some(data.to_owned()),
+            ..change(status, ts_ms, Source::Event)
+        };
+        let failed = with(SessionStatus::Failed, 3, r#"{"reason":null}"#);
+        for session in [&key, &other] {
+            add(
+                &conn,
+                session,
+                &with(SessionStatus::Working, 1, r#"{"a":1}"#),
+            );
+            add(
+                &conn,
+                session,
+                &with(SessionStatus::Working, 2, r#"{"a":2}"#),
+            );
+            add(&conn, session, &failed);
+        }
+        let before = all(&conn, &other);
+
+        forget_data(&WriteConn::new(&conn), &key, &SessionStatus::Working).expect("forgets");
         assert_eq!(
-            newest_with_data(&r, &key, &unknown).expect("reads"),
-            Some(odd)
+            all(&conn, &key),
+            [
+                failed,
+                change(SessionStatus::Working, 2, Source::Event),
+                change(SessionStatus::Working, 1, Source::Event),
+            ]
         );
+        assert_eq!(all(&conn, &other), before, "another session's");
     }
 
     /// R5: a session's rows go with its row, and with its server. Another
@@ -514,7 +591,7 @@ mod tests {
     fn history_queries_use_their_indexes() {
         let dir = TempDir::new("history-plans");
         let conn = support::migrated_conn(&dir);
-        for sql in [NEWEST, NEWEST_WITH_DATA, PRUNE] {
+        for sql in [NEWEST, NEWEST_OF, FORGET_DATA, PRUNE] {
             let plan = support::query_plan(&conn, sql);
             assert!(plan.contains("INDEX"), "{sql}: {plan}");
             assert!(!plan.contains("SCAN"), "{sql}: {plan}");

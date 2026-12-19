@@ -925,8 +925,9 @@ mod tests {
     /// Spec M2-03, R1: schema v6 adds `session_status_history`, one row for
     /// each status a session went into and when, unique on the session, the
     /// status and the time. `source` says what told the app. The rows go
-    /// with their session. Two columns of `sessions` hold more of what
-    /// WAHA says about a session (R6). A session stored before has neither.
+    /// with their session. Three columns of `sessions` hold more of what
+    /// WAHA says about a session (R6, R7). A session stored before has none
+    /// of them.
     #[test]
     fn migration_6_adds_the_status_history_of_each_session() {
         let dir = TempDir::new("v6-history");
@@ -941,15 +942,17 @@ mod tests {
 
         let sessions = columns(&conn, "sessions");
         assert_eq!(
-            sessions[sessions.len() - 2..],
-            ["me_jid", "assigned_worker"]
+            sessions[sessions.len() - 3..],
+            ["me_jid", "assigned_worker", "me_restrictions_json"]
         );
-        let (jid, worker): (Option<String>, Option<String>) = conn
-            .query_row("SELECT me_jid, assigned_worker FROM sessions", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+        let added: (Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT me_jid, assigned_worker, me_restrictions_json FROM sessions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
             .expect("the session from schema v5");
-        assert_eq!((jid, worker), (None, None));
+        assert_eq!(added, (None, None, None));
 
         assert_eq!(
             columns(&conn, "session_status_history"),

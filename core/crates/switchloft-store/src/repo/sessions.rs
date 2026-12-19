@@ -102,6 +102,11 @@ pub struct Session {
     /// The WAHA worker that runs the session: `assignedWorker` (spec M2-03,
     /// R6).
     pub assigned_worker: Option<String>,
+    /// The restrictions the account's `me` names, `reachoutTimelock` and
+    /// `messageCapping`, as JSON text in WAHA's shape: `None` when it names
+    /// neither. They are the account's, whatever the status (spec M2-03,
+    /// R7).
+    pub me_restrictions_json: Option<String>,
 }
 
 impl fmt::Debug for Session {
@@ -123,6 +128,7 @@ impl fmt::Debug for Session {
             last_activity_at,
             me_jid,
             assigned_worker,
+            me_restrictions_json,
         } = self;
         f.debug_struct("Session")
             .field("key", key)
@@ -139,6 +145,7 @@ impl fmt::Debug for Session {
             .field("last_activity_at", last_activity_at)
             .field("me_jid", me_jid)
             .field("assigned_worker", assigned_worker)
+            .field("me_restrictions_json", &JsonLength(me_restrictions_json))
             .finish()
     }
 }
@@ -386,6 +393,7 @@ impl RawSession {
             last_activity_at: self.last_activity_at,
             me_jid: self.me_jid,
             assigned_worker: self.assigned_worker,
+            me_restrictions_json: None,
         })
     }
 }
@@ -414,6 +422,9 @@ mod tests {
             last_activity_at: Some(1_767_139_200),
             me_jid: Some("15550001111:12@s.whatsapp.net".to_owned()),
             assigned_worker: Some("worker-1".to_owned()),
+            me_restrictions_json: Some(
+                r#"{"reachoutTimelock":{"enforcementType":"DEFAULT","isActive":true}}"#.to_owned(),
+            ),
         }
     }
 

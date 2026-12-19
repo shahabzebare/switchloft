@@ -270,7 +270,7 @@ CREATE TABLE sessions (
     config_json      TEXT,                       -- can hold a proxy password and webhook HMAC keys: never log it
     config_hash      TEXT,
     color            INTEGER CHECK (color BETWEEN 0 AND 255), -- session color: palette index (M1-15 R11)
-    last_activity_at INTEGER, status_at INTEGER, me_jid TEXT, assigned_worker TEXT,                    -- Unix seconds
+    last_activity_at INTEGER, status_at INTEGER, me_jid TEXT, assigned_worker TEXT, me_restrictions_json TEXT,                    -- Unix seconds
     PRIMARY KEY (server_id, name)
 ) STRICT;
 

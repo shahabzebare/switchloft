@@ -170,6 +170,7 @@ pub(crate) fn read(
         config_hash: _,
         // In `timelock`, `capping` and `failure`.
         status_data_json: _,
+        me_restrictions_json: _,
     } = row;
     Ok(Some(SessionDetail {
         key,

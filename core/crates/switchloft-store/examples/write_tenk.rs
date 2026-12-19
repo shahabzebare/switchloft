@@ -149,6 +149,7 @@ fn session(key: SessionKey) -> Session {
         last_activity_at: None,
         me_jid: None,
         assigned_worker: None,
+        me_restrictions_json: None,
     }
 }
 
