@@ -1,6 +1,7 @@
 //! The whole bridge but for Dart: a real `store.db`, `waha-mock` as the server,
 //! and keys in memory. Nothing here touches the OS keychain.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -388,18 +389,19 @@ async fn a_server_is_added_changed_and_removed() {
         .expect("removes");
     // What was sent before the result can be anything. After it, only the
     // sessions may still go.
-    let mut gone = 0;
+    // By name: a batch may say twice that a session is gone.
+    let mut gone = HashSet::new();
     let mut count = |batch: UiEventBatch, is_late: bool| {
         for event in batch.events {
             match event {
                 UiEvent::SessionRemoved(session) => {
                     assert_eq!(session.server_id, added.id);
-                    gone += 1;
+                    gone.insert(session.name);
                 }
                 other => assert!(!is_late, "the server comes back: {other:?}"),
             }
         }
-        gone
+        gone.len()
     };
     while let Ok(batch) = stream.0.try_recv() {
         count(batch, false);

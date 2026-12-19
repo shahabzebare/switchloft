@@ -424,14 +424,17 @@ async fn a_removal_is_never_lost_to_what_comes_after_it() {
         session: session_key(1, "default"),
     };
 
-    // From the core, in this order.
+    // From the core, in this order. The core itself never sends the last
+    // one: this is the rule that guards against it.
     harness.core(status(1, "default", 1)).await;
     harness.core(removed()).await;
     harness.core(status(1, "default", 2)).await;
     sleep(HOUR).await;
     assert_eq!(so_far(&mut batches), [(16, vec![gone.clone()])]);
 
-    // It comes back, and its status goes into it.
+    // It comes back, and its status goes into it. In the app only the core
+    // sends session events; pushed here, their order is exact. The status
+    // right after the removal is the guarded case again.
     let session = session_dto(1, "default", 3);
     for event in [
         gone.clone(),
@@ -451,13 +454,44 @@ async fn a_removal_is_never_lost_to_what_comes_after_it() {
     let told: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
     assert_eq!(told, [vec![gone.clone(), back.clone()]]);
 
-    // Back and gone again: the second removal is where the session was.
+    // Back and gone again: Dart hears only that it is gone, once or twice.
     for event in [gone.clone(), back, gone.clone()] {
         harness.events.push(event);
     }
     sleep(HOUR).await;
     let told: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
-    assert_eq!(told, [vec![gone.clone(), gone]], "twice does no harm");
+    let [batch] = <[_; 1]>::try_from(told).expect("one batch");
+    assert_eq!(batch.last(), Some(&gone));
+    assert!(batch.iter().all(|event| *event == gone), "{batch:?}");
+}
+
+/// `remove_server` puts what waits through the rules again. A session that
+/// came back stays after its removal, unless its own server is the one that
+/// went.
+#[tokio::test(start_paused = true)]
+async fn a_session_that_came_back_stays_when_another_server_goes() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let gone = UiEvent::SessionRemoved(session_ref(1, "default"));
+    let session = session_dto(1, "default", 3);
+    let back = UiEvent::SessionUpsert(SessionDto {
+        status: SessionStatusDto::Working,
+        status_data: StatusDataDto::None,
+        status_at: Some(7),
+        ..session.clone()
+    });
+    for (server, told) in [(2, vec![gone.clone(), back]), (1, vec![gone.clone()])] {
+        harness.events.push(gone.clone());
+        harness.events.push(UiEvent::SessionUpsert(session.clone()));
+        harness
+            .events
+            .server_removed(server_id(server).to_string())
+            .await;
+        harness.events.push(status_dto(1, "default", 7));
+        sleep(HOUR).await;
+        let batches: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
+        assert_eq!(batches, [told], "server {server} removed");
+    }
 }
 
 /// R2, R4: the sockets run before Dart listens. Nothing may hold them up, and
