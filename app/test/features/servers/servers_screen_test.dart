@@ -381,6 +381,38 @@ void main() {
       expect(core.sessionLists, 1, reason: 'never by reloading');
     });
 
+    // The core owns the count. After it stores a new or removed session, it
+    // sends the session's event and then the server's new count
+    // (Pump::tell_new_count; core test
+    // the_ui_hears_how_many_sessions_a_server_has_when_that_changes). The
+    // card follows that ServerChanged, so the card and the pane agree.
+    testWidgets('the card counts what the pane lists, as the core tells it '
+        '(R1, R2)', (tester) async {
+      final core = await pumpSelected(tester);
+      Finder count(int n) =>
+          _inCard('server-1', find.text(_en.serversSessionCount(n)));
+      expect(count(3), findsOneWidget);
+
+      core.push([
+        UiEvent.sessionUpsert(session('new', pushName: 'New desk')),
+        UiEvent.serverChanged(fakeServer(sessionCount: 4)),
+      ]);
+      await tester.pump();
+      expect(row('new'), findsOneWidget);
+      expect(count(4), findsOneWidget);
+
+      core.push([
+        const UiEvent.sessionRemoved(
+          SessionRef(serverId: 'server-1', name: 'qr'),
+        ),
+        UiEvent.serverChanged(fakeServer(sessionCount: 3)),
+      ]);
+      await tester.pump();
+      expect(row('qr'), findsNothing);
+      expect(count(3), findsOneWidget);
+      expect(core.sessionLists, 1, reason: 'never by reloading');
+    });
+
     testWidgets('a STARTING session shows a spinner in its chip', (
       tester,
     ) async {
