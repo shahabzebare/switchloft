@@ -8,7 +8,9 @@
 //!
 //! **A message** is filed under the chat its full id names (`fromMe ? to :
 //! from` when the id is only the bare id), and in a group under the sender
-//! that `participant`, else `author`, else the id names. Both go through
+//! that `participant`, else `author`, else the id names. An incoming message
+//! without one is the chat's own in a direct chat or a channel, and has no
+//! known sender elsewhere. Both go through
 //! #66's canonical ids, and a pair the payload carries (GOWS `SenderAlt`) is
 //! learned first. Its kind comes from [`kinds`](super::kinds). The row, the
 //! chat's last message and the search index are written together, keyed by
@@ -369,7 +371,10 @@ impl Prepared {
         let chat = id.chat().clone();
         let from_me = id.from_me();
         // R2: the group sender is `participant`, else `author`, else the one
-        // the id names. An incoming direct message is the chat's own.
+        // the id names. Without one, an incoming message is the chat's own
+        // only where research says so: in a direct chat, and in a channel,
+        // whose posts have no `participant` or `author` (research channels
+        // §3.5). A group or a status without one has no known sender.
         let named = [message.participant.as_deref(), message.author.as_deref()];
         let group_sender = named
             .into_iter()
@@ -377,7 +382,8 @@ impl Prepared {
             .find_map(|sender| ChatId::parse(sender).ok())
             .or_else(|| id.participant().cloned())
             .and_then(|sender| without_device(&sender));
-        let sender = group_sender.or_else(|| (!from_me).then(|| chat.clone()));
+        let chat_is_sender = !from_me && chat_writes_alone(&chat);
+        let sender = group_sender.or_else(|| chat_is_sender.then(|| chat.clone()));
         let kind = kinds::infer(engine, &message);
         let pair = sender_lid_pair(&message);
         let extra_json = extra_json(&message);
@@ -405,6 +411,15 @@ impl Prepared {
             raw_json,
             pair,
         })
+    }
+}
+
+/// Whether everything the other side sends in this chat comes from the chat
+/// itself: a person's direct chat, or a channel.
+fn chat_writes_alone(chat: &ChatId) -> bool {
+    match chat {
+        ChatId::Contact(_) | ChatId::Lid(_) | ChatId::Newsletter(_) => true,
+        ChatId::Group(_) | ChatId::Status | ChatId::Broadcast(_) => false,
     }
 }
 
