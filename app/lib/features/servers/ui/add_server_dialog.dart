@@ -23,8 +23,9 @@ Future<ServerDto?> showAddServerDialog(BuildContext context) =>
 /// optional Name, then the probe's steps as the core reports them, and what
 /// went wrong. Enter submits, Esc cancels, and the focus starts in the URL.
 ///
-/// The key field is emptied at every submit, before the call: the key is
-/// never shown again. The other inputs stay when the call fails.
+/// The key field is emptied at every submit, before the call, with its undo
+/// history: the key is never shown again. The other inputs stay when the
+/// call fails.
 class AddServerDialog extends ConsumerStatefulWidget {
   /// The dialog.
   const AddServerDialog({super.key});
@@ -33,9 +34,9 @@ class AddServerDialog extends ConsumerStatefulWidget {
   ConsumerState<AddServerDialog> createState() => _AddServerDialogState();
 }
 
-class _AddServerDialogState extends ConsumerState<AddServerDialog> {
+class _AddServerDialogState extends ConsumerState<AddServerDialog>
+    with ApiKeyFieldState<AddServerDialog> {
   final _url = TextEditingController();
-  final _key = TextEditingController();
   final _name = TextEditingController();
   final _session = TextEditingController();
 
@@ -66,7 +67,6 @@ class _AddServerDialogState extends ConsumerState<AddServerDialog> {
   void dispose() {
     _probe?.dispose();
     _url.dispose();
-    _key.dispose();
     _name.dispose();
     _session.dispose();
     super.dispose();
@@ -97,7 +97,7 @@ class _AddServerDialogState extends ConsumerState<AddServerDialog> {
   Future<void> _submit() async {
     if (_isRunning) return;
     final l10n = context.l10n;
-    final key = _key.text;
+    final key = apiKey.text;
     final session = _session.text.trim();
     setState(() {
       _urlError = _url.text.trim().isEmpty ? l10n.serversUrlRequired : null;
@@ -111,7 +111,7 @@ class _AddServerDialogState extends ConsumerState<AddServerDialog> {
     }
 
     // R7: the key leaves the field at once, and is never shown again.
-    _key.clear();
+    dropKey();
     final requestId = newRequestId();
     _probe?.dispose();
     // Before the call: its steps come as events.
@@ -199,7 +199,7 @@ class _AddServerDialogState extends ConsumerState<AddServerDialog> {
               const SizedBox(height: 16),
               TextField(
                 key: const ValueKey('add-server-key'),
-                controller: _key,
+                controller: apiKey,
                 readOnly: _isRunning,
                 obscureText: true,
                 autocorrect: false,

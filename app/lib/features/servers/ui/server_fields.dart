@@ -41,6 +41,37 @@ InputDecoration serverFieldDecoration(
   );
 }
 
+/// The API key field of a server dialog (spec M1-20, R7): [apiKey] is its
+/// controller, and [dropKey] empties it for good at a submit.
+///
+/// Clearing the controller is not enough. The field's undo history keeps
+/// every value that stood for 500 ms, an obscured one too, so Cmd/Ctrl+Z
+/// would bring the key back while the dialog stays open after a failure.
+/// [dropKey] gives the field a new controller, and the history goes with
+/// the old one.
+mixin ApiKeyFieldState<T extends StatefulWidget> on State<T> {
+  TextEditingController _apiKey = TextEditingController();
+
+  /// The key field's controller. It changes at every [dropKey]: read it in
+  /// `build`, never keep it.
+  TextEditingController get apiKey => _apiKey;
+
+  /// Empties the key field and its undo history, and rebuilds.
+  void dropKey() {
+    // Emptied first, so the history's last value is no longer the key.
+    final old = _apiKey..clear();
+    setState(() => _apiKey = TextEditingController());
+    // The field lets go of the old controller when it rebuilds.
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+  }
+
+  @override
+  void dispose() {
+    _apiKey.dispose();
+    super.dispose();
+  }
+}
+
 /// The warning under a URL field while it holds plain `http://` to a host
 /// other than this computer (spec M1-20, R6). It follows the field as it is
 /// typed.

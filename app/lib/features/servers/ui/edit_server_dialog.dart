@@ -11,7 +11,7 @@ import 'server_fields.dart';
 /// The edit-server dialog (spec M1-20, R7): rename the server, move it to a
 /// new URL, or give it a new key in an empty "Replace key" field. The
 /// stored key is never shown. Only what changed is sent, and the key field
-/// is emptied at every submit.
+/// is emptied at every submit, with its undo history.
 class EditServerDialog extends ConsumerStatefulWidget {
   /// The dialog for [server].
   const EditServerDialog({super.key, required this.server});
@@ -23,10 +23,10 @@ class EditServerDialog extends ConsumerStatefulWidget {
   ConsumerState<EditServerDialog> createState() => _EditServerDialogState();
 }
 
-class _EditServerDialogState extends ConsumerState<EditServerDialog> {
+class _EditServerDialogState extends ConsumerState<EditServerDialog>
+    with ApiKeyFieldState<EditServerDialog> {
   late final _name = TextEditingController(text: widget.server.name);
   late final _url = TextEditingController(text: widget.server.baseUrl);
-  final _key = TextEditingController();
 
   String? _urlError;
   bool _isRunning = false;
@@ -36,7 +36,6 @@ class _EditServerDialogState extends ConsumerState<EditServerDialog> {
   void dispose() {
     _name.dispose();
     _url.dispose();
-    _key.dispose();
     super.dispose();
   }
 
@@ -45,13 +44,14 @@ class _EditServerDialogState extends ConsumerState<EditServerDialog> {
     final server = widget.server;
     final name = _name.text.trim();
     final url = _url.text;
-    final key = _key.text;
+    final key = apiKey.text;
     if (url.trim().isEmpty) {
       setState(() => _urlError = context.l10n.serversUrlRequired);
       return;
     }
-    // R7: the key leaves the field at once, and is never shown again.
-    _key.clear();
+    // R7: the key leaves the field at once, with its undo history, and is
+    // never shown again.
+    dropKey();
     final patch = ServerPatchInput(
       // A blank name gives the server its host as its name (the core).
       name: name == server.name ? null : name,
@@ -132,7 +132,7 @@ class _EditServerDialogState extends ConsumerState<EditServerDialog> {
               const SizedBox(height: 16),
               TextField(
                 key: const ValueKey('edit-server-key'),
-                controller: _key,
+                controller: apiKey,
                 readOnly: _isRunning,
                 obscureText: true,
                 autocorrect: false,
