@@ -26,6 +26,9 @@ folder() {
     "location": { "latitude": 0.0, "longitude": "0.0" },
     "media": { "mimetype": "video/3gpp", "url": "https://example.invalid/file" },
     "messageId": "AAAAAAAAAAAAAAA12345",
+    "params": "[0.0,0.0,0.0,0.0,{\\"id\\":\\"00000000001@c.us\\",\\"n\\":0},\\"x\\"]",
+    "list": "textC\\n1. \\n2. \\n3. \\n4. \\n5. \\n6. \\n7. \\n8. ",
+    "next": "https://example.invalid/?x-api-key=***&page=2",
     "from": "00000000001@c.us",
     "id": "false_000000000000000001@g.us_AAAAAAAAAAAAAAA00001_000000000000001@lid",
     "jid": "00000000001:12@s.whatsapp.net",
@@ -101,6 +104,16 @@ plant "a name in Arabic" '  "name": "ليلى"' "ليلى"
 plant "an accented name" '  "name": "Zoë"' "Zoë"
 plant "a no-break space" '  "body": "textA lorem"' ""
 plant "a key behind stars" '  "url": "https://example.invalid/?x-api-key=***s3cr3t"' s3cr3t
+plant "a name in \\u escapes" '  "pushName": "\u0644\u064a\u0644\u0649",' '\u0644'
+plant "Arabic digits in \\u escapes" '  "body": "\u0661\u0662\u0660\u0662\u0665\u0665\u0665\u0660\u0661\u0664\u0663"' '\u0661'
+plant "a key name in \\u escapes" '  "url": "https://example.invalid/?x\u002dapi\u002dkey=s3cr3t"' s3cr3t
+plant "a number with commas" '  "body": "textA 202,555,0143"' "202,555"
+plant "a number with underscores" '  "body": "textA 202_555_0143"' "202_555"
+plant "a number over three lines" '  "body": "textA 202\n555\n0143"' "0143"
+plant "a number between formatting marks" '  "body": "textA *202* ~555~ 0143"' "0143"
+plant "a backslash behind the stars" '  "note": "x-api-key=***\\s3cr3t"' s3cr3t
+plant "a number as the version" '  "version": "1-202-555-0143"' 555-0143
+plant "a number as the date" '  "captured": "1202-555-0143"' 555-0143
 plant "a number behind 000" "  \"from\": \"000$phone@c.us\"" "$phone"
 plant "a number after two zeros" "  \"from\": \"00$phone@c.us\"" "$phone"
 plant "two numbers, the first one fake" "  \"body\": \"@00000000001 @$phone\"" "$phone"
@@ -135,6 +148,11 @@ expect_fail name-arabic "a name in another script" "ليلى"
 folder name-commas
 : > "$tmp/name-commas/gows/+1,202,555,0143.vcf"
 expect_fail name-commas "a number with commas in a file name" 555
+folder name-newline
+nl=$(printf '\n_')
+nl=${nl%_}
+: > "$tmp/name-newline/gows/a${nl}b.json"
+expect_fail name-newline "a line break in a file name"
 folder name-key
 : > "$tmp/name-key/gows/x-api-key=s3cr3t.json"
 expect_fail name-key "an API key in a file name" s3cr3t
