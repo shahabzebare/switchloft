@@ -27,7 +27,13 @@ Every file is scrubbed before it is written, and scrubbing is the default: a val
 | `0`, `0.0`, `"0.0"` | Any other number, coordinates included |
 | `key-A` | An object key that the recorder doesn't take for a field name. The same key has the same placeholder everywhere in one capture |
 
-**What stays as it was:** field names, `true`, `false`, `null`, message times, ack and status names, MIME types, engine `type` values, the WAHA version, and how many digits a number has.
+**What stays as it was:**
+
+- field names (see "Review before you commit" for what can pass for one), `true`, `false`, `null` and empty texts;
+- the times of messages and events, and `lastSeen`: when a contact was last online. A time with more than 6 decimals is rounded to 6;
+- WAHA's own words: event, engine, tier, ack, status and role names, the kind of a timelock or quota (any word in capitals there), the version and the platform;
+- MIME types, which the sender's app sets, the extension of a file name, and engine `type` values with the numbers that go with them (up to 99,999);
+- the form of an id (its suffix, its device number and how many digits it has) and of a text (its lines, formatting and number of words).
 
 Media is never downloaded.
 
@@ -117,7 +123,10 @@ The scrubber and the checks can't know what a person would recognise. Read every
 3. Read for:
    - names, words or numbers you recognise;
    - **object keys.** Field names are kept on purpose, and a person's name can look like one. Two kinds can stay: a name that is also a technical word (`Page`), and a name among mostly known fields that starts as they do, with a capital or without (`{"id": …, "name": …, "alice": …}`). In a map of its own, such as `{"Alice": 1}`, a name is replaced;
-   - `type`, `mediaType`, `subtype` and `messageStubType`, in any case (`Type`): a value that looks like an enum name, such as `poll_creation`, is kept there.
+   - `type`, `mediaType`, `subtype` and `messageStubType`, in any case (`Type`): a value that looks like an enum name, such as `poll_creation`, is kept there;
+   - `mimetype`: the sender's app sets it, so `application/x-alice` would stay;
+   - `enforcementType`, `cappingStatus`, `mvStatus` and `oteStatus`: any word in capitals is kept there;
+   - `lastSeen`: decide whether a contact's last time online may be public.
 4. If you find something, don't commit the file. Open an issue that says **which field** it was, never the value.
 5. Fill in the table below, and commit the folder.
 
