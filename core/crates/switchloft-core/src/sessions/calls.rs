@@ -101,10 +101,20 @@ pub(crate) struct CallRequest {
 /// A request that is done, with its answer.
 pub(crate) struct Called {
     pub(super) request: CallRequest,
-    /// How many statuses of the session had come when it was sent
-    /// ([`LiveSessions::heard`]).
-    pub(super) heard: u64,
+    /// What had come about the session when the socket's task took it,
+    /// before it was sent ([`LiveSessions::heard`]).
+    pub(super) heard: Heard,
     pub(super) answer: Result<Answer, ApiError>,
+}
+
+/// What has come about one session, counted, so that the answer to a
+/// lifecycle request can tell what came after the request was sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Heard {
+    /// Its `session.status` events.
+    statuses: u64,
+    /// The answers to a Delete of it that were stored (R8).
+    deletes: u64,
 }
 
 /// What a request that worked brought back.
@@ -168,15 +178,15 @@ impl LiveSessions {
         (call, reply, outcome)
     }
 
-    /// How many statuses of the session `name` have come so far.
-    pub(super) fn heard(&self, name: &str) -> u64 {
-        self.heard.get(name).copied().unwrap_or(0)
+    /// What has come about the session `name` so far.
+    pub(super) fn heard(&self, name: &str) -> Heard {
+        self.heard.get(name).copied().unwrap_or_default()
     }
 
     /// Counts a status of the session `name`.
     pub(super) fn hear(&mut self, name: &str) {
         let heard = self.heard.entry(name.to_owned()).or_default();
-        *heard = heard.wrapping_add(1);
+        heard.statuses = heard.statuses.wrapping_add(1);
     }
 
     /// Stores the session as a call left it (R7): its config, and its status
@@ -187,8 +197,19 @@ impl LiveSessions {
     /// The answer shows that the session is there, as an event does: an
     /// empty list in flight isn't the last word, a STOPPED for it counts
     /// again, and the mark of an empty list goes (spec M1-15b, R1 and R3).
-    async fn store_answer(&mut self, name: String, heard: u64, session: SessionDto) {
-        let is_newest = self.heard(&name) == heard;
+    ///
+    /// An answer changes nothing when a Delete of the session was stored
+    /// after the socket's task took its request (R8). The answers come in
+    /// any order, and the server may have done the request first and the
+    /// Delete after it: the answer is older than the Delete's, and the
+    /// session stays gone.
+    async fn store_answer(&mut self, name: String, sent: Heard, session: SessionDto) {
+        let heard = self.heard(&name);
+        if heard.deletes != sent.deletes {
+            tracing::debug!(server = %self.server, "an answer older than a delete was dropped");
+            return;
+        }
+        let is_newest = heard.statuses == sent.statuses;
         if is_newest {
             // They came before the request was sent: the answer is newer.
             self.waiting.retain(|report| report.key.name != name);
@@ -208,8 +229,11 @@ impl LiveSessions {
     /// with the server, kept by account (spec M1-15b, R2), and the mark of an
     /// empty list stays as it was. A status that waits for a resync, or a
     /// STOPPED that comes late, doesn't bring the session back (spec M1-15b,
-    /// R3); a list that is on its way leaves it out too.
+    /// R3); a list that is on its way leaves it out too, and so does the
+    /// answer to a request that was sent before this is stored.
     async fn store_deleted(&mut self, name: String) {
+        let heard = self.heard.entry(name.clone()).or_default();
+        heard.deletes = heard.deletes.wrapping_add(1);
         self.waiting.retain(|report| report.key.name != name);
         self.removed.insert(name.clone());
         let key = self.key(name);

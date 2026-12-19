@@ -49,6 +49,7 @@ use waha_ws::{Envelope, Event};
 use crate::events::{Changes, SessionView, UiEvent};
 use crate::normalize::{AliasSource, Normalizer, lid_pair, without_device};
 use crate::servers::KeyScope;
+use calls::Heard;
 use status::StatusReport;
 
 pub use actions::{ActionError, SessionAction, StartedAction};
@@ -109,10 +110,13 @@ pub(crate) struct LiveSessions {
     /// since (spec M2-02, R8), as long as nothing says that there is one
     /// again (spec M1-15b, R3).
     removed: HashSet<String>,
-    /// How many `session.status` events of each session have come, so that
-    /// the answer to a lifecycle request can tell whether one came after the
-    /// request was sent (spec M2-02).
-    heard: HashMap<String, u64>,
+    /// How many `session.status` events of each session have come, and how
+    /// many answers to a Delete of it were stored, so that the answer to a
+    /// lifecycle request can tell what came after the request was taken
+    /// (spec M2-02). Never cleared, not even on a reconnect: a request can
+    /// be out for as long as this lives, and a count that starts again
+    /// would let an older one match.
+    heard: HashMap<String, Heard>,
 }
 
 /// The account a session's events name.

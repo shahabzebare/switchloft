@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use waha_api::{ClientConfig, SessionDto};
 use waha_types::{Engine, ServerId, SessionStatusBody, Tier, WahaVersion};
 
-use super::calls::Answer;
+use super::calls::{Answer, Heard};
 use super::*;
 use crate::caps::{Capability, Reason};
 
@@ -985,12 +985,12 @@ async fn an_event_never_prints_the_config_or_the_metadata() {
 
 impl Db {
     /// What `live` does with the answer to `call` on `default`, sent when
-    /// `heard` statuses of it had come.
+    /// `heard` had come about it ([`LiveSessions::heard`]).
     async fn answer(
         &self,
         live: &mut LiveSessions,
         call: Call,
-        heard: u64,
+        heard: Heard,
         answer: Result<Answer, ApiError>,
     ) -> Result<(), ApiError> {
         let (reply, _) = oneshot::channel();
@@ -1338,6 +1338,65 @@ async fn an_answer_to_a_request_sent_before_a_delete_does_not_bring_the_session_
             .await;
         assert_eq!(db.names().await, [""; 0], "{call:?}: a STOPPED after it");
     }
+}
+
+/// R8: a request can be out while the socket opens again. Its answer is still
+/// older than a Delete that was stored before the reconnect, also once the
+/// new list has come.
+#[tokio::test]
+async fn an_answer_older_than_a_delete_stays_old_after_a_reconnect() {
+    let db = Db::new().await;
+    let (mut live, mut events) = db.live();
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+    let sent = live.heard("default");
+    let heard = live.heard("default");
+    db.answer(&mut live, Call::Delete, heard, Ok(Answer::Deleted))
+        .await
+        .expect("deletes");
+
+    live.start_resync().await;
+    // The client's address has nothing behind it, so the request is dropped,
+    // and the list is handed in as the socket's task hands in what `listed`
+    // gives.
+    live.request = JoinSet::new();
+    let others = json!([{ "name": "other", "status": "WORKING", "me": null }]);
+    let others = serde_json::from_value(others).expect("a list");
+    live.finish_resync(Ok(Ok(others))).await;
+    told(&mut events);
+
+    let answer = session_dto("STARTING", json!({}));
+    db.answer(&mut live, Call::Start, sent, Ok(answer))
+        .await
+        .expect("the server did it");
+    assert_eq!(db.names().await, ["other"], "the older answer");
+    assert_eq!(told(&mut events), Vec::<UiEvent>::new());
+}
+
+/// R7 with spec M1-15b, R3: only a Delete makes an answer too old. A session
+/// that a list removed comes back with the answer to a request for it, also
+/// one sent before that list: the answer shows that the server has it. A
+/// STOPPED after it counts again.
+#[tokio::test]
+async fn an_answer_brings_back_a_session_that_a_list_removed() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+    let sent = live.heard("default");
+    let others = json!([{ "name": "other", "status": "WORKING", "me": null }]);
+    let others = serde_json::from_value(others).expect("a list");
+    live.finish_resync(Ok(Ok(others))).await;
+    assert_eq!(db.names().await, ["other"], "the list removed it");
+
+    let answer = session_dto("STARTING", json!({}));
+    db.answer(&mut live, Call::Start, sent, Ok(answer))
+        .await
+        .expect("stores");
+    let mut names = db.names().await;
+    names.sort();
+    assert_eq!(names, ["default", "other"]);
+    live.on_event(&status_event(AT, json!({ "status": "STOPPED" })))
+        .await;
+    assert_eq!(db.row().await.status, SessionStatus::Stopped);
 }
 
 /// Spec M1-15b, R1: a Delete leaves the mark of an empty list as it was. An
