@@ -1,0 +1,55 @@
+import 'dart:convert';
+
+import 'package:riverpod_annotation/riverpod_annotation.dart';
+
+import '../../../core/bridge/core_api.dart';
+import '../../../core/bridge/core_providers.dart';
+
+part 'settings_repository.g.dart';
+
+/// The keys of the settings that the app stores (spec M1-19).
+abstract final class SettingKeys {
+  /// Light, dark or system: `"light"`, `"dark"` or `"system"` (R2).
+  static const String theme = 'appearance.theme';
+
+  /// The app's language: `"en"`, `"ar"` or `"system"` (R3).
+  static const String language = 'language';
+}
+
+/// The user's settings in the core's `settings` table, through `get_settings`
+/// and `set_setting` (spec M1-19). Each value is JSON text, so later
+/// settings, such as privacy switches or the cache size, use the same table.
+class SettingsRepository {
+  /// Settings stored by [core].
+  SettingsRepository(this._core);
+
+  final CoreApi _core;
+
+  /// The last write; the next one waits for it.
+  Future<void> _lastWrite = Future.value();
+
+  /// Every stored setting: its JSON text by key.
+  Future<Map<String, String>> readAll() async => {
+    for (final setting in await _core.getSettings())
+      setting.name: setting.valueJson,
+  };
+
+  /// Stores [value], as JSON, under [key]. Throws the core's [BridgeError]
+  /// when it can't.
+  ///
+  /// Writes run one at a time, in the order they were asked for, so the
+  /// last choice is the one stored: two calls to the core could otherwise
+  /// finish in either order.
+  Future<void> write(String key, Object? value) {
+    final json = jsonEncode(value);
+    final write = _lastWrite.then((_) => _core.setSetting(key, json));
+    // The next write waits for this one, whether it fails or not.
+    _lastWrite = write.then<void>((_) {}, onError: (Object _) {});
+    return write;
+  }
+}
+
+/// The app's [SettingsRepository], on the core it talks to.
+@Riverpod(keepAlive: true)
+SettingsRepository settingsRepository(Ref ref) =>
+    SettingsRepository(ref.watch(coreApiProvider));

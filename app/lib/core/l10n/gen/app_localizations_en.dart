@@ -52,8 +52,71 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsTitle => 'Settings';
 
   @override
-  String get settingsEmptyMessage =>
-      'Appearance, language, notifications and privacy will show here.';
+  String get settingsSectionAppearance => 'Appearance';
+
+  @override
+  String get settingsSectionLanguage => 'Language';
+
+  @override
+  String get settingsSectionNotifications => 'Notifications';
+
+  @override
+  String get settingsSectionPrivacy => 'Privacy';
+
+  @override
+  String get settingsSectionStorage => 'Storage';
+
+  @override
+  String get settingsSectionShortcuts => 'Shortcuts';
+
+  @override
+  String get settingsSectionAbout => 'About';
+
+  @override
+  String get settingsComingLater =>
+      'This section is coming in a later version.';
+
+  @override
+  String get settingsThemeSystem => 'System';
+
+  @override
+  String get settingsThemeLight => 'Light';
+
+  @override
+  String get settingsThemeDark => 'Dark';
+
+  @override
+  String get settingsLanguageSystem => 'System';
+
+  @override
+  String get settingsLanguageEnglish => 'English';
+
+  @override
+  String get settingsLanguageArabic => 'العربية';
+
+  @override
+  String get settingsSaveFailed =>
+      'Couldn\'t save this choice. It applies until you quit Switchloft.';
+
+  @override
+  String settingsAboutAppVersion(String version) {
+    return 'App version: $version';
+  }
+
+  @override
+  String settingsAboutCoreVersion(String version) {
+    return 'Core version: $version';
+  }
+
+  @override
+  String get settingsAboutVersionUnknown => 'unknown';
+
+  @override
+  String get settingsAboutLicenses => 'Licenses';
+
+  @override
+  String get settingsAboutDisclaimer =>
+      'Switchloft is an independent open-source project. It is not affiliated with, endorsed by or sponsored by WhatsApp, Meta or devlike.pro. WhatsApp is a trademark of Meta Platforms, Inc.';
 
   @override
   String get spikesEntry => 'Spikes';

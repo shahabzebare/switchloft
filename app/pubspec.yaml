@@ -57,6 +57,17 @@ flutter:
   # Writes lib/core/l10n/gen/ from l10n.yaml on `flutter pub get` (spec M1-18).
   generate: true
 
+  # The license page's texts (spec M1-19, R6): a copy of the repo's NOTICE
+  # (Flutter bundles only files below app/; a test checks that it matches)
+  # and each bundled font's OFL.
+  assets:
+    - assets/NOTICE
+    - assets/fonts/Inter/OFL.txt
+    - assets/fonts/NotoSansArabic/OFL.txt
+    - assets/fonts/JetBrainsMono/OFL.txt
+    - assets/fonts/BricolageGrotesque/OFL.txt
+    - assets/fonts/NotoColorEmoji/OFL.txt
+
   # Brand fonts (brand/README.md, plan §5.5). Static instances built by
   # tools/fonts/build_fonts.py from google/fonts; each folder holds its OFL.txt.
   fonts:

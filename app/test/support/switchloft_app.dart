@@ -5,16 +5,20 @@ import 'package:switchloft/app.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
 import 'package:switchloft/core/bridge/core_providers.dart';
 import 'package:switchloft/core/bridge/fake_core_api.dart';
+import 'package:switchloft/core/links.dart';
 import 'package:switchloft/core/window.dart';
 import 'package:switchloft/spikes/spike_flags.dart';
 
 /// Pumps [SwitchloftApp] as `runSwitchloft` starts it, in a new window's
 /// size, and returns its providers. The first list of servers has come back
-/// when it returns.
+/// when it returns. [appInfo] is what the core's init said. Links go to
+/// [openLink], never to a browser.
 Future<ProviderContainer> pumpSwitchloft(
   WidgetTester tester, {
   CoreApi? core,
   BridgeError? startError,
+  AppInfo? appInfo,
+  LinkOpener? openLink,
   bool showSpikes = false,
 }) async {
   tester.view.physicalSize = kDefaultWindowSize;
@@ -25,6 +29,8 @@ Future<ProviderContainer> pumpSwitchloft(
       overrides: [
         coreApiProvider.overrideWithValue(core ?? FakeCoreApi()),
         coreStartErrorProvider.overrideWithValue(startError),
+        appInfoProvider.overrideWithValue(appInfo),
+        linkOpenerProvider.overrideWithValue(openLink ?? (_) async => false),
         showSpikesProvider.overrideWithValue(showSpikes),
       ],
       child: const SwitchloftApp(),
