@@ -177,7 +177,10 @@ class CoreStatusState extends State<CoreStatus> {
       final servers = await widget.core.listServers();
       if (!mounted) return;
       setState(() {
-        _servers.addAll({for (final server in servers) server.id: server});
+        // An event that came first is newer than the list: it wins.
+        for (final server in servers) {
+          _servers.putIfAbsent(server.id, () => server);
+        }
         _isReady = true;
       });
     } on BridgeError catch (error) {

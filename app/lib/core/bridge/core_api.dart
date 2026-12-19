@@ -17,7 +17,9 @@ export '../../src/rust/dto.dart';
 /// What the core can do. Every call throws a [BridgeError] when it fails.
 ///
 /// Call [init] first. Then listen to [uiEvents], and only after that ask for
-/// the lists: a change in between comes as an event.
+/// the lists: a change in between comes as an event. An event that comes
+/// before the list is newer than it, so keep the event's version of that
+/// thing.
 abstract class CoreApi {
   /// Starts the core. Calling it again, as a hot restart does, starts nothing
   /// and returns the same [AppInfo].
