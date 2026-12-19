@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use switchloft_store::repo::chats::{self, Chat, ChatFilter};
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::{Store, StoreError};
+use tokio::sync::mpsc;
+use waha_api::ClientConfig;
 use waha_types::{Engine, ServerId, SessionStatusBody, Tier};
 
 use super::*;
@@ -172,6 +174,41 @@ impl Db {
         assert_eq!(found[0], found[1], "the session's, and all");
         found.swap_remove(0)
     }
+
+    /// What a socket's task does with the server's events, without a
+    /// socket. It never asks the server. Keep the receiver: the UI's events
+    /// go there.
+    fn live(&self) -> (LiveSessions, mpsc::Receiver<UiEvent>) {
+        let (sender, events) = mpsc::channel(1024);
+        let url = "http://127.0.0.1:9".parse().expect("a URL");
+        let client = WahaClient::new(ClientConfig::new(url)).expect("a client");
+        let live = LiveSessions::new(
+            self.server,
+            KeyScope::Admin,
+            client,
+            Changes::new(self.store.clone(), sender.clone()),
+            Normalizer::new(self.store.clone(), sender),
+        );
+        (live, events)
+    }
+}
+
+/// Any event of `default` that names this account.
+fn event_of(me: Value) -> Envelope {
+    Envelope {
+        id: "evt_1".to_owned(),
+        timestamp: AT,
+        event: "presence.update".to_owned(),
+        session: "default".to_owned(),
+        metadata: None,
+        me: Some(self::me(me)),
+        engine: None,
+        environment: None,
+        payload: Event::Unknown {
+            event: "presence.update".to_owned(),
+            payload: Value::Null,
+        },
+    }
 }
 
 /// A chat with the same friend, whoever the account is.
@@ -228,6 +265,7 @@ const ME: &str = "11111111111@c.us";
 const ME_LID: &str = "100000000000001@lid";
 /// Someone else.
 const OTHER: &str = "22222222222@c.us";
+const OTHER_LID: &str = "100000000000002@lid";
 
 /// When the events here are sent, in Unix milliseconds.
 const AT: i64 = 1_767_225_647_123;
@@ -833,6 +871,32 @@ async fn a_session_that_comes_back_shows_the_chats_of_its_own_account_only() {
         db.list(listed(json!({ "me": me }))).await;
         assert_eq!(db.chats().await, expected, "{id:?}");
     }
+}
+
+/// AC2 (M1-15b, R2): `me` can name a returning account by its LID alone,
+/// with nothing that pairs it with a phone number in the current account's
+/// aliases: the other account's own pair went apart with its chats. The
+/// account kept apart has that LID, so it is back.
+#[tokio::test]
+async fn a_lid_alone_brings_back_the_account_that_has_it() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let key = db.key("default");
+    db.status(AT, json!({ "status": "WORKING" })).await;
+    live.on_event(&event_of(json!({ "id": OTHER, "lid": OTHER_LID })))
+        .await;
+    db.add_chat("the other's").await;
+    live.on_event(&event_of(json!({ "id": ME }))).await;
+    db.add_chat("mine").await;
+    let other_lid = ChatId::parse(OTHER_LID).expect("an id");
+    let canonical = live.normalizer.canonical(&key, &other_lid).await;
+    assert_eq!(canonical.ok(), Some(other_lid), "the pair went apart");
+
+    live.on_event(&event_of(json!({ "id": OTHER_LID }))).await;
+    assert_eq!(db.chats().await, ["the other's"]);
+    assert_eq!(db.row().await.me_id, chat(OTHER_LID));
+    live.on_event(&event_of(json!({ "id": ME }))).await;
+    assert_eq!(db.chats().await, ["mine"]);
 }
 
 /// Whoever stores messages goes by the session's name, also while its row is

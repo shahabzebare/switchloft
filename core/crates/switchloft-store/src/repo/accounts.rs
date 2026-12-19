@@ -281,6 +281,7 @@ mod tests {
     const A_LID: &str = "100000000000001@lid";
     const B: &str = "15550002222@c.us";
     const B_LID: &str = "100000000000002@lid";
+    const C_LID: &str = "100000000000003@lid";
 
     fn id(text: &str) -> ChatId {
         ChatId::parse(text).expect("a valid chat id")
@@ -333,6 +334,14 @@ mod tests {
                 (table, count.expect("counts"))
             })
             .collect()
+    }
+
+    /// How many accounts the store knows, for any session.
+    fn accounts(conn: &Connection) -> i64 {
+        conn.query_row("SELECT count(*) FROM session_accounts", [], |row| {
+            row.get(0)
+        })
+        .expect("counts")
     }
 
     fn total(conn: &Connection) -> i64 {
@@ -533,6 +542,103 @@ mod tests {
         assert_eq!(drafts(&conn, &of_session), ["draft alpha"]);
         assert!(claim_as(&conn, &key, B_LID, None), "so is the other one");
         assert_eq!(drafts(&conn, &of_session), [""; 0]);
+    }
+
+    /// R2: `me` can name a returning account by its LID alone. The current
+    /// account can't be compared with it, but the one kept apart has that
+    /// LID, and its phone number isn't the current one's. B's own pair went
+    /// apart with B's rows, so the session's aliases can't tell.
+    #[test]
+    fn a_lid_alone_brings_back_the_kept_apart_account_that_has_it() {
+        let dir = TempDir::new("account-lid-returns");
+        let (conn, key) = seeded(&dir);
+        let of_session = ChatFilter::Session(key.clone());
+        claim_as(&conn, &key, B, Some(B_LID));
+        add_chat(&conn, &key, "15550003333", "beta");
+        assert!(claim_as(&conn, &key, A, None));
+        add_chat(&conn, &key, "15550003333", "alpha");
+        let stored = total(&conn);
+
+        assert!(claim_as(&conn, &key, B_LID, None), "B is back");
+        assert_eq!(drafts(&conn, &of_session), ["draft beta"]);
+        assert!(!claim_as(&conn, &key, B, Some(B_LID)), "and stays B");
+
+        // A was known by its phone id only, and is kept apart as that.
+        assert!(claim_as(&conn, &key, A, None), "A is back");
+        assert_eq!(drafts(&conn, &of_session), ["draft alpha"]);
+        assert_eq!(accounts(&conn), 2, "no account was added");
+        assert_eq!(total(&conn), stored, "nothing was lost");
+        support::fts_integrity_check(&conn);
+    }
+
+    /// An account kept apart under its phone id alone is found by a LID its
+    /// own aliases know, whatever the current account is known by.
+    #[test]
+    fn a_kept_apart_account_is_found_through_its_own_aliases() {
+        for a_lid in [None, Some(A_LID)] {
+            let dir = TempDir::new("account-apart-alias");
+            let (conn, key) = seeded(&dir);
+            let of_session = ChatFilter::Session(key.clone());
+            claim_as(&conn, &key, B, None);
+            aliases::upsert(&WriteConn::new(&conn), &key, &id(B_LID), &id(B)).expect("stores");
+            add_chat(&conn, &key, "15550003333", "beta");
+            assert!(claim_as(&conn, &key, A, a_lid));
+            add_chat(&conn, &key, "15550003333", "alpha");
+
+            assert!(claim_as(&conn, &key, B_LID, None), "{a_lid:?}");
+            assert_eq!(drafts(&conn, &of_session), ["draft beta"], "{a_lid:?}");
+            assert_eq!(accounts(&conn), 2, "{a_lid:?}: no account was added");
+            assert!(claim_as(&conn, &key, A, None), "{a_lid:?}");
+            assert_eq!(drafts(&conn, &of_session), ["draft alpha"], "{a_lid:?}");
+        }
+    }
+
+    /// R2: without a comparison with the current account, nothing moves for
+    /// an id that no account kept apart certainly has.
+    #[test]
+    fn an_id_that_no_kept_apart_account_has_changes_nothing() {
+        for (n, (b_lid, me)) in [
+            // Another LID.
+            (Some(B_LID), C_LID),
+            // B is kept apart by its phone id alone, and nothing says that
+            // the LID is B's.
+            (None, B_LID),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = TempDir::new("account-apart-unknown");
+            let (conn, key) = seeded(&dir);
+            claim_as(&conn, &key, B, b_lid);
+            add_chat(&conn, &key, "15550003333", "beta");
+            assert!(claim_as(&conn, &key, A, None), "case {n}");
+            add_chat(&conn, &key, "15550003333", "alpha");
+
+            assert!(!claim_as(&conn, &key, me, None), "case {n}");
+            let kept = drafts(&conn, &ChatFilter::Session(key));
+            assert_eq!(kept, ["draft alpha"], "case {n}");
+            assert_eq!(accounts(&conn), 2, "case {n}: no account was added");
+        }
+    }
+
+    /// R2: the account kept apart that the new ids name must also be certainly
+    /// not the current one. An account that started with a LID nobody knew
+    /// can be one that is kept apart by its phone id.
+    #[test]
+    fn a_kept_apart_account_that_may_be_the_current_one_changes_nothing() {
+        let dir = TempDir::new("account-maybe-current");
+        let (conn, key) = seeded(&dir);
+        let of_session = ChatFilter::Session(key.clone());
+        claim_as(&conn, &key, A, None);
+        assert!(claim_as(&conn, &key, B, Some(B_LID)));
+        add_chat(&conn, &key, "15550003333", "beta");
+        assert!(claim_as(&conn, &key, A_LID, None), "not B's LID");
+        add_chat(&conn, &key, "15550003333", "alpha");
+
+        assert!(!claim_as(&conn, &key, A, None), "the LID may be A's");
+        assert_eq!(drafts(&conn, &of_session), ["draft alpha"]);
+        assert!(claim_as(&conn, &key, B, None), "but it isn't B's");
+        assert_eq!(drafts(&conn, &of_session), ["draft beta"]);
     }
 
     /// Only a person can log in.
