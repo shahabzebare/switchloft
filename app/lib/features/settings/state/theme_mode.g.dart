@@ -9,17 +9,17 @@ part of 'theme_mode.dart';
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
 /// Light, dark, or as the system is (spec M1-17, R7): `themeModeProvider`.
-/// The app starts with [ThemeMode.system]; #39 stores the choice.
+/// It starts with the stored theme (spec M1-19, R4).
 
 @ProviderFor(ThemeModeNotifier)
 final themeModeProvider = ThemeModeNotifierProvider._();
 
 /// Light, dark, or as the system is (spec M1-17, R7): `themeModeProvider`.
-/// The app starts with [ThemeMode.system]; #39 stores the choice.
+/// It starts with the stored theme (spec M1-19, R4).
 final class ThemeModeNotifierProvider
     extends $NotifierProvider<ThemeModeNotifier, ThemeMode> {
   /// Light, dark, or as the system is (spec M1-17, R7): `themeModeProvider`.
-  /// The app starts with [ThemeMode.system]; #39 stores the choice.
+  /// It starts with the stored theme (spec M1-19, R4).
   ThemeModeNotifierProvider._()
     : super(
         from: null,
@@ -47,10 +47,10 @@ final class ThemeModeNotifierProvider
   }
 }
 
-String _$themeModeNotifierHash() => r'8e169e7bee5be50642a1d78007f9dd87379d070d';
+String _$themeModeNotifierHash() => r'4c1008803c6c18ceb90148b4235567a0479f1d13';
 
 /// Light, dark, or as the system is (spec M1-17, R7): `themeModeProvider`.
-/// The app starts with [ThemeMode.system]; #39 stores the choice.
+/// It starts with the stored theme (spec M1-19, R4).
 
 abstract class _$ThemeModeNotifier extends $Notifier<ThemeMode> {
   ThemeMode build();

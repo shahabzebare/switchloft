@@ -46,8 +46,16 @@ enum SettingsSection {
   };
 
   /// Whether it only says that it comes in a later version (R5).
-  bool get isPlaceholder => false;
+  bool get isPlaceholder => switch (this) {
+    notifications || privacy || storage || shortcuts => true,
+    appearance || language || about => false,
+  };
 
   /// The section named [name] in a route, if there is one.
-  static SettingsSection? byName(String? name) => null;
+  static SettingsSection? byName(String? name) {
+    for (final section in values) {
+      if (section.name == name) return section;
+    }
+    return null;
+  }
 }

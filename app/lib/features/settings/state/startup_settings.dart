@@ -1,8 +1,12 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/bridge/core_api.dart';
+import '../data/settings_repository.dart';
 import 'locale.dart';
+import 'theme_mode.dart';
 
 part 'startup_settings.g.dart';
 
@@ -18,7 +22,10 @@ final class StartupSettings {
   /// Reads them from the stored settings, JSON text by key. A value that is
   /// missing or unknown, or isn't JSON, is system.
   factory StartupSettings.fromStored(Map<String, String> stored) =>
-      const StartupSettings();
+      StartupSettings(
+        theme: themeModeFromStored(_decode(stored[SettingKeys.theme])),
+        language: AppLanguage.fromStored(_decode(stored[SettingKeys.language])),
+      );
 
   /// The theme.
   final ThemeMode theme;
@@ -39,6 +46,16 @@ final class StartupSettings {
   String toString() => 'StartupSettings($theme, $language)';
 }
 
+/// The value of [json], or null when there is none or it isn't JSON.
+Object? _decode(String? json) {
+  if (json == null) return null;
+  try {
+    return jsonDecode(json);
+  } on FormatException {
+    return null;
+  }
+}
+
 /// What the app starts with. `startSwitchloft` sets what it read from the
 /// core before the first frame; without that, both are system.
 @Riverpod(keepAlive: true)
@@ -46,5 +63,12 @@ StartupSettings startupSettings(Ref ref) => const StartupSettings();
 
 /// Reads the stored theme and language from [core], which has started.
 /// When the core can't read them, both are system.
-Future<StartupSettings> readStartupSettings(CoreApi core) async =>
-    const StartupSettings();
+Future<StartupSettings> readStartupSettings(CoreApi core) async {
+  try {
+    return StartupSettings.fromStored(await SettingsRepository(core).readAll());
+  } on BridgeError catch (error) {
+    // The settings say nothing private.
+    debugPrint('Switchloft: the settings were not read: ${error.message}');
+    return const StartupSettings();
+  }
+}

@@ -168,16 +168,39 @@ void main() {
       );
     });
 
-    testWidgets('a section can be opened with the keyboard', (tester) async {
+    testWidgets('Tab reaches a section, which shows a focus ring and opens '
+        'with Enter', (tester) async {
       final opened = await _open(tester, AppDestination.settings.path);
       final router = opened.container.read(routerProvider);
-      final about = tester.element(_sectionItem(SettingsSection.about));
-      Focus.of(about).requestFocus();
-      await tester.pump();
-      expect(Focus.of(about).hasFocus, isTrue);
+      const about = SettingsSection.about;
+      // The focus node of the item's button: the one above its label.
+      FocusNode item() => Focus.of(
+        tester.element(
+          find.descendant(
+            of: _sectionItem(about),
+            matching: find.text(about.label(_en)),
+          ),
+        ),
+      );
+      for (var i = 0; i < 30 && !item().hasPrimaryFocus; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      expect(item().hasPrimaryFocus, isTrue);
+
+      final button = tester.widget<ButtonStyleButton>(
+        find.descendant(
+          of: _sectionItem(about),
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+        ),
+      );
+      final side = button.style?.side?.resolve({WidgetState.focused});
+      expect(side?.width, greaterThan(0));
+      expect(button.style?.side?.resolve({}), BorderSide.none);
+
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      expect(router.state.uri.path, SettingsSection.about.path);
+      expect(router.state.uri.path, about.path);
     });
 
     testWidgets('on a desktop width, the list and the content are side by '
