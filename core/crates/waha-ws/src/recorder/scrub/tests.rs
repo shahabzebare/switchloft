@@ -613,8 +613,44 @@ fn a_nested_json_string_is_scrubbed_inside() {
         text.contains(chat),
         "the id map reaches nested JSON: {text}"
     );
-    for leak in ["2025550143", "Alice", "alice", "phone", "1767225643"] {
+    for leak in ["2025550143", "Alice", "alice", "1767225643"] {
         assert!(!text.contains(leak), "{leak}: {text}");
+    }
+}
+
+/// R6: engines write some data as JSON inside a string, such as the members
+/// of a system message. Its known field names stay, so the capture shows
+/// them. Nothing vouches for an unknown one there, and the values go as the
+/// owner's own words do.
+#[test]
+fn known_field_names_stay_in_json_inside_a_string() {
+    let member =
+        json!({ "id": format!("{PHONE}@s.whatsapp.net"), "admin": null, "pushName": "Alice" });
+    let scrubbed = scrub(json!({ "messageStubParameters": [member.to_string()] }));
+    let inner = scrubbed["messageStubParameters"][0]
+        .as_str()
+        .expect("a string");
+    let inner: Value = serde_json::from_str(inner).expect("still JSON");
+    let keys: Vec<&String> = inner.as_object().expect("an object").keys().collect();
+    assert_eq!(keys, ["admin", "id", "pushName"], "{inner}");
+    let id = inner["id"].as_str().expect("an id");
+    assert!(
+        id.starts_with("000") && id.ends_with("@s.whatsapp.net"),
+        "{id}"
+    );
+    assert_ne!(inner["pushName"], json!("Alice"));
+
+    let typed =
+        json!({ "id": 1, "name": 2, "from": 3, "wobbleMode": 4, "Alice": 5, "type": "alice" });
+    let scrubbed = scrub(json!({ "params": typed.to_string() }));
+    let inner: Value =
+        serde_json::from_str(scrubbed["params"].as_str().expect("a string")).expect("JSON");
+    for kept in ["id", "name", "from", "type"] {
+        assert!(inner.get(kept).is_some(), "{kept}: {inner}");
+    }
+    let text = inner.to_string();
+    for gone in ["wobble", "Alice", "alice"] {
+        assert!(!text.contains(gone), "{gone}: {inner}");
     }
 }
 
