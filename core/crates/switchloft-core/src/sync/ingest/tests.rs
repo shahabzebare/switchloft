@@ -20,9 +20,7 @@ use tokio::time::timeout;
 use waha_api::{ApiKey, ClientConfig, MessagesQuery, RetryPolicy, Url, WahaClient};
 use waha_mock::seed::{ENGLISH_CHAT, GROUP_CHAT, SESSION};
 use waha_mock::{DEFAULT_API_KEY, MockConfig, MockHandle, MockServer};
-use waha_types::{
-    Ack, ChatId, MeInfo, MessageId, SessionStatus, Tier, WaMessage, WahaEnvironment,
-};
+use waha_types::{Ack, ChatId, MeInfo, MessageId, SessionStatus, Tier, WaMessage, WahaEnvironment};
 use waha_ws::{Event, GroupJoin, GroupUpdate};
 
 use super::*;
@@ -209,8 +207,14 @@ impl Harness {
         self.read(move |conn| {
             let mut out = Vec::new();
             for chat in chats {
-                let page =
-                    messages::page(conn, &session, &chat.chat.chat_id, None, Direction::Newer, 500)?;
+                let page = messages::page(
+                    conn,
+                    &session,
+                    &chat.chat.chat_id,
+                    None,
+                    Direction::Newer,
+                    500,
+                )?;
                 out.extend(page.items);
             }
             Ok(out)
@@ -220,7 +224,8 @@ impl Harness {
 
     async fn message(&self, id: &str) -> Option<StoredMessage> {
         let (session, id) = (self.session(), message_id(id));
-        self.read(move |conn| messages::get(conn, &session, &id)).await
+        self.read(move |conn| messages::get(conn, &session, &id))
+            .await
     }
 
     /// The messages whose text has every word of `text`.
@@ -348,7 +353,11 @@ fn fixtures(engine: &str) -> Vec<(String, Envelope, WaMessage)> {
 
 /// The stored rows as text, for a snapshot: each chat, then each message by
 /// the name of its case.
-fn render(chats: &[StoredChat], rows: &[StoredMessage], cases: &BTreeMap<String, String>) -> String {
+fn render(
+    chats: &[StoredChat],
+    rows: &[StoredMessage],
+    cases: &BTreeMap<String, String>,
+) -> String {
     let name = |id: &MessageId| {
         cases
             .get(&id.canonical_string())
@@ -359,7 +368,10 @@ fn render(chats: &[StoredChat], rows: &[StoredMessage], cases: &BTreeMap<String,
     let mut out = String::new();
     for chat in chats {
         let chat = &chat.chat;
-        let last = chat.last_msg_pk.and_then(|pk| by_pk.get(&pk)).map(|row| name(&row.message.id));
+        let last = chat
+            .last_msg_pk
+            .and_then(|pk| by_pk.get(&pk))
+            .map(|row| name(&row.message.id));
         let _ = writeln!(
             out,
             "chat {}: name {:?}, last_ts {}, last message {:?}",
@@ -413,13 +425,22 @@ async fn the_rows_of_every_engines_fixtures_match_their_snapshots() {
         assert_eq!(rows.len(), payloads.len(), "{engine}: one row per fixture");
         for row in &rows {
             let id = row.message.id.canonical_string();
-            let raw = row.message.raw_json.as_deref().expect("the payload is kept");
+            let raw = row
+                .message
+                .raw_json
+                .as_deref()
+                .expect("the payload is kept");
             let raw: WaMessage = serde_json::from_str(raw).expect("the payload decodes");
             assert_eq!(Some(&raw), payloads.get(&id), "{engine}: raw_json of {id}");
         }
         let kinds: BTreeMap<&str, &str> = rows
             .iter()
-            .map(|row| (cases[&row.message.id.canonical_string()].as_str(), row.message.kind.as_str()))
+            .map(|row| {
+                (
+                    cases[&row.message.id.canonical_string()].as_str(),
+                    row.message.kind.as_str(),
+                )
+            })
             .collect();
         let expected = BTreeMap::from([
             ("document", "document"),
@@ -453,10 +474,16 @@ async fn a_reply_keeps_the_quoted_id_when_there_is_one_and_always_the_text() {
         "id": format!("false_{CONTACT}_R2"), "timestamp": 11,
         "replyTo": { "participant": ME, "body": "no id here" },
     }));
-    let nothing = wa_message(json!({ "id": format!("false_{CONTACT}_R3"), "timestamp": 12, "replyTo": null }));
-    h.page(Origin::History, vec![with_id, without, nothing]).await;
+    let nothing = wa_message(
+        json!({ "id": format!("false_{CONTACT}_R3"), "timestamp": 12, "replyTo": null }),
+    );
+    h.page(Origin::History, vec![with_id, without, nothing])
+        .await;
     let quote = async |bare: &str| {
-        let row = h.message(&format!("false_{CONTACT}_{bare}")).await.expect("stored");
+        let row = h
+            .message(&format!("false_{CONTACT}_{bare}"))
+            .await
+            .expect("stored");
         (row.message.quoted_msg_id, row.message.quoted_body)
     };
     assert_eq!(
@@ -482,8 +509,14 @@ async fn the_chat_comes_from_the_id_and_the_sender_from_participant_then_author(
         wa_message(fields)
     };
     let messages = vec![
-        group("P1", json!({ "participant": "100000000000044@lid", "author": "44444444444@c.us" })),
-        group("P2", json!({ "participant": null, "author": "44444444444@c.us" })),
+        group(
+            "P1",
+            json!({ "participant": "100000000000044@lid", "author": "44444444444@c.us" }),
+        ),
+        group(
+            "P2",
+            json!({ "participant": null, "author": "44444444444@c.us" }),
+        ),
         group("P3", json!({ "participant": "100000000000044:7@lid" })),
         wa_message(json!({
             "id": format!("false_{GROUP}_P4_44444444444@c.us"), "timestamp": 20, "from": GROUP,
@@ -494,24 +527,47 @@ async fn the_chat_comes_from_the_id_and_the_sender_from_participant_then_author(
             "to": CONTACT, "source": "app",
         })),
         // `from` says otherwise, but the id names the chat.
-        wa_message(json!({ "id": format!("false_{CONTACT}_D3"), "timestamp": 23, "from": "33333333333@c.us" })),
+        wa_message(
+            json!({ "id": format!("false_{CONTACT}_D3"), "timestamp": 23, "from": "33333333333@c.us" }),
+        ),
     ];
     h.page(Origin::History, messages).await;
     let row = async |id: String| {
         let row = h.message(&id).await.expect("stored").message;
-        (row.chat_id.to_string(), row.sender_id.map(|id| id.to_string()))
+        (
+            row.chat_id.to_string(),
+            row.sender_id.map(|id| id.to_string()),
+        )
     };
     let sender = |id: &str| Some(id.to_owned());
-    assert_eq!(row(format!("false_{GROUP}_P1")).await, (GROUP.to_owned(), sender("100000000000044@lid")));
-    assert_eq!(row(format!("false_{GROUP}_P2")).await, (GROUP.to_owned(), sender("44444444444@c.us")));
-    assert_eq!(row(format!("false_{GROUP}_P3")).await, (GROUP.to_owned(), sender("100000000000044@lid")));
+    assert_eq!(
+        row(format!("false_{GROUP}_P1")).await,
+        (GROUP.to_owned(), sender("100000000000044@lid"))
+    );
+    assert_eq!(
+        row(format!("false_{GROUP}_P2")).await,
+        (GROUP.to_owned(), sender("44444444444@c.us"))
+    );
+    assert_eq!(
+        row(format!("false_{GROUP}_P3")).await,
+        (GROUP.to_owned(), sender("100000000000044@lid"))
+    );
     assert_eq!(
         row(format!("false_{GROUP}_P4_44444444444@c.us")).await,
         (GROUP.to_owned(), sender("44444444444@c.us"))
     );
-    assert_eq!(row(format!("false_{CONTACT}_D1")).await, (CONTACT.to_owned(), sender(CONTACT)));
-    assert_eq!(row(format!("true_{CONTACT}_D2")).await, (CONTACT.to_owned(), None));
-    assert_eq!(row(format!("false_{CONTACT}_D3")).await, (CONTACT.to_owned(), sender(CONTACT)));
+    assert_eq!(
+        row(format!("false_{CONTACT}_D1")).await,
+        (CONTACT.to_owned(), sender(CONTACT))
+    );
+    assert_eq!(
+        row(format!("true_{CONTACT}_D2")).await,
+        (CONTACT.to_owned(), None)
+    );
+    assert_eq!(
+        row(format!("false_{CONTACT}_D3")).await,
+        (CONTACT.to_owned(), sender(CONTACT))
+    );
 }
 
 /// R2: an id that is only the bare id falls back to `fromMe ? to : from`. An
@@ -520,7 +576,9 @@ async fn the_chat_comes_from_the_id_and_the_sender_from_participant_then_author(
 async fn a_bare_id_falls_back_to_to_or_from_and_an_unusable_one_is_skipped() {
     let h = Harness::new().await;
     let messages = vec![
-        wa_message(json!({ "id": "3EB0OWN", "timestamp": 30, "from": ME, "fromMe": true, "to": CONTACT })),
+        wa_message(
+            json!({ "id": "3EB0OWN", "timestamp": 30, "from": ME, "fromMe": true, "to": CONTACT }),
+        ),
         wa_message(json!({ "id": "3EB0THEIRS", "timestamp": 31 })),
         wa_message(json!({ "id": "not an id", "timestamp": 32 })),
         wa_message(json!({ "id": "3EB0NOFROMME", "timestamp": 33, "fromMe": null })),
@@ -550,14 +608,23 @@ async fn a_bare_id_falls_back_to_to_or_from_and_an_unusable_one_is_skipped() {
 async fn a_known_lid_is_filed_under_its_phone_id() {
     let h = Harness::new().await;
     h.normalizer
-        .learn_alias(&h.session(), chat_id("100000000000022@lid"), chat_id(CONTACT), AliasSource::LidList)
+        .learn_alias(
+            &h.session(),
+            chat_id("100000000000022@lid"),
+            chat_id(CONTACT),
+            AliasSource::LidList,
+        )
         .await
         .expect("learns");
     let message = wa_message(json!({
         "id": "false_100000000000022@lid_L1", "timestamp": 40, "from": "100000000000022@lid",
     }));
     h.page(Origin::History, vec![message]).await;
-    let row = h.message("false_100000000000022@lid_L1").await.expect("stored").message;
+    let row = h
+        .message("false_100000000000022@lid_L1")
+        .await
+        .expect("stored")
+        .message;
     assert_eq!(row.chat_id, chat_id(CONTACT));
     assert_eq!(row.sender_id, Some(chat_id(CONTACT)));
     assert_eq!(h.chats().await.len(), 1);
@@ -575,9 +642,18 @@ async fn a_gows_sender_alt_is_learned_before_the_message_is_filed() {
     }));
     h.live(any(message)).await;
     h.settle().await;
-    let row = h.message("false_100000000000022@lid_S1").await.expect("stored").message;
+    let row = h
+        .message("false_100000000000022@lid_S1")
+        .await
+        .expect("stored")
+        .message;
     assert_eq!(row.chat_id, chat_id(CONTACT));
-    let chats: Vec<String> = h.chats().await.into_iter().map(|chat| chat.chat.chat_id.to_string()).collect();
+    let chats: Vec<String> = h
+        .chats()
+        .await
+        .into_iter()
+        .map(|chat| chat.chat.chat_id.to_string())
+        .collect();
     assert_eq!(chats, [CONTACT]);
 }
 
@@ -587,14 +663,23 @@ async fn a_gows_sender_alt_is_learned_before_the_message_is_filed() {
 #[tokio::test]
 async fn the_chat_points_at_its_newest_message_and_the_text_is_found() {
     let h = Harness::new().await;
-    h.page(Origin::Initial, vec![text("T10", 10, "tenth hour")]).await;
-    h.page(Origin::History, vec![text("T05", 5, "fifth hour")]).await;
+    h.page(Origin::Initial, vec![text("T10", 10, "tenth hour")])
+        .await;
+    h.page(Origin::History, vec![text("T05", 5, "fifth hour")])
+        .await;
     let chat = h.chat(CONTACT).await.expect("the chat").chat;
-    let t10 = h.message(&format!("false_{CONTACT}_T10")).await.expect("stored");
+    let t10 = h
+        .message(&format!("false_{CONTACT}_T10"))
+        .await
+        .expect("stored");
     assert_eq!((chat.last_ts, chat.last_msg_pk), (10, Some(t10.pk)));
-    h.page(Origin::GapFill, vec![text("T20", 20, "twentieth hour")]).await;
+    h.page(Origin::GapFill, vec![text("T20", 20, "twentieth hour")])
+        .await;
     let chat = h.chat(CONTACT).await.expect("the chat").chat;
-    let t20 = h.message(&format!("false_{CONTACT}_T20")).await.expect("stored");
+    let t20 = h
+        .message(&format!("false_{CONTACT}_T20"))
+        .await
+        .expect("stored");
     assert_eq!((chat.last_ts, chat.last_msg_pk), (20, Some(t20.pk)));
     assert_eq!(h.found("fifth").await.len(), 1);
     assert_eq!(h.found("hour").await.len(), 3);
@@ -606,7 +691,10 @@ async fn the_chat_points_at_its_newest_message_and_the_text_is_found() {
 async fn other_events_are_ignored() {
     let h = Harness::new().await;
     for payload in [
-        Event::Unknown { event: "message.any".to_owned(), payload: json!({ "id": 5 }) },
+        Event::Unknown {
+            event: "message.any".to_owned(),
+            payload: json!({ "id": 5 }),
+        },
         Event::PresenceUpdate(serde_json::from_value(json!({ "id": CONTACT })).expect("decodes")),
         Event::MessageEdited(Box::new(
             serde_json::from_value(json!({
@@ -646,11 +734,27 @@ async fn an_event_of_another_account_than_the_sessions_is_not_stored() {
         .write(move |conn| sessions_repo::upsert(conn, &session))
         .await
         .expect("stores the session");
-    h.live_as(Engine::Gows, Some(me("99999999999@c.us")), any(text("OLD", 50, "old account"))).await;
-    h.live_as(Engine::Gows, Some(me(ME)), any(text("NEW", 51, "this account"))).await;
-    h.live_as(Engine::Gows, None, any(text("NOME", 52, "no me"))).await;
+    h.live_as(
+        Engine::Gows,
+        Some(me("99999999999@c.us")),
+        any(text("OLD", 50, "old account")),
+    )
+    .await;
+    h.live_as(
+        Engine::Gows,
+        Some(me(ME)),
+        any(text("NEW", 51, "this account")),
+    )
+    .await;
+    h.live_as(Engine::Gows, None, any(text("NOME", 52, "no me")))
+        .await;
     h.settle().await;
-    let ids: Vec<String> = h.messages().await.into_iter().map(|row| row.message.id.bare().to_owned()).collect();
+    let ids: Vec<String> = h
+        .messages()
+        .await
+        .into_iter()
+        .map(|row| row.message.id.bare().to_owned())
+        .collect();
     assert_eq!(ids, ["NEW", "NOME"]);
 }
 
@@ -681,12 +785,16 @@ async fn a_history_upsert_keeps_a_revoke_an_edit_and_a_higher_ack() {
         message.edited_at = Some(70);
     })
     .await;
-    h.change(&id("ACKED"), |message| message.ack = Some(Ack::Read)).await;
+    h.change(&id("ACKED"), |message| message.ack = Some(Ack::Read))
+        .await;
 
     // History brings them again as they were sent, with a lower ack.
     let again: Vec<WaMessage> = original
         .into_iter()
-        .map(|message| WaMessage { ack: Some(Ack::Server), ..message })
+        .map(|message| WaMessage {
+            ack: Some(Ack::Server),
+            ..message
+        })
         .collect();
     h.page(Origin::History, again).await;
     let revoked = h.message(&id("REVOKED")).await.expect("stored").message;
@@ -708,15 +816,29 @@ async fn a_history_upsert_keeps_a_revoke_an_edit_and_a_higher_ack() {
 #[tokio::test]
 async fn a_new_body_without_a_known_edit_replaces_the_old_one() {
     let h = Harness::new().await;
-    h.page(Origin::Initial, vec![text("B1", 80, "before")]).await;
+    h.page(Origin::Initial, vec![text("B1", 80, "before")])
+        .await;
     h.page(Origin::History, vec![text("B1", 80, "after")]).await;
-    let row = h.message(&format!("false_{CONTACT}_B1")).await.expect("stored").message;
+    let row = h
+        .message(&format!("false_{CONTACT}_B1"))
+        .await
+        .expect("stored")
+        .message;
     assert_eq!(row.body.as_deref(), Some("after"));
     assert_eq!(h.found("before").await, []);
-    assert_eq!(h.found("after").await, [h.message(&format!("false_{CONTACT}_B1")).await.expect("stored").pk]);
+    assert_eq!(
+        h.found("after").await,
+        [h.message(&format!("false_{CONTACT}_B1"))
+            .await
+            .expect("stored")
+            .pk]
+    );
 }
 
 // ---- AC3 (R6): groups ------------------------------------------------------
+
+/// A system row: its kind, time, `extra_json`, `from_me` and sender.
+type SystemRow = (String, i64, Option<String>, bool, Option<String>);
 
 /// AC3: a join names the group; a repeated join of one's own id is one
 /// system row; a promote is another; a subject change renames the chat. A
@@ -726,8 +848,16 @@ async fn group_events_name_the_chat_and_write_one_system_row_each() {
     use waha_mock::builders::{self, GroupInfo, Participant, ParticipantsChange, Role};
     let h = Harness::new().await;
     let engine = waha_mock::Engine::Gows;
-    let me = Participant { id: "100000000000001@lid".to_owned(), pn: Some(ME.to_owned()), role: Role::Participant };
-    let other = Participant { id: "100000000000044@lid".to_owned(), pn: None, role: Role::Admin };
+    let me = Participant {
+        id: "100000000000001@lid".to_owned(),
+        pn: Some(ME.to_owned()),
+        role: Role::Participant,
+    };
+    let other = Participant {
+        id: "100000000000044@lid".to_owned(),
+        pn: None,
+        role: Role::Admin,
+    };
     let info = GroupInfo {
         id: GROUP.to_owned(),
         subject: "Old name".to_owned(),
@@ -738,9 +868,27 @@ async fn group_events_name_the_chat_and_write_one_system_row_each() {
         new_members_approval_required: false,
         participants: vec![me.clone(), other.clone()],
     };
-    let joined = builders::group_v2_participants(engine, GROUP, ParticipantsChange::Join, std::slice::from_ref(&me), 1_767_225_700);
-    let promoted = builders::group_v2_participants(engine, GROUP, ParticipantsChange::Promote, std::slice::from_ref(&other), 1_767_225_800);
-    let mut kicked = builders::group_v2_participants(engine, GROUP, ParticipantsChange::Leave, std::slice::from_ref(&other), 1_767_225_850);
+    let joined = builders::group_v2_participants(
+        engine,
+        GROUP,
+        ParticipantsChange::Join,
+        std::slice::from_ref(&me),
+        1_767_225_700,
+    );
+    let promoted = builders::group_v2_participants(
+        engine,
+        GROUP,
+        ParticipantsChange::Promote,
+        std::slice::from_ref(&other),
+        1_767_225_800,
+    );
+    let mut kicked = builders::group_v2_participants(
+        engine,
+        GROUP,
+        ParticipantsChange::Leave,
+        std::slice::from_ref(&other),
+        1_767_225_850,
+    );
     kicked["type"] = json!("kick");
     let mut subject = serde_json::Map::new();
     subject.insert("subject".to_owned(), json!("New name"));
@@ -749,25 +897,44 @@ async fn group_events_name_the_chat_and_write_one_system_row_each() {
     described.insert("description".to_owned(), json!("Only the description"));
     let described = builders::group_v2_update(engine, GROUP, &described, 1_767_225_950);
 
-    h.live(group_event(builders::group_v2_join(engine, &info, 1_767_225_650), |join: GroupJoin| Event::GroupJoin(Box::new(join)))).await;
+    h.live(group_event(
+        builders::group_v2_join(engine, &info, 1_767_225_650),
+        |join: GroupJoin| Event::GroupJoin(Box::new(join)),
+    ))
+    .await;
     h.settle().await;
-    assert_eq!(h.chat(GROUP).await.expect("the group").chat.name.as_deref(), Some("Old name"));
+    assert_eq!(
+        h.chat(GROUP).await.expect("the group").chat.name.as_deref(),
+        Some("Old name")
+    );
     for payload in [joined.clone(), joined, promoted, kicked] {
         h.live(group_event(payload, Event::GroupParticipants)).await;
     }
-    h.live(group_event(renamed, |update: GroupUpdate| Event::GroupUpdate(Box::new(update)))).await;
-    h.live(group_event(described, |update: GroupUpdate| Event::GroupUpdate(Box::new(update)))).await;
+    h.live(group_event(renamed, |update: GroupUpdate| {
+        Event::GroupUpdate(Box::new(update))
+    }))
+    .await;
+    h.live(group_event(described, |update: GroupUpdate| {
+        Event::GroupUpdate(Box::new(update))
+    }))
+    .await;
     h.settle().await;
 
     let chat = h.chat(GROUP).await.expect("the group").chat;
     assert_eq!(chat.name.as_deref(), Some("New name"));
-    let rows: Vec<(String, i64, Option<String>, bool, Option<String>)> = h
+    let rows: Vec<SystemRow> = h
         .messages()
         .await
         .into_iter()
         .map(|row| {
             let message = row.message;
-            (message.kind, message.ts, message.extra_json, message.id.from_me(), message.sender_id.map(|id| id.to_string()))
+            (
+                message.kind,
+                message.ts,
+                message.extra_json,
+                message.id.from_me(),
+                message.sender_id.map(|id| id.to_string()),
+            )
         })
         .collect();
     let extra = |action: &str, id: &str, pn: Option<&str>| {
@@ -776,20 +943,39 @@ async fn group_events_name_the_chat_and_write_one_system_row_each() {
     assert_eq!(
         rows,
         [
-            ("system".to_owned(), 1_767_225_700, extra("join", "100000000000001@lid", Some(ME)), false, None),
-            ("system".to_owned(), 1_767_225_800, extra("promote", "100000000000044@lid", None), false, None),
+            (
+                "system".to_owned(),
+                1_767_225_700,
+                extra("join", "100000000000001@lid", Some(ME)),
+                false,
+                None
+            ),
+            (
+                "system".to_owned(),
+                1_767_225_800,
+                extra("promote", "100000000000044@lid", None),
+                false,
+                None
+            ),
         ]
     );
-    assert_eq!(chat.last_ts, 1_767_225_800, "a system row is the chat's last message");
+    assert_eq!(
+        chat.last_ts, 1_767_225_800,
+        "a system row is the chat's last message"
+    );
 }
 
 // ---- AC4 (R7, R8): hooks and signals ---------------------------------------
+
+/// One call of a hook: which hook, the message's bare id, `inserted` and the
+/// origin.
+type Call = (&'static str, String, bool, Origin);
 
 /// Writes down what it is called with, and checks that the row is there in
 /// the transaction it runs in.
 struct Recorder {
     name: &'static str,
-    calls: Arc<Mutex<Vec<(&'static str, String, bool, Origin)>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
 }
 
 impl TxHook for Recorder {
@@ -805,7 +991,12 @@ impl TxHook for Recorder {
         let chat = chats::get(conn, &row.message.session, &row.message.chat_id)?;
         assert!(chat.is_some(), "and its chat");
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.push((self.name, row.message.id.bare().to_owned(), inserted, origin));
+        calls.push((
+            self.name,
+            row.message.id.bare().to_owned(),
+            inserted,
+            origin,
+        ));
         Ok(())
     }
 }
@@ -816,8 +1007,14 @@ impl TxHook for Recorder {
 #[tokio::test]
 async fn hooks_see_inserted_once_and_one_signal_comes_per_new_row() {
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let first = Recorder { name: "first", calls: Arc::clone(&calls) };
-    let second = Recorder { name: "second", calls: Arc::clone(&calls) };
+    let first = Recorder {
+        name: "first",
+        calls: Arc::clone(&calls),
+    };
+    let second = Recorder {
+        name: "second",
+        calls: Arc::clone(&calls),
+    };
     let mut h = Harness::with_hooks(vec![Arc::new(first), Arc::new(second)]).await;
     h.live(any(text("H1", 90, "hello"))).await;
     h.settle().await;
@@ -840,7 +1037,13 @@ async fn hooks_see_inserted_once_and_one_signal_comes_per_new_row() {
     let signals: Vec<(String, bool, Origin)> = h
         .signals()
         .into_iter()
-        .map(|signal| (signal.chat.chat_id.to_string(), signal.inserted, signal.origin))
+        .map(|signal| {
+            (
+                signal.chat.chat_id.to_string(),
+                signal.inserted,
+                signal.origin,
+            )
+        })
         .collect();
     assert_eq!(
         signals,
@@ -858,16 +1061,26 @@ async fn a_changed_row_is_published_as_not_inserted() {
     let mut h = Harness::new().await;
     h.page(Origin::Initial, vec![text("C1", 95, "hi")]).await;
     let _ = (h.signals(), h.events());
-    let read = WaMessage { ack: Some(Ack::Read), ..text("C1", 95, "hi") };
+    let read = WaMessage {
+        ack: Some(Ack::Read),
+        ..text("C1", 95, "hi")
+    };
     let changed = h.page(Origin::History, vec![read]).await;
-    let pk = h.message(&format!("false_{CONTACT}_C1")).await.expect("stored").pk;
+    let pk = h
+        .message(&format!("false_{CONTACT}_C1"))
+        .await
+        .expect("stored")
+        .pk;
     let expected = Ingested {
         pk,
-        chat: ChatRef { session: h.session(), chat_id: chat_id(CONTACT) },
+        chat: ChatRef {
+            session: h.session(),
+            chat_id: chat_id(CONTACT),
+        },
         inserted: false,
         origin: Origin::History,
     };
-    assert_eq!(changed, [expected.clone()]);
+    assert_eq!(changed, std::slice::from_ref(&expected));
     assert_eq!(h.signals(), [expected]);
     let upserted: Vec<_> = h
         .events()
@@ -878,7 +1091,13 @@ async fn a_changed_row_is_published_as_not_inserted() {
         })
         .collect();
     assert_eq!(upserted.len(), 1);
-    assert_eq!(upserted[0].iter().map(|row| (row.pk, row.message.ack)).collect::<Vec<_>>(), [(pk, Some(Ack::Read))]);
+    assert_eq!(
+        upserted[0]
+            .iter()
+            .map(|row| (row.pk, row.message.ack))
+            .collect::<Vec<_>>(),
+        [(pk, Some(Ack::Read))]
+    );
 }
 
 /// Refuses one message.
@@ -908,12 +1127,22 @@ async fn one_failing_event_does_not_take_its_batch_along() {
         h.live(any(text(bare, 100, "x"))).await;
     }
     h.settle().await;
-    let ids: Vec<String> = h.messages().await.into_iter().map(|row| row.message.id.bare().to_owned()).collect();
+    let ids: Vec<String> = h
+        .messages()
+        .await
+        .into_iter()
+        .map(|row| row.message.id.bare().to_owned())
+        .collect();
     assert_eq!(ids, ["GOOD1", "GOOD2"]);
     assert_eq!(h.signals().len(), 2);
     let page = h
         .ingest
-        .page(h.session(), Engine::Gows, Origin::History, vec![text("BAD", 101, "y")])
+        .page(
+            h.session(),
+            Engine::Gows,
+            Origin::History,
+            vec![text("BAD", 101, "y")],
+        )
         .await;
     assert!(
         matches!(&page, Err(IngestError::Store(error)) if matches!(**error, StoreError::NotFound)),
@@ -933,12 +1162,18 @@ async fn what_a_hook_writes_is_in_the_batch() {
             inserted: bool,
             _origin: Origin,
         ) -> Result<(), StoreError> {
-            let count = settings::get(conn, "test.count")?.and_then(|value| value.as_i64()).unwrap_or(0);
+            let count = settings::get(conn, "test.count")?
+                .and_then(|value| value.as_i64())
+                .unwrap_or(0);
             settings::set(conn, "test.count", &json!(count + i64::from(inserted)))
         }
     }
     let h = Harness::with_hooks(vec![Arc::new(Counts)]).await;
-    h.page(Origin::Initial, vec![text("K1", 1, "a"), text("K2", 2, "b"), text("K1", 1, "a")]).await;
+    h.page(
+        Origin::Initial,
+        vec![text("K1", 1, "a"), text("K2", 2, "b"), text("K1", 1, "a")],
+    )
+    .await;
     let count = h.read(|conn| settings::get(conn, "test.count")).await;
     assert_eq!(count, Some(json!(2)));
 }
@@ -952,14 +1187,18 @@ async fn what_a_hook_writes_is_in_the_batch() {
 async fn a_burst_for_one_chat_within_the_window_is_one_chats_upsert() {
     let mut h = Harness::new().await;
     for n in 0..300 {
-        h.live(any(text(&format!("BURST{n:03}"), 1_000 + n, "burst"))).await;
+        h.live(any(text(&format!("BURST{n:03}"), 1_000 + n, "burst")))
+            .await;
         // 300 events in 15 ms: the window is 16 ms from the first.
         tokio::time::advance(Duration::from_micros(50)).await;
     }
     h.settle_unguarded().await;
     let (chats, messages) = upserts(h.events());
     assert_eq!(chats.len(), 1, "one ChatsUpsert");
-    let ids: Vec<ChatId> = chats[0].iter().map(|chat| chat.chat.chat_id.clone()).collect();
+    let ids: Vec<ChatId> = chats[0]
+        .iter()
+        .map(|chat| chat.chat.chat_id.clone())
+        .collect();
     assert_eq!(ids, [chat_id(CONTACT)]);
     assert_eq!(messages.len(), 1, "one MessagesUpsert");
     assert_eq!(messages[0].len(), 300);
@@ -1001,22 +1240,36 @@ fn client(mock: &MockHandle) -> WahaClient {
 /// page that brings nothing new publishes nothing.
 #[tokio::test]
 async fn rest_pages_from_the_mock_are_stored_with_their_origin() {
-    let mock = MockServer::start(MockConfig::default()).await.expect("the mock starts");
+    let mock = MockServer::start(MockConfig::default())
+        .await
+        .expect("the mock starts");
     let client = client(&mock);
     let mut h = Harness::new().await;
     assert_eq!(h.session().name, SESSION);
     let fetch = async |chat: &str, gte: Option<i64>| {
-        let query = MessagesQuery { timestamp_gte: gte, ..MessagesQuery::new(100) };
-        client.chat_messages(SESSION, &chat_id(chat), &query).await.expect("a page")
+        let query = MessagesQuery {
+            timestamp_gte: gte,
+            ..MessagesQuery::new(100)
+        };
+        client
+            .chat_messages(SESSION, &chat_id(chat), &query)
+            .await
+            .expect("a page")
     };
     let origins = |stored: &[Ingested]| {
-        stored.iter().map(|row| (row.inserted, row.origin)).collect::<Vec<_>>()
+        stored
+            .iter()
+            .map(|row| (row.inserted, row.origin))
+            .collect::<Vec<_>>()
     };
 
     let first = fetch(ENGLISH_CHAT, None).await;
     assert!(!first.is_empty(), "the seed has messages");
     let initial = h.page(Origin::Initial, first.clone()).await;
-    assert_eq!(origins(&initial), vec![(true, Origin::Initial); first.len()]);
+    assert_eq!(
+        origins(&initial),
+        vec![(true, Origin::Initial); first.len()]
+    );
     assert_eq!(h.page(Origin::GapFill, first).await, [], "nothing new");
 
     let sent_at = mock.now_ms() / 1000;
@@ -1030,15 +1283,29 @@ async fn rest_pages_from_the_mock_are_stored_with_their_origin() {
         }),
     )
     .expect("the mock stores it");
-    let gap = h.page(Origin::GapFill, fetch(ENGLISH_CHAT, Some(sent_at)).await).await;
+    let gap = h
+        .page(Origin::GapFill, fetch(ENGLISH_CHAT, Some(sent_at)).await)
+        .await;
     assert_eq!(origins(&gap), [(true, Origin::GapFill)]);
     assert_eq!(gap[0].pk, h.message(&new_id).await.expect("stored").pk);
 
     let older = fetch(GROUP_CHAT, None).await;
     let history = h.page(Origin::History, older.clone()).await;
-    assert_eq!(origins(&history), vec![(true, Origin::History); older.len()]);
+    assert_eq!(
+        origins(&history),
+        vec![(true, Origin::History); older.len()]
+    );
 
-    let published: Vec<_> = h.signals().into_iter().map(|signal| signal.origin).collect();
-    let returned: Vec<_> = initial.iter().chain(&gap).chain(&history).map(|row| row.origin).collect();
+    let published: Vec<_> = h
+        .signals()
+        .into_iter()
+        .map(|signal| signal.origin)
+        .collect();
+    let returned: Vec<_> = initial
+        .iter()
+        .chain(&gap)
+        .chain(&history)
+        .map(|row| row.origin)
+        .collect();
     assert_eq!(published, returned);
 }

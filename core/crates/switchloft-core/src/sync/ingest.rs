@@ -322,10 +322,7 @@ enum What {
     /// Messages, in the order they came.
     Messages(Vec<Prepared>),
     /// A group's chat, with its name when the event has one.
-    Group {
-        id: ChatId,
-        subject: Option<String>,
-    },
+    Group { id: ChatId, subject: Option<String> },
 }
 
 /// One message, read from its payload. The ids aren't canonical yet: that
@@ -494,7 +491,10 @@ fn system_id(
     ts: i64,
     participants: &[GroupParticipant],
 ) -> Option<MessageId> {
-    let mut ids: Vec<&str> = participants.iter().map(|member| member.id.as_str()).collect();
+    let mut ids: Vec<&str> = participants
+        .iter()
+        .map(|member| member.id.as_str())
+        .collect();
     ids.sort_unstable();
     let digest = Sha256::digest(format!("{action}\n{ts}\n{}", ids.join("\n")));
     let digest: String = digest
@@ -552,7 +552,10 @@ impl Worker {
             .write(move |conn| write_batch(conn, works, &hooks))
             .await;
         let results = match stored {
-            Ok(results) => results.into_iter().map(|result| result.map_err(IngestError::from)).collect(),
+            Ok(results) => results
+                .into_iter()
+                .map(|result| result.map_err(IngestError::from))
+                .collect(),
             Err(error) => {
                 tracing::warn!(%error, "an ingest batch was not stored");
                 let error = IngestError::from(error);
@@ -799,7 +802,10 @@ fn store_message(
                 if merged.body != stored.message.body {
                     search::index_body(conn, pk, merged.body.as_deref())?;
                 }
-                let row = StoredMessage { pk, message: merged };
+                let row = StoredMessage {
+                    pk,
+                    message: merged,
+                };
                 (row, false, true)
             }
         }

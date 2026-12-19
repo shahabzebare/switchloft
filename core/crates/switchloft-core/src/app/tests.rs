@@ -444,7 +444,10 @@ async fn a_message_from_the_socket_lands_in_the_store() {
         .await
         .expect("reads")
         .expect("the message is stored");
-    assert_eq!(stored.message.body.as_deref(), Some("straight from the socket"));
+    assert_eq!(
+        stored.message.body.as_deref(),
+        Some("straight from the socket")
+    );
     assert_eq!(stored.message.kind, "text");
     assert_eq!(stored.message.chat_id.to_string(), ENGLISH_CHAT);
 }

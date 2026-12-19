@@ -106,7 +106,11 @@ pub fn infer(engine: Engine, message: &WaMessage) -> MessageKind {
     if message.location.is_some() {
         return MessageKind::Location;
     }
-    if message.v_cards.as_ref().is_some_and(|cards| !cards.is_empty()) {
+    if message
+        .v_cards
+        .as_ref()
+        .is_some_and(|cards| !cards.is_empty())
+    {
         return MessageKind::VCard;
     }
     if let Some(kind) = engine_kind(engine, &message.data) {
