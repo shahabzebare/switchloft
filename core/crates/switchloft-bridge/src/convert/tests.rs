@@ -474,7 +474,7 @@ fn nothing_that_goes_to_dart_has_a_field_for_a_key() {
         json_of(&AppInfo {
             app_version: "0.0.0".to_owned(),
             core_version: "0.0.0".to_owned(),
-            schema_version: 4,
+            schema_version: 5,
         }),
         json_of(&vec![server(server_view(Some(
             ServerState::Reconnecting {
