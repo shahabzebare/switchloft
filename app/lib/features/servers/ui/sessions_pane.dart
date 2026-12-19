@@ -313,7 +313,7 @@ class SessionStatusChip extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
-                color: color,
+                color: style.tone.ink(colors),
               ),
             ),
           ],

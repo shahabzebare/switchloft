@@ -25,6 +25,15 @@ enum Tone {
     idle => colors.idle,
   };
 
+  /// The color of text on its [soft] background in [colors], such as a
+  /// chip's label. It meets WCAG AA (4.5:1) there, in both themes: [idle]
+  /// does not on the light `idleSoft` (4.37:1), so its text is `ink2`, and
+  /// only its dot keeps [color].
+  Color ink(SwitchloftColors colors) => switch (this) {
+    ok || warn || crit => color(colors),
+    idle => colors.ink2,
+  };
+
   /// Its background in [colors], for a chip.
   Color soft(SwitchloftColors colors) => switch (this) {
     ok => colors.okSoft,
