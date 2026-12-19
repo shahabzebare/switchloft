@@ -1962,7 +1962,7 @@ async fn a_failed_session_has_its_reason_as_it_was_sent() {
         ts_ms: AT,
         reason_event: Some(FailedEvent::TemporaryBan),
     };
-    assert_eq!(detail.history, [banned.clone()]);
+    assert_eq!(detail.history, std::slice::from_ref(&banned));
 
     live.on_event(&status_event(AT + 1, json!({ "status": "WORKING" })))
         .await;

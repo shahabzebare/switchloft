@@ -3,9 +3,9 @@
 
 use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::{StoreError, WriteConn};
-use waha_types::{MeInfo, ServerId, SessionKey, SessionStatus, SessionStatusBody};
+use waha_types::{MeInfo, ServerId, SessionKey, SessionStatus, SessionStatusBody, StatusEntry};
 
-use super::{Account, data_json, new_row, put};
+use super::{Account, data_json, history, new_row, put};
 use crate::events::UiEvent;
 
 /// One `session.status` event, ready to be stored. It has no `Debug`: the data
@@ -19,6 +19,8 @@ pub(super) struct StatusReport {
     at: i64,
     /// The envelope's `me`.
     account: Option<Account>,
+    /// The last few changes the event lists, oldest first (spec M2-03, R2).
+    statuses: Vec<StatusEntry>,
 }
 
 impl StatusReport {
@@ -36,12 +38,16 @@ impl StatusReport {
             data_json: data_json(&body.status, body.data.clone(), me),
             at: timestamp,
             account: me.and_then(Account::of),
+            statuses: body.statuses.clone(),
         }
     }
 }
 
 /// Stores the status an event reports (R3, R4). An event that is older than
 /// the stored status is ignored, and the same event again changes nothing.
+///
+/// Either way it goes into the session's status history, with the changes
+/// it lists (spec M2-03, R2): an older event is a change all the same.
 pub(super) fn store(
     conn: &WriteConn<'_>,
     report: StatusReport,
@@ -52,22 +58,30 @@ pub(super) fn store(
         data_json,
         at,
         account,
+        statuses,
     } = report;
+    let record = |conn: &WriteConn<'_>| {
+        let data = data_json.as_deref();
+        history::record_event(conn, &key, &status, at, data, &statuses)
+    };
     let stored = sessions::get(conn, &key)?;
     let mut row = match &stored {
         Some(stored) if stored.status_at.is_some_and(|stored_at| at < stored_at) => {
+            record(conn)?;
             return Ok(None);
         }
         Some(stored) => stored.clone(),
-        None => new_row(conn, key, status.clone())?,
+        None => new_row(conn, key.clone(), status.clone())?,
     };
-    row.status = status;
-    row.status_data_json = data_json;
+    row.status = status.clone();
+    row.status_data_json = data_json.clone();
     row.status_at = Some(at);
     if let Some(account) = account {
         account.log_in(conn, &mut row)?;
     }
-    put(conn, stored.as_ref(), &row)
+    let told = put(conn, stored.as_ref(), &row)?;
+    record(conn)?;
+    Ok(told)
 }
 
 /// Stores the account an event names (R5). A session that isn't stored stays

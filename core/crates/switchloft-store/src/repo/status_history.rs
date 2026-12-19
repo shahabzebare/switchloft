@@ -13,7 +13,7 @@
 
 use std::fmt;
 
-use rusqlite::Row;
+use rusqlite::{OptionalExtension, Row};
 use waha_types::{SessionKey, SessionStatus};
 
 use crate::repo::corrupt;
@@ -134,10 +134,28 @@ impl fmt::Debug for StatusChange {
 /// A foreign key violation when the session isn't stored, or any SQLite
 /// error.
 pub fn insert(
-    _conn: &WriteConn<'_>,
-    _session: &SessionKey,
-    _change: &StatusChange,
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    change: &StatusChange,
 ) -> Result<(), StoreError> {
+    let server = session.server.to_string();
+    let inserted = conn
+        .inner
+        .prepare_cached(INSERT)?
+        .execute(rusqlite::params![
+            server,
+            session.name,
+            change.status.as_str(),
+            change.ts_ms,
+            change.data_json,
+            change.source.as_str(),
+        ])?;
+    if inserted > 0 {
+        let kept = i64::try_from(MAX_ROWS_PER_SESSION).unwrap_or(i64::MAX);
+        conn.inner
+            .prepare_cached(PRUNE)?
+            .execute(rusqlite::params![server, session.name, kept])?;
+    }
     Ok(())
 }
 
@@ -148,11 +166,20 @@ pub fn insert(
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn newest(
-    _conn: &ReadConn<'_>,
-    _session: &SessionKey,
-    _limit: usize,
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    limit: usize,
 ) -> Result<Vec<StatusChange>, StoreError> {
-    Ok(Vec::new())
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let raw = conn
+        .inner
+        .prepare_cached(NEWEST)?
+        .query_map(
+            rusqlite::params![session.server.to_string(), session.name, limit],
+            RawChange::from_row,
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    raw.into_iter().map(RawChange::decode).collect()
 }
 
 /// The session's newest row with `status` that has data, if any.
@@ -162,11 +189,19 @@ pub fn newest(
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn newest_with_data(
-    _conn: &ReadConn<'_>,
-    _session: &SessionKey,
-    _status: &SessionStatus,
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    status: &SessionStatus,
 ) -> Result<Option<StatusChange>, StoreError> {
-    Ok(None)
+    conn.inner
+        .prepare_cached(NEWEST_WITH_DATA)?
+        .query_row(
+            rusqlite::params![session.server.to_string(), session.name, status.as_str()],
+            RawChange::from_row,
+        )
+        .optional()?
+        .map(RawChange::decode)
+        .transpose()
 }
 
 /// A row as SQLite returns it, before decoding.
@@ -178,7 +213,6 @@ struct RawChange {
 }
 
 impl RawChange {
-    #[allow(dead_code)]
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             status: row.get(0)?,
@@ -188,7 +222,6 @@ impl RawChange {
         })
     }
 
-    #[allow(dead_code)]
     fn decode(self) -> Result<StatusChange, StoreError> {
         Ok(StatusChange {
             status: SessionStatus::from_wire(&self.status),
@@ -259,7 +292,7 @@ mod tests {
         ] {
             add(&conn, &key, &again);
         }
-        assert_eq!(all(&conn, &key), [first.clone()]);
+        assert_eq!(all(&conn, &key), std::slice::from_ref(&first));
 
         // Another status at the same time, or the same one later, is new.
         let starting = change(SessionStatus::Starting, 10, Source::Statuses);

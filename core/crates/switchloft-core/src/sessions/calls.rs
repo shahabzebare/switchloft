@@ -11,7 +11,7 @@ use waha_types::SessionKey;
 
 use super::actions::SessionAction;
 use super::resync::set_config;
-use super::{LiveSessions, new_row};
+use super::{LiveSessions, history, new_row};
 use crate::caps::{self, Capability};
 use crate::events::{SessionView, UiEvent};
 
@@ -217,20 +217,25 @@ impl LiveSessions {
         self.removed.remove(&name);
         self.shown().await;
         let key = self.key(name);
+        let now_ms = is_newest.then(|| self.now_ms());
         let stored = self
-            .write(move |conn| Ok(((), vec![answered(conn, key, session, is_newest)?])))
+            .write(move |conn| Ok(((), vec![answered(conn, key, session, now_ms)?])))
             .await;
         if let Err(error) = stored {
             tracing::warn!(server = %self.server, %error, "a session's answer was not stored");
         }
     }
 
-    /// Deletes the row of a session the server deleted (R8). The chats stay
-    /// with the server, kept by account (spec M1-15b, R2), and the mark of an
-    /// empty list stays as it was. A status that waits for a resync, or a
-    /// STOPPED that comes late, doesn't bring the session back (spec M1-15b,
-    /// R3); a list that is on its way leaves it out too, and so does the
-    /// answer to a request that was sent before this is stored.
+    /// Deletes the row of a session the server deleted (R8), and its status
+    /// history with it (spec M2-03, R5): the history's rows go with the row.
+    /// In the same write, the UI hears `SessionRemoved`, once: a session that
+    /// is gone already, as after a list that removed it, was told then.
+    ///
+    /// The chats stay with the server, kept by account (spec M1-15b, R2), and
+    /// the mark of an empty list stays as it was. A status that waits for a
+    /// resync, or a STOPPED that comes late, doesn't bring the session back
+    /// (spec M1-15b, R3); a list that is on its way leaves it out too, and so
+    /// does the answer to a request that was sent before this is stored.
     async fn store_deleted(&mut self, name: String) {
         let heard = self.heard.entry(name.clone()).or_default();
         heard.deletes = heard.deletes.wrapping_add(1);
@@ -239,8 +244,9 @@ impl LiveSessions {
         let key = self.key(name);
         let deleted = self
             .write(move |conn| {
-                sessions::delete(conn, &key)?;
-                Ok(((), super::on_deleted(conn, &key)?))
+                let is_deleted = sessions::delete(conn, &key)?;
+                let removed = UiEvent::SessionRemoved { session: key };
+                Ok(((), is_deleted.then_some(removed).into_iter().collect()))
             })
             .await;
         if let Err(error) = deleted {
@@ -250,20 +256,25 @@ impl LiveSessions {
 }
 
 /// Stores the session as an answer has it, and returns the `SessionUpsert`
-/// for it. With `is_newest`, the answer's status counts; without, the stored
-/// one stays. A new status comes without its data and time, as from a list.
+/// for it. With `now_ms`, the answer is the newest word on the status: its
+/// status counts, and a new one goes into the session's history at that
+/// time, this computer's clock (spec M2-03, R3). Without, the stored status
+/// stays. A new status comes without its data and time, as from a list.
 fn answered(
     conn: &WriteConn<'_>,
     key: SessionKey,
     session: SessionDto,
-    is_newest: bool,
+    now_ms: Option<i64>,
 ) -> Result<UiEvent, StoreError> {
     let stored = sessions::get(conn, &key)?;
     let mut row = match &stored {
         Some(stored) => stored.clone(),
-        None => new_row(conn, key, session.status.clone())?,
+        None => new_row(conn, key.clone(), session.status.clone())?,
     };
-    if is_newest && row.status != session.status {
+    let is_new_status = stored
+        .as_ref()
+        .is_none_or(|stored| stored.status != session.status);
+    if now_ms.is_some() && row.status != session.status {
         row.status = session.status;
         row.status_data_json = None;
         row.status_at = None;
@@ -271,6 +282,9 @@ fn answered(
     set_config(&mut row, session.config.as_ref());
     if stored.as_ref() != Some(&row) {
         sessions::upsert(conn, &row)?;
+    }
+    if let Some(now_ms) = now_ms.filter(|_| is_new_status) {
+        history::record_local(conn, &key, &row.status, None, now_ms)?;
     }
     let session = SessionView::of(&row);
     Ok(UiEvent::SessionUpsert { session })

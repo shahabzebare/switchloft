@@ -469,17 +469,6 @@ impl LiveSessions {
     }
 }
 
-/// Runs in the write that deletes a session's row after the server deleted
-/// the session (spec M2-02, R8), and returns what the UI hears about it. It
-/// does nothing yet: #46 deletes the session's status history here, and tells
-/// the UI.
-pub(crate) fn on_deleted(
-    _conn: &WriteConn<'_>,
-    _session: &SessionKey,
-) -> Result<Vec<UiEvent>, StoreError> {
-    Ok(Vec::new())
-}
-
 /// Whether the server's last list was empty, and nothing has shown a session
 /// since. A stored value that doesn't decode is no mark: the next list writes
 /// over it.
@@ -508,11 +497,13 @@ struct Account {
     id: ChatId,
     lid: Option<ChatId>,
     pushname: Option<String>,
+    /// The id with the device number, as sent (spec M2-03, R6).
+    jid: Option<String>,
 }
 
 impl Account {
     /// `None` when the id isn't a person's. The ids come without a device
-    /// number, like the chat ids they are compared with.
+    /// number, like the chat ids they are compared with; `jid` keeps it.
     fn of(me: &MeInfo) -> Option<Self> {
         let pair = me.lid.as_deref().and_then(|lid| lid_pair(lid, &me.id));
         let (id, lid) = match pair {
@@ -523,6 +514,7 @@ impl Account {
             id,
             lid,
             pushname: me.push_name.clone(),
+            jid: me.jid.clone(),
         })
     }
 
@@ -540,6 +532,7 @@ impl Account {
             id: row.me_id.clone()?,
             lid: row.me_lid.clone(),
             pushname: row.me_pushname.clone(),
+            jid: row.me_jid.clone(),
         })
     }
 
@@ -563,8 +556,8 @@ impl Account {
         Ok(())
     }
 
-    /// Some events leave the LID, the phone number or the name out: for the
-    /// same account the stored ones still stand.
+    /// Some events leave the LID, the phone number, the name or the jid out:
+    /// for the same account the stored ones still stand.
     fn apply_to(&self, row: &mut Session) {
         let mut account = self.clone();
         if let Some(stored) = Self::stored(row).filter(|stored| stored.is_same(self)) {
@@ -573,10 +566,12 @@ impl Account {
             }
             account.lid = account.lid.or(stored.lid);
             account.pushname = account.pushname.or(stored.pushname);
+            account.jid = account.jid.or(stored.jid);
         }
         row.me_id = Some(account.id);
         row.me_lid = account.lid;
         row.me_pushname = account.pushname;
+        row.me_jid = account.jid;
     }
 }
 

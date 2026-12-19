@@ -1974,6 +1974,7 @@ async fn a_remove_leaves_nothing_behind() {
         "chats",
         "servers",
         "session_accounts",
+        "session_status_history",
         "sessions",
         "settings",
     ];

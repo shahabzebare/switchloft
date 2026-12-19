@@ -567,7 +567,15 @@ impl FailedEvent {
     /// The wire string, for example `TemporaryBan`. An unknown event keeps
     /// the one it came with.
     pub fn as_str(&self) -> &str {
-        ""
+        match self {
+            FailedEvent::LoggedOut => "LoggedOut",
+            FailedEvent::TemporaryBan => "TemporaryBan",
+            FailedEvent::ClientOutdated => "ClientOutdated",
+            FailedEvent::StreamReplaced => "StreamReplaced",
+            FailedEvent::ConnectFailure => "ConnectFailure",
+            FailedEvent::CatRefreshError => "CATRefreshError",
+            FailedEvent::Unknown(event) => event,
+        }
     }
 
     fn from_wire(event: &str) -> Self {

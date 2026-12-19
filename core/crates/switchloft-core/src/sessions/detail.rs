@@ -6,10 +6,13 @@
 
 use std::fmt;
 
+use switchloft_store::repo::servers;
+use switchloft_store::repo::sessions::{self, Session};
+use switchloft_store::repo::status_history::{self, StatusChange};
 use switchloft_store::{ReadConn, StoreError};
 use waha_types::{
     ChatId, Engine, FailedEvent, FailedReason, MessageCapping, ReachoutTimelock, SessionKey,
-    SessionStatus, Tier, WahaVersion,
+    SessionStatus, StatusData, Tier, WahaVersion,
 };
 
 /// How many changes of the status the detail has, the newest first (R6).
@@ -134,8 +137,103 @@ impl fmt::Debug for SessionDetail {
 /// [`StoreError`] when the database can't be read, or a stored value doesn't
 /// decode.
 pub(crate) fn read(
-    _conn: &ReadConn<'_>,
-    _session: &SessionKey,
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
 ) -> Result<Option<SessionDetail>, StoreError> {
-    Ok(None)
+    let Some(row) = sessions::get(conn, session)? else {
+        return Ok(None);
+    };
+    // A session's row goes with its server's.
+    let Some(server) = servers::get(conn, session.server)? else {
+        return Ok(None);
+    };
+    let (timelock, capping) = restrictions(conn, &row)?;
+    let failure = match typed(&row.status, row.status_data_json.as_deref()) {
+        StatusData::Failed { reason } => reason,
+        _ => None,
+    };
+    let history = status_history::newest(conn, session, DETAIL_HISTORY)?;
+    let Session {
+        key,
+        status,
+        status_at,
+        me_id,
+        me_lid,
+        me_pushname,
+        me_jid,
+        metadata_json,
+        color,
+        last_activity_at,
+        assigned_worker,
+        // The config can hold a proxy password and webhook keys (R8).
+        config_json: _,
+        config_hash: _,
+        // In `timelock`, `capping` and `failure`.
+        status_data_json: _,
+    } = row;
+    Ok(Some(SessionDetail {
+        key,
+        status,
+        status_at,
+        metadata_json,
+        color,
+        last_activity_at,
+        me: me_id.map(|id| Me {
+            id,
+            lid: me_lid,
+            jid: me_jid,
+            push_name: me_pushname,
+        }),
+        engine: server.engine,
+        version: server.version,
+        tier: server.tier,
+        assigned_worker,
+        timelock,
+        capping,
+        failure,
+        history: history.into_iter().map(item).collect(),
+    }))
+}
+
+/// The restrictions of the newest `WORKING` data that has any (R7): the
+/// row's while it is `WORKING`, or else the history's. Either holds `me`'s
+/// restrictions where the event named none: they are stored that way.
+fn restrictions(
+    conn: &ReadConn<'_>,
+    row: &Session,
+) -> Result<(Option<ReachoutTimelock>, Option<MessageCapping>), StoreError> {
+    let working = SessionStatus::Working;
+    let data = match &row.status_data_json {
+        Some(data) if row.status == working => Some(data.clone()),
+        _ => status_history::newest_with_data(conn, &row.key, &working)?
+            .and_then(|change| change.data_json),
+    };
+    Ok(match typed(&working, data.as_deref()) {
+        StatusData::Working {
+            reachout_timelock,
+            message_capping,
+        } => (reachout_timelock, message_capping),
+        _ => (None, None),
+    })
+}
+
+/// A change of the history, with the event of a GOWS reason.
+fn item(change: StatusChange) -> HistoryItem {
+    let reason_event = match typed(&change.status, change.data_json.as_deref()) {
+        StatusData::Failed {
+            reason: Some(reason),
+        } => Some(reason.event),
+        _ => None,
+    };
+    HistoryItem {
+        status: change.status,
+        ts_ms: change.ts_ms,
+        reason_event,
+    }
+}
+
+/// Stored data, typed by its status. Text that isn't JSON is no data.
+fn typed(status: &SessionStatus, data_json: Option<&str>) -> StatusData {
+    let data = data_json.and_then(|json| serde_json::from_str(json).ok());
+    StatusData::from_parts(status, data)
 }

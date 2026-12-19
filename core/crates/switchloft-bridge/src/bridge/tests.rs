@@ -637,23 +637,42 @@ async fn the_window_state_reaches_the_core() {
 // ---- The session detail (spec M2-03) -------------------------------------------------
 
 /// What `event` says about the status of the session `name`, if it is about
-/// it: a status, or a whole session.
+/// it: a status, or a whole session. The time is the event's, by the
+/// server's clock.
 fn status_of<'a>(
     event: &'a UiEvent,
     name: &str,
-) -> Option<(&'a SessionStatusDto, &'a StatusDataDto)> {
+) -> Option<(&'a SessionStatusDto, &'a StatusDataDto, Option<i64>)> {
     match event {
         UiEvent::SessionStatus {
             session,
             status,
             status_data,
-            ..
-        } if session.name == name => Some((status, status_data)),
+            status_at,
+        } if session.name == name => Some((status, status_data, *status_at)),
         UiEvent::SessionUpsert(session) if session.name == name => {
-            Some((&session.status, &session.status_data))
+            Some((&session.status, &session.status_data, session.status_at))
         }
         _ => None,
     }
+}
+
+/// Returns once `status`, which the mock sent at `at`, is stored, and with it
+/// what the socket's resync brought before: a status waits for that (spec
+/// M1-15, R2). A list that is older than the status can be told first.
+/// Returns what came with it.
+async fn stored_at(
+    stream: &mut Stream,
+    status: SessionStatusDto,
+    at: i64,
+    what: &str,
+) -> StatusDataDto {
+    let of = |event: &UiEvent| {
+        let (told, data, told_at) = status_of(event, SESSION)?;
+        (*told == status && told_at == Some(at)).then(|| data.clone())
+    };
+    let told = stream.until(what, |event| of(event).is_some()).await;
+    told.iter().rev().find_map(of).expect("the status")
 }
 
 /// A bridge with the mock added and connected, and the stream that told it.
@@ -692,13 +711,18 @@ async fn a_restricted_session_has_its_limits_in_their_units() {
     mock.start_scenario(SESSION, Scenario::Restricted)
         .expect("plays");
     let locked_at = mock.now_ms();
-    stream
-        .until("the timelock", |event| {
-            matches!(status_of(event, SESSION), Some((_, StatusDataDto::Restricted {
-                reachout_timelock: Some(timelock), ..
-            })) if timelock.is_active)
-        })
-        .await;
+    let working = SessionStatusDto::Working;
+    let data = stored_at(&mut stream, working.clone(), locked_at, "the timelock").await;
+    assert!(
+        matches!(
+            &data,
+            StatusDataDto::Restricted {
+                reachout_timelock: Some(_),
+                ..
+            }
+        ),
+        "{data:?}"
+    );
     let detail = core
         .session_detail(session.clone())
         .await
@@ -715,20 +739,17 @@ async fn a_restricted_session_has_its_limits_in_their_units() {
     mock.advance_clock(Duration::from_secs(60));
     let capped_at = mock.now_ms();
     assert_eq!(capped_at - locked_at, 60_000, "milliseconds");
-    stream
-        .until("the capping", |event| {
-            matches!(
-                status_of(event, SESSION),
-                Some((
-                    _,
-                    StatusDataDto::Restricted {
-                        message_capping: Some(_),
-                        ..
-                    }
-                ))
-            )
-        })
-        .await;
+    let data = stored_at(&mut stream, working, capped_at, "the capping").await;
+    assert!(
+        matches!(
+            &data,
+            StatusDataDto::Restricted {
+                message_capping: Some(_),
+                ..
+            }
+        ),
+        "{data:?}"
+    );
     let detail = core.session_detail(session).await.expect("a detail");
     let capping = CappingDto {
         status: "FIRST_WARNING".to_owned(),
@@ -754,7 +775,9 @@ async fn a_restricted_session_has_its_limits_in_their_units() {
 /// AC3 (R6): the mock's `failed:TemporaryBan` scenario on GOWS. The failure
 /// is as GOWS sent it: the code, `Expire` unchanged in nanoseconds, counted
 /// from the status's time in milliseconds, and the whole reason. The history
-/// names the event, after the STARTING of the same millisecond.
+/// names the event. The mock's clock stands still, so the WORKING it lists
+/// in `statuses`, the STARTING and the FAILED all have the same millisecond,
+/// and keep their order.
 #[tokio::test]
 async fn a_temporarily_banned_session_has_its_failure_as_it_was_sent() {
     let mock = mock().await;
@@ -765,14 +788,8 @@ async fn a_temporarily_banned_session_has_its_failure_as_it_was_sent() {
     mock.start_scenario(SESSION, Scenario::Failed(Failure::TemporaryBan))
         .expect("plays");
     let failed_at = mock.now_ms();
-    stream
-        .until("the failure", |event| {
-            matches!(
-                status_of(event, SESSION),
-                Some((SessionStatusDto::Failed, _))
-            )
-        })
-        .await;
+    let failed = SessionStatusDto::Failed;
+    stored_at(&mut stream, failed, failed_at, "the failure").await;
     let detail = core.session_detail(session).await.expect("a detail");
     assert_eq!(detail.status, SessionStatusDto::Failed);
     assert_eq!(detail.status_at_ms, Some(failed_at));
@@ -811,6 +828,7 @@ async fn a_temporarily_banned_session_has_its_failure_as_it_was_sent() {
         [
             (SessionStatusDto::Failed, Some("TemporaryBan".to_owned())),
             (SessionStatusDto::Starting, None),
+            (SessionStatusDto::Working, None),
         ]
     );
 }
@@ -822,8 +840,13 @@ async fn a_temporarily_banned_session_has_its_failure_as_it_was_sent() {
 async fn the_detail_holds_no_secret_of_the_config() {
     let mock = mock().await;
     let dir = TempDir::new();
-    let (bridge, _stream, session) = with_mock(&dir, &mock).await;
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
     let core = bridge.core().expect("runs");
+    // No list after this writes over the config.
+    mock.emit(SESSION, "session.status", json!({ "status": "WORKING" }))
+        .expect("emit");
+    let working = SessionStatusDto::Working;
+    stored_at(&mut stream, working, mock.now_ms(), "the resync").await;
     let config = json!({
         "metadata": { "team": "sales" },
         "proxy": { "server": "proxy:3128", "username": "me", "password": "PROXY-PASSWORD-9" },

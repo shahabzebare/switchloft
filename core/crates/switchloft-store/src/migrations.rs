@@ -11,6 +11,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/003_server_insecure_http.sql")),
     M::up(include_str!("migrations/004_session_status_at.sql")),
     M::up(include_str!("migrations/005_session_accounts.sql")),
+    M::up(include_str!("migrations/006_session_status_history.sql")),
 ];
 
 /// The migration set.
@@ -18,7 +19,7 @@ pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRAT
 
 /// The schema version of every open store: `user_version` after every
 /// migration.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 #[cfg(test)]
 mod tests {
