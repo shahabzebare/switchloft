@@ -4,18 +4,21 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use switchloft_store::repo::chats::{self, Chat, ChatFilter};
 use switchloft_store::repo::servers::{self, Server};
+use switchloft_store::repo::status_history::{self, Source, StatusChange};
 use switchloft_store::{Store, StoreError};
 use tokio::sync::{mpsc, oneshot};
 use waha_api::{ClientConfig, SessionDto};
-use waha_types::{Engine, ServerId, SessionStatusBody, Tier, WahaVersion};
+use waha_types::{Engine, FailedEvent, ServerId, SessionStatusBody, Tier, WahaVersion};
 
 use super::calls::{Answer, Heard};
 use super::*;
 use crate::caps::{Capability, Reason};
+use crate::sleep::tests::FakeClock;
 
 // ---- The harness -----------------------------------------------------------
 
@@ -36,6 +39,9 @@ impl Drop for TempDir {
 struct Db {
     store: Store,
     server: ServerId,
+    /// This computer's clock. It starts at [`LOCAL`] and moves only when a
+    /// test moves it.
+    clock: Arc<FakeClock>,
     _dir: Option<TempDir>,
 }
 
@@ -50,6 +56,7 @@ impl Db {
         let db = Self {
             store: Store::open(&dir.0).await.expect("opens"),
             server: ServerId::new(),
+            clock: FakeClock::new().0,
             _dir: Some(dir),
         };
         db.add_server(db.server).await;
@@ -61,10 +68,16 @@ impl Db {
         let other = Self {
             store: self.store.clone(),
             server: ServerId::new(),
+            clock: Arc::clone(&self.clock),
             _dir: None,
         };
         other.add_server(other.server).await;
         other
+    }
+
+    /// Now, by [`Db::clock`], in Unix milliseconds.
+    fn now_ms(&self) -> i64 {
+        unix_ms(self.clock.now())
     }
 
     async fn add_server(&self, id: ServerId) {
@@ -107,8 +120,8 @@ impl Db {
 
     async fn reconcile(&self, listed: Value, is_whole_list: bool) -> Vec<UiEvent> {
         let listed = serde_json::from_value(listed).expect("a list of sessions");
-        let server = self.server;
-        self.write(move |conn| reconcile(conn, server, listed, is_whole_list))
+        let (server, now_ms) = (self.server, self.now_ms());
+        self.write(move |conn| reconcile(conn, server, listed, is_whole_list, now_ms))
             .await
     }
 
@@ -191,8 +204,32 @@ impl Db {
             client,
             Changes::new(self.store.clone(), sender.clone()),
             Normalizer::new(self.store.clone(), sender),
+            Arc::clone(&self.clock) as Arc<dyn Clock>,
         );
         (live, events)
+    }
+
+    /// The status history of `default`, newest first.
+    async fn history(&self) -> Vec<StatusChange> {
+        let key = self.key("default");
+        let reading = self
+            .store
+            .read(move |conn| status_history::newest(conn, &key, usize::MAX));
+        reading.await.expect("reads")
+    }
+
+    /// The same, as `(status, time, source)`.
+    async fn changes(&self) -> Vec<(String, i64, Source)> {
+        let history = self.history().await.into_iter();
+        let changes = history.map(|row| (row.status.as_str().to_owned(), row.ts_ms, row.source));
+        changes.collect()
+    }
+
+    /// The detail of `default`.
+    async fn detail(&self) -> Option<SessionDetail> {
+        let key = self.key("default");
+        let reading = self.store.read(move |conn| detail(conn, &key));
+        reading.await.expect("reads")
     }
 }
 
@@ -1440,4 +1477,518 @@ async fn a_deprecated_route_stores_nothing() {
         assert_eq!(db.row().await, before);
         assert_eq!(told(&mut events), Vec::<UiEvent>::new());
     }
+}
+
+// ---- Status history (spec M2-03, R1 to R5) -----------------------------------------
+
+/// Where [`Db::clock`] starts, in Unix milliseconds: before [`AT`].
+const LOCAL: i64 = 1_767_225_600_000;
+
+fn change(status: &str, ts_ms: i64, source: Source) -> (String, i64, Source) {
+    (status.to_owned(), ts_ms, source)
+}
+
+/// `statuses` as WAHA sends it: the last few changes, oldest first, in
+/// milliseconds.
+fn statuses(entries: &[(&str, i64)]) -> Value {
+    let entries = entries.iter();
+    let entries = entries.map(|(status, at)| json!({ "status": status, "timestamp": at }));
+    Value::Array(entries.collect())
+}
+
+/// A `session.status` event of `default` with this `me`.
+fn status_event_of(at: i64, payload: Value, me: Value) -> Envelope {
+    Envelope {
+        me: Some(self::me(me)),
+        ..status_event(at, payload)
+    }
+}
+
+/// R2: an event records its status at the envelope's time with its data, and
+/// each change that its `statuses` lists. All are in milliseconds.
+#[tokio::test]
+async fn an_event_records_its_status_and_the_changes_it_lists() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let listed = [
+        ("STOPPED", AT - 2_000),
+        ("STARTING", AT - 1_000),
+        ("WORKING", AT),
+    ];
+    let payload = json!({
+        "status": "WORKING",
+        "statuses": statuses(&listed),
+        "data": { "reachoutTimelock": timelock(true) }
+    });
+    live.on_event(&status_event(AT, payload)).await;
+    assert_eq!(
+        db.changes().await,
+        [
+            change("WORKING", AT, Source::Event),
+            change("STARTING", AT - 1_000, Source::Statuses),
+            change("STOPPED", AT - 2_000, Source::Statuses),
+        ]
+    );
+    let history = db.history().await;
+    assert_eq!(
+        parsed(history[0].data_json.as_deref()),
+        json!({ "reachoutTimelock": timelock(true) })
+    );
+    assert_eq!(
+        (&history[1].data_json, &history[2].data_json),
+        (&None, &None)
+    );
+}
+
+/// AC1 (R2): duplicate envelopes, as servers before 2026.1.2 send them, and
+/// `statuses` that overlap from one event to the next record each change
+/// once, in order. An old event that comes again later changes nothing.
+#[tokio::test]
+async fn duplicate_envelopes_and_overlapping_statuses_record_each_change_once() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let t = |n: i64| AT + n * 1_000;
+    let envelopes = [
+        json!({ "status": "STARTING",
+                "statuses": statuses(&[("STOPPED", t(0)), ("STARTING", t(1))]) }),
+        json!({ "status": "SCAN_QR_CODE",
+                "statuses": statuses(&[("STOPPED", t(0)), ("STARTING", t(1)), ("SCAN_QR_CODE", t(2))]) }),
+        json!({ "status": "WORKING",
+                "statuses": statuses(&[("STARTING", t(1)), ("SCAN_QR_CODE", t(2)), ("WORKING", t(3))]) }),
+    ];
+    for (n, payload) in (1..).zip(&envelopes) {
+        for _ in 0..2 {
+            live.on_event(&status_event(t(n), payload.clone())).await;
+        }
+    }
+    live.on_event(&status_event(t(2), envelopes[1].clone()))
+        .await;
+    assert_eq!(
+        db.changes().await,
+        [
+            change("WORKING", t(3), Source::Event),
+            change("SCAN_QR_CODE", t(2), Source::Event),
+            change("STARTING", t(1), Source::Event),
+            change("STOPPED", t(0), Source::Statuses),
+        ]
+    );
+    assert_eq!(db.row().await.status, SessionStatus::Working);
+}
+
+/// AC1 (R4): after 150 changes a session has the newest 100, newest first.
+#[tokio::test]
+async fn a_session_keeps_the_newest_100_of_150_changes() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let cycle = ["STARTING", "WORKING", "STOPPED"];
+    let sent: Vec<(&str, i64)> = (0..150)
+        .zip(cycle.iter().cycle())
+        .map(|(n, status)| (*status, AT + n * 10))
+        .collect();
+    for (n, (status, at)) in sent.iter().enumerate() {
+        let last_three = &sent[n.saturating_sub(2)..=n];
+        let payload = json!({ "status": status, "statuses": statuses(last_three) });
+        live.on_event(&status_event(*at, payload)).await;
+    }
+    let expected: Vec<_> = sent[50..]
+        .iter()
+        .rev()
+        .map(|(status, at)| change(status, *at, Source::Event))
+        .collect();
+    assert_eq!(db.changes().await, expected);
+}
+
+/// R2: an event older than the stored status leaves the row as it is, and goes
+/// into the history in its place.
+#[tokio::test]
+async fn an_older_event_goes_into_the_history_in_its_place() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    live.on_event(&status_event(AT, json!({ "status": "WORKING" })))
+        .await;
+    live.on_event(&status_event(AT - 5, json!({ "status": "STARTING" })))
+        .await;
+    assert_eq!(db.row().await.status, SessionStatus::Working);
+    assert_eq!(
+        db.changes().await,
+        [
+            change("WORKING", AT, Source::Event),
+            change("STARTING", AT - 5, Source::Event),
+        ]
+    );
+}
+
+/// Design notes: a GOWS reason is kept as it was sent, with `Raw` and the
+/// fields this build doesn't know.
+#[tokio::test]
+async fn a_failure_reason_is_kept_in_the_history_as_it_was_sent() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let reason = json!({ "event": "ConnectFailure", "Reason": 403, "Message": "locked",
+                         "Raw": { "attrs": { "reason": "403" } }, "Later": [1, 2] });
+    let payload = json!({ "status": "FAILED", "data": { "reason": reason } });
+    live.on_event(&status_event(AT, payload)).await;
+    let history = db.history().await;
+    assert_eq!(
+        parsed(history[0].data_json.as_deref()),
+        json!({ "reason": reason })
+    );
+}
+
+/// What comes with a passkey status is a one-time secret (spec M1-15b, R6).
+/// The history keeps the status, and drops its data.
+#[tokio::test]
+async fn passkey_secrets_stay_out_of_the_history() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let challenge = json!({ "challenge": "PASSKEY-CHALLENGE", "allowCredentials": [] });
+    live.on_event(&status_event(
+        AT,
+        json!({ "status": "PASSKEY_REQUIRED", "data": challenge }),
+    ))
+    .await;
+    live.on_event(&status_event(
+        AT + 1,
+        json!({ "status": "PASSKEY_CONFIRMATION_REQUIRED", "data": { "code": "8642" } }),
+    ))
+    .await;
+    assert!(db.row().await.status_data_json.is_some(), "the row has it");
+    let history = db.history().await;
+    let statuses: Vec<_> = history.iter().map(|row| row.status.clone()).collect();
+    assert_eq!(
+        statuses,
+        [
+            SessionStatus::PasskeyConfirmationRequired,
+            SessionStatus::PasskeyRequired
+        ]
+    );
+    assert!(
+        history.iter().all(|row| row.data_json.is_none()),
+        "{history:?}"
+    );
+}
+
+/// R3: an answer that changes the status records it at this computer's time.
+/// The same status again records nothing, and neither does an answer that an
+/// event overtook.
+#[tokio::test]
+async fn an_answer_that_changes_the_status_is_recorded_at_the_local_time() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    live.on_event(&status_event(AT, json!({ "status": "WORKING" })))
+        .await;
+    for _ in 0..2 {
+        db.clock.move_by(Duration::from_millis(250));
+        let heard = live.heard("default");
+        let answer = session_dto("STOPPED", json!({}));
+        db.answer(&mut live, Call::Stop, heard, Ok(answer))
+            .await
+            .expect("stores");
+    }
+    let sent = live.heard("default");
+    live.on_event(&status_event(AT + 10, json!({ "status": "STARTING" })))
+        .await;
+    let answer = session_dto("WORKING", json!({}));
+    db.answer(&mut live, Call::Start, sent, Ok(answer))
+        .await
+        .expect("stores");
+    assert_eq!(
+        db.changes().await,
+        [
+            change("STARTING", AT + 10, Source::Event),
+            change("WORKING", AT, Source::Event),
+            change("STOPPED", LOCAL + 250, Source::Local),
+        ]
+    );
+}
+
+/// R3: an answer for a session that isn't stored records its first status.
+#[tokio::test]
+async fn an_answer_for_a_new_session_records_its_status() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let heard = live.heard("default");
+    let answer = session_dto("STARTING", json!({}));
+    db.answer(&mut live, Call::Start, heard, Ok(answer))
+        .await
+        .expect("stores");
+    assert_eq!(
+        db.changes().await,
+        [change("STARTING", LOCAL, Source::Local)]
+    );
+}
+
+/// R3: a list that brings a new session, or another status than the stored
+/// one, records it at this computer's time. The same status again records
+/// nothing. A session that a whole list removes loses its history with its
+/// row.
+#[tokio::test]
+async fn a_list_records_the_statuses_it_changes_at_the_local_time() {
+    let db = Db::new().await;
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+    db.clock.move_by(Duration::from_secs(1));
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+    db.clock.move_by(Duration::from_secs(1));
+    db.list(listed(json!({ "status": "STOPPED" }))).await;
+    assert_eq!(
+        db.changes().await,
+        [
+            change("STOPPED", LOCAL + 2_000, Source::Local),
+            change("WORKING", LOCAL, Source::Local),
+        ]
+    );
+
+    let events = db.list(json!([])).await;
+    let removed = UiEvent::SessionRemoved {
+        session: db.key("default"),
+    };
+    assert_eq!(events, [removed]);
+    assert_eq!(db.changes().await, []);
+}
+
+/// R5 (AC2): a Delete removes the session's history with its row, and the UI
+/// hears `SessionRemoved` once. A Delete of a session that is gone already
+/// says nothing.
+#[tokio::test]
+async fn a_delete_removes_the_history_and_tells_the_ui_once() {
+    let db = Db::new().await;
+    let (mut live, mut events) = db.live();
+    live.on_event(&status_event(AT, json!({ "status": "WORKING" })))
+        .await;
+    told(&mut events);
+    for _ in 0..2 {
+        let heard = live.heard("default");
+        db.answer(&mut live, Call::Delete, heard, Ok(Answer::Deleted))
+            .await
+            .expect("deletes");
+    }
+    assert_eq!(db.changes().await, []);
+    assert_eq!(db.detail().await, None);
+    let removed = UiEvent::SessionRemoved {
+        session: db.key("default"),
+    };
+    assert_eq!(told(&mut events), [removed]);
+}
+
+// ---- The detail (spec M2-03, R6 to R8) ----------------------------------------------
+
+/// R6: the detail has the session's row, its account with the jid, its
+/// server's engine, version and tier, and the worker the list named. R8: none
+/// of the config.
+#[tokio::test]
+async fn the_detail_has_the_session_its_account_and_its_server() {
+    let db = Db::new().await;
+    let server = db.server;
+    db.write(move |conn| {
+        let mut row = servers::get(conn, server)?.expect("stored");
+        row.version = Some(WahaVersion::V2026_10_1);
+        servers::update(conn, &row)
+    })
+    .await;
+    let jid = "11111111111:12@s.whatsapp.net";
+    let config = json!({
+        "metadata": { "team": "sales" },
+        "proxy": { "server": "proxy:3128", "username": "u", "password": "PROXY-PASSWORD" },
+        "webhooks": [{ "url": "https://example.com", "hmac": { "key": "WEBHOOK-KEY" } }]
+    });
+    db.list(listed(json!({
+        "status": "STOPPED",
+        "me": { "id": ME, "lid": ME_LID, "jid": jid, "pushName": "Me" },
+        "assignedWorker": "worker-7",
+        "config": config
+    })))
+    .await;
+
+    let detail = db.detail().await.expect("stored");
+    assert_eq!(detail.key, db.key("default"));
+    assert_eq!(
+        (&detail.status, detail.status_at),
+        (&SessionStatus::Stopped, None)
+    );
+    assert_eq!(
+        parsed(detail.metadata_json.as_deref()),
+        json!({ "team": "sales" })
+    );
+    assert_eq!((detail.color, detail.last_activity_at), (Some(0), None));
+    let me = Me {
+        id: ChatId::parse(ME).expect("an id"),
+        lid: chat(ME_LID),
+        jid: Some(jid.to_owned()),
+        push_name: Some("Me".to_owned()),
+    };
+    assert_eq!(detail.me, Some(me));
+    assert_eq!(
+        (detail.engine, detail.version.clone(), detail.tier),
+        (Engine::Gows, Some(WahaVersion::V2026_10_1), Tier::Core)
+    );
+    assert_eq!(detail.assigned_worker.as_deref(), Some("worker-7"));
+    assert_eq!((&detail.timelock, &detail.capping), (&None, &None));
+    assert_eq!(detail.failure, None);
+    let stopped = HistoryItem {
+        status: SessionStatus::Stopped,
+        ts_ms: LOCAL,
+        reason_event: None,
+    };
+    assert_eq!(detail.history, [stopped]);
+    let printed = format!("{detail:?} {detail:#?}");
+    for secret in ["PROXY-PASSWORD", "WEBHOOK-KEY", "sales"] {
+        assert!(!printed.contains(secret), "{secret}: {printed}");
+    }
+}
+
+/// R6: `me.jid` comes with events too. An event that leaves it out keeps it
+/// for the same account; another account doesn't get it.
+#[tokio::test]
+async fn the_jid_comes_with_me_and_stays_with_its_account() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let jid = "11111111111:3@s.whatsapp.net";
+    let working = || json!({ "status": "WORKING" });
+    live.on_event(&status_event_of(
+        AT,
+        working(),
+        json!({ "id": ME, "jid": jid }),
+    ))
+    .await;
+    live.on_event(&status_event_of(AT + 1, working(), json!({ "id": ME })))
+        .await;
+    let me = db.detail().await.and_then(|detail| detail.me);
+    assert_eq!(me.and_then(|me| me.jid).as_deref(), Some(jid));
+
+    live.on_event(&status_event_of(AT + 2, working(), json!({ "id": OTHER })))
+        .await;
+    let me = db
+        .detail()
+        .await
+        .and_then(|detail| detail.me)
+        .expect("an account");
+    assert_eq!((me.id.to_string(), me.jid), (OTHER.to_owned(), None));
+}
+
+/// R6: a session that isn't stored has no detail.
+#[tokio::test]
+async fn a_session_that_is_not_stored_has_no_detail() {
+    let db = Db::new().await;
+    assert_eq!(db.detail().await, None);
+}
+
+/// R7: the restrictions come from the newest WORKING data. An event names only
+/// what changed, and `me` has the rest. They stay known while the session is
+/// stopped, and after a WORKING that brings none.
+#[tokio::test]
+async fn the_restrictions_come_from_the_newest_working_data() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let locked = ReachoutTimelock {
+        enforcement_type: "RESTRICT_ALL_COMPANIONS".to_owned(),
+        is_active: true,
+        time_enforcement_ends: Some(1_784_477_333),
+    };
+    let restricted = json!({ "status": "WORKING", "data": { "reachoutTimelock": timelock(true) } });
+    live.on_event(&status_event(AT, restricted)).await;
+    let detail = db.detail().await.expect("stored");
+    assert_eq!(
+        (detail.timelock, detail.capping),
+        (Some(locked.clone()), None)
+    );
+
+    let capped = json!({ "status": "WORKING", "data": { "messageCapping": capping(640) } });
+    let me = json!({ "id": ME, "reachoutTimelock": timelock(true) });
+    live.on_event(&status_event_of(AT + 1, capped, me)).await;
+    let detail = db.detail().await.expect("stored");
+    let capping = detail.capping.expect("capping");
+    assert_eq!(
+        (
+            capping.capping_status.as_str(),
+            capping.total_quota,
+            capping.used_quota
+        ),
+        ("FIRST_WARNING", 1000, 640)
+    );
+    assert_eq!(detail.timelock, Some(locked.clone()), "from me");
+
+    for (at, status) in [(AT + 2, "STOPPED"), (AT + 3, "WORKING")] {
+        live.on_event(&status_event(at, json!({ "status": status })))
+            .await;
+        let detail = db.detail().await.expect("stored");
+        assert_eq!(detail.timelock, Some(locked.clone()), "{status}");
+        assert!(detail.capping.is_some(), "{status}");
+    }
+}
+
+/// R7: without WORKING data from an event, `me`'s restrictions count. A
+/// listed WORKING session has them, also once it is stopped.
+#[tokio::test]
+async fn the_restrictions_fall_back_to_me() {
+    let db = Db::new().await;
+    let me =
+        json!({ "id": ME, "reachoutTimelock": timelock(false), "messageCapping": capping(10) });
+    db.list(listed(json!({ "status": "WORKING", "me": me })))
+        .await;
+    db.clock.move_by(Duration::from_secs(1));
+    db.list(listed(json!({ "status": "STOPPED", "me": { "id": ME } })))
+        .await;
+    let detail = db.detail().await.expect("stored");
+    let timelock = detail.timelock.expect("from me");
+    assert_eq!(
+        (timelock.is_active, timelock.time_enforcement_ends),
+        (false, Some(1_784_477_333))
+    );
+    assert_eq!(detail.capping.map(|capping| capping.used_quota), Some(10));
+}
+
+/// R6: a FAILED session has the reason GOWS gave, as it was sent: the ban's
+/// `Expire` unchanged, in nanoseconds, and the time of the status to count it
+/// from. The history names the reason's event, also once the session works
+/// again and has no failure. A FAILED without a reason has none.
+#[tokio::test]
+async fn a_failed_session_has_its_reason_as_it_was_sent() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let reason = json!({ "event": "TemporaryBan", "Code": 101, "Expire": 86_400_000_000_000_i64 });
+    let failed = json!({ "status": "FAILED", "data": { "reason": reason } });
+    live.on_event(&status_event(AT, failed)).await;
+    let detail = db.detail().await.expect("stored");
+    assert_eq!(detail.status_at, Some(AT));
+    let failure = detail.failure.expect("a failure");
+    assert_eq!(failure.event, FailedEvent::TemporaryBan);
+    assert_eq!(
+        (failure.code, failure.reason, failure.expire),
+        (Some(101), None, Some(86_400_000_000_000))
+    );
+    assert_eq!(failure.raw, reason);
+    let banned = HistoryItem {
+        status: SessionStatus::Failed,
+        ts_ms: AT,
+        reason_event: Some(FailedEvent::TemporaryBan),
+    };
+    assert_eq!(detail.history, [banned.clone()]);
+
+    live.on_event(&status_event(AT + 1, json!({ "status": "WORKING" })))
+        .await;
+    let detail = db.detail().await.expect("stored");
+    assert_eq!(detail.failure, None);
+    assert_eq!(detail.history[1], banned);
+
+    live.on_event(&status_event(AT + 2, json!({ "status": "FAILED" })))
+        .await;
+    let detail = db.detail().await.expect("stored");
+    assert_eq!(detail.failure, None, "other engines say nothing");
+    assert_eq!(detail.history[0].reason_event, None);
+}
+
+/// R6: the detail has the newest 20 changes, newest first.
+#[tokio::test]
+async fn the_detail_has_the_newest_20_changes() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let cycle = ["STARTING", "WORKING", "STOPPED"];
+    for (n, status) in (0..30).zip(cycle.iter().cycle()) {
+        live.on_event(&status_event(AT + n, json!({ "status": status })))
+            .await;
+    }
+    let history = db.detail().await.expect("stored").history;
+    assert_eq!(DETAIL_HISTORY, 20);
+    let times: Vec<i64> = history.iter().map(|item| item.ts_ms).collect();
+    assert_eq!(times, (AT + 10..AT + 30).rev().collect::<Vec<_>>());
 }

@@ -102,6 +102,8 @@ pub(crate) fn session(key: SessionKey) -> Session {
         config_hash: None,
         color: None,
         last_activity_at: None,
+        me_jid: None,
+        assigned_worker: None,
     }
 }
 
@@ -279,6 +281,22 @@ pub(crate) fn fill_every_child_table(conn: &Connection, server: ServerId) {
             [&id],
         )
         .expect("fills session_accounts");
+    }
+    // Schema v6 (spec M2-03) adds session_status_history.
+    let has_history: bool = conn
+        .query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE name = 'session_status_history'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("reads the schema");
+    if has_history {
+        conn.execute(
+            "INSERT INTO session_status_history (server_id, session, status, ts_ms, source) \
+             VALUES (?1, 'default', 'WORKING', 1, 'event')",
+            [&id],
+        )
+        .expect("fills session_status_history");
     }
 }
 

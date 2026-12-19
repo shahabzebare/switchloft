@@ -21,15 +21,22 @@
 //! [`action`] starts, stops, restarts, logs out and deletes a session (spec
 //! M2-02). Its request goes through the same task, so that its answer is
 //! stored in order with the events.
+//!
+//! Each status a session goes into is recorded in its status history, in the
+//! same write that stores the status (spec M2-03). [`SessionDetail`] is what
+//! the detail panel shows of a session, with the newest of that history.
 
 mod actions;
 mod calls;
+mod detail;
+mod history;
 mod resync;
 mod status;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::Value;
 use switchloft_store::repo::accounts;
@@ -49,12 +56,15 @@ use waha_ws::{Envelope, Event};
 use crate::events::{Changes, SessionView, UiEvent};
 use crate::normalize::{AliasSource, Normalizer, lid_pair, without_device};
 use crate::servers::KeyScope;
+use crate::sleep::{Clock, unix_ms};
 use calls::Heard;
 use status::StatusReport;
 
 pub use actions::{ActionError, SessionAction, StartedAction};
 pub(crate) use actions::{ActionLog, action};
 pub(crate) use calls::{Call, CallRequest, Called};
+pub(crate) use detail::read as detail;
+pub use detail::{DETAIL_HISTORY, HistoryItem, Me, SessionDetail};
 pub(crate) use resync::reconcile;
 
 /// How many session colors there are: indigo, magenta, orange, ocean, violet
@@ -117,6 +127,9 @@ pub(crate) struct LiveSessions {
     /// be out for as long as this lives, and a count that starts again
     /// would let an older one match.
     heard: HashMap<String, Heard>,
+    /// This computer's clock, for the changes of a status that came without
+    /// an event (spec M2-03, R3).
+    clock: Arc<dyn Clock>,
 }
 
 /// The account a session's events name.
@@ -134,6 +147,7 @@ impl LiveSessions {
         client: WahaClient,
         changes: Changes,
         normalizer: Normalizer,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             server,
@@ -150,7 +164,13 @@ impl LiveSessions {
             event_since_list: false,
             removed: HashSet::new(),
             heard: HashMap::new(),
+            clock,
         }
+    }
+
+    /// Now, by this computer's clock, in Unix milliseconds.
+    fn now_ms(&self) -> i64 {
+        unix_ms(self.clock.now())
     }
 
     /// Asks the server for its sessions, once: the socket has just opened
@@ -338,6 +358,7 @@ impl LiveSessions {
         let server = self.server;
         let is_admin = self.scope == KeyScope::Admin;
         let event_since_list = self.event_since_list;
+        let now_ms = self.now_ms();
         let stored = self
             .write(move |conn| {
                 // Research doesn't say whether WAHA can list nothing while it
@@ -348,7 +369,7 @@ impl LiveSessions {
                 let is_first_empty = is_empty && !was_empty;
                 mark_empty(conn, server, marks)?;
                 let is_whole_list = is_admin && !is_first_empty;
-                let events = reconcile(conn, server, listed, is_whole_list)?;
+                let events = reconcile(conn, server, listed, is_whole_list, now_ms)?;
                 let removed = events.iter().filter_map(|event| match event {
                     UiEvent::SessionRemoved { session } => Some(session.name.clone()),
                     _ => None,
@@ -615,6 +636,8 @@ fn new_row(
         config_hash: None,
         color: Some(newest.map_or(0, |color| (color % COLORS + 1) % COLORS)),
         last_activity_at: None,
+        me_jid: None,
+        assigned_worker: None,
     })
 }
 

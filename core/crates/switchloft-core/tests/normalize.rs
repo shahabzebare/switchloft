@@ -233,6 +233,8 @@ fn session_row(key: SessionKey) -> Session {
         config_hash: None,
         color: None,
         last_activity_at: None,
+        me_jid: None,
+        assigned_worker: None,
     }
 }
 

@@ -423,6 +423,9 @@ mod tests {
             .expect("reads");
         let mut expected = TABLES.to_vec();
         expected.push("session_accounts");
+        // A session's status history is the session's, whoever is logged in:
+        // it goes with the session's row (spec M2-03).
+        expected.push("session_status_history");
         expected.sort_unstable();
         assert_eq!(found, expected);
     }

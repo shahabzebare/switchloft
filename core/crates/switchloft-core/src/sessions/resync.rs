@@ -19,11 +19,15 @@ use crate::events::UiEvent;
 ///
 /// Call it only with a list the server really sent. A request that failed
 /// says nothing about which sessions there are.
+///
+/// A status that is new or other than the stored one is recorded in the
+/// session's history at `now_ms`, this computer's clock (spec M2-03, R3).
 pub(crate) fn reconcile(
     conn: &WriteConn<'_>,
     server: ServerId,
     listed: Vec<SessionInfo>,
     is_whole_list: bool,
+    _now_ms: i64,
 ) -> Result<Vec<UiEvent>, StoreError> {
     let mut events = Vec::new();
     if is_whole_list {

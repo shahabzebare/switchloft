@@ -119,6 +119,7 @@ impl Pump {
             client.clone(),
             inner.changes.clone(),
             inner.normalizer.clone(),
+            inner.wakes.clock(),
         );
         Self {
             server: row.id,

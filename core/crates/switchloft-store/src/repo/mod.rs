@@ -20,6 +20,7 @@ pub mod messages;
 pub mod servers;
 pub mod sessions;
 pub mod settings;
+pub mod status_history;
 
 use waha_types::{Ack, Engine, Tier};
 

@@ -95,6 +95,12 @@ pub struct Session {
     pub color: Option<u8>,
     /// The last activity, in Unix seconds.
     pub last_activity_at: Option<i64>,
+    /// The account's id with its device number, as `me.jid` has it, for
+    /// example `123:12@s.whatsapp.net` (spec M2-03, R6).
+    pub me_jid: Option<String>,
+    /// The WAHA worker that runs the session: `assignedWorker` (spec M2-03,
+    /// R6).
+    pub assigned_worker: Option<String>,
 }
 
 impl fmt::Debug for Session {
@@ -114,6 +120,8 @@ impl fmt::Debug for Session {
             config_hash,
             color,
             last_activity_at,
+            me_jid,
+            assigned_worker,
         } = self;
         f.debug_struct("Session")
             .field("key", key)
@@ -128,6 +136,8 @@ impl fmt::Debug for Session {
             .field("config_hash", config_hash)
             .field("color", color)
             .field("last_activity_at", last_activity_at)
+            .field("me_jid", me_jid)
+            .field("assigned_worker", assigned_worker)
             .finish()
     }
 }
@@ -362,6 +372,8 @@ impl RawSession {
             config_hash: self.config_hash,
             color: self.color.map(color).transpose()?,
             last_activity_at: self.last_activity_at,
+            me_jid: None,
+            assigned_worker: None,
         })
     }
 }
@@ -388,6 +400,8 @@ mod tests {
             config_hash: Some("abc123".to_owned()),
             color: Some(4),
             last_activity_at: Some(1_767_139_200),
+            me_jid: Some("15550001111:12@s.whatsapp.net".to_owned()),
+            assigned_worker: Some("worker-1".to_owned()),
         }
     }
 
