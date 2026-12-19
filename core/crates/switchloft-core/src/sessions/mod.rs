@@ -252,8 +252,9 @@ impl LiveSessions {
     pub(crate) async fn on_event(&mut self, envelope: &Envelope) {
         let key = self.key(envelope.session.clone());
         let me = envelope.me.as_ref();
+        let account = me.and_then(Account::of);
         self.shown().await;
-        if let Some(account) = me.and_then(Account::of) {
+        if let Some(account) = account.clone() {
             self.on_account(&key, account).await;
         }
         if let Event::SessionStatus(body) = &envelope.payload {
@@ -263,9 +264,16 @@ impl LiveSessions {
                 return;
             }
             self.removed.remove(&key.name);
-            let report = StatusReport::new(key, envelope.timestamp, body, me);
+            let report = StatusReport::new(key.clone(), envelope.timestamp, body, me);
             if self.request.is_empty() {
                 self.store_said(vec![report], Vec::new()).await;
+                // The status can bring back a session that was deleted, whose
+                // account the store took nothing of until now: the pair of
+                // its ids comes with it (spec M2-03b). Otherwise it is known,
+                // and this does nothing.
+                if let Some(account) = account {
+                    self.on_account(&key, account).await;
+                }
             } else {
                 self.waiting.push(report);
             }
@@ -286,6 +294,10 @@ impl LiveSessions {
 
     /// Stores the account an event names, unless it is the one the last event
     /// named and all of it is stored.
+    ///
+    /// An account the store doesn't take, because the session was deleted
+    /// (spec M2-03b), isn't kept as named: the next event tries again, and
+    /// counts once something has brought the session back.
     async fn on_account(&mut self, key: &SessionKey, account: Account) {
         let named = self.accounts.get(&key.name);
         if named.is_some_and(|named| named.is_paired && named.account == account) {
@@ -397,7 +409,9 @@ impl LiveSessions {
     }
 
     /// Stores what events have said, in one write: the statuses in the order
-    /// they came, then the accounts. Returns whether it is stored.
+    /// they came, then the accounts. Returns whether all of it is stored. The
+    /// account of a session that was deleted isn't, and nothing of it is
+    /// (spec M2-03b).
     async fn store_said(
         &mut self,
         statuses: Vec<StatusReport>,
@@ -412,16 +426,29 @@ impl LiveSessions {
                 for report in statuses {
                     events.extend(status::store(conn, report)?);
                 }
+                let mut is_all = true;
                 for (key, account) in &accounts {
-                    events.extend(status::store_account(conn, key, account)?);
+                    match status::store_account(conn, key, account)? {
+                        Some(told) => events.extend(told),
+                        None => is_all = false,
+                    }
                 }
-                Ok(((), events))
+                Ok((is_all, events))
             })
             .await;
-        if let Err(error) = &stored {
-            tracing::warn!(server = %self.server, %error, "what an event said was not stored");
+        match stored {
+            Ok(is_all) => {
+                if !is_all {
+                    let server = self.server;
+                    tracing::debug!(%server, "the account of a deleted session was left out");
+                }
+                is_all
+            }
+            Err(error) => {
+                tracing::warn!(server = %self.server, %error, "what an event said was not stored");
+                false
+            }
         }
-        stored.is_ok()
     }
 
     /// Deletes the mark of an empty list: an event has shown a session (spec

@@ -45,12 +45,19 @@ impl MergeOutcome {
 /// The pairs worth a write: those the store doesn't have, or has while a
 /// thread is still filed under the `@lid`. Pairs that contradict the
 /// session's own account are left out.
+///
+/// A session that was deleted, and that nothing has brought back since,
+/// learns none (spec M2-03b, R1): what named them came late. [`learn`]
+/// checks this again in its write.
 pub(super) fn news(
     conn: &ReadConn<'_>,
     session: &SessionKey,
     pairs: &[(ChatId, ChatId)],
     source: AliasSource,
 ) -> Result<Vec<(ChatId, ChatId)>, StoreError> {
+    if sessions::is_deleted(conn, session)? {
+        return Ok(Vec::new());
+    }
     let mut news = Vec::new();
     for (lid, pn) in pairs {
         let settled = aliases::canonical(conn, session, lid)? == *pn

@@ -239,8 +239,14 @@ impl LiveSessions {
     /// does the answer to a request that was sent before this is stored.
     ///
     /// What the last events named as the session's account is forgotten
-    /// too: its pair of ids goes with the aliases, and the next event that
-    /// names it stores it again.
+    /// too: its pair of ids goes with the aliases. An event that names it
+    /// stores it again only once something has brought the session back
+    /// (spec M2-03b).
+    ///
+    /// The same write marks the session as deleted (spec M2-03b, R1): an
+    /// event that was on its way, on the socket or in ingest's window, stores
+    /// nothing under the name. A status or a list entry that brings the
+    /// session back clears the mark, and so does removing the server.
     async fn store_deleted(&mut self, name: String) {
         let heard = self.heard.entry(name.clone()).or_default();
         heard.deletes = heard.deletes.wrapping_add(1);
@@ -259,8 +265,10 @@ impl LiveSessions {
 }
 
 /// The write that stores the answer to a Delete of the session (R8; see
-/// [`LiveSessions::store_deleted`]), at `now_ms` by this computer's clock.
-/// Returns the `SessionRemoved` for the UI when the session had a row.
+/// [`LiveSessions::store_deleted`]): the session's row and every row under
+/// its name go, and the session is marked as deleted at `now_ms`, by this
+/// computer's clock (spec M2-03b). Returns the `SessionRemoved` for the UI
+/// when the session had a row.
 pub(crate) fn forget_session(
     conn: &WriteConn<'_>,
     key: SessionKey,

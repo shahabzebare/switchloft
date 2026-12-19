@@ -141,8 +141,10 @@ impl Db {
     async fn account(&self, me: Value) -> Option<UiEvent> {
         let (key, me) = (self.key("default"), self::me(me));
         let account = Account::of(&me).expect("an account");
-        self.write(move |conn| status::store_account(conn, &key, &account))
-            .await
+        let taken = self
+            .write(move |conn| status::store_account(conn, &key, &account))
+            .await;
+        taken.expect("the session is not deleted")
     }
 
     async fn rows(&self) -> Vec<Session> {
