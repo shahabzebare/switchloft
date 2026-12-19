@@ -369,8 +369,8 @@ An axum server implementing the MVP endpoint set and `/ws`, with scripted scenar
 | Purpose | Package | Version | Note |
 |---|---|---|---|
 | Material widgets | material_ui | 1.11.1 | Flutter 3.50's app template imports `package:material_ui/material_ui.dart`, not `package:flutter/material.dart`; brings `cupertino_ui`. Added by #158 (merged 2026-11-28) |
-| State | flutter_riverpod + riverpod_annotation | 3.5.0 + 4.0.8 | Codegen providers |
-| Data classes | freezed_annotation · freezed + build_runner (dev) | 3.1.0 · 4.0.3 + 2.17.2 | flutter_rust_bridge uses it for Rust enums that carry data, such as `UiEvent`. Run by `just codegen` (spec M1-16) |
+| State | flutter_riverpod + riverpod_annotation · riverpod_generator (dev) | 3.5.0 + 4.0.8 · 4.0.10 | Codegen providers. riverpod_generator 4.0.10 is the release for riverpod_annotation 4.0.8; build_runner (below) runs it with `just codegen` (spec M1-17) |
+| Data classes | freezed_annotation · freezed + build_runner (dev) | 3.1.0 · 4.0.3 + 2.17.2 | flutter_rust_bridge uses it for Rust enums that carry data, such as `UiEvent`. Run by `just codegen` (spec M1-16), which also runs riverpod_generator |
 | Routing | go_router | 18.1.4 | Shell route: rail + content |
 | Window | window_manager | 0.7.1 | Size, position, hide-to-tray, title bar |
 | Tray | tray_manager | 0.9.1 | Unread badge, menu |
