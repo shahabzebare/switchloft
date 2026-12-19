@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use switchloft_store::repo::aliases;
 use switchloft_store::repo::chats::{self, Chat, ChatFilter};
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::status_history::{self, Source, StatusChange};
@@ -1815,6 +1816,36 @@ async fn a_delete_removes_the_sessions_chats_also_those_kept_apart() {
     .await;
     assert_eq!(names(of_default()).await, [""; 0], "nothing came back");
     assert_eq!(names(ChatFilter::All).await, ["work's"]);
+}
+
+/// R5: a Delete forgets the account's own pair of ids with the session's
+/// aliases. A new session of that name that the same account logs in to,
+/// with no reconnect in between, learns the pair again, so its `@lid` stays
+/// canonicalized.
+#[tokio::test]
+async fn a_new_session_of_a_deleted_name_learns_its_accounts_pair_again() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let working = || json!({ "status": "WORKING" });
+    let me = || json!({ "id": ME, "lid": ME_LID });
+    let canonical = || {
+        let (key, lid) = (db.key("default"), ChatId::parse(ME_LID).expect("an id"));
+        let reading = db
+            .store
+            .read(move |conn| aliases::canonical(conn, &key, &lid));
+        async { reading.await.expect("reads").to_string() }
+    };
+    live.on_event(&status_event_of(AT, working(), me())).await;
+    assert_eq!(canonical().await, ME);
+
+    let heard = live.heard("default");
+    db.answer(&mut live, Call::Delete, heard, Ok(Answer::Deleted))
+        .await
+        .expect("deletes");
+    assert_eq!(canonical().await, ME_LID, "forgotten with the session");
+
+    live.on_event(&status_event_of(AT + 1, working(), me())).await;
+    assert_eq!(canonical().await, ME, "learned again");
 }
 
 // ---- The detail (spec M2-03, R6 to R8) ----------------------------------------------
