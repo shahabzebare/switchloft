@@ -835,6 +835,26 @@ async fn a_new_body_without_a_known_edit_replaces_the_old_one() {
     );
 }
 
+/// R4: a copy without a body leaves the text out, so the stored text stays
+/// and is still found. Removing text is an edit or a revoke (#68).
+#[tokio::test]
+async fn a_copy_without_a_body_keeps_the_stored_text() {
+    let h = Harness::new().await;
+    let id = format!("false_{CONTACT}_NB1");
+    h.page(Origin::Initial, vec![text("NB1", 81, "kept words")])
+        .await;
+    let copy = WaMessage {
+        body: None,
+        ack: Some(Ack::Read),
+        ..text("NB1", 81, "kept words")
+    };
+    h.page(Origin::History, vec![copy]).await;
+    let row = h.message(&id).await.expect("stored");
+    assert_eq!(row.message.ack, Some(Ack::Read), "the ack rises");
+    assert_eq!(row.message.body.as_deref(), Some("kept words"));
+    assert_eq!(h.found("kept").await, [row.pk]);
+}
+
 /// R4, as M3-03 does when two chats merge (`fold_messages`): a message
 /// deleted for everyone whose text is gone gets none of its content back
 /// from a later copy. Not its text (in `raw_json`), its quote, its location
