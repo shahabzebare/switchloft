@@ -13,72 +13,75 @@ class AppLocalizationsAr extends AppLocalizations {
   String get appName => 'Switchloft';
 
   @override
-  String get tagline => 'All your sessions under one roof.';
+  String get tagline => 'كل جلساتك تحت سقف واحد.';
 
   @override
-  String get navInbox => 'Inbox';
+  String get navInbox => 'صندوق الوارد';
 
   @override
-  String get navSessions => 'Sessions';
+  String get navSessions => 'الجلسات';
 
   @override
-  String get navServers => 'Servers';
+  String get navServers => 'الخوادم';
 
   @override
-  String get navSettings => 'Settings';
+  String get navSettings => 'الإعدادات';
 
   @override
-  String get inboxEmptyTitle => 'No chats yet';
+  String get inboxEmptyTitle => 'لا توجد محادثات بعد';
 
   @override
-  String get inboxEmptyMessage =>
-      'Chats from all your sessions will show here.';
+  String get inboxEmptyMessage => 'ستظهر هنا المحادثات من جميع جلساتك.';
 
   @override
-  String get sessionsEmptyTitle => 'No sessions yet';
+  String get sessionsEmptyTitle => 'لا توجد جلسات بعد';
 
   @override
   String get sessionsEmptyMessage =>
-      'Sessions from all your servers will show here, grouped by server.';
+      'ستظهر هنا الجلسات من جميع خوادمك، مجمّعةً حسب الخادم.';
 
   @override
-  String get serversEmptyTitle => 'No servers yet';
+  String get serversEmptyTitle => 'لا توجد خوادم بعد';
 
   @override
   String get serversEmptyMessage =>
-      'The WAHA servers you add will show here, with their health.';
+      'ستظهر هنا خوادم WAHA التي تضيفها، مع حالة كلٍّ منها.';
 
   @override
-  String get settingsTitle => 'Settings';
+  String get settingsTitle => 'الإعدادات';
 
   @override
   String get settingsEmptyMessage =>
-      'Appearance, language, notifications and privacy will show here.';
+      'ستظهر هنا إعدادات المظهر واللغة والإشعارات والخصوصية.';
 
   @override
-  String get spikesEntry => 'Spikes';
+  String get spikesEntry => 'التجارب الأولية';
 
   @override
-  String get coreStarting => 'Core starting';
+  String get coreStarting => 'جارٍ تشغيل النواة';
 
   @override
   String coreReady(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count servers',
-      one: '$count server',
+      other: '$count خادم',
+      many: '$count خادمًا',
+      few: '$count خوادم',
+      two: 'خادمان',
+      one: 'خادم واحد',
+      zero: 'لا خوادم',
     );
-    return 'Core ready · $_temp0';
+    return 'النواة جاهزة · $_temp0';
   }
 
   @override
   String coreError(String code, String message) {
-    return 'Core error: $code ($message)';
+    return 'خطأ في النواة: $code ($message)';
   }
 
   @override
   String coreErrorOther(String error) {
-    return 'Core error: $error';
+    return 'خطأ في النواة: $error';
   }
 }

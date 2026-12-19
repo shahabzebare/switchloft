@@ -1,6 +1,7 @@
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/l10n.dart';
 import '../theme/theme.dart';
 import 'core_status.dart';
 import 'destinations.dart';
@@ -213,7 +214,7 @@ class RailItem extends StatelessWidget {
       isSelected: isSelected,
       icon: Icon(destination.icon),
       selectedIcon: Icon(destination.selectedIcon),
-      tooltip: destination.english,
+      tooltip: destination.label(context.l10n),
       focusNode: focusNode,
       onPressed: onPressed,
       style: ButtonStyle(

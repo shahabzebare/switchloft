@@ -1,13 +1,15 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'core/l10n/l10n.dart';
 import 'core/routing/router.dart';
 import 'core/theme/theme.dart';
 import 'core/window.dart';
+import 'features/settings/state/locale.dart';
 import 'features/settings/state/theme_mode.dart';
 
 /// The Switchloft application widget: the shell's routes in the Switchloft
-/// theme (spec M1-17).
+/// theme (spec M1-17), in English or Arabic (spec M1-18).
 ///
 /// It needs a `ProviderScope` above it that sets the core: see
 /// `runSwitchloft`.
@@ -23,6 +25,11 @@ class SwitchloftApp extends ConsumerWidget {
       themeMode: ref.watch(themeModeProvider),
       theme: switchloftTheme(Brightness.light),
       darkTheme: switchloftTheme(Brightness.dark),
+      // No locale follows the system: resolveAppLocale picks the language.
+      locale: ref.watch(localeProvider).locale,
+      localizationsDelegates: appLocalizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      localeListResolutionCallback: resolveAppLocale,
       routerConfig: ref.watch(routerProvider),
     );
   }

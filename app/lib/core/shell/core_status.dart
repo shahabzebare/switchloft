@@ -7,6 +7,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../bridge/core_api.dart';
 import '../bridge/core_providers.dart';
 import '../events/ui_event_dispatcher.dart';
+import '../l10n/l10n.dart';
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
 
@@ -95,7 +96,8 @@ class CoreStatusNotifier extends _$CoreStatusNotifier {
 
 /// One line about the core at the bottom of the shell: how many servers it
 /// has, or what went wrong. It shows that the bridge works until #40's
-/// server screens say more. English until localization (#38).
+/// server screens say more. The core's error code and message stay as the
+/// core gave them.
 class CoreStatusBar extends ConsumerWidget {
   /// The line.
   const CoreStatusBar({super.key});
@@ -103,15 +105,16 @@ class CoreStatusBar extends ConsumerWidget {
   /// Its height.
   static const double height = 28;
 
-  static String _describe(CoreStatus status) => switch (status.error) {
-    BridgeError(:final code, :final message) =>
-      'Core error: ${code.name} ($message)',
-    final Object error => 'Core error: $error',
-    null when !status.isReady => 'Core starting',
-    null =>
-      'Core ready · ${status.servers.length} '
-          'server${status.servers.length == 1 ? '' : 's'}',
-  };
+  static String _describe(CoreStatus status, AppLocalizations l10n) =>
+      switch (status.error) {
+        BridgeError(:final code, :final message) => l10n.coreError(
+          code.name,
+          message,
+        ),
+        final Object error => l10n.coreErrorOther('$error'),
+        null when !status.isReady => l10n.coreStarting,
+        null => l10n.coreReady(status.servers.length),
+      };
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -126,7 +129,7 @@ class CoreStatusBar extends ConsumerWidget {
         border: BorderDirectional(top: BorderSide(color: colors.line)),
       ),
       child: Text(
-        _describe(status),
+        _describe(status, context.l10n),
         key: const ValueKey('core-status'),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
