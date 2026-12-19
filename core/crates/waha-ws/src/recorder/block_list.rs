@@ -40,6 +40,15 @@ pub enum BlockListError {
         /// The line, from 1.
         line: usize,
     },
+    /// More digits than a phone number has (E.164: 15): two numbers on one
+    /// line would be searched for as one.
+    #[error(
+        "line {line} of the block list has more digits than a phone number: put one number per line"
+    )]
+    TooLong {
+        /// The line, from 1.
+        line: usize,
+    },
     /// The list has no number, so it would protect nothing.
     #[error("the block list has no numbers")]
     Empty,
@@ -98,6 +107,9 @@ impl BlockList {
             if digits.len() < MIN_DIGITS {
                 return Err(BlockListError::TooShort { line });
             }
+            if digits.len() > MAX_DIGITS {
+                return Err(BlockListError::TooLong { line });
+            }
             numbers.push(shortest_form(digits).to_owned());
         }
         if numbers.is_empty() {
@@ -125,6 +137,9 @@ impl BlockList {
 
 /// The shortest number a list may hold.
 const MIN_DIGITS: usize = 5;
+
+/// The most digits a phone number has, its country code included (E.164).
+const MAX_DIGITS: usize = 15;
 
 /// How many digits a number must have without its country code to be searched
 /// for like that. Fewer would match by chance.

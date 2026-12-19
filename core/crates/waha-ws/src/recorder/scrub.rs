@@ -193,11 +193,7 @@ impl Scrubber {
             let kept = map.len().min(BYTES_KEPT);
             return (0..kept).map(|n| (n.to_string(), json!(0))).collect();
         }
-        let words = if place.field == Some("metadata") {
-            Words::Owner
-        } else {
-            place.words
-        };
+        let words = place.words;
         let field_names = match words {
             Words::Payload => Some(FieldNames::of(map.keys())),
             Words::Typed => Some(FieldNames::known_only()),
@@ -208,7 +204,12 @@ impl Scrubber {
         for (key, item) in map {
             let inner = Place {
                 field: (words == Words::Payload).then_some(key.as_str()),
-                words,
+                // The owner's own, wherever it is and whoever wrote it there.
+                words: if key == "metadata" {
+                    Words::Owner
+                } else {
+                    words
+                },
                 nested: place.nested,
             };
             let scrubbed = if in_s3 && item.is_string() {
@@ -218,7 +219,7 @@ impl Scrubber {
             } else {
                 self.value(inner, item)
             };
-            let mut name = self.key(&key, field_names.as_ref());
+            let mut name = self.key(&key, field_names.as_ref(), words == Words::Payload);
             // Ids of a few digits can share a fake; no entry may get lost.
             if out.contains_key(&name) {
                 name = self.placeholder_key(&key);
@@ -229,9 +230,12 @@ impl Scrubber {
     }
 
     /// An object's key: a field name as it is, an id mapped, anything else a
-    /// placeholder. `field_names` is `None` where every key is replaced.
-    fn key(&mut self, key: &str, field_names: Option<&FieldNames>) -> String {
-        if field_names.is_some_and(|names| names.contains(key) || is_key_header(key)) {
+    /// placeholder. `field_names` is `None` where every key is replaced. The
+    /// key header keeps its name only where WAHA writes it (`in_payload`), in
+    /// the form `just check-fixtures` knows.
+    fn key(&mut self, key: &str, field_names: Option<&FieldNames>, in_payload: bool) -> String {
+        let is_kept_header = in_payload && is_key_header(key);
+        if field_names.is_some_and(|names| names.contains(key) || is_kept_header) {
             return key.to_owned();
         }
         let short_number = is_digits(key) && key.len() < MIN_NUMBER_DIGITS;
