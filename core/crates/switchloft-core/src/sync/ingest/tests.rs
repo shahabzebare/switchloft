@@ -835,6 +835,72 @@ async fn a_new_body_without_a_known_edit_replaces_the_old_one() {
     );
 }
 
+/// R4, as M3-03 does when two chats merge (`fold_messages`): a message
+/// deleted for everyone whose text is gone gets none of its content back
+/// from a later copy. Not its text (in `raw_json`), its quote, its location
+/// or its media: only the ack rises.
+#[tokio::test]
+async fn a_revoked_message_without_text_gets_no_content_back_from_a_copy() {
+    let h = Harness::new().await;
+    let id = format!("false_{CONTACT}_RV1");
+    h.live(any(text("RV1", 64, "secret words"))).await;
+    h.settle().await;
+    h.change(&id, |message| {
+        message.revoked = true;
+        message.body = None;
+        message.raw_json = None;
+    })
+    .await;
+    let before = h.message(&id).await.expect("stored").message;
+
+    let copy = wa_message(json!({
+        "id": id, "timestamp": 64, "body": "secret words", "ack": 3, "ackName": "READ",
+        "hasMedia": true, "media": { "url": null, "mimetype": "image/jpeg" },
+        "replyTo": { "id": "TARGET9", "body": "quoted secret" },
+        "location": { "latitude": "38.89372", "longitude": "-77.09697", "name": "Secret place" },
+    }));
+    h.page(Origin::History, vec![copy]).await;
+    let after = h.message(&id).await.expect("stored").message;
+    assert_eq!(
+        after,
+        Message {
+            ack: Some(Ack::Read),
+            ..before
+        }
+    );
+    assert_eq!(h.found("secret").await, []);
+}
+
+/// R4: an edited message keeps the payload it has when an older copy comes
+/// with a higher ack: the copy's payload holds the text from before the
+/// edit.
+#[tokio::test]
+async fn an_edited_message_keeps_its_payload_when_an_older_copy_comes() {
+    let h = Harness::new().await;
+    let id = format!("false_{CONTACT}_ED1");
+    h.live(any(text("ED1", 65, "first draft"))).await;
+    h.settle().await;
+    let edited = r#"{"body":"final words"}"#;
+    h.change(&id, |message| {
+        message.body = Some("final words".to_owned());
+        message.edited_at = Some(70);
+        message.raw_json = Some(edited.to_owned());
+    })
+    .await;
+
+    let copy = WaMessage {
+        ack: Some(Ack::Read),
+        ..text("ED1", 65, "first draft")
+    };
+    h.page(Origin::History, vec![copy]).await;
+    let row = h.message(&id).await.expect("stored").message;
+    assert_eq!(row.ack, Some(Ack::Read), "the ack rises");
+    assert_eq!(
+        (row.body.as_deref(), row.raw_json.as_deref()),
+        (Some("final words"), Some(edited))
+    );
+}
+
 // ---- AC3 (R6): groups ------------------------------------------------------
 
 /// A system row: its kind, time, `extra_json`, `from_me` and sender.
