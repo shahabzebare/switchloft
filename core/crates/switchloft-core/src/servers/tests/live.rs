@@ -1614,7 +1614,7 @@ async fn the_last_event_about_a_session_says_that_it_went_with_its_server() {
     let changes = inner.changes.clone();
     let storing = tokio::spawn(async move {
         changes
-            .write(move |conn| Ok(((), sessions::reconcile(conn, id, listed, true)?)))
+            .write(move |conn| Ok(((), sessions::reconcile(conn, id, listed, true, 0)?)))
             .await
     });
     within("the sessions are stored", async {

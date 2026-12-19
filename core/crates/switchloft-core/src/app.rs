@@ -30,7 +30,9 @@ use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
 use crate::events::{Changes, ChatRef, SessionView, UiEvent};
 use crate::normalize::Normalizer;
 use crate::servers::{ServerOutput, Servers};
-use crate::sessions::{ActionError, EMPTY_LIST_PREFIX, SessionAction, StartedAction};
+use crate::sessions::{
+    ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
+};
 use crate::sync::ingest::Ingest;
 
 /// How many events may wait for the UI's side of the channel.
@@ -275,6 +277,23 @@ impl App {
     /// The last action started on the session in this run, and when.
     pub fn started_action(&self, session: &SessionKey) -> Option<StartedAction> {
         self.servers.started_action(session)
+    }
+
+    /// Everything the detail panel shows of a session (spec M2-03, R6), as
+    /// it is stored: nothing is asked of the server. `None` when there is no
+    /// such session.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub async fn session_detail(
+        &self,
+        session: &SessionKey,
+    ) -> Result<Option<SessionDetail>, StoreError> {
+        let session = session.clone();
+        self.store
+            .read(move |conn| crate::sessions::detail(conn, &session))
+            .await
     }
 
     /// Every setting of the user by key, with its value as JSON text. A value

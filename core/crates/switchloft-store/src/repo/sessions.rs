@@ -14,7 +14,8 @@ use crate::{ReadConn, StoreError, WriteConn};
 macro_rules! session_columns {
     () => {
         "server_id, name, status, status_data_json, me_id, me_lid, me_pushname, metadata_json, \
-         config_json, config_hash, color, last_activity_at, status_at"
+         config_json, config_hash, color, last_activity_at, status_at, me_jid, assigned_worker, \
+         me_restrictions_json"
     };
 }
 
@@ -23,13 +24,15 @@ macro_rules! session_columns {
 const UPSERT: &str = concat!(
     "INSERT INTO sessions (",
     session_columns!(),
-    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
      ON CONFLICT (server_id, name) DO UPDATE SET \
      status = excluded.status, status_data_json = excluded.status_data_json, \
      me_id = excluded.me_id, me_lid = excluded.me_lid, me_pushname = excluded.me_pushname, \
      metadata_json = excluded.metadata_json, config_json = excluded.config_json, \
      config_hash = excluded.config_hash, \
-     last_activity_at = excluded.last_activity_at, status_at = excluded.status_at"
+     last_activity_at = excluded.last_activity_at, status_at = excluded.status_at, \
+     me_jid = excluded.me_jid, assigned_worker = excluded.assigned_worker, \
+     me_restrictions_json = excluded.me_restrictions_json"
 );
 
 const SET_COLOR: &str = "UPDATE sessions SET color = ?3 WHERE server_id = ?1 AND name = ?2";
@@ -59,11 +62,11 @@ const COUNT_BY_SERVER: &str = "SELECT count(*) FROM sessions WHERE server_id = ?
 
 /// A session row.
 ///
-/// **Privacy:** `me_id`, `me_lid` and `me_pushname` identify the account:
-/// never log this type's `Debug` output at `info` or above. `Debug` prints
-/// the JSON columns (`status_data_json`, `metadata_json`, `config_json`)
-/// only as their length, because they can hold secrets; never log those
-/// fields themselves at any level.
+/// **Privacy:** `me_id`, `me_lid`, `me_jid` and `me_pushname` identify the
+/// account: never log this type's `Debug` output at `info` or above. `Debug`
+/// prints the JSON columns (`status_data_json`, `metadata_json`,
+/// `config_json`) only as their length, because they can hold secrets; never
+/// log those fields themselves at any level.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Session {
     /// The server and session name.
@@ -95,6 +98,17 @@ pub struct Session {
     pub color: Option<u8>,
     /// The last activity, in Unix seconds.
     pub last_activity_at: Option<i64>,
+    /// The account's id with its device number, as `me.jid` has it, for
+    /// example `123:12@s.whatsapp.net` (spec M2-03, R6).
+    pub me_jid: Option<String>,
+    /// The WAHA worker that runs the session: `assignedWorker` (spec M2-03,
+    /// R6).
+    pub assigned_worker: Option<String>,
+    /// The restrictions the account's `me` names, `reachoutTimelock` and
+    /// `messageCapping`, as JSON text in WAHA's shape: `None` when it names
+    /// neither. They are the account's, whatever the status (spec M2-03,
+    /// R7).
+    pub me_restrictions_json: Option<String>,
 }
 
 impl fmt::Debug for Session {
@@ -114,6 +128,9 @@ impl fmt::Debug for Session {
             config_hash,
             color,
             last_activity_at,
+            me_jid,
+            assigned_worker,
+            me_restrictions_json,
         } = self;
         f.debug_struct("Session")
             .field("key", key)
@@ -128,6 +145,9 @@ impl fmt::Debug for Session {
             .field("config_hash", config_hash)
             .field("color", color)
             .field("last_activity_at", last_activity_at)
+            .field("me_jid", me_jid)
+            .field("assigned_worker", assigned_worker)
+            .field("me_restrictions_json", &JsonLength(me_restrictions_json))
             .finish()
     }
 }
@@ -171,6 +191,9 @@ pub fn upsert(conn: &WriteConn<'_>, session: &Session) -> Result<(), StoreError>
             session.color,
             session.last_activity_at,
             session.status_at,
+            session.me_jid,
+            session.assigned_worker,
+            session.me_restrictions_json,
         ])?;
     Ok(())
 }
@@ -215,8 +238,13 @@ pub fn newest_color(conn: &ReadConn<'_>) -> Result<Option<u8>, StoreError> {
 
 /// Deletes the session row. Returns whether one was deleted.
 ///
-/// Cached chats and messages stay: they hang off the server, not the
-/// session (an open question on #30 and #35).
+/// Its status history goes with it ([`status_history`]). Cached chats and
+/// messages stay: they hang off the server, not the session, and a session
+/// that a list leaves out may come back. When the server has deleted the
+/// session, [`accounts::forget`] deletes them too (spec M2-03, R5).
+///
+/// [`status_history`]: crate::repo::status_history
+/// [`accounts::forget`]: crate::repo::accounts::forget
 ///
 /// # Errors
 ///
@@ -317,6 +345,9 @@ struct RawSession {
     color: Option<i64>,
     last_activity_at: Option<i64>,
     status_at: Option<i64>,
+    me_jid: Option<String>,
+    assigned_worker: Option<String>,
+    me_restrictions_json: Option<String>,
 }
 
 impl RawSession {
@@ -335,6 +366,9 @@ impl RawSession {
             color: row.get(10)?,
             last_activity_at: row.get(11)?,
             status_at: row.get(12)?,
+            me_jid: row.get(13)?,
+            assigned_worker: row.get(14)?,
+            me_restrictions_json: row.get(15)?,
         })
     }
 
@@ -362,6 +396,9 @@ impl RawSession {
             config_hash: self.config_hash,
             color: self.color.map(color).transpose()?,
             last_activity_at: self.last_activity_at,
+            me_jid: self.me_jid,
+            assigned_worker: self.assigned_worker,
+            me_restrictions_json: self.me_restrictions_json,
         })
     }
 }
@@ -388,6 +425,11 @@ mod tests {
             config_hash: Some("abc123".to_owned()),
             color: Some(4),
             last_activity_at: Some(1_767_139_200),
+            me_jid: Some("15550001111:12@s.whatsapp.net".to_owned()),
+            assigned_worker: Some("worker-1".to_owned()),
+            me_restrictions_json: Some(
+                r#"{"reachoutTimelock":{"enforcementType":"DEFAULT","isActive":true}}"#.to_owned(),
+            ),
         }
     }
 

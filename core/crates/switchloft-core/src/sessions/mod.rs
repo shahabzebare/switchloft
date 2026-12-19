@@ -21,20 +21,27 @@
 //! [`action`] starts, stops, restarts, logs out and deletes a session (spec
 //! M2-02). Its request goes through the same task, so that its answer is
 //! stored in order with the events.
+//!
+//! Each status a session goes into is recorded in its status history, in the
+//! same write that stores the status (spec M2-03). [`SessionDetail`] is what
+//! the detail panel shows of a session, with the newest of that history.
 
 mod actions;
 mod calls;
+mod detail;
+mod history;
 mod resync;
 mod status;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::Value;
 use switchloft_store::repo::accounts;
 use switchloft_store::repo::sessions::{self, Session};
-use switchloft_store::repo::settings;
+use switchloft_store::repo::{settings, status_history};
 use switchloft_store::{ReadConn, StoreError, WriteConn};
 use waha_types::{
     ChatId, MeInfo, MessageCapping, ReachoutTimelock, ServerId, SessionKey, SessionStatus,
@@ -49,12 +56,15 @@ use waha_ws::{Envelope, Event};
 use crate::events::{Changes, SessionView, UiEvent};
 use crate::normalize::{AliasSource, Normalizer, lid_pair, without_device};
 use crate::servers::KeyScope;
+use crate::sleep::{Clock, unix_ms};
 use calls::Heard;
 use status::StatusReport;
 
 pub use actions::{ActionError, SessionAction, StartedAction};
 pub(crate) use actions::{ActionLog, action};
 pub(crate) use calls::{Call, CallRequest, Called};
+pub(crate) use detail::read as detail;
+pub use detail::{DETAIL_HISTORY, HistoryItem, Me, SessionDetail};
 pub(crate) use resync::reconcile;
 
 /// How many session colors there are: indigo, magenta, orange, ocean, violet
@@ -117,6 +127,9 @@ pub(crate) struct LiveSessions {
     /// be out for as long as this lives, and a count that starts again
     /// would let an older one match.
     heard: HashMap<String, Heard>,
+    /// This computer's clock, for the changes of a status that came without
+    /// an event (spec M2-03, R3).
+    clock: Arc<dyn Clock>,
 }
 
 /// The account a session's events name.
@@ -134,6 +147,7 @@ impl LiveSessions {
         client: WahaClient,
         changes: Changes,
         normalizer: Normalizer,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             server,
@@ -150,7 +164,13 @@ impl LiveSessions {
             event_since_list: false,
             removed: HashSet::new(),
             heard: HashMap::new(),
+            clock,
         }
+    }
+
+    /// Now, by this computer's clock, in Unix milliseconds.
+    fn now_ms(&self) -> i64 {
+        unix_ms(self.clock.now())
     }
 
     /// Asks the server for its sessions, once: the socket has just opened
@@ -338,6 +358,7 @@ impl LiveSessions {
         let server = self.server;
         let is_admin = self.scope == KeyScope::Admin;
         let event_since_list = self.event_since_list;
+        let now_ms = self.now_ms();
         let stored = self
             .write(move |conn| {
                 // Research doesn't say whether WAHA can list nothing while it
@@ -348,7 +369,7 @@ impl LiveSessions {
                 let is_first_empty = is_empty && !was_empty;
                 mark_empty(conn, server, marks)?;
                 let is_whole_list = is_admin && !is_first_empty;
-                let events = reconcile(conn, server, listed, is_whole_list)?;
+                let events = reconcile(conn, server, listed, is_whole_list, now_ms)?;
                 let removed = events.iter().filter_map(|event| match event {
                     UiEvent::SessionRemoved { session } => Some(session.name.clone()),
                     _ => None,
@@ -448,17 +469,6 @@ impl LiveSessions {
     }
 }
 
-/// Runs in the write that deletes a session's row after the server deleted
-/// the session (spec M2-02, R8), and returns what the UI hears about it. It
-/// does nothing yet: #46 deletes the session's status history here, and tells
-/// the UI.
-pub(crate) fn on_deleted(
-    _conn: &WriteConn<'_>,
-    _session: &SessionKey,
-) -> Result<Vec<UiEvent>, StoreError> {
-    Ok(Vec::new())
-}
-
 /// Whether the server's last list was empty, and nothing has shown a session
 /// since. A stored value that doesn't decode is no mark: the next list writes
 /// over it.
@@ -505,11 +515,17 @@ struct Account {
     id: ChatId,
     lid: Option<ChatId>,
     pushname: Option<String>,
+    /// The id with the device number, as sent (spec M2-03, R6).
+    jid: Option<String>,
+    /// `me.reachoutTimelock`, once WAHA has seen one (spec M2-03, R7).
+    reachout_timelock: Option<ReachoutTimelock>,
+    /// `me.messageCapping`, once WAHA has seen it.
+    message_capping: Option<MessageCapping>,
 }
 
 impl Account {
     /// `None` when the id isn't a person's. The ids come without a device
-    /// number, like the chat ids they are compared with.
+    /// number, like the chat ids they are compared with; `jid` keeps it.
     fn of(me: &MeInfo) -> Option<Self> {
         let pair = me.lid.as_deref().and_then(|lid| lid_pair(lid, &me.id));
         let (id, lid) = match pair {
@@ -520,6 +536,9 @@ impl Account {
             id,
             lid,
             pushname: me.push_name.clone(),
+            jid: me.jid.clone(),
+            reachout_timelock: me.reachout_timelock.clone(),
+            message_capping: me.message_capping.clone(),
         })
     }
 
@@ -533,35 +552,53 @@ impl Account {
 
     /// The account in a row.
     fn stored(row: &Session) -> Option<Self> {
+        let (reachout_timelock, message_capping) =
+            restrictions_in(row.me_restrictions_json.as_deref());
         Some(Self {
             id: row.me_id.clone()?,
             lid: row.me_lid.clone(),
             pushname: row.me_pushname.clone(),
+            jid: row.me_jid.clone(),
+            reachout_timelock,
+            message_capping,
         })
     }
 
     /// Makes what is stored under the session's name this account's: the chats
     /// and messages of another one are kept apart from here on, and come back
-    /// with it (spec M1-15b, R2).
-    fn claim(&self, conn: &WriteConn<'_>, session: &SessionKey) -> Result<(), StoreError> {
-        if accounts::claim(conn, session, &self.id, self.lid.as_ref())? {
+    /// with it (spec M1-15b, R2). Returns whether that is another account than
+    /// before.
+    fn claim(&self, conn: &WriteConn<'_>, session: &SessionKey) -> Result<bool, StoreError> {
+        let is_another = accounts::claim(conn, session, &self.id, self.lid.as_ref())?;
+        if is_another {
             let server = session.server;
             tracing::info!(%server, "a session has another account, the old one's chats are kept apart");
         }
-        Ok(())
+        Ok(is_another)
     }
 
     /// Writes the account into a row, and [claims](Self::claim) what is stored
     /// for the session. Both are one write, so nobody sees one account with
     /// the other's chats.
-    fn log_in(&self, conn: &WriteConn<'_>, row: &mut Session) -> Result<(), StoreError> {
-        self.claim(conn, &row.key)?;
+    ///
+    /// The restrictions are an account's too (spec M2-03, R7). When this is
+    /// another account than before, what the old one's `WORKING` brought
+    /// leaves the status history, so that the detail never shows it for this
+    /// one. Returns whether it is another account: the data of a `WORKING`
+    /// row is then the old one's, unless it came with this account.
+    fn log_in(&self, conn: &WriteConn<'_>, row: &mut Session) -> Result<bool, StoreError> {
+        let is_another = self.claim(conn, &row.key)?;
+        if is_another {
+            status_history::forget_data(conn, &row.key, &SessionStatus::Working)?;
+        }
         self.apply_to(row);
-        Ok(())
+        Ok(is_another)
     }
 
-    /// Some events leave the LID, the phone number or the name out: for the
-    /// same account the stored ones still stand.
+    /// Some events leave the LID, the phone number, the name, the jid or a
+    /// restriction out: for the same account the stored ones still stand.
+    /// `me` names a restriction only once WAHA has seen one (research
+    /// sessions §4.4), and a WAHA that restarted hasn't yet.
     fn apply_to(&self, row: &mut Session) {
         let mut account = self.clone();
         if let Some(stored) = Self::stored(row).filter(|stored| stored.is_same(self)) {
@@ -570,10 +607,16 @@ impl Account {
             }
             account.lid = account.lid.or(stored.lid);
             account.pushname = account.pushname.or(stored.pushname);
+            account.jid = account.jid.or(stored.jid);
+            account.reachout_timelock = account.reachout_timelock.or(stored.reachout_timelock);
+            account.message_capping = account.message_capping.or(stored.message_capping);
         }
+        let restrictions = restrictions(account.reachout_timelock, account.message_capping, None);
         row.me_id = Some(account.id);
         row.me_lid = account.lid;
         row.me_pushname = account.pushname;
+        row.me_jid = account.jid;
+        row.me_restrictions_json = restrictions.to_json().map(|json| json.to_string());
     }
 }
 
@@ -593,6 +636,21 @@ fn data_json(status: &SessionStatus, data: StatusData, me: Option<&MeInfo>) -> O
         data => data,
     };
     data.to_json().map(|json| json.to_string())
+}
+
+/// The restrictions in stored `WORKING` data, or in what is stored of `me`'s.
+/// Text that isn't JSON has none.
+pub(super) fn restrictions_in(
+    data_json: Option<&str>,
+) -> (Option<ReachoutTimelock>, Option<MessageCapping>) {
+    let data = data_json.and_then(|json| serde_json::from_str(json).ok());
+    match StatusData::from_parts(&SessionStatus::Working, data) {
+        StatusData::Working {
+            reachout_timelock,
+            message_capping,
+        } => (reachout_timelock, message_capping),
+        _ => (None, None),
+    }
 }
 
 /// What comes with `WORKING`: the given restrictions, and from `me` the ones
@@ -633,6 +691,9 @@ fn new_row(
         config_hash: None,
         color: Some(newest.map_or(0, |color| (color % COLORS + 1) % COLORS)),
         last_activity_at: None,
+        me_jid: None,
+        assigned_worker: None,
+        me_restrictions_json: None,
     })
 }
 

@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'dto.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`
 
 /// What a session may be able to do. `switchloft_core::caps::Action` says
 /// what each one needs.
@@ -244,6 +244,52 @@ class CapabilityDto {
           runtimeType == other.runtimeType &&
           action == other.action &&
           support == other.support;
+}
+
+/// WhatsApp's quota for new contacts (475).
+class CappingDto {
+  /// How close the account is to it, as sent: `NONE`, `FIRST_WARNING`,
+  /// `SECOND_WARNING`, `CAPPED` or one this build doesn't know.
+  final String status;
+
+  /// New chats allowed this cycle; `-1` means no limit.
+  final PlatformInt64 total;
+
+  /// New chats used this cycle.
+  final PlatformInt64 used;
+
+  /// When the cycle started.
+  final PlatformInt64? cycleStartS;
+
+  /// When it ends.
+  final PlatformInt64? cycleEndS;
+
+  const CappingDto({
+    required this.status,
+    required this.total,
+    required this.used,
+    this.cycleStartS,
+    this.cycleEndS,
+  });
+
+  @override
+  int get hashCode =>
+      status.hashCode ^
+      total.hashCode ^
+      used.hashCode ^
+      cycleStartS.hashCode ^
+      cycleEndS.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CappingDto &&
+          runtimeType == other.runtimeType &&
+          status == other.status &&
+          total == other.total &&
+          used == other.used &&
+          cycleStartS == other.cycleStartS &&
+          cycleEndS == other.cycleEndS;
 }
 
 @freezed
@@ -553,6 +599,54 @@ class FailedReasonDto {
           message == other.message;
 }
 
+/// Why a session failed, as the engine said it (GOWS only).
+class FailureDto {
+  /// What happened, as sent, for example `TemporaryBan`.
+  final String event;
+
+  /// The `Code` of a temporary ban, for example 101.
+  final PlatformInt64? code;
+
+  /// The `Reason`: WhatsApp's code for a refused connection, for example
+  /// 401.
+  final PlatformInt64? reasonCode;
+
+  /// The `Expire` of a temporary ban, as sent: how long it lasts, counted
+  /// from [`SessionDetailDto::status_at_ms`]. 0 means unknown.
+  final PlatformInt64? expireNs;
+
+  /// The whole reason as the engine sent it, as JSON text. It is the
+  /// engine's own words: show them, never log them.
+  final String rawJson;
+
+  const FailureDto({
+    required this.event,
+    this.code,
+    this.reasonCode,
+    this.expireNs,
+    required this.rawJson,
+  });
+
+  @override
+  int get hashCode =>
+      event.hashCode ^
+      code.hashCode ^
+      reasonCode.hashCode ^
+      expireNs.hashCode ^
+      rawJson.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FailureDto &&
+          runtimeType == other.runtimeType &&
+          event == other.event &&
+          code == other.code &&
+          reasonCode == other.reasonCode &&
+          expireNs == other.expireNs &&
+          rawJson == other.rawJson;
+}
+
 /// What Flutter passes to `init`. The folders are absolute paths, and are
 /// created when they are missing.
 class InitConfig {
@@ -626,6 +720,37 @@ sealed class KeyScopeDto with _$KeyScopeDto {
     /// Its name.
     required String name,
   }) = KeyScopeDto_Session;
+}
+
+/// Who is logged in to a session.
+class MeDto {
+  /// The account's WhatsApp id, `…@c.us`.
+  final String id;
+
+  /// The same account's `…@lid` id.
+  final String? lid;
+
+  /// The id with the device number, for example `123:12@s.whatsapp.net`.
+  final String? jid;
+
+  /// The account's name.
+  final String? pushName;
+
+  const MeDto({required this.id, this.lid, this.jid, this.pushName});
+
+  @override
+  int get hashCode =>
+      id.hashCode ^ lid.hashCode ^ jid.hashCode ^ pushName.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MeDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          lid == other.lid &&
+          jid == other.jid &&
+          pushName == other.pushName;
 }
 
 /// WhatsApp's quota for new contacts.
@@ -876,6 +1001,124 @@ sealed class SessionActionDto with _$SessionActionDto {
   const factory SessionActionDto.delete() = SessionActionDto_Delete;
 }
 
+/// Everything the detail panel shows of a session (spec M2-03). Nothing in it
+/// is secret: not the API key, and nothing of the session's config but its
+/// metadata.
+///
+/// The units are in the names: `_ms` is Unix milliseconds, `_s` Unix
+/// seconds, and `_ns` a duration in nanoseconds.
+class SessionDetailDto {
+  /// The server's id.
+  final String serverId;
+
+  /// The session's name.
+  final String name;
+
+  /// What it is doing.
+  final SessionStatusDto status;
+
+  /// When WAHA sent the status, by the server's clock. Missing when that
+  /// isn't known.
+  final PlatformInt64? statusAtMs;
+
+  /// The session's metadata, as JSON text.
+  final String? metadata;
+
+  /// An index into the six session colors.
+  final int? color;
+
+  /// The last activity.
+  final PlatformInt64? lastActivityAtS;
+
+  /// Who is logged in, also while the session is stopped.
+  final MeDto? me;
+
+  /// The engine of the session's server.
+  final EngineDto engine;
+
+  /// The server's WAHA version, for example `2026.10.1`. Missing until it is
+  /// known.
+  final String? wahaVersion;
+
+  /// The server's tier.
+  final TierDto tier;
+
+  /// The WAHA worker that runs the session.
+  final String? assignedWorker;
+
+  /// WhatsApp's block on messages to new contacts, as last known.
+  final TimelockDto? timelock;
+
+  /// WhatsApp's quota for new contacts, as last known.
+  final CappingDto? capping;
+
+  /// Why the session failed, while it is failed and the engine said why.
+  final FailureDto? failure;
+
+  /// The newest 20 changes of the status, newest first.
+  final List<StatusChangeDto> history;
+
+  const SessionDetailDto({
+    required this.serverId,
+    required this.name,
+    required this.status,
+    this.statusAtMs,
+    this.metadata,
+    this.color,
+    this.lastActivityAtS,
+    this.me,
+    required this.engine,
+    this.wahaVersion,
+    required this.tier,
+    this.assignedWorker,
+    this.timelock,
+    this.capping,
+    this.failure,
+    required this.history,
+  });
+
+  @override
+  int get hashCode =>
+      serverId.hashCode ^
+      name.hashCode ^
+      status.hashCode ^
+      statusAtMs.hashCode ^
+      metadata.hashCode ^
+      color.hashCode ^
+      lastActivityAtS.hashCode ^
+      me.hashCode ^
+      engine.hashCode ^
+      wahaVersion.hashCode ^
+      tier.hashCode ^
+      assignedWorker.hashCode ^
+      timelock.hashCode ^
+      capping.hashCode ^
+      failure.hashCode ^
+      history.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SessionDetailDto &&
+          runtimeType == other.runtimeType &&
+          serverId == other.serverId &&
+          name == other.name &&
+          status == other.status &&
+          statusAtMs == other.statusAtMs &&
+          metadata == other.metadata &&
+          color == other.color &&
+          lastActivityAtS == other.lastActivityAtS &&
+          me == other.me &&
+          engine == other.engine &&
+          wahaVersion == other.wahaVersion &&
+          tier == other.tier &&
+          assignedWorker == other.assignedWorker &&
+          timelock == other.timelock &&
+          capping == other.capping &&
+          failure == other.failure &&
+          history == other.history;
+}
+
 /// A session.
 class SessionDto {
   /// The server's id.
@@ -1048,6 +1291,38 @@ class SettingDto {
           valueJson == other.valueJson;
 }
 
+/// One change of a session's status.
+class StatusChangeDto {
+  /// The status.
+  final SessionStatusDto status;
+
+  /// When: by the server's clock when an event said it, by this
+  /// computer's when the app saw it without one.
+  final PlatformInt64 tsMs;
+
+  /// Why a `Failed` failed, as the engine said it, for example
+  /// `TemporaryBan`.
+  final String? reasonEvent;
+
+  const StatusChangeDto({
+    required this.status,
+    required this.tsMs,
+    this.reasonEvent,
+  });
+
+  @override
+  int get hashCode => status.hashCode ^ tsMs.hashCode ^ reasonEvent.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StatusChangeDto &&
+          runtimeType == other.runtimeType &&
+          status == other.status &&
+          tsMs == other.tsMs &&
+          reasonEvent == other.reasonEvent;
+}
+
 @freezed
 sealed class StatusDataDto with _$StatusDataDto {
   const StatusDataDto._();
@@ -1105,6 +1380,38 @@ enum TierDto {
 
   /// Not known yet, or a tier this build doesn't know.
   unknown,
+}
+
+/// WhatsApp's block on messages to new contacts (463).
+class TimelockDto {
+  /// Whether it counts now.
+  final bool active;
+
+  /// When it ends.
+  final PlatformInt64? endsAtS;
+
+  /// WhatsApp's name for this kind of block, as sent, for example
+  /// `RESTRICT_ALL_COMPANIONS`.
+  final String enforcementType;
+
+  const TimelockDto({
+    required this.active,
+    this.endsAtS,
+    required this.enforcementType,
+  });
+
+  @override
+  int get hashCode =>
+      active.hashCode ^ endsAtS.hashCode ^ enforcementType.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TimelockDto &&
+          runtimeType == other.runtimeType &&
+          active == other.active &&
+          endsAtS == other.endsAtS &&
+          enforcementType == other.enforcementType;
 }
 
 @freezed

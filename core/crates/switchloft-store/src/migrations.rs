@@ -11,6 +11,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/003_server_insecure_http.sql")),
     M::up(include_str!("migrations/004_session_status_at.sql")),
     M::up(include_str!("migrations/005_session_accounts.sql")),
+    M::up(include_str!("migrations/006_session_status_history.sql")),
 ];
 
 /// The migration set.
@@ -18,7 +19,7 @@ pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRAT
 
 /// The schema version of every open store: `user_version` after every
 /// migration.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 #[cfg(test)]
 mod tests {
@@ -255,8 +256,8 @@ mod tests {
     }
 
     /// AC1, R1, R3: an empty file migrates to the latest version and gets
-    /// every table: v1's, v2's search tables (spec M1-11) and v5's accounts
-    /// (spec M1-15b).
+    /// every table: v1's, v2's search tables (spec M1-11), v5's accounts
+    /// (spec M1-15b) and v6's status history (spec M2-03).
     #[test]
     fn empty_file_migrates_to_the_latest_version() {
         let dir = TempDir::new("empty-file");
@@ -268,7 +269,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 5);
+        assert_eq!(MIGRATION_LIST.len(), 6);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -279,7 +280,7 @@ mod tests {
             .iter()
             .map(|(t, _)| *t)
             .chain(V2_TABLES.iter().copied())
-            .chain(["session_accounts"])
+            .chain(["session_accounts", "session_status_history"])
             .map(str::to_owned)
             .collect();
         assert_eq!(tables, expected);
@@ -919,6 +920,132 @@ mod tests {
         let dir = TempDir::new("snapshot-v5");
         let conn = migrated(&dir, 5);
         insta::assert_snapshot!("schema_v5", schema_text(&conn));
+    }
+
+    /// Spec M2-03, R1: schema v6 adds `session_status_history`, one row for
+    /// each status a session went into and when, unique on the session, the
+    /// status and the time. `source` says what told the app. The rows go
+    /// with their session. Three columns of `sessions` hold more of what
+    /// WAHA says about a session (R6, R7). A session stored before has none
+    /// of them.
+    #[test]
+    fn migration_6_adds_the_status_history_of_each_session() {
+        let dir = TempDir::new("v6-history");
+        let mut conn = migrated(&dir, 5);
+        insert_message(&conn, "A");
+        conn.execute(
+            "INSERT INTO sessions (server_id, name, status) SELECT id, 'default', 'WORKING' FROM servers",
+            [],
+        )
+        .expect("inserts the session");
+        MIGRATIONS.to_version(&mut conn, 6).expect("migrates");
+
+        let sessions = columns(&conn, "sessions");
+        assert_eq!(
+            sessions[sessions.len() - 3..],
+            ["me_jid", "assigned_worker", "me_restrictions_json"]
+        );
+        let added: (Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT me_jid, assigned_worker, me_restrictions_json FROM sessions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("the session from schema v5");
+        assert_eq!(added, (None, None, None));
+
+        assert_eq!(
+            columns(&conn, "session_status_history"),
+            [
+                "pk",
+                "server_id",
+                "session",
+                "status",
+                "ts_ms",
+                "data_json",
+                "source"
+            ]
+        );
+        let sql = table_sql(&conn, "session_status_history");
+        assert!(sql.trim_end().ends_with("STRICT"), "{sql}");
+        let ts_line = sql
+            .lines()
+            .map(str::trim_start)
+            .find(|line| line.starts_with("ts_ms"));
+        assert!(
+            ts_line.is_some_and(|line| line.contains("milliseconds")),
+            "{ts_line:?}"
+        );
+        assert_eq!(
+            keys(&conn, "session_status_history"),
+            Keys {
+                primary: owned(&["pk"]),
+                unique: BTreeSet::from([owned(&["server_id", "session", "status", "ts_ms"])]),
+                indexes: BTreeSet::from([(
+                    "session_status_history_by_session_ts".to_owned(),
+                    owned(&["server_id", "session", "ts_ms", "pk"]),
+                )]),
+            }
+        );
+        let mut stmt = conn
+            .prepare(
+                "SELECT \"from\", \"table\", \"to\", on_delete \
+                 FROM pragma_foreign_key_list('session_status_history') ORDER BY seq",
+            )
+            .expect("prepares");
+        let links: Vec<(String, String, String, String)> = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .expect("queries")
+            .collect::<Result<_, _>>()
+            .expect("reads");
+        let link = |from: &str, to: &str| {
+            let owned = |text: &str| text.to_owned();
+            (owned(from), owned("sessions"), owned(to), owned("CASCADE"))
+        };
+        assert_eq!(
+            links,
+            [link("server_id", "server_id"), link("session", "name")]
+        );
+
+        let add = |status: &str, source: &str| {
+            conn.execute(
+                "INSERT INTO session_status_history (server_id, session, status, ts_ms, source) \
+                 SELECT id, 'default', ?1, 1, ?2 FROM servers",
+                [status, source],
+            )
+        };
+        for (status, source) in [
+            ("STOPPED", "event"),
+            ("STARTING", "statuses"),
+            ("WORKING", "local"),
+        ] {
+            assert_eq!(add(status, source).expect("a source"), 1, "{source}");
+        }
+        for (status, source) in [("FAILED", "guess"), ("STOPPED", "local")] {
+            let error = add(status, source).expect_err("refused");
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation),
+                "{status} {source}: {error}"
+            );
+        }
+        conn.execute("DELETE FROM sessions", []).expect("deletes");
+        let left: i64 = conn
+            .query_row("SELECT count(*) FROM session_status_history", [], |row| {
+                row.get(0)
+            })
+            .expect("counts");
+        assert_eq!(left, 0, "the history goes with its session");
+    }
+
+    /// Schema v6 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v6_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v6");
+        let conn = migrated(&dir, 6);
+        insta::assert_snapshot!("schema_v6", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

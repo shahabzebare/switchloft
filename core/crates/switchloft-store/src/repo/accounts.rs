@@ -14,6 +14,10 @@
 //! without knowing about any of this. A query over more than one session must
 //! leave out what is kept apart, with `of_a_current_account!`.
 //!
+//! [`forget`] deletes the rows stored under a session's name, once the server
+//! has deleted the session (spec M2-03, R5): the rows kept apart too, and the
+//! session's accounts.
+//!
 //! What was received under one account and is stored later, such as a message
 //! that waited in a channel or the answer to a sync, can come after the change.
 //! Whoever stores it must check in the same write that the session still has
@@ -288,6 +292,50 @@ fn text(id: &Option<ChatId>) -> Option<String> {
     id.as_ref().map(ToString::to_string)
 }
 
+/// Deletes everything stored for a session the server has deleted (spec
+/// M2-03, R5): its chats, aliases, messages, contacts, groups, labels, queued
+/// sends and sync position, and what hangs off them, such as reactions and
+/// the search index of the messages. The same goes for each earlier account
+/// of the session, kept apart under a name of its own, and then for the
+/// accounts themselves in `session_accounts`, with their phone numbers and
+/// LIDs. A new session of the same name starts with nothing, whoever logs
+/// in. The session's own row and its status history are
+/// [`sessions::delete`]'s.
+///
+/// Call it in the write that deletes the session's row.
+///
+/// [`sessions::delete`]: crate::repo::sessions::delete
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn forget(conn: &WriteConn<'_>, session: &SessionKey) -> Result<(), StoreError> {
+    let server = session.server.to_string();
+    for table in TABLES {
+        // Not cached: it is rare, and the cache is for what runs often.
+        conn.inner
+            .execute(&forget_sql(table), [server.as_str(), session.name.as_str()])?;
+    }
+    conn.inner.execute(
+        "DELETE FROM session_accounts WHERE server_id = ?1 AND name = ?2",
+        [server.as_str(), session.name.as_str()],
+    )?;
+    Ok(())
+}
+
+/// Deletes the rows of `table` that are stored under the session `?2` of the
+/// server `?1`: under its own name, and the names of its accounts, which are
+/// kept apart but for the current one's.
+fn forget_sql(table: &str) -> String {
+    // One `IN` list, not `session = ?2 OR …`: SQLite then searches the
+    // session index for each name, rather than the whole server.
+    format!(
+        "DELETE FROM {table} WHERE server_id = ?1 AND session IN \
+         (SELECT ?2 UNION ALL \
+          SELECT session FROM session_accounts WHERE server_id = ?1 AND name = ?2)"
+    )
+}
+
 /// Moves everything stored as `from`, the account's own row included, to `to`,
 /// where nothing is. What hangs off a chat, a message, a group or a label goes
 /// by its pk, which stays.
@@ -423,6 +471,9 @@ mod tests {
             .expect("reads");
         let mut expected = TABLES.to_vec();
         expected.push("session_accounts");
+        // A session's status history is the session's, whoever is logged in:
+        // it goes with the session's row (spec M2-03).
+        expected.push("session_status_history");
         expected.sort_unstable();
         assert_eq!(found, expected);
     }
@@ -762,6 +813,95 @@ mod tests {
         let error =
             claim(&WriteConn::new(&conn), &nowhere, &id(A), None).expect_err("no such server");
         assert_eq!(error.sqlite_code(), Some(ErrorCode::ConstraintViolation));
+    }
+
+    /// Spec M2-03, R5: forgetting a session deletes every row stored under
+    /// its name, in each table with a `session` column, and what hangs off
+    /// them. The search loses its messages. The rows of an earlier account,
+    /// kept apart, go too, and so do the accounts the session had, with
+    /// their phone numbers and LIDs. Another session's and another server's
+    /// stay.
+    #[test]
+    fn forgetting_a_session_deletes_its_rows_and_those_kept_apart() {
+        const HANGING: [&str; 5] = [
+            "reactions",
+            "receipts",
+            "message_search",
+            "group_participants",
+            "chat_labels",
+        ];
+        let dir = TempDir::new("account-forget");
+        let conn = support::migrated_conn(&dir);
+        for n in [1, 2] {
+            servers::insert(&WriteConn::new(&conn), &support::server(n)).expect("inserts");
+            support::fill_every_child_table(&conn, support::server_id(n));
+        }
+        let key = support::session_key(support::server_id(1), "default");
+        let kept = support::session_key(support::server_id(2), "default");
+        claim_as(&conn, &key, A, None);
+        let earlier = format!("{KEPT_APART}7");
+        conn.execute(
+            "INSERT INTO session_accounts (server_id, name, session, pn) VALUES (?1, ?2, ?3, ?4)",
+            [
+                key.server.to_string(),
+                key.name.clone(),
+                earlier.clone(),
+                B.to_owned(),
+            ],
+        )
+        .expect("an earlier account");
+        let apart = support::session_key(key.server, &earlier);
+        add_chat(&conn, &apart, "15550003333", "earlier");
+        add_chat(&conn, &key, "15550005555", "current");
+        let found = |word: &str| support::search_pks(&ReadConn::new(&conn), word).len();
+        assert_eq!((found("earlier"), found("current")), (0, 1), "kept apart");
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("counts")
+        };
+        let hanging_before: Vec<i64> = HANGING.iter().map(|table| count(table)).collect();
+
+        forget(&WriteConn::new(&conn), &key).expect("forgets");
+
+        for session in [&key, &apart] {
+            let left = rows(&conn, session);
+            assert!(left.iter().all(|(_, count)| *count == 0), "{left:?}");
+        }
+        let accounts_of_key: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM session_accounts WHERE server_id = ?1 AND name = ?2",
+                [key.server.to_string(), key.name.clone()],
+                |row| row.get(0),
+            )
+            .expect("counts");
+        assert_eq!(accounts_of_key, 0, "no account of the session is left");
+        assert_eq!(accounts(&conn), 2, "another session's on each server");
+        let other = rows(&conn, &kept);
+        assert!(other.iter().all(|(_, count)| *count == 1), "{other:?}");
+        let hanging_after: Vec<i64> = HANGING.iter().map(|table| count(table)).collect();
+        assert_eq!(
+            hanging_after,
+            [1, 1, 1, 1, 1],
+            "before: {hanging_before:?}: only the other server's"
+        );
+        assert_eq!(found("current"), 0);
+        support::fts_integrity_check(&conn);
+    }
+
+    /// Forgetting a session finds its rows in each table through the index
+    /// on the session, and reads no other session's: the server can have
+    /// many messages.
+    #[test]
+    fn forgetting_a_session_finds_its_rows_through_an_index() {
+        let dir = TempDir::new("account-forget-plans");
+        let conn = support::migrated_conn(&dir);
+        for table in TABLES {
+            let plan = support::query_plan(&conn, &forget_sql(table));
+            assert!(plan.contains("session=?"), "{table}: {plan}");
+            assert!(!plan.contains(&format!("SCAN {table}")), "{table}: {plan}");
+        }
     }
 
     /// A stored id that doesn't decode names its place, never the value.

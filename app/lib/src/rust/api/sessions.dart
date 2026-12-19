@@ -32,3 +32,14 @@ Future<void> sessionAction({
   required SessionRef s,
   required SessionActionDto action,
 }) => RustLib.instance.api.crateApiSessionsSessionAction(s: s, action: action);
+
+/// Everything the detail panel shows of a session, as it is stored: its
+/// account, its server, its limits, why it failed, and the newest 20 changes
+/// of its status. Nothing is asked of the server, and nothing secret comes
+/// back.
+///
+/// # Errors
+/// `NotFound` when there is no such session, `InvalidInput` for a server id
+/// that isn't one, and `Store` when the database can't be read.
+Future<SessionDetailDto> sessionDetail({required SessionRef s}) =>
+    RustLib.instance.api.crateApiSessionsSessionDetail(s: s);

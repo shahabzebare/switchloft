@@ -6,15 +6,18 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use serde_json::json;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use waha_mock::seed::{SESSION, STOPPED_SESSION};
-use waha_mock::{DEFAULT_API_KEY, MockConfig, MockHandle, MockServer};
+use waha_mock::seed::{ME, SESSION, STOPPED_SESSION};
+use waha_mock::{
+    DEFAULT_API_KEY, Duplicates, Failure, MockConfig, MockHandle, MockServer, Scenario,
+};
 
 use super::*;
 use crate::dto::{
-    ActionDto, CapabilityDto, ConnectionDto, EngineDto, KeyProblemDto, ProbeStateDto, ProbeStepDto,
-    SessionStatusDto, SupportDto,
+    ActionDto, CapabilityDto, CappingDto, ConnectionDto, EngineDto, KeyProblemDto, ProbeStateDto,
+    ProbeStepDto, SessionStatusDto, StatusDataDto, SupportDto, TierDto, TimelockDto,
 };
 
 /// Upper bound for one wait, so a bug fails the test instead of hanging it.
@@ -169,7 +172,7 @@ async fn init_twice_gives_the_same_info_and_starts_the_log() {
         AppInfo {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             core_version: switchloft_core::VERSION.to_owned(),
-            schema_version: 5,
+            schema_version: 6,
         }
     );
 
@@ -629,4 +632,288 @@ async fn the_window_state_reaches_the_core() {
     assert_eq!(chat.chat_id.to_string(), "15550001111@c.us");
     core.set_window_state(true, None).expect("sets");
     assert!(core.app.window().borrow().focused_chat.is_none());
+}
+
+// ---- The session detail (spec M2-03) -------------------------------------------------
+
+/// What `event` says about the status of the session `name`, if it is about
+/// it: a status, or a whole session. The time is the event's, by the
+/// server's clock.
+fn status_of<'a>(
+    event: &'a UiEvent,
+    name: &str,
+) -> Option<(&'a SessionStatusDto, &'a StatusDataDto, Option<i64>)> {
+    match event {
+        UiEvent::SessionStatus {
+            session,
+            status,
+            status_data,
+            status_at,
+        } if session.name == name => Some((status, status_data, *status_at)),
+        UiEvent::SessionUpsert(session) if session.name == name => {
+            Some((&session.status, &session.status_data, session.status_at))
+        }
+        _ => None,
+    }
+}
+
+/// Returns once `status`, which the mock sent at `at`, is stored, and with it
+/// what the socket's resync brought before: a status waits for that (spec
+/// M1-15, R2). A list that is older than the status can be told first.
+/// Returns what came with it.
+async fn stored_at(
+    stream: &mut Stream,
+    status: SessionStatusDto,
+    at: i64,
+    what: &str,
+) -> StatusDataDto {
+    let of = |event: &UiEvent| {
+        let (told, data, told_at) = status_of(event, SESSION)?;
+        (*told == status && told_at == Some(at)).then(|| data.clone())
+    };
+    let told = stream.until(what, |event| of(event).is_some()).await;
+    told.iter().rev().find_map(of).expect("the status")
+}
+
+/// A bridge with the mock added and connected, and the stream that told it.
+async fn with_mock(dir: &TempDir, mock: &MockHandle) -> (Bridge, Stream, SessionRef) {
+    let bridge = started(dir, Keys::in_memory()).await;
+    let mut stream = Stream::of(&bridge);
+    let core = bridge.core().expect("runs");
+    let server = within("the add", core.add_server(add(mock)))
+        .await
+        .expect("adds");
+    stream.until("the connection", is_connected).await;
+    let session = SessionRef {
+        server_id: server.id,
+        name: SESSION.to_owned(),
+    };
+    (bridge, stream, session)
+}
+
+/// AC3 (R6, R7): the mock's `restricted` scenario, on a server that sends
+/// every status twice as servers before 2026.1.2 do. The detail has the
+/// timelock, then the capping too, from the WORKING data: their times in
+/// Unix seconds, as WAHA sent them, and the changes in milliseconds by the
+/// server's clock, each once.
+#[tokio::test]
+async fn a_restricted_session_has_its_limits_in_their_units() {
+    let mock = MockServer::start(MockConfig {
+        duplicate_status: Duplicates::NewId,
+        ..MockConfig::default()
+    })
+    .await
+    .expect("the mock starts");
+    let dir = TempDir::new();
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+
+    mock.start_scenario(SESSION, Scenario::Restricted)
+        .expect("plays");
+    let locked_at = mock.now_ms();
+    let working = SessionStatusDto::Working;
+    let data = stored_at(&mut stream, working.clone(), locked_at, "the timelock").await;
+    assert!(
+        matches!(
+            &data,
+            StatusDataDto::Restricted {
+                reachout_timelock: Some(_),
+                ..
+            }
+        ),
+        "{data:?}"
+    );
+    let detail = core
+        .session_detail(session.clone())
+        .await
+        .expect("a detail");
+    let timelock = TimelockDto {
+        active: true,
+        ends_at_s: Some(1_784_477_333),
+        enforcement_type: "RESTRICT_ALL_COMPANIONS".to_owned(),
+    };
+    assert_eq!(detail.timelock, Some(timelock.clone()));
+    assert_eq!(detail.capping, None);
+    assert_eq!(detail.status_at_ms, Some(locked_at));
+
+    mock.advance_clock(Duration::from_secs(60));
+    let capped_at = mock.now_ms();
+    assert_eq!(capped_at - locked_at, 60_000, "milliseconds");
+    let data = stored_at(&mut stream, working, capped_at, "the capping").await;
+    assert!(
+        matches!(
+            &data,
+            StatusDataDto::Restricted {
+                message_capping: Some(_),
+                ..
+            }
+        ),
+        "{data:?}"
+    );
+    let detail = core.session_detail(session).await.expect("a detail");
+    let capping = CappingDto {
+        status: "FIRST_WARNING".to_owned(),
+        total: 1000,
+        used: 640,
+        cycle_start_s: Some(1_782_874_800),
+        cycle_end_s: Some(1_785_553_199),
+    };
+    assert_eq!(detail.capping, Some(capping));
+    assert_eq!(detail.timelock, Some(timelock), "me still has it");
+    assert_eq!(detail.status, SessionStatusDto::Working);
+    assert_eq!(detail.status_at_ms, Some(capped_at));
+    let at = |ts_ms: i64| {
+        let found = detail.history.iter().filter(|change| change.ts_ms == ts_ms);
+        found
+            .map(|change| change.status.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(at(locked_at), [SessionStatusDto::Working], "once");
+    assert_eq!(at(capped_at), [SessionStatusDto::Working], "once");
+}
+
+/// AC3 (R6): the mock's `failed:TemporaryBan` scenario on GOWS. The failure
+/// is as GOWS sent it: the code, `Expire` unchanged in nanoseconds, counted
+/// from the status's time in milliseconds, and the whole reason. The history
+/// names the event. The mock's clock stands still, so the WORKING it lists
+/// in `statuses`, the STARTING and the FAILED all have the same millisecond,
+/// and keep their order.
+#[tokio::test]
+async fn a_temporarily_banned_session_has_its_failure_as_it_was_sent() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+
+    mock.start_scenario(SESSION, Scenario::Failed(Failure::TemporaryBan))
+        .expect("plays");
+    let failed_at = mock.now_ms();
+    let failed = SessionStatusDto::Failed;
+    stored_at(&mut stream, failed, failed_at, "the failure").await;
+    let detail = core.session_detail(session).await.expect("a detail");
+    assert_eq!(detail.status, SessionStatusDto::Failed);
+    assert_eq!(detail.status_at_ms, Some(failed_at));
+    assert_eq!(
+        (detail.engine, detail.tier),
+        (EngineDto::Gows, TierDto::Core)
+    );
+    assert_eq!(detail.waha_version.as_deref(), Some("2026.10.1"));
+    assert_eq!(detail.assigned_worker.as_deref(), Some("waha-mock"));
+    let me = detail.me.expect("the account");
+    assert_eq!(
+        (me.id.as_str(), me.jid.as_deref()),
+        (ME, Some("11111111111:1@s.whatsapp.net"))
+    );
+    let failure = detail.failure.expect("GOWS says why");
+    assert_eq!(
+        (
+            failure.event.as_str(),
+            failure.code,
+            failure.reason_code,
+            failure.expire_ns
+        ),
+        ("TemporaryBan", Some(101), None, Some(86_400_000_000_000))
+    );
+    let raw: serde_json::Value = serde_json::from_str(&failure.raw_json).expect("JSON");
+    let sent = json!({ "event": "TemporaryBan", "Code": 101, "Expire": 86_400_000_000_000_i64 });
+    assert_eq!(raw, sent);
+    let at_failure: Vec<_> = detail
+        .history
+        .iter()
+        .filter(|change| change.ts_ms == failed_at)
+        .map(|change| (change.status.clone(), change.reason_event.clone()))
+        .collect();
+    assert_eq!(
+        at_failure,
+        [
+            (SessionStatusDto::Failed, Some("TemporaryBan".to_owned())),
+            (SessionStatusDto::Starting, None),
+            (SessionStatusDto::Working, None),
+        ]
+    );
+}
+
+/// AC4 (R8): the detail of a session whose config has a proxy password and a
+/// webhook's HMAC key holds neither, and no API key, also when it is
+/// serialized whole. Since WAHA 2026.11.1 the proxy's server can hold a user
+/// name and password too (the owner's note on #46, from #200).
+#[tokio::test]
+async fn the_detail_holds_no_secret_of_the_config() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    // No list after this writes over the config.
+    mock.emit(SESSION, "session.status", json!({ "status": "WORKING" }))
+        .expect("emit");
+    let working = SessionStatusDto::Working;
+    stored_at(&mut stream, working, mock.now_ms(), "the resync").await;
+    let config = json!({
+        "metadata": { "team": "sales" },
+        "proxy": {
+            "server": "http://PROXY-USER-9:PROXY-INLINE-9@proxy:3128",
+            "username": "me",
+            "password": "PROXY-PASSWORD-9"
+        },
+        "webhooks": [{ "url": "https://example.com/hook", "hmac": { "key": "HMAC-KEY-9" } }]
+    });
+    dir.sql(&format!(
+        "UPDATE sessions SET config_json = '{config}', metadata_json = '{metadata}' \
+         WHERE name = '{SESSION}'",
+        metadata = config["metadata"]
+    ));
+
+    let detail = core.session_detail(session).await.expect("a detail");
+    assert_eq!(detail.metadata.as_deref(), Some(r#"{"team":"sales"}"#));
+    let serialized = serde_json::to_string(&detail).expect("serializes");
+    for secret in [
+        "PROXY-PASSWORD-9",
+        "PROXY-INLINE-9",
+        "PROXY-USER-9",
+        "HMAC-KEY-9",
+        "proxy:3128",
+        "example.com/hook",
+        DEFAULT_API_KEY,
+    ] {
+        assert!(!serialized.contains(secret), "{secret}: {serialized}");
+    }
+}
+
+/// R5 and R6: after a Delete there is no detail, and the stream says once
+/// that the session is gone. An id that isn't one is refused.
+#[tokio::test]
+async fn a_deleted_session_has_no_detail_and_goes_once() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    core.session_detail(session.clone())
+        .await
+        .expect("a detail");
+
+    let delete = core.session_action(session.clone(), SessionActionDto::Delete);
+    within("the delete", delete).await.expect("deletes");
+    let error = core
+        .session_detail(session.clone())
+        .await
+        .expect_err("gone");
+    assert_eq!(error.code, ErrorCode::NotFound);
+    let is_gone =
+        |event: &UiEvent| matches!(event, UiEvent::SessionRemoved(gone) if *gone == session);
+    let told = stream.until("the removal", is_gone).await;
+    // Whatever comes later in the same batch is there too.
+    let later = std::iter::from_fn(|| stream.0.try_recv().ok()).flat_map(|batch| batch.events);
+    let removals = told
+        .iter()
+        .chain(&later.collect::<Vec<_>>())
+        .filter(|e| is_gone(e))
+        .count();
+    assert_eq!(removals, 1);
+
+    let nobody = SessionRef {
+        server_id: "not an id".to_owned(),
+        name: SESSION.to_owned(),
+    };
+    let error = core.session_detail(nobody).await.expect_err("not an id");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
 }

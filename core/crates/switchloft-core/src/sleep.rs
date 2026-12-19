@@ -31,6 +31,15 @@ pub trait Clock: Send + Sync {
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
 
+/// `time` in Unix milliseconds. 0 for a time before 1970, and `i64::MAX`
+/// past what that holds.
+pub(crate) fn unix_ms(time: SystemTime) -> i64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
 /// The computer's own clock.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClock;
@@ -74,6 +83,11 @@ impl Wakes {
     /// The wall-clock time now.
     pub(crate) fn now(&self) -> SystemTime {
         self.clock.now()
+    }
+
+    /// The clock it reads.
+    pub(crate) fn clock(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.clock)
     }
 
     /// A poisoned lock is recovered: nothing panics while it is held.
@@ -338,6 +352,17 @@ pub(crate) mod tests {
         assert!(wakes.tick());
         *clock.now.lock().unwrap_or_else(PoisonError::into_inner) -= Duration::from_secs(3600);
         assert!(wakes.resume(wakes.now()));
+    }
+
+    /// Spec M2-03, R3: a local row of the status history is stamped in Unix
+    /// milliseconds, like an event's `timestamp`.
+    #[test]
+    fn a_time_in_unix_milliseconds() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_millis(1_767_225_647_123);
+        assert_eq!(unix_ms(at), 1_767_225_647_123);
+        assert_eq!(unix_ms(SystemTime::UNIX_EPOCH), 0);
+        let before = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(unix_ms(before), 0, "a clock before 1970");
     }
 
     /// The real timer runs on Tokio's clock, which a sleeping computer stops.

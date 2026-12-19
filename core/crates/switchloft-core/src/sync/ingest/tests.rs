@@ -799,6 +799,9 @@ async fn an_event_of_another_account_than_the_sessions_is_not_stored() {
         config_hash: None,
         color: None,
         last_activity_at: None,
+        me_jid: None,
+        assigned_worker: None,
+        me_restrictions_json: None,
     };
     h.store
         .write(move |conn| sessions_repo::upsert(conn, &session))

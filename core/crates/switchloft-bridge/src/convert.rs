@@ -10,18 +10,19 @@ use switchloft_core::events::{self as core, Server, ServerView, SessionView};
 use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
-use switchloft_core::sessions::SessionAction;
+use switchloft_core::sessions::{HistoryItem, Me, SessionAction, SessionDetail};
 use waha_types::{
     CappingStatus, ChatId, Engine, FailedEvent, FailedReason, MessageCapping, ReachoutTimelock,
     ServerId, SessionKey, SessionStatus, StatusData, Tier,
 };
 
 use crate::dto::{
-    ActionDto, BridgeError, CapabilityDto, CappingStatusDto, ChatRef, ConnectionDto,
-    DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, KeyProblemDto,
-    KeyScopeDto, MessageCappingDto, ProbeStateDto, ProbeStepDto, ReachoutTimelockDto, ServerDto,
-    SessionActionDto, SessionDto, SessionRef, SessionStatusDto, StatusDataDto, SupportDto, TierDto,
-    UiEvent, UnsupportedReasonDto,
+    ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatRef, ConnectionDto,
+    DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto,
+    KeyProblemDto, KeyScopeDto, MeDto, MessageCappingDto, ProbeStateDto, ProbeStepDto,
+    ReachoutTimelockDto, ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef,
+    SessionStatusDto, StatusChangeDto, StatusDataDto, SupportDto, TierDto, TimelockDto, UiEvent,
+    UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -146,19 +147,9 @@ pub(crate) fn server(view: ServerView) -> ServerDto {
         id: id.to_string(),
         name,
         base_url,
-        engine: match engine {
-            Engine::Webjs => EngineDto::Webjs,
-            Engine::Wpp => EngineDto::Wpp,
-            Engine::Noweb => EngineDto::Noweb,
-            Engine::Gows => EngineDto::Gows,
-            Engine::Unknown => EngineDto::Unknown,
-        },
+        engine: self::engine(engine),
         version: version.map(|version| version.as_str().to_owned()),
-        tier: match tier {
-            Tier::Core => TierDto::Core,
-            Tier::Plus => TierDto::Plus,
-            Tier::Unknown => TierDto::Unknown,
-        },
+        tier: self::tier(tier),
         worker_id,
         key_scope: key_scope
             .as_deref()
@@ -171,6 +162,24 @@ pub(crate) fn server(view: ServerView) -> ServerDto {
         insecure_http,
         session_count,
         last_seen_at,
+    }
+}
+
+fn engine(engine: Engine) -> EngineDto {
+    match engine {
+        Engine::Webjs => EngineDto::Webjs,
+        Engine::Wpp => EngineDto::Wpp,
+        Engine::Noweb => EngineDto::Noweb,
+        Engine::Gows => EngineDto::Gows,
+        Engine::Unknown => EngineDto::Unknown,
+    }
+}
+
+fn tier(tier: Tier) -> TierDto {
+    match tier {
+        Tier::Core => TierDto::Core,
+        Tier::Plus => TierDto::Plus,
+        Tier::Unknown => TierDto::Unknown,
     }
 }
 
@@ -254,6 +263,123 @@ pub(crate) fn session(view: SessionView) -> SessionDto {
         metadata: metadata_json,
         color,
         last_activity_at,
+    }
+}
+
+/// A session's detail (spec M2-03). Open sets go as the strings WAHA sent,
+/// and every time keeps its unit, which its name says (R7).
+pub(crate) fn session_detail(detail: SessionDetail) -> SessionDetailDto {
+    let SessionDetail {
+        key: SessionKey { server, name },
+        status,
+        status_at,
+        metadata_json,
+        color,
+        last_activity_at,
+        me,
+        engine,
+        version,
+        tier,
+        assigned_worker,
+        timelock,
+        capping,
+        failure,
+        history,
+    } = detail;
+    SessionDetailDto {
+        server_id: server.to_string(),
+        name,
+        status: self::status(status),
+        status_at_ms: status_at,
+        metadata: metadata_json,
+        color,
+        last_activity_at_s: last_activity_at,
+        me: me.map(self::me),
+        engine: self::engine(engine),
+        waha_version: version.map(|version| version.as_str().to_owned()),
+        tier: self::tier(tier),
+        assigned_worker,
+        timelock: timelock.map(|timelock| {
+            let ReachoutTimelock {
+                enforcement_type,
+                is_active,
+                time_enforcement_ends,
+            } = timelock;
+            TimelockDto {
+                active: is_active,
+                ends_at_s: time_enforcement_ends,
+                enforcement_type,
+            }
+        }),
+        capping: capping.map(|capping| {
+            let MessageCapping {
+                capping_status,
+                total_quota,
+                used_quota,
+                cycle_start,
+                cycle_end,
+                // Only informational.
+                mv_status: _,
+                ote_status: _,
+            } = capping;
+            CappingDto {
+                status: capping_status.as_str().to_owned(),
+                total: total_quota,
+                used: used_quota,
+                cycle_start_s: cycle_start,
+                cycle_end_s: cycle_end,
+            }
+        }),
+        failure: failure.map(self::failure),
+        history: history.into_iter().map(status_change).collect(),
+    }
+}
+
+fn me(me: Me) -> MeDto {
+    let Me {
+        id,
+        lid,
+        jid,
+        push_name,
+    } = me;
+    MeDto {
+        id: id.to_string(),
+        lid: lid.map(|lid| lid.to_string()),
+        jid,
+        push_name,
+    }
+}
+
+/// The reason as it came: `Expire` unchanged, and the whole of it as text.
+fn failure(reason: FailedReason) -> FailureDto {
+    let FailedReason {
+        event,
+        reason,
+        code,
+        expire,
+        // In `raw` too.
+        message: _,
+        raw,
+    } = reason;
+    FailureDto {
+        event: event.as_str().to_owned(),
+        code,
+        reason_code: reason,
+        expire_ns: expire,
+        raw_json: raw.to_string(),
+    }
+}
+
+fn status_change(item: HistoryItem) -> StatusChangeDto {
+    let HistoryItem {
+        status,
+        ts_ms,
+        reason_event,
+    } = item;
+    StatusChangeDto {
+        status: self::status(status),
+        ts_ms,
+        reason_event: reason_event.map(|event| event.as_str().to_owned()),
     }
 }
 

@@ -889,11 +889,12 @@ impl Inner {
             .await?;
         let key = self.put_key(KeyRef::for_server(&row.id), key).await?;
         let row = row.clone();
+        let now_ms = sleep::unix_ms(self.wakes.now());
         let news = self
             .store
             .write(move |conn| {
                 servers::insert(conn, &row)?;
-                sessions::reconcile(conn, row.id, listed, false)
+                sessions::reconcile(conn, row.id, listed, false, now_ms)
             })
             .await
             .map_err(ServersError::from)?;
