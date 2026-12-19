@@ -299,6 +299,22 @@ pub(crate) fn fill_every_child_table(conn: &Connection, server: ServerId) {
         )
         .expect("fills session_status_history");
     }
+    // Schema v7 (spec M2-03b) adds deleted_sessions. A deleted session has
+    // no row in sessions, so the mark is another session's.
+    let has_deleted: bool = conn
+        .query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE name = 'deleted_sessions'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("reads the schema");
+    if has_deleted {
+        conn.execute(
+            "INSERT INTO deleted_sessions (server_id, name, deleted_at) VALUES (?1, 'gone', 1)",
+            [&id],
+        )
+        .expect("fills deleted_sessions");
+    }
 }
 
 /// `EXPLAIN QUERY PLAN` for `sql`, one step per line.

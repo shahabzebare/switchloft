@@ -257,6 +257,26 @@ pub fn delete(conn: &WriteConn<'_>, key: &SessionKey) -> Result<bool, StoreError
     Ok(deleted > 0)
 }
 
+/// Marks the session as deleted on its server (spec M2-03b).
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn mark_deleted(conn: &WriteConn<'_>, key: &SessionKey, at_ms: i64) -> Result<(), StoreError> {
+    let _ = (conn, key, at_ms);
+    Ok(())
+}
+
+/// Whether the session is marked as deleted (spec M2-03b).
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn is_deleted(conn: &ReadConn<'_>, key: &SessionKey) -> Result<bool, StoreError> {
+    let _ = (conn, key);
+    Ok(false)
+}
+
 /// The session, if any.
 ///
 /// # Errors
@@ -757,5 +777,69 @@ mod tests {
         let key = support::session_key(support::server_id(9), "default");
         let error = upsert(&WriteConn::new(&conn), &support::session(key)).expect_err("no server");
         assert_eq!(error.sqlite_code(), Some(ErrorCode::ConstraintViolation));
+    }
+
+    /// When the Delete's answer is stored, in Unix milliseconds.
+    const DELETED_AT: i64 = 1_767_225_647_123;
+
+    /// Spec M2-03b, R4: the mark of a deleted session is that session's
+    /// alone. Another name on the server, and the same name on another
+    /// server, aren't deleted.
+    #[test]
+    fn a_deleted_mark_is_per_server_and_name() {
+        let dir = TempDir::new("session-deleted-key");
+        let conn = support::migrated_conn(&dir);
+        let w = WriteConn::new(&conn);
+        for n in [1, 2] {
+            servers::insert(&w, &support::server(n)).expect("inserts");
+        }
+        let gone = support::session_key(support::server_id(1), "default");
+        mark_deleted(&w, &gone, DELETED_AT).expect("marks");
+
+        let r = ReadConn::new(&conn);
+        let is = |n, name| {
+            let key = support::session_key(support::server_id(n), name);
+            is_deleted(&r, &key).expect("reads")
+        };
+        assert!(is(1, "default"));
+        assert!(!is(1, "work"), "another session of the server");
+        assert!(!is(2, "default"), "the same name on another server");
+    }
+
+    /// Spec M2-03b, R1: a session that is stored again under the name, as
+    /// when a status or a list brings it back, is no longer deleted. A
+    /// Delete that is stored twice is one mark.
+    #[test]
+    fn storing_the_session_again_clears_its_deleted_mark() {
+        let dir = TempDir::new("session-deleted-back");
+        let conn = support::migrated_conn(&dir);
+        let w = WriteConn::new(&conn);
+        servers::insert(&w, &support::server(1)).expect("inserts");
+        let key = support::session_key(support::server_id(1), "default");
+        mark_deleted(&w, &key, DELETED_AT).expect("marks");
+        mark_deleted(&w, &key, DELETED_AT + 1).expect("marks again");
+        assert!(is_deleted(&ReadConn::new(&conn), &key).expect("reads"));
+
+        upsert(&w, &support::session(key.clone())).expect("stores it again");
+        assert!(!is_deleted(&ReadConn::new(&conn), &key).expect("reads"));
+    }
+
+    /// Spec M2-03b, R4: removing the server removes the marks of its
+    /// sessions with it.
+    #[test]
+    fn a_removed_server_takes_its_deleted_marks_along() {
+        let dir = TempDir::new("session-deleted-server");
+        let conn = support::migrated_conn(&dir);
+        let w = WriteConn::new(&conn);
+        servers::insert(&w, &support::server(1)).expect("inserts");
+        let key = support::session_key(support::server_id(1), "default");
+        mark_deleted(&w, &key, DELETED_AT).expect("marks");
+        assert!(is_deleted(&ReadConn::new(&conn), &key).expect("reads"));
+
+        assert!(servers::delete(&w, key.server).expect("deletes"));
+        // The id is a ULID and never comes back. It does here, to see that
+        // nothing of the old server's is left.
+        servers::insert(&w, &support::server(1)).expect("inserts again");
+        assert!(!is_deleted(&ReadConn::new(&conn), &key).expect("reads"));
     }
 }

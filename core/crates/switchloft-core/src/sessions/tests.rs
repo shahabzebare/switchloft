@@ -1849,6 +1849,111 @@ async fn a_new_session_of_a_deleted_name_learns_its_accounts_pair_again() {
     assert_eq!(canonical().await, ME, "learned again");
 }
 
+// ---- Late events after a Delete (spec M2-03b) --------------------------------------
+
+impl Db {
+    /// The id the session `name` files `lid` under.
+    async fn canonical_in(&self, name: &str, lid: &str) -> String {
+        let (key, lid) = (self.key(name), ChatId::parse(lid).expect("an id"));
+        let reading = self
+            .store
+            .read(move |conn| aliases::canonical(conn, &key, &lid));
+        reading.await.expect("reads").to_string()
+    }
+
+    /// Deletes `default` as the server's answer to a Delete does.
+    async fn delete(&self, live: &mut LiveSessions) {
+        let heard = live.heard("default");
+        self.answer(live, Call::Delete, heard, Ok(Answer::Deleted))
+            .await
+            .expect("deletes");
+    }
+}
+
+/// Any event of the session `name` that names this account.
+fn event_in(name: &str, me: Value) -> Envelope {
+    Envelope {
+        session: name.to_owned(),
+        ..event_of(me)
+    }
+}
+
+/// AC2 (R1): an event that names the account and comes after a Delete, as
+/// one that was on the socket when the Delete's answer was stored, stores no
+/// account and no pair of ids for the name. So nothing of the deleted
+/// session's account is there to take along what the next account of the
+/// name has stored before its own account was known.
+#[tokio::test]
+async fn a_late_me_after_a_delete_stores_no_account_and_no_pair() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let me = || json!({ "id": ME, "lid": ME_LID });
+    let working = || json!({ "status": "WORKING" });
+    live.on_event(&status_event_of(AT, working(), me())).await;
+    assert_eq!(db.canonical_in("default", ME_LID).await, ME);
+    db.delete(&mut live).await;
+
+    live.on_event(&event_of(me())).await;
+    assert_eq!(db.canonical_in("default", ME_LID).await, ME_LID, "no pair");
+
+    // The name is used again, by another account.
+    live.on_event(&status_event(AT + 1, json!({ "status": "STARTING" })))
+        .await;
+    db.add_chat("the new account's").await;
+    let other = json!({ "id": OTHER });
+    live.on_event(&status_event_of(AT + 2, working(), other))
+        .await;
+    assert_eq!(db.chats().await, ["the new account's"], "no account");
+}
+
+/// AC3 (R1): a session that a status brings back under the name after a
+/// Delete stores its account and its pair again, also when an event named
+/// the account late, before that, and stored nothing.
+#[tokio::test]
+async fn a_session_that_comes_back_after_a_late_me_takes_its_account_again() {
+    let db = Db::new().await;
+    let (mut live, _events) = db.live();
+    let me = || json!({ "id": ME, "lid": ME_LID });
+    let working = || json!({ "status": "WORKING" });
+    live.on_event(&status_event_of(AT, working(), me())).await;
+    db.delete(&mut live).await;
+    live.on_event(&event_of(me())).await;
+    assert_eq!(db.canonical_in("default", ME_LID).await, ME_LID, "late");
+
+    live.on_event(&status_event_of(AT + 1, working(), me()))
+        .await;
+    assert_eq!(db.canonical_in("default", ME_LID).await, ME, "back");
+    assert_eq!(db.row().await.me_id, chat(ME));
+    live.on_event(&event_of(me())).await;
+    assert_eq!(db.canonical_in("default", ME_LID).await, ME);
+}
+
+/// AC4 (R4): a Delete leaves the server's other sessions, and the session of
+/// the same name on another server, as they were: their events store their
+/// accounts and pairs. Only the deleted one's don't.
+#[tokio::test]
+async fn a_delete_leaves_the_accounts_of_other_sessions_and_servers_alone() {
+    let db = Db::new().await;
+    let elsewhere = db.another_server().await;
+    let (mut live, _events) = db.live();
+    let (mut live_elsewhere, _events_elsewhere) = elsewhere.live();
+    let me = || json!({ "id": ME, "lid": ME_LID });
+    live.on_event(&status_event_of(AT, json!({ "status": "WORKING" }), me()))
+        .await;
+    db.delete(&mut live).await;
+
+    live.on_event(&event_in("work", me())).await;
+    live_elsewhere.on_event(&event_of(me())).await;
+    live.on_event(&event_of(me())).await;
+    assert_eq!(db.canonical_in("work", ME_LID).await, ME, "another session");
+    assert_eq!(
+        elsewhere.canonical_in("default", ME_LID).await,
+        ME,
+        "the same name on another server"
+    );
+    assert_eq!(db.canonical_in("default", ME_LID).await, ME_LID, "deleted");
+}
+
 // ---- The detail (spec M2-03, R6 to R8) ----------------------------------------------
 
 /// R6: the detail has the session's row, its account with the jid, its

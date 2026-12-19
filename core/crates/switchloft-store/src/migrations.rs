@@ -257,7 +257,8 @@ mod tests {
 
     /// AC1, R1, R3: an empty file migrates to the latest version and gets
     /// every table: v1's, v2's search tables (spec M1-11), v5's accounts
-    /// (spec M1-15b) and v6's status history (spec M2-03).
+    /// (spec M1-15b), v6's status history (spec M2-03) and v7's marks of
+    /// deleted sessions (spec M2-03b).
     #[test]
     fn empty_file_migrates_to_the_latest_version() {
         let dir = TempDir::new("empty-file");
@@ -269,7 +270,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 6);
+        assert_eq!(MIGRATION_LIST.len(), 7);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -280,7 +281,11 @@ mod tests {
             .iter()
             .map(|(t, _)| *t)
             .chain(V2_TABLES.iter().copied())
-            .chain(["session_accounts", "session_status_history"])
+            .chain([
+                "session_accounts",
+                "session_status_history",
+                "deleted_sessions",
+            ])
             .map(str::to_owned)
             .collect();
         assert_eq!(tables, expected);
@@ -1046,6 +1051,93 @@ mod tests {
         let dir = TempDir::new("snapshot-v6");
         let conn = migrated(&dir, 6);
         insta::assert_snapshot!("schema_v6", schema_text(&conn));
+    }
+
+    /// Spec M2-03b, R1 and R4: schema v7 adds `deleted_sessions`, one row for
+    /// each session the app deleted on its server, by server and name, with
+    /// the time of the Delete. A row goes with its server.
+    #[test]
+    fn migration_7_adds_the_marks_of_deleted_sessions() {
+        let dir = TempDir::new("v7-deleted");
+        let mut conn = migrated(&dir, 6);
+        insert_message(&conn, "A");
+        MIGRATIONS.to_version(&mut conn, 7).expect("migrates");
+
+        assert_eq!(
+            columns(&conn, "deleted_sessions"),
+            ["server_id", "name", "deleted_at"]
+        );
+        let sql = table_sql(&conn, "deleted_sessions");
+        assert!(sql.trim_end().ends_with("STRICT"), "{sql}");
+        let at_line = sql
+            .lines()
+            .map(str::trim_start)
+            .find(|line| line.starts_with("deleted_at"));
+        assert!(
+            at_line.is_some_and(|line| line.contains("milliseconds")),
+            "{at_line:?}"
+        );
+        assert_eq!(
+            keys(&conn, "deleted_sessions"),
+            Keys {
+                primary: owned(&["server_id", "name"]),
+                unique: BTreeSet::new(),
+                indexes: BTreeSet::new(),
+            }
+        );
+        let mut stmt = conn
+            .prepare(
+                "SELECT \"from\", \"table\", \"to\", on_delete \
+                 FROM pragma_foreign_key_list('deleted_sessions')",
+            )
+            .expect("prepares");
+        let links: Vec<(String, String, String, String)> = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .expect("queries")
+            .collect::<Result<_, _>>()
+            .expect("reads");
+        let owned = |text: &str| text.to_owned();
+        assert_eq!(
+            links,
+            [(
+                owned("server_id"),
+                owned("servers"),
+                owned("id"),
+                owned("CASCADE")
+            )]
+        );
+
+        let mark = |name: &str| {
+            conn.execute(
+                "INSERT INTO deleted_sessions (server_id, name, deleted_at) \
+                 SELECT id, ?1, 1 FROM servers",
+                [name],
+            )
+        };
+        assert_eq!(mark("default").expect("marks"), 1);
+        let error = mark("default").expect_err("one mark per session");
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation),
+            "{error}"
+        );
+        conn.execute("DELETE FROM servers", []).expect("deletes");
+        let left: i64 = conn
+            .query_row("SELECT count(*) FROM deleted_sessions", [], |row| {
+                row.get(0)
+            })
+            .expect("counts");
+        assert_eq!(left, 0, "the marks go with their server");
+    }
+
+    /// Schema v7 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v7_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v7");
+        let conn = migrated(&dir, 7);
+        insta::assert_snapshot!("schema_v7", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

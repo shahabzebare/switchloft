@@ -248,18 +248,28 @@ impl LiveSessions {
         self.removed.insert(name.clone());
         self.accounts.remove(&name);
         let key = self.key(name);
+        let now_ms = self.now_ms();
         let deleted = self
-            .write(move |conn| {
-                let is_deleted = sessions::delete(conn, &key)?;
-                accounts::forget(conn, &key)?;
-                let removed = UiEvent::SessionRemoved { session: key };
-                Ok(((), is_deleted.then_some(removed).into_iter().collect()))
-            })
+            .write(move |conn| Ok(((), forget_session(conn, key, now_ms)?.into_iter().collect())))
             .await;
         if let Err(error) = deleted {
             tracing::warn!(server = %self.server, %error, "a deleted session's row was not deleted");
         }
     }
+}
+
+/// The write that stores the answer to a Delete of the session (R8; see
+/// [`LiveSessions::store_deleted`]), at `now_ms` by this computer's clock.
+/// Returns the `SessionRemoved` for the UI when the session had a row.
+pub(crate) fn forget_session(
+    conn: &WriteConn<'_>,
+    key: SessionKey,
+    now_ms: i64,
+) -> Result<Option<UiEvent>, StoreError> {
+    let is_deleted = sessions::delete(conn, &key)?;
+    accounts::forget(conn, &key)?;
+    sessions::mark_deleted(conn, &key, now_ms)?;
+    Ok(is_deleted.then_some(UiEvent::SessionRemoved { session: key }))
 }
 
 /// Stores the session as an answer has it, and returns the `SessionUpsert`

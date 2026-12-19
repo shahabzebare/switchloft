@@ -62,6 +62,8 @@ use status::StatusReport;
 
 pub use actions::{ActionError, SessionAction, StartedAction};
 pub(crate) use actions::{ActionLog, action};
+#[cfg(test)]
+pub(crate) use calls::forget_session;
 pub(crate) use calls::{Call, CallRequest, Called};
 pub(crate) use detail::read as detail;
 pub use detail::{DETAIL_HISTORY, HistoryItem, Me, SessionDetail};
