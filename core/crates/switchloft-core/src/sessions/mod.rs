@@ -86,6 +86,9 @@ pub(crate) struct LiveSessions {
     /// Whether an event has come since the request in flight was sent. It may
     /// be newer than the answer, so an empty answer isn't the last word.
     saw_event: bool,
+    /// Whether an event has come since the last list was stored. The mark
+    /// says so too, unless deleting it failed.
+    event_since_list: bool,
     /// The names of the sessions the last list removed, as long as nothing
     /// says that there is one again (spec M1-15b, R3).
     removed: HashSet<String>,
@@ -118,6 +121,7 @@ impl LiveSessions {
             accounts: HashMap::new(),
             may_be_marked: true,
             saw_event: false,
+            event_since_list: false,
             removed: HashSet::new(),
         }
     }
@@ -194,6 +198,7 @@ impl LiveSessions {
         let key = self.key(envelope.session.clone());
         let me = envelope.me.as_ref();
         self.saw_event = true;
+        self.event_since_list = true;
         if self.may_be_marked {
             self.may_be_marked = !self.unmark_empty().await;
         }
@@ -261,6 +266,7 @@ impl LiveSessions {
             .collect();
         let server = self.server;
         let is_admin = self.scope == KeyScope::Admin;
+        let event_since_list = self.event_since_list;
         let stored = self
             .changes
             .write(move |conn| {
@@ -268,7 +274,8 @@ impl LiveSessions {
                 // starts (sessions §10, item 14). So an empty list counts only
                 // when the one after the next connect says the same, with no
                 // event in between, also when the app was closed in between.
-                let is_first_empty = is_empty && !is_marked_empty(conn, server)?;
+                let was_empty = !event_since_list && is_marked_empty(conn, server)?;
+                let is_first_empty = is_empty && !was_empty;
                 mark_empty(conn, server, marks)?;
                 let is_whole_list = is_admin && !is_first_empty;
                 let events = reconcile(conn, server, listed, is_whole_list)?;
@@ -283,6 +290,7 @@ impl LiveSessions {
             Ok((removed, is_first_empty)) => {
                 self.removed = removed;
                 self.may_be_marked = marks;
+                self.event_since_list = false;
                 tracing::debug!(%server, is_first_empty, "the sessions were resynced");
             }
             Err(error) => {
