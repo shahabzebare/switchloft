@@ -228,6 +228,40 @@ mod tests {
         }
     }
 
+    /// Some countries put a digit in their ids that people don't dial at home,
+    /// or the other way round: Brazil's 9 in front of a mobile number, and
+    /// Mexico's 1 after +52.
+    #[test]
+    fn a_number_is_found_without_a_digit_that_only_some_forms_have() {
+        for (listed, text) in [
+            ("+55 11 91234 5678", "551112345678@c.us"),
+            ("+55 11 1234 5678", "+55 11 91234 5678"),
+            ("+52 1 55 1234 5678", "+52 55 1234 5678"),
+        ] {
+            let list = BlockList::parse(listed).expect("a good list");
+            assert!(list.matches(text), "{listed} in {text}");
+        }
+    }
+
+    /// The scrubber writes ASCII, but this is the last check before a file
+    /// is written: other digits and separators count too.
+    #[test]
+    fn a_number_is_found_in_other_digits_and_with_other_separators() {
+        let list = BlockList::parse("+964 750 123 4567").expect("a good list");
+        for text in [
+            "٠٧٥٠١٢٣٤٥٦٧",
+            "۰۷۵۰۱۲۳۴۵۶۷",
+            "０７５０１２３４５６７",
+            "750_123_4567",
+            "750,123,4567",
+            "750\u{a0}123\u{a0}4567",
+            "750\u{2013}123\u{2013}4567",
+            "750\u{202f}123\u{202f}4567",
+        ] {
+            assert!(list.matches(text), "{text}");
+        }
+    }
+
     /// Without its country code a short number would match by chance.
     #[test]
     fn a_short_number_is_found_only_with_its_country_code() {
