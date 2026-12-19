@@ -213,7 +213,7 @@ class RailItem extends StatelessWidget {
       isSelected: isSelected,
       icon: Icon(destination.icon),
       selectedIcon: Icon(destination.selectedIcon),
-      tooltip: destination.label,
+      tooltip: destination.english,
       focusNode: focusNode,
       onPressed: onPressed,
       style: ButtonStyle(

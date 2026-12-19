@@ -1,0 +1,17 @@
+# gen-l10n (spec M1-18, R1). `flutter pub get` and `flutter gen-l10n` write
+# AppLocalizations into lib/core/l10n/gen/ from the ARB files in l10n/.
+# app_en.arb is the template: every string starts there, with a description.
+# app_ar.arb has the same keys (test/core/l10n/arb_files_test.dart checks).
+arb-dir: l10n
+template-arb-file: app_en.arb
+output-dir: lib/core/l10n/gen
+output-localization-file: app_localizations.dart
+output-class: AppLocalizations
+# English first: the language for any locale the app doesn't have.
+preferred-supported-locales: [en]
+# AppLocalizations.of(context) is never null below SwitchloftApp.
+nullable-getter: false
+# Every message in the template has its @ entry, with the description.
+required-resource-attributes: true
+# The output passes `dart format --set-exit-if-changed` in `just lint`.
+format: true

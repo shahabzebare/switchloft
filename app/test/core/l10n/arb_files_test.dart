@@ -1,0 +1,112 @@
+// The ARB files (spec M1-18, R1, R2 and AC1): the same keys in English and
+// Arabic, a description for every string, the same placeholders, and
+// "Switchloft" untranslated. Runs from app/ (flutter test's working folder).
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:switchloft/core/l10n/l10n.dart';
+import 'package:switchloft/core/window.dart';
+
+/// The ARB files, by locale.
+const _files = {'en': 'l10n/app_en.arb', 'ar': 'l10n/app_ar.arb'};
+
+Map<String, Object?> _read(String path) =>
+    (jsonDecode(File(path).readAsStringSync()) as Map).cast<String, Object?>();
+
+/// The message keys of [arb]: every key but the `@` ones.
+Set<String> _messages(Map<String, Object?> arb) =>
+    arb.keys.where((key) => !key.startsWith('@')).toSet();
+
+/// The `{name}` placeholders in [message], plural and select names included.
+Set<String> _placeholders(String message) => {
+  for (final match in RegExp(r'\{(\w+)[,}]').allMatches(message))
+    match.group(1)!,
+};
+
+void main() {
+  final arbs = {
+    for (final MapEntry(key: locale, value: path) in _files.entries)
+      locale: _read(path),
+  };
+  final template = arbs['en']!;
+
+  test('app_en.arb and app_ar.arb have the same keys (AC1)', () {
+    expect(_messages(template), isNotEmpty);
+    for (final MapEntry(key: locale, value: arb) in arbs.entries) {
+      expect(arb['@@locale'], locale);
+      expect(
+        _messages(arb),
+        _messages(template),
+        reason: '${_files[locale]} has other keys than the template',
+      );
+    }
+  });
+
+  test('every string in the template has a description (R1)', () {
+    for (final key in _messages(template)) {
+      final meta = template['@$key'];
+      expect(meta, isA<Map<String, Object?>>(), reason: '@$key is missing');
+      final description = (meta! as Map)['description'];
+      expect(description, isA<String>(), reason: '@$key has no description');
+      expect((description! as String).trim(), isNotEmpty, reason: key);
+    }
+  });
+
+  test('a translation has the placeholders of the template', () {
+    for (final MapEntry(key: locale, value: arb) in arbs.entries) {
+      for (final key in _messages(template)) {
+        if (arb[key] is! String) continue;
+        expect(
+          _placeholders(arb[key]! as String),
+          _placeholders(template[key]! as String),
+          reason: '$key in $locale',
+        );
+      }
+    }
+  });
+
+  test('"Switchloft" is never translated (R2)', () {
+    for (final MapEntry(key: locale, value: arb) in arbs.entries) {
+      expect(arb['appName'], 'Switchloft', reason: locale);
+      for (final key in _messages(template)) {
+        if ((template[key]! as String).contains('Switchloft')) {
+          expect(arb[key], contains('Switchloft'), reason: '$key in $locale');
+        }
+      }
+    }
+    expect(kWindowTitle, template['appName']);
+  });
+
+  test('the generated class has English first, then Arabic (R1)', () {
+    expect(AppLocalizations.supportedLocales, const [
+      Locale('en'),
+      Locale('ar'),
+    ]);
+    expect(
+      lookupAppLocalizations(const Locale('ar')).localeName,
+      'ar',
+      reason: 'gen-l10n wrote the Arabic class',
+    );
+  });
+
+  test('the Arabic strings are Arabic (R2)', () {
+    // Each Arabic string, without its placeholders and the names kept in
+    // Latin letters, has no Latin letter left: it was translated.
+    const kept = ['Switchloft', 'WAHA'];
+    final ar = arbs['ar']!;
+    for (final key in _messages(template)) {
+      var text = (ar[key] as String?) ?? '';
+      text = text.replaceAll(RegExp(r'\{\w+\}'), '');
+      text = text.replaceAll(RegExp(r'\{\w+, (plural|select),'), '');
+      text = text.replaceAll(RegExp(r'\b(zero|one|two|few|many|other)\{'), '');
+      for (final name in kept) {
+        text = text.replaceAll(name, '');
+      }
+      if (key == 'appName') continue;
+      expect(text, isNot(matches(RegExp('[A-Za-z]'))), reason: key);
+      expect(text, matches(RegExp('[\u0600-\u06FF]')), reason: key);
+    }
+  });
+}
