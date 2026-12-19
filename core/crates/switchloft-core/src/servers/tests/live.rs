@@ -1514,9 +1514,17 @@ async fn the_count_is_0_after_a_second_empty_list_and_unchanged_after_a_first() 
 
     app.told();
     resync(&mut pump, server.id).await;
-    assert_eq!(app.told_counts(), [2], "only the connect: it may be starting");
+    assert_eq!(
+        app.told_counts(),
+        [2],
+        "only the connect: it may be starting"
+    );
     resync(&mut pump, server.id).await;
-    assert_eq!(app.told_counts(), [2, 0], "the connect, then the second list");
+    assert_eq!(
+        app.told_counts(),
+        [2, 0],
+        "the connect, then the second list"
+    );
     let listed = app.servers.list().await.expect("lists");
     let counts: Vec<_> = listed.iter().map(|view| view.session_count).collect();
     assert_eq!(counts, [0]);

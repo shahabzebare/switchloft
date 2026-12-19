@@ -433,7 +433,9 @@ async fn a_session_of_another_account_keeps_nothing_of_the_old_one() {
             last_activity_at: None,
         },
     };
-    harness.core(logged_in("15550001111@c.us", Some("Old"))).await;
+    harness
+        .core(logged_in("15550001111@c.us", Some("Old")))
+        .await;
     harness.core(status(1, "default", 2)).await;
     harness.core(logged_in("15550002222@c.us", None)).await;
     harness.core(status(1, "default", 3)).await;
