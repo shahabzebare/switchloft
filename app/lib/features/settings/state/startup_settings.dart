@@ -62,13 +62,18 @@ Object? _decode(String? json) {
 StartupSettings startupSettings(Ref ref) => const StartupSettings();
 
 /// Reads the stored theme and language from [core], which has started.
-/// When the core can't read them, both are system.
+/// When they can't be read, for any reason, both are system.
 Future<StartupSettings> readStartupSettings(CoreApi core) async {
   try {
     return StartupSettings.fromStored(await SettingsRepository(core).readAll());
   } on BridgeError catch (error) {
     // The settings say nothing private.
     debugPrint('Switchloft: the settings were not read: ${error.message}');
+    return const StartupSettings();
+  } on Object catch (error) {
+    // Anything else, such as a panic of the bindings: the app still draws
+    // its first frame, in the system theme and language (R4).
+    debugPrint('Switchloft: the settings were not read: $error');
     return const StartupSettings();
   }
 }
