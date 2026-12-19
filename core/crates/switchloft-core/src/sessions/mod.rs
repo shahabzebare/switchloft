@@ -254,22 +254,25 @@ impl LiveSessions {
 
     /// [`Changes::write`] for what changes the server's sessions. It keeps for
     /// [`LiveSessions::take_new_count`] whether there are more or fewer now.
-    async fn write<F>(&mut self, op: F) -> Result<(), StoreError>
+    /// Every write to the server's sessions goes through here, so that no
+    /// count is missed (spec M1-16, with M1-15b's lists and accounts).
+    async fn write<T, F>(&mut self, op: F) -> Result<T, StoreError>
     where
-        F: FnOnce(&WriteConn<'_>) -> Result<Vec<UiEvent>, StoreError> + Send + 'static,
+        T: Send + 'static,
+        F: FnOnce(&WriteConn<'_>) -> Result<(T, Vec<UiEvent>), StoreError> + Send + 'static,
     {
         let server = self.server;
-        let is_new = self
+        let (value, is_new) = self
             .changes
             .write(move |conn| {
                 let before = sessions::count_by_server(conn, server)?;
-                let events = op(conn)?;
+                let (value, events) = op(conn)?;
                 let after = sessions::count_by_server(conn, server)?;
-                Ok((before != after, events))
+                Ok(((value, before != after), events))
             })
             .await?;
         self.has_new_count |= is_new;
-        Ok(())
+        Ok(value)
     }
 
     /// Makes the table match a list the server sent. A session that isn't in
@@ -298,7 +301,6 @@ impl LiveSessions {
         let is_admin = self.scope == KeyScope::Admin;
         let event_since_list = self.event_since_list;
         let stored = self
-            .changes
             .write(move |conn| {
                 // Research doesn't say whether WAHA can list nothing while it
                 // starts (sessions §10, item 14). So an empty list counts only
@@ -351,7 +353,7 @@ impl LiveSessions {
                 for (key, account) in &accounts {
                     events.extend(status::store_account(conn, key, account)?);
                 }
-                Ok(events)
+                Ok(((), events))
             })
             .await;
         if let Err(error) = &stored {
@@ -379,10 +381,9 @@ impl LiveSessions {
     /// Forgets the passkey challenges and codes from before this connect: they
     /// expire quickly (spec M1-15b, R6). A new one waits for the list like
     /// every status, so this can't reach it.
-    async fn drop_passkey_data(&self) {
+    async fn drop_passkey_data(&mut self) {
         let server = self.server;
         let dropped = self
-            .changes
             .write(move |conn| Ok(((), status::drop_passkey_data(conn, server)?)))
             .await;
         if let Err(error) = dropped {
