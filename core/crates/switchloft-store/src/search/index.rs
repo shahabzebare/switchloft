@@ -24,6 +24,9 @@ const UPSERT: &str = "INSERT INTO message_search (pk, sender_name, body_norm, se
      OR message_search.body_norm IS NOT excluded.body_norm \
      OR message_search.sender_norm IS NOT excluded.sender_norm";
 
+/// The sender name indexed for a message.
+const SENDER: &str = "SELECT sender_name FROM message_search WHERE pk = ?1";
+
 /// The sender name for a message that absorbed a second copy of itself: its
 /// own, or the copy's when it has none. No row when neither is indexed.
 const MERGED_SENDER: &str = "SELECT sender_name FROM message_search WHERE pk IN (?1, ?2) \
@@ -78,8 +81,18 @@ pub fn index_body(
     pk: MessagePk,
     body: Option<&str>,
 ) -> Result<(), StoreError> {
-    let _ = (conn, pk, body);
-    Ok(())
+    let sender: Option<Option<String>> = conn
+        .inner
+        .prepare_cached(SENDER)?
+        .query_row([pk.get()], |row| row.get(0))
+        .optional()?;
+    write_row(
+        conn.inner,
+        &conn.search,
+        pk.get(),
+        body,
+        sender.flatten().as_deref(),
+    )
 }
 
 /// Indexes the message `kept` again after it absorbed `dropped`, a second

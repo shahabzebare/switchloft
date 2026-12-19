@@ -8,7 +8,8 @@
 //!   in `message_search`, whose triggers keep the FTS5 index `messages_fts`
 //!   in sync. Call it in the same write operation as
 //!   [`messages::upsert`](crate::repo::messages::upsert), with the body that
-//!   was stored.
+//!   was stored. [`index_body`] does the same for the body alone, and keeps
+//!   the sender name that is indexed.
 //! - [`search`] pages through the messages that have a word starting with
 //!   each query word, newest first, with a marked snippet per hit. Revoked
 //!   messages are left out.
