@@ -227,7 +227,7 @@ Crate naming: `waha-*` crates model the WAHA protocol (`waha-types`, `waha-api`,
 |---|---|
 | `servers` | id, name, base_url, engine, version, tier, worker_id, key_ref (keychain id), key_scope, tls_mode, ssh_profile_id, last_seen_at, insecure_http (schema v3, M1-14) |
 | `sessions` | server_id, name, status, status_data_json, me_id, me_lid, me_pushname, metadata_json, config_json, config_hash, color, last_activity_at, status_at (Unix ms; schema v4, M1-15), me_jid, assigned_worker (schema v6, M2-03) |
-| `session_accounts` | pk, server_id, name, session, pn, lid: whose rows are stored under a session's name (schema v5, M1-15b). An earlier account's rows are kept apart under another `session` value; a query over every session must leave them out. A Delete of the session deletes the rows under its name, and keeps those kept apart (M2-03) |
+| `session_accounts` | pk, server_id, name, session, pn, lid: whose rows are stored under a session's name (schema v5, M1-15b). An earlier account's rows are kept apart under another `session` value; a query over every session must leave them out. A Delete of the session deletes the rows under its name, those kept apart and its accounts (M2-03) |
 | `session_status_history` | pk, server_id, session, status, ts_ms (Unix ms), data_json, source (`event` \| `statuses` \| `local`): each status a session went into (schema v6, M2-03). Unique on (server_id, session, status, ts_ms); the newest 100 per session; the rows go with the session's row |
 | `chats` | pk, server_id, session, chat_id (canonical), kind, name, avatar_media, last_msg_pk, last_ts, unread, unread_mentions, archived, pinned, muted_until, draft, raw_json |
 | `chat_aliases` | server_id, session, alias_id, chat_id: @lid ↔ @c.us merges |

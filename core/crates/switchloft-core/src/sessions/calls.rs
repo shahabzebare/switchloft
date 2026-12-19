@@ -227,13 +227,13 @@ impl LiveSessions {
     }
 
     /// Deletes the row of a session the server deleted (R8), and with it
-    /// every row stored under its name (spec M2-03, R5): its status history,
-    /// chats, messages and the rest. In the same write, the UI hears
-    /// `SessionRemoved`, once: a session that is gone already, as after a
-    /// list that removed it, was told then. Its rows go all the same.
+    /// every row stored for it (spec M2-03, R5): its status history, chats,
+    /// messages and the rest, those of its earlier accounts, kept apart
+    /// (spec M1-15b, R2), and the accounts themselves. In the same write, the
+    /// UI hears `SessionRemoved`, once: a session that is gone already, as
+    /// after a list that removed it, was told then. Its rows go all the same.
     ///
-    /// The rows of an earlier account, kept apart, stay (spec M1-15b, R2),
-    /// and the mark of an empty list stays as it was. A status that waits for
+    /// The mark of an empty list stays as it was. A status that waits for
     /// a resync, or a STOPPED that comes late, doesn't bring the session back
     /// (spec M1-15b, R3); a list that is on its way leaves it out too, and so
     /// does the answer to a request that was sent before this is stored.
