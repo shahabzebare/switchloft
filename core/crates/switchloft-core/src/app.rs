@@ -188,16 +188,16 @@ impl App {
     ///
     /// # Errors
     ///
-    /// [`StoreError`] when the database can't be opened.
+    /// [`StoreError`] when the database can't be opened, or the marks of
+    /// deleted sessions can't be forgotten.
     pub async fn start(
         data_dir: &Path,
         keys: Keys,
     ) -> Result<(Self, mpsc::Receiver<UiEvent>), StoreError> {
         let store = Store::open(data_dir).await?;
         // A Delete's mark lasts until the app starts again (spec M2-03b, R1).
-        store
-            .write(|conn| sessions::forget_deleted_marks(conn).map(drop))
-            .await?;
+        let forgotten = store.write(sessions::forget_deleted_marks).await?;
+        tracing::debug!(forgotten, "the marks of deleted sessions are forgotten");
         let caps = Arc::new(Caps::new());
         let (sender, events) = mpsc::channel(EVENT_CAPACITY);
         let normalizer = Normalizer::new(store.clone(), sender.clone());

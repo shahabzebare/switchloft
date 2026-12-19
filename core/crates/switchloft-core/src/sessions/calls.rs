@@ -246,7 +246,8 @@ impl LiveSessions {
     /// The same write marks the session as deleted (spec M2-03b, R1): an
     /// event that was on its way, on the socket or in ingest's window, stores
     /// nothing under the name. A status or a list entry that brings the
-    /// session back clears the mark, and so does removing the server.
+    /// session back clears the mark, and so do removing the server and the
+    /// app's next start.
     async fn store_deleted(&mut self, name: String) {
         let heard = self.heard.entry(name.clone()).or_default();
         heard.deletes = heard.deletes.wrapping_add(1);

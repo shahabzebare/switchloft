@@ -901,4 +901,30 @@ mod tests {
         servers::insert(&w, &support::server(1)).expect("inserts again");
         assert!(!is_deleted(&ReadConn::new(&conn), &key).expect("reads"));
     }
+
+    /// Spec M2-03b, R1: the core forgets every mark when the app starts, of
+    /// every session on every server, and says how many there were.
+    #[test]
+    fn forgetting_the_deleted_marks_forgets_all_of_them() {
+        let dir = TempDir::new("session-deleted-forget");
+        let conn = support::migrated_conn(&dir);
+        let w = WriteConn::new(&conn);
+        servers::insert(&w, &support::server(1)).expect("inserts");
+        servers::insert(&w, &support::server(2)).expect("inserts");
+        let keys = [
+            support::session_key(support::server_id(1), "default"),
+            support::session_key(support::server_id(1), "work"),
+            support::session_key(support::server_id(2), "default"),
+        ];
+        for key in &keys {
+            mark_deleted(&w, key, DELETED_AT).expect("marks");
+        }
+
+        assert_eq!(forget_deleted_marks(&w).expect("forgets"), 3);
+        let r = ReadConn::new(&conn);
+        for key in &keys {
+            assert!(!is_deleted(&r, key).expect("reads"), "{}", key.name);
+        }
+        assert_eq!(forget_deleted_marks(&w).expect("forgets"), 0);
+    }
 }

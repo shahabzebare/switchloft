@@ -267,17 +267,20 @@ async fn a_start_forgets_the_marks_of_deleted_sessions() {
     {
         let store = Store::open(&dir.0).await.expect("opens");
         let marked = key.clone();
-        store
-            .write(move |conn| sessions_repo::mark_deleted(conn, &marked, 1_767_225_647_123))
+        let stored = store
+            .write(move |conn| {
+                sessions_repo::mark_deleted(conn, &marked, 1_767_225_647_123)?;
+                sessions_repo::is_deleted(conn, &marked)
+            })
             .await
             .expect("marks");
+        assert!(stored, "the earlier run marked it");
     }
     let (app, _events) = start(&dir).await;
 
-    let read = key.clone();
     let marked = app
         .store
-        .read(move |conn| sessions_repo::is_deleted(conn, &read))
+        .read(move |conn| sessions_repo::is_deleted(conn, &key))
         .await
         .expect("reads");
     assert!(!marked, "the mark of the earlier run is gone");

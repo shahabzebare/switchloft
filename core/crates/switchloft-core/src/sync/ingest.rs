@@ -40,7 +40,8 @@
 //! account the session has.
 //!
 //! **Deleted sessions.** Nothing is stored for a session that was deleted on
-//! its server, until something brings it back under its name (spec M2-03b):
+//! its server, until something brings it back under its name or the app
+//! starts again (spec M2-03b):
 //! an event that waited in the window, or came on the socket, while the
 //! Delete was stored, and a page that was on its way. Its rows would belong
 //! to no session, and the next account of the name would take them over. The
