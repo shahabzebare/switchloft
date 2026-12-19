@@ -802,10 +802,11 @@ mod tests {
     /// Spec M2-03, R5: forgetting a session deletes every row stored under
     /// its name, in each table with a `session` column, and what hangs off
     /// them. The search loses its messages. The rows of an earlier account,
-    /// kept apart, stay (spec M1-15b), and so do another session's and another
-    /// server's. So do the accounts: they say whose rows are whose.
+    /// kept apart, go too, and so do the accounts the session had, with
+    /// their phone numbers and LIDs. Another session's and another server's
+    /// stay.
     #[test]
-    fn forgetting_a_session_deletes_its_rows_and_keeps_what_is_kept_apart() {
+    fn forgetting_a_session_deletes_its_rows_and_those_kept_apart() {
         const HANGING: [&str; 5] = [
             "reactions",
             "receipts",
@@ -848,30 +849,26 @@ mod tests {
 
         forget(&WriteConn::new(&conn), &key).expect("forgets");
 
-        let left = rows(&conn, &key);
-        assert!(left.iter().all(|(_, count)| *count == 0), "{left:?}");
+        for session in [&key, &apart] {
+            let left = rows(&conn, session);
+            assert!(left.iter().all(|(_, count)| *count == 0), "{left:?}");
+        }
         let accounts_of_key: i64 = conn
             .query_row(
-                "SELECT count(*) FROM session_accounts WHERE server_id = ?1 AND session = ?2",
+                "SELECT count(*) FROM session_accounts WHERE server_id = ?1 AND name = ?2",
                 [key.server.to_string(), key.name.clone()],
                 |row| row.get(0),
             )
             .expect("counts");
-        assert_eq!(accounts_of_key, 1, "the account's row stays");
-        assert_eq!(accounts(&conn), 4, "both accounts and the two olds");
-        let apart_rows = rows(&conn, &apart);
-        assert_eq!(
-            apart_rows.iter().map(|(_, count)| *count).sum::<i64>(),
-            2,
-            "the earlier account's chat and message: {apart_rows:?}"
-        );
+        assert_eq!(accounts_of_key, 0, "no account of the session is left");
+        assert_eq!(accounts(&conn), 2, "another session's on each server");
         let other = rows(&conn, &kept);
         assert!(other.iter().all(|(_, count)| *count == 1), "{other:?}");
         let hanging_after: Vec<i64> = HANGING.iter().map(|table| count(table)).collect();
         assert_eq!(
             hanging_after,
-            [1, 1, 2, 1, 1],
-            "before: {hanging_before:?}: only the other server's and the earlier message's"
+            [1, 1, 1, 1, 1],
+            "before: {hanging_before:?}: only the other server's"
         );
         assert_eq!(found("current"), 0);
         support::fts_integrity_check(&conn);

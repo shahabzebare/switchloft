@@ -1771,10 +1771,12 @@ async fn a_delete_removes_the_history_and_tells_the_ui_once() {
 }
 
 /// R5: a Delete removes every row stored under the session's name with the
-/// row, in the same write: its chats, also from the unified inbox. Another
-/// session's chats and those of an earlier account, kept apart, stay.
+/// row, in the same write: its chats, also from the unified inbox, and those
+/// of an earlier account, kept apart. A new session of that name that the
+/// earlier account logs in to finds none of them. Another session's chats
+/// stay.
 #[tokio::test]
-async fn a_delete_removes_the_sessions_chats_and_keeps_the_others() {
+async fn a_delete_removes_the_sessions_chats_also_those_kept_apart() {
     let db = Db::new().await;
     let (mut live, _events) = db.live();
     let names = |filter: ChatFilter| {
@@ -1811,11 +1813,8 @@ async fn a_delete_removes_the_sessions_chats_and_keeps_the_others() {
         json!({ "status": "WORKING", "me": { "id": OTHER } }),
     ))
     .await;
-    assert_eq!(
-        names(of_default()).await,
-        ["the earlier account's"],
-        "kept apart"
-    );
+    assert_eq!(names(of_default()).await, [""; 0], "nothing came back");
+    assert_eq!(names(ChatFilter::All).await, ["work's"]);
 }
 
 // ---- The detail (spec M2-03, R6 to R8) ----------------------------------------------
