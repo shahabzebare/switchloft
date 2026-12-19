@@ -648,7 +648,9 @@ pub enum UiEvent {
     /// This server is new, or something about it changed. A server that was
     /// removed has no event: `remove_server` says when it is gone.
     ServerChanged(ServerDto),
-    /// This session is new, or more than its status changed.
+    /// This session is new, or more than its status changed. When its
+    /// `me_id` is another account than before, its chats are other ones now: a
+    /// view that shows them reads them again (spec M1-15b, R2).
     SessionUpsert(SessionDto),
     /// Only this session's status changed, or what comes with it.
     SessionStatus {

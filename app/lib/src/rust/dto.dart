@@ -1068,7 +1068,9 @@ sealed class UiEvent with _$UiEvent {
   /// removed has no event: `remove_server` says when it is gone.
   const factory UiEvent.serverChanged(ServerDto field0) = UiEvent_ServerChanged;
 
-  /// This session is new, or more than its status changed.
+  /// This session is new, or more than its status changed. When its
+  /// `me_id` is another account than before, its chats are other ones now: a
+  /// view that shows them reads them again (spec M1-15b, R2).
   const factory UiEvent.sessionUpsert(SessionDto field0) =
       UiEvent_SessionUpsert;
 
