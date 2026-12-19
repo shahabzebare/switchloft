@@ -1054,6 +1054,38 @@ async fn hooks_see_inserted_once_and_one_signal_comes_per_new_row() {
     );
 }
 
+/// R8: a copy that differs only in its payload, such as the REST copy of a
+/// message that came over the socket (REST has no `source`), changes no row:
+/// nothing is published, and the payload stored first stays.
+#[tokio::test]
+async fn a_copy_that_differs_only_in_its_payload_changes_nothing() {
+    let mut h = Harness::new().await;
+    let live = wa_message(json!({
+        "id": format!("false_{CONTACT}_Q1"), "timestamp": 96, "source": "app",
+        "_data": { "Info": { "ServerID": 105 } },
+    }));
+    h.live(any(live.clone())).await;
+    h.settle().await;
+    let _ = (h.signals(), h.events());
+    let from_rest = WaMessage {
+        source: None,
+        data: json!({ "key": { "server_id": "101" } }),
+        ..live.clone()
+    };
+    assert_eq!(h.page(Origin::GapFill, vec![from_rest]).await, []);
+    assert_eq!(h.signals(), []);
+    assert_eq!(upserts(h.events()), (Vec::new(), Vec::new()));
+    let stored = h
+        .message(&format!("false_{CONTACT}_Q1"))
+        .await
+        .expect("stored")
+        .message;
+    let raw: WaMessage =
+        serde_json::from_str(stored.raw_json.as_deref().expect("kept")).expect("decodes");
+    assert_eq!(raw, live, "the first payload stays");
+    assert_eq!(stored.source.as_deref(), Some("app"));
+}
+
 /// R8: a stored message that changes, here by a higher ack, is published
 /// with `inserted = false`, and the UI hears about it.
 #[tokio::test]
