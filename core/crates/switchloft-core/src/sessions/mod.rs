@@ -258,8 +258,10 @@ impl LiveSessions {
 
     /// [`Changes::write`] for what changes the server's sessions. It keeps for
     /// [`LiveSessions::take_new_count`] whether there are more or fewer now.
-    /// Every write to the server's sessions goes through here, so that no
-    /// count is missed (spec M1-16, with M1-15b's lists and accounts).
+    /// Every write this makes to the server's sessions goes through here, so
+    /// that no count is missed (spec M1-16, with M1-15b's lists and accounts).
+    /// The probe's first list and a removed server's cascade don't: the new
+    /// socket tells the count first, and a removed server has none.
     async fn write<T, F>(&mut self, op: F) -> Result<T, StoreError>
     where
         T: Send + 'static,
