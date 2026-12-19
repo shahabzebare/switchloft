@@ -112,6 +112,9 @@ void main() {
       ]) {
         expect(disclaimer, contains(name));
       }
+      // A left-to-right mark keeps the closing period on "Inc." in a
+      // right-to-left paragraph; without it, the period goes to the far left.
+      expect(disclaimer, endsWith('Meta Platforms, Inc.\u200e'));
     },
   );
 
