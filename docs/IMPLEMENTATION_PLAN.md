@@ -146,7 +146,7 @@ switchloft/
 │  └─ integration_test/       # desktop E2E against waha-mock
 ├─ third_party/               # vendored forks if needed (e.g. media_kit)
 ├─ tools/
-│  ├─ openapi/2026.10.1.json  # pinned WAHA spec for contract checks
+│  ├─ openapi/2026.11.1.json  # pinned WAHA spec for contract checks
 │  ├─ fixtures/               # recorded payloads per engine, 10k-message perf seed
 │  └─ perf/                   # RAM / startup / frame-time scripts
 ├─ docs/  (research/, IMPLEMENTATION_PLAN.md, ARCHITECTURE.md, USER_GUIDE.md)
@@ -511,7 +511,7 @@ Edited or revoked events for messages not in the cache resolve through `chats/al
 
 ## 7. Capability matrix (initial)
 
-Built from WAHA 2026.10.1 docs. At runtime a 501/404 overrides the table for that server.
+Built from WAHA 2026.10.1 docs. Checked against 2026.11.1 on 2026-12-16: WAHA's engine comparison page is the same. At runtime a 501/404 overrides the table for that server.
 
 | Action / event | WEBJS | WPP | NOWEB | GOWS | Min version / note |
 |---|:-:|:-:|:-:|:-:|---|

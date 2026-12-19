@@ -17,6 +17,11 @@ Sources (read in full):
   `docs/how-to/presence`, `docs/how-to/channels`, `docs/how-to/security`, `docs/how-to/waha-plus`,
   `docs/overview/how-to-avoid-blocking`, `docs/engines/gows`, `docs/overview/changelog`.
 
+**Checked against WAHA 2026.11.1** on 2026-12-16: the OpenAPI document and the changelog,
+plus `docs/how-to/send-messages`. New for this slice, and nothing was removed: `POST /api/sendSeen`
+takes a `type`, `read` (default) or `played`. `played` is for voice messages, video notes and
+view-once media, needs `messageIds`, and is sent after a `read`.
+
 ---
 
 ## 1. Overview

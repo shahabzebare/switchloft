@@ -77,13 +77,6 @@ reason = "The schema requires a file name for a voice note sent as base64, but d
 research = "sending-messages.md §2.4"
 
 [[exception]]
-event = "message.reaction"
-check = "payload-field"
-fields = ["_data"]
-reason = "The schema has no _data here, unlike the other message events, so the model reads it when a server sends it and gives null otherwise."
-research = "receiving-chats-events.md §4.4"
-
-[[exception]]
 event = "group.v2.update"
 check = "payload-field"
 fields = ["group.id"]

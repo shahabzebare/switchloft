@@ -5,6 +5,11 @@ Slice: **engines-config-infra**. Covers the engine comparison and feature-suppor
 Sources (all read in full):
 `docs/how-to/engines`, `docs/engines` (+ `webjs`, `wpp`, `gows`, `noweb`, `venom`), `docs/how-to/storages`, `docs/how-to/config`, `docs/how-to/proxy`, `docs/how-to/observability`, `docs/how-to/development`. Endpoint details come from OpenAPI spec **WAHA 2026.10.1** (`openapi.json`). I also cross-checked these pages: `docs/how-to/waha-plus`, `docs/how-to/sessions` (screenshot, engine config sections), `docs/how-to/security` (media auth, scoped keys), `docs/how-to/events` (WS URL) and the changelog/blog (version gates).
 
+**Checked against WAHA 2026.11.1** on 2026-12-16: the OpenAPI document and the changelog, plus `docs/how-to/engines` (no change) and `docs/how-to/proxy`. New for this slice, so §4 and gotcha 15 describe older servers:
+- `config.proxy.scheme` is `http` (default), `https` or `socks5`. WEBJS and WPP ignore the user name and password for `socks5`.
+- `config.proxy.server` and `WHATSAPP_PROXY_SERVER` also accept a full URL, `scheme://username:password@host:port`. **They can hold a password, so mask them too.**
+- Ten `POST …/proxy/…` endpoints test a proxy. New env vars: `WHATSAPP_PROXY_SERVER_SCHEME` and `WAHA_WEBJS_BACKUP_INTERVAL`.
+
 ---
 
 ## 1. Overview: what this slice means for the desktop app
