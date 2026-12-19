@@ -20,7 +20,7 @@ use super::*;
 const PHONE: &str = "12025550143";
 const LID: &str = "100000000000099";
 
-/// What the tests pass for a random draw: a shift of 543 days and change.
+/// What the tests pass for a random draw: a shift of 542 days and change.
 const DRAW: u64 = 12_345_678;
 
 /// The time shift of the tests.

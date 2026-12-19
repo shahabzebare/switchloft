@@ -834,7 +834,9 @@ mod tests {
         shown.push(format!("{:?}", shift()));
         let error = RecorderError::from(NoRandomness);
         shown.extend([error.to_string(), format!("{error:?}")]);
-        shown.push(logs.text());
+        // A log line's own time could hold the digits by chance: none may be
+        // written at all.
+        assert_eq!(logs.text(), "");
         let shown = shown.join("\n");
         let moved = folder.json("events/message.any/001.json")["timestamp"].clone();
         assert_eq!(
