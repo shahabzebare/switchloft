@@ -118,4 +118,5 @@ Without a `Material` (or `Scaffold`) above it, `Text` gets Flutter's debug fallb
   1. `gh workflow run ci.yml --ref <branch> -f update_goldens=true`, or **Actions → CI → Run workflow** on the branch with `update_goldens` ticked.
   2. Download the `switchloft-goldens-<commit>` artifact.
   3. Unzip it into `app/test/`: its `goldens/rtl_bubbles/` folder holds these images.
+  4. That run's `ci-ok` fails on purpose, because it checks nothing. Push the images, or re-run the pull request's CI, for a green one.
 - **The flags page:** `just run`, or a spike build, then **Spikes → Emoji flags (P0-13)**.

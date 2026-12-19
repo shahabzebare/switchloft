@@ -9,7 +9,10 @@ name: CI
 # Actions → CI → Run workflow.
 #
 # The same manual run with update_goldens makes the golden images instead,
-# and runs nothing else (spec M1-18, R8): see the `goldens` job.
+# and runs nothing else (spec M1-18, R8): see the `goldens` job. Its `ci-ok`
+# fails on purpose. The goldens job stays in this file because GitHub runs
+# workflow_dispatch only for workflows already on the default branch: a new
+# workflow file could not make the images for the pull request that adds it.
 
 on:
   pull_request:
@@ -18,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       update_goldens:
-        description: Only make the golden images on Linux, as an artifact (no other job runs)
+        description: Only make the golden images on Linux, as an artifact (no other job runs, and ci-ok fails)
         type: boolean
         default: false
 
@@ -262,6 +265,9 @@ jobs:
   # artifact, switchloft-goldens-<short commit id>, holds the images as they
   # sit below app/test/ (golden/goldens/<name>_<variant>.png and
   # goldens/<spike>/<variant>.png): unzip it into app/test/ and commit them.
+  # The run's ci-ok fails on purpose (see ci-ok below), and it lands on the
+  # branch's head commit: commit the images, or re-run the pull request's CI,
+  # for a ci-ok that counts.
   goldens:
     name: update goldens (Linux)
     if: ${{ inputs.update_goldens }}
@@ -298,8 +304,11 @@ jobs:
   ci-ok:
     name: ci-ok
     needs: [rust, app, codegen-drift]
-    # Not on a run that only makes goldens.
-    if: ${{ always() && !inputs.update_goldens }}
+    # Always runs, never skipped: GitHub counts a job skipped by its `if` as
+    # success for a required check. On a run with update_goldens it fails
+    # on purpose, because that run checks nothing and its ci-ok sits on the
+    # same commit as the pull request's (spec M1-18, R8).
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -308,4 +317,6 @@ jobs:
       - name: All jobs succeeded
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          # Empty on pull requests and pushes, which have no inputs.
+          UPDATE_GOLDENS: ${{ inputs.update_goldens }}
         run: sh tools/ci/ci-ok.sh

@@ -50,7 +50,7 @@ Desktop build tools for your OS:
 | `app` (one per OS) | `just setup`, `dart format` check, `flutter analyze`, the left/right check, `flutter test` (golden tests on Linux only; on Linux, failing goldens upload their images as `switchloft-golden-failures-…`), `just test-ci`, and a debug desktop build that also compiles the Rust core (its Cargo build folder is cached, see **Caches** below) | `just setup && just lint-app && just check-directional && just test-app && just test-ci`, then `flutter build <os> --debug` in `app/` |
 | `codegen drift` (Linux) | Regenerates the flutter_rust_bridge code and fails if it differs from what's committed | `just codegen && git status --porcelain` (must print nothing) |
 | `update goldens` (Linux, manual only) | Makes the golden images: see **Golden images** below | Never locally |
-| `ci-ok` | Passes only if every job above passed | |
+| `ci-ok` | Passes only if every job above passed. Fails on purpose on a run that only makes goldens | |
 
 **Required checks on `main`:** `ci-ok`, and `Claude review` from [`claude-pr-review.yml`](.github/workflows/claude-pr-review.yml). A new push cancels the previous run of the same pull request. Every push to `main` runs to the end.
 
@@ -159,6 +159,8 @@ gh workflow run ci.yml --ref <branch> -f update_goldens=true
 ```
 
 Download its `switchloft-goldens-<short commit id>` artifact, unzip it into `app/test/`, check the images, and commit them.
+
+That run checks nothing, so its `ci-ok` fails on purpose. It lands on your branch's head commit, so the pull request shows a red `ci-ok` until you push the images or re-run the pull request's CI. A skipped `ci-ok` would count as passed, which is why it fails instead. The goldens job lives in `ci.yml` and not in a workflow of its own because GitHub runs a manual workflow only if its file is already on `main`.
 
 ## Reporting security issues
 
