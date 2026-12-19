@@ -114,7 +114,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get settingsAboutDisclaimer =>
-      'Switchloft مشروع مستقل ومفتوح المصدر، وهو غير تابع لـ WhatsApp أو Meta أو devlike.pro، ولا تؤيده أو ترعاه أيٌّ منها. WhatsApp علامة تجارية لشركة Meta Platforms, Inc.';
+      'Switchloft مشروع مستقل ومفتوح المصدر، وهو غير تابع لـ WhatsApp أو Meta أو devlike.pro، ولا تؤيده أو ترعاه أيٌّ منها. WhatsApp علامة تجارية لشركة Meta Platforms, Inc.‎';
 
   @override
   String get spikesEntry => 'التجارب الأولية';

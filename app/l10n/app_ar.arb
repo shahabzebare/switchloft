@@ -32,7 +32,7 @@
   "settingsAboutCoreVersion": "إصدار النواة: {version}",
   "settingsAboutVersionUnknown": "غير معروف",
   "settingsAboutLicenses": "التراخيص",
-  "settingsAboutDisclaimer": "Switchloft مشروع مستقل ومفتوح المصدر، وهو غير تابع لـ WhatsApp أو Meta أو devlike.pro، ولا تؤيده أو ترعاه أيٌّ منها. WhatsApp علامة تجارية لشركة Meta Platforms, Inc.",
+  "settingsAboutDisclaimer": "Switchloft مشروع مستقل ومفتوح المصدر، وهو غير تابع لـ WhatsApp أو Meta أو devlike.pro، ولا تؤيده أو ترعاه أيٌّ منها. WhatsApp علامة تجارية لشركة Meta Platforms, Inc.\u200e",
   "spikesEntry": "التجارب الأولية",
   "coreStarting": "جارٍ تشغيل النواة",
   "coreReady": "النواة جاهزة · {count, plural, zero{لا خوادم} one{خادم واحد} two{خادمان} few{{count} خوادم} many{{count} خادمًا} other{{count} خادم}}",
