@@ -312,22 +312,25 @@ fn text(id: &Option<ChatId>) -> Option<String> {
 pub fn forget(conn: &WriteConn<'_>, session: &SessionKey) -> Result<(), StoreError> {
     let server = session.server.to_string();
     for table in TABLES {
-        // Not cached: it is rare, and the cache is for what runs often. The
-        // names the session's rows are stored under: its own, and those of
-        // its accounts, which are kept apart but for the current one's.
-        conn.inner.execute(
-            &format!(
-                "DELETE FROM {table} WHERE server_id = ?1 AND (session = ?2 OR session IN \
-                 (SELECT session FROM session_accounts WHERE server_id = ?1 AND name = ?2))"
-            ),
-            [server.as_str(), session.name.as_str()],
-        )?;
+        // Not cached: it is rare, and the cache is for what runs often.
+        conn.inner
+            .execute(&forget_sql(table), [server.as_str(), session.name.as_str()])?;
     }
     conn.inner.execute(
         "DELETE FROM session_accounts WHERE server_id = ?1 AND name = ?2",
         [server.as_str(), session.name.as_str()],
     )?;
     Ok(())
+}
+
+/// Deletes the rows of `table` that are stored under the session `?2` of the
+/// server `?1`: under its own name, and the names of its accounts, which are
+/// kept apart but for the current one's.
+fn forget_sql(table: &str) -> String {
+    format!(
+        "DELETE FROM {table} WHERE server_id = ?1 AND (session = ?2 OR session IN \
+         (SELECT session FROM session_accounts WHERE server_id = ?1 AND name = ?2))"
+    )
 }
 
 /// Moves everything stored as `from`, the account's own row included, to `to`,
@@ -882,6 +885,20 @@ mod tests {
         );
         assert_eq!(found("current"), 0);
         support::fts_integrity_check(&conn);
+    }
+
+    /// Forgetting a session finds its rows in each table through the index
+    /// on the session, and reads no other session's: the server can have
+    /// many messages.
+    #[test]
+    fn forgetting_a_session_finds_its_rows_through_an_index() {
+        let dir = TempDir::new("account-forget-plans");
+        let conn = support::migrated_conn(&dir);
+        for table in TABLES {
+            let plan = support::query_plan(&conn, &forget_sql(table));
+            assert!(plan.contains("session=?"), "{table}: {plan}");
+            assert!(!plan.contains(&format!("SCAN {table}")), "{table}: {plan}");
+        }
     }
 
     /// A stored id that doesn't decode names its place, never the value.
