@@ -400,3 +400,26 @@ async fn a_server_without_a_connection_sends_nothing() {
     let session = key(server.id, SESSION);
     assert_eq!(app.servers.started_action(&session), None);
 }
+
+/// A server whose socket's task has stopped, as when its socket's channel
+/// closes, still has its link, but nothing takes the request: the task's
+/// queue closed with it, so `reserve` fails. R9: nothing is sent, and
+/// nothing is recorded.
+#[tokio::test]
+async fn a_server_whose_socket_task_has_stopped_sends_nothing() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let server = app.connected(&mock).await;
+    app.settle(&mock, server.id).await;
+    {
+        let mut links = app.servers.inner.links.lock().await;
+        let link = links.get_mut(&server.id).expect("the server's link");
+        within("the task stops", link.pump.shutdown()).await;
+    }
+    let before = mock.requests().len();
+    let error = app.act(server.id, SESSION, SessionAction::Stop).await;
+    assert!(matches!(error, Err(ActionError::NoConnection)), "{error:?}");
+    assert_eq!(changes_since(&mock, before), []);
+    let session = key(server.id, SESSION);
+    assert_eq!(app.servers.started_action(&session), None);
+}
