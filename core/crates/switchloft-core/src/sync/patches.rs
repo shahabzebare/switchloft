@@ -32,8 +32,10 @@
 //! **A target that isn't stored** waits in the [pending
 //! buffer](super::pending) until the message comes (R8). For an edit, a
 //! revoke or a reaction, ingest also asks for the message once per bare id
-//! ([`Fetch`], R9): by its bare id on GOWS and NOWEB, by its full id on WEBJS
-//! and WPP when the event has it (reactions). Acks never ask.
+//! ([`Fetch`], R9), unless it came later in the same batch: by its bare id
+//! on GOWS and NOWEB, by its full id on WEBJS and WPP when the event has it
+//! (reactions). Acks never ask. The servers make the call only when the
+//! capability registry allows it.
 //!
 //! **The UI** hears [`UiEvent::MessagePatch`](crate::events::UiEvent) once
 //! per changed message per batch (R10).
