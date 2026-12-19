@@ -23,8 +23,9 @@
 //! [`field_names`] says which keys are field names, and which names of people
 //! can still pass for one. Any other key is replaced: an id by its fake, the
 //! rest by `key-A`, which no field is called. So is every key in `metadata`,
-//! which the session's owner writes, and in JSON inside a string, which anyone
-//! may have typed.
+//! which the session's owner writes. In JSON inside a string, which an engine
+//! or anyone may have written, only known field names stay, and its values
+//! are all scrubbed.
 
 mod allowed;
 mod field_names;
@@ -130,11 +131,23 @@ struct Place<'a> {
     /// The field it is under; the items of a list are under the list's.
     /// `None` at the top and where field names mean nothing.
     field: Option<&'a str>,
-    /// Inside `metadata` or a JSON string: keys are someone's own words, so
-    /// they are replaced and allow nothing.
-    own_words: bool,
+    /// Whose words it is in.
+    words: Words,
     /// How many JSON strings it is inside.
     nested: u8,
+}
+
+/// Who wrote the keys around a value.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Words {
+    /// WAHA or the engine: field names stay, and say what a value may be.
+    #[default]
+    Payload,
+    /// JSON inside a string, which an engine or anyone may have written. Known
+    /// field names stay, but allow no value.
+    Typed,
+    /// `metadata`, which the session's owner writes: every key is replaced.
+    Owner,
 }
 
 impl Scrubber {
@@ -180,14 +193,22 @@ impl Scrubber {
             let kept = map.len().min(BYTES_KEPT);
             return (0..kept).map(|n| (n.to_string(), json!(0))).collect();
         }
-        let own_words = place.own_words || place.field == Some("metadata");
-        let field_names = (!own_words).then(|| FieldNames::of(map.keys()));
+        let words = if place.field == Some("metadata") {
+            Words::Owner
+        } else {
+            place.words
+        };
+        let field_names = match words {
+            Words::Payload => Some(FieldNames::of(map.keys())),
+            Words::Typed => Some(FieldNames::known_only()),
+            Words::Owner => None,
+        };
         let in_s3 = place.field == Some("s3");
         let mut out = Map::new();
         for (key, item) in map {
             let inner = Place {
-                field: (!own_words).then_some(key.as_str()),
-                own_words,
+                field: (words == Words::Payload).then_some(key.as_str()),
+                words,
                 nested: place.nested,
             };
             let scrubbed = if in_s3 && item.is_string() {
@@ -208,7 +229,7 @@ impl Scrubber {
     }
 
     /// An object's key: a field name as it is, an id mapped, anything else a
-    /// placeholder. `field_names` is `None` where keys are someone's own words.
+    /// placeholder. `field_names` is `None` where every key is replaced.
     fn key(&mut self, key: &str, field_names: Option<&FieldNames>) -> String {
         if field_names.is_some_and(|names| names.contains(key) || is_key_header(key)) {
             return key.to_owned();
@@ -261,7 +282,11 @@ impl Scrubber {
         let value: Value = serde_json::from_str(text).ok()?;
         let inside = Place {
             field: None,
-            own_words: true,
+            // The owner's `metadata` stays theirs inside a string too.
+            words: match place.words {
+                Words::Owner => Words::Owner,
+                Words::Payload | Words::Typed => Words::Typed,
+            },
             nested: place.nested + 1,
         };
         Some(self.value(inside, value).to_string())

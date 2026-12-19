@@ -135,6 +135,11 @@ impl FieldNames {
         }
     }
 
+    /// Where nothing vouches for unknown names: only known ones stay.
+    pub(super) fn known_only() -> Self {
+        Self { unknown: None }
+    }
+
     /// Whether `key`, one of the object's keys, is a field name or an index.
     pub(super) fn contains(&self, key: &str) -> bool {
         is_index(key)

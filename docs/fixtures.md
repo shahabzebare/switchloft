@@ -121,7 +121,7 @@ The scrubber and the checks can't know what a person would recognise. Read every
 
 ## Where each engine keeps it
 
-What the adapters need and no document describes. Fill in the path inside `payload._data` and the file that shows it, for example "`_data.…`, in `events/message.any/012.json`". If the field you need is called `key-A` there, the recorder doesn't know its name: add the words of the real name to `WORDS` in `core/crates/waha-ws/src/recorder/scrub/field_names.rs` (never a first name) and record again. The captured values are placeholders; the table of placeholders above says what each one stands for. For `selectedOptions`, `textA` means the option's name, `00000000` a hex hash and `AAAA` a base64 hash.
+What the adapters need and no document describes. Fill in the path inside `payload._data` and the file that shows it, for example "`_data.…`, in `events/message.any/012.json`". If the field you need is called `key-A` there, the recorder doesn't know its name: add the words of the real name to `WORDS` in `core/crates/waha-ws/src/recorder/scrub/field_names.rs` (never a first name) and record again. In JSON inside a string only names made of known words stay, and in `metadata`, which you write yourself, no key stays. The captured values are placeholders; the table of placeholders above says what each one stands for. For `selectedOptions`, `textA` means the option's name, `00000000` a hex hash and `AAAA` a base64 hash.
 
 | What | WEBJS | NOWEB | GOWS |
 |---|---|---|---|
