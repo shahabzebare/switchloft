@@ -242,8 +242,11 @@ impl Scrubber {
         let in_s3 = place.field == Some("s3");
         let mut out = Map::new();
         for (key, item) in map {
+            let in_payload = words == Words::Payload;
+            // A key that loses its name loses what its name allowed.
+            let keeps_name = keeps_name(&key, field_names.as_ref(), in_payload);
             let inner = Place {
-                field: (words == Words::Payload).then_some(key.as_str()),
+                field: (in_payload && keeps_name).then_some(key.as_str()),
                 // The owner's own, wherever it is and whoever wrote it there.
                 words: if key == "metadata" {
                     Words::Owner
@@ -259,7 +262,7 @@ impl Scrubber {
             } else {
                 self.value(inner, item)
             };
-            let mut name = self.key(&key, field_names.as_ref(), words == Words::Payload);
+            let mut name = self.key(&key, field_names.as_ref(), in_payload);
             // Ids of a few digits can share a fake; no entry may get lost.
             if out.contains_key(&name) {
                 name = self.placeholder_key(&key);
@@ -274,8 +277,7 @@ impl Scrubber {
     /// key header keeps its name only where WAHA writes it (`in_payload`), in
     /// the form `just check-fixtures` knows.
     fn key(&mut self, key: &str, field_names: Option<&FieldNames>, in_payload: bool) -> String {
-        let is_kept_header = in_payload && is_key_header(key);
-        if field_names.is_some_and(|names| names.contains(key) || is_kept_header) {
+        if keeps_name(key, field_names, in_payload) {
             return key.to_owned();
         }
         let short_number = is_digits(key) && key.len() < MIN_NUMBER_DIGITS;
@@ -585,6 +587,13 @@ impl Sequence {
         self.0.insert(text.to_owned(), index);
         index
     }
+}
+
+/// Whether an object's `key` stays as it is: a field name, or the key header
+/// where WAHA writes it. `field_names` is `None` where every key is replaced.
+fn keeps_name(key: &str, field_names: Option<&FieldNames>, in_payload: bool) -> bool {
+    let is_kept_header = in_payload && is_key_header(key);
+    field_names.is_some_and(|names| names.contains(key) || is_kept_header)
 }
 
 /// `A` to `Z`, then `AA`, `AB`, and so on.

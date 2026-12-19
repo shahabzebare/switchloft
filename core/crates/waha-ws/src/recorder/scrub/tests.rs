@@ -1007,7 +1007,7 @@ fn no_kept_time_is_its_real_one_and_each_moves_back_at_least_the_minimum() {
             }
         }
         assert!(
-            seconds >= 40 && milliseconds >= 100,
+            seconds >= 30 && milliseconds >= 100,
             "{seconds} and {milliseconds} times"
         );
     }

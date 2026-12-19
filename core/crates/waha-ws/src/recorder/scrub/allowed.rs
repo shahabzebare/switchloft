@@ -18,15 +18,17 @@ use crate::config::DEFAULT_EVENTS;
 /// Fields that hold a Unix time, in seconds or milliseconds. What they hold
 /// is kept, moved back by the run's [`super::TimeShift`]. Their case doesn't
 /// count, as with [`MARKERS`]: GOWS writes `Timestamp`.
-const TIMES: [&str; 8] = [
+///
+/// Not a capping cycle's `cycleStart` and `cycleEnd`: they start and end on
+/// calendar boundaries, so the gaps to them would give away the day of the
+/// month and the local time of every event, and the shift with them.
+const TIMES: [&str; 6] = [
     "timestamp",
     "timestampMs",
     "messageTimestamp",
     "conversationTimestamp",
     "lastSeen",
     "timeEnforcementEnds",
-    "cycleStart",
-    "cycleEnd",
 ];
 
 /// Fields that hold an enum or a small count.

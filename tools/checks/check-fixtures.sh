@@ -50,7 +50,7 @@ fi
 
 # The fields where the scrubber keeps a time: TIMES in
 # core/crates/waha-ws/src/recorder/scrub/allowed.rs. A test compares them.
-time_fields='timestamp|timestampMs|messageTimestamp|conversationTimestamp|lastSeen|timeEnforcementEnds|cycleStart|cycleEnd'
+time_fields='timestamp|timestampMs|messageTimestamp|conversationTimestamp|lastSeen|timeEnforcementEnds'
 # The same in any case, as the scrubber reads them: `[Tt][Ii]…`. POSIX sed has
 # no flag for that.
 any_case_time_fields=$(printf '%s\n' "$time_fields" | awk '{
