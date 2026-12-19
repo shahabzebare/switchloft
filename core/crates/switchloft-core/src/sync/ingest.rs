@@ -7,7 +7,7 @@
 //! [`Origin::Initial`] or [`Origin::History`]). It also takes the events
 //! that change a stored message (`message.ack`, `message.ack.group`,
 //! `message.reaction`, `message.edited` and `message.revoked`), which
-//! [`patches`](super::patches) reads and applies (spec M3-05).
+//! `sync::patches` reads and applies (spec M3-05).
 //!
 //! **A message** is filed under the chat its full id names (`fromMe ? to :
 //! from` when the id is only the bare id), and in a group under the sender
@@ -32,7 +32,7 @@
 //! writes it in one operation, so in one writer transaction. Each event or
 //! page has a savepoint of its own: one that fails is rolled back alone, and
 //! a page that fails is stored not at all. The [`TxHook`]s run in that
-//! transaction after each message, the [pending patches](super::pending)
+//! transaction after each message, the pending patches' (`sync::pending`)
 //! first. Once it is committed, the UI hears [`UiEvent::MessagesUpsert`],
 //! one [`UiEvent::MessagePatch`] per patched message and
 //! [`UiEvent::ChatsUpsert`], with each row once, by its pk, and every new or
@@ -72,11 +72,13 @@ use sha2::{Digest, Sha256};
 use switchloft_store::repo::aliases;
 use switchloft_store::repo::chats::{self, Chat, StoredChat};
 use switchloft_store::repo::messages::{self, Message, MessagePk};
+use switchloft_store::repo::reactions;
 use switchloft_store::repo::sessions;
 use switchloft_store::search;
 use switchloft_store::{StoreError, WriteConn};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
+use tracing::Instrument;
 use waha_types::{
     Ack, ChatId, Engine, GroupParticipant, MeInfo, MessageId, ServerId, SessionKey, WaMessage,
     WahaEnvironment,
@@ -92,8 +94,6 @@ use crate::sessions::is_current_account;
 use crate::sleep::Clock;
 #[cfg(test)]
 use crate::sleep::SystemClock;
-use switchloft_store::repo::reactions;
-use tracing::Instrument;
 
 /// How long a batch waits for more after its first item (Plan §2,
 /// Threading; §4.5): everything that comes for one chat in this time is one
