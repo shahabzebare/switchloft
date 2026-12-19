@@ -303,14 +303,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The check is a script, so `just test-ci` tests it.
       - name: All jobs succeeded
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "Job results: $RESULTS"
-          for result in $RESULTS; do
-            if [ "$result" != "success" ]; then
-              echo "::error::A required job did not succeed ($result)."
-              exit 1
-            fi
-          done
+        run: sh tools/ci/ci-ok.sh
