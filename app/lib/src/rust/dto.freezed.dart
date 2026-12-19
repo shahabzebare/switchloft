@@ -2126,6 +2126,381 @@ as String,
 }
 
 /// @nodoc
+mixin _$SessionActionDto {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SessionActionDto);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'SessionActionDto()';
+}
+
+
+}
+
+/// @nodoc
+class $SessionActionDtoCopyWith<$Res>  {
+$SessionActionDtoCopyWith(SessionActionDto _, $Res Function(SessionActionDto) __);
+}
+
+
+/// Adds pattern-matching-related methods to [SessionActionDto].
+extension SessionActionDtoPatterns on SessionActionDto {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( SessionActionDto_Start value)?  start,TResult Function( SessionActionDto_Stop value)?  stop,TResult Function( SessionActionDto_Restart value)?  restart,TResult Function( SessionActionDto_Logout value)?  logout,TResult Function( SessionActionDto_Delete value)?  delete,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case SessionActionDto_Start() when start != null:
+return start(_that);case SessionActionDto_Stop() when stop != null:
+return stop(_that);case SessionActionDto_Restart() when restart != null:
+return restart(_that);case SessionActionDto_Logout() when logout != null:
+return logout(_that);case SessionActionDto_Delete() when delete != null:
+return delete(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( SessionActionDto_Start value)  start,required TResult Function( SessionActionDto_Stop value)  stop,required TResult Function( SessionActionDto_Restart value)  restart,required TResult Function( SessionActionDto_Logout value)  logout,required TResult Function( SessionActionDto_Delete value)  delete,}){
+final _that = this;
+switch (_that) {
+case SessionActionDto_Start():
+return start(_that);case SessionActionDto_Stop():
+return stop(_that);case SessionActionDto_Restart():
+return restart(_that);case SessionActionDto_Logout():
+return logout(_that);case SessionActionDto_Delete():
+return delete(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( SessionActionDto_Start value)?  start,TResult? Function( SessionActionDto_Stop value)?  stop,TResult? Function( SessionActionDto_Restart value)?  restart,TResult? Function( SessionActionDto_Logout value)?  logout,TResult? Function( SessionActionDto_Delete value)?  delete,}){
+final _that = this;
+switch (_that) {
+case SessionActionDto_Start() when start != null:
+return start(_that);case SessionActionDto_Stop() when stop != null:
+return stop(_that);case SessionActionDto_Restart() when restart != null:
+return restart(_that);case SessionActionDto_Logout() when logout != null:
+return logout(_that);case SessionActionDto_Delete() when delete != null:
+return delete(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  start,TResult Function()?  stop,TResult Function()?  restart,TResult Function( bool purgeApps)?  logout,TResult Function()?  delete,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case SessionActionDto_Start() when start != null:
+return start();case SessionActionDto_Stop() when stop != null:
+return stop();case SessionActionDto_Restart() when restart != null:
+return restart();case SessionActionDto_Logout() when logout != null:
+return logout(_that.purgeApps);case SessionActionDto_Delete() when delete != null:
+return delete();case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  start,required TResult Function()  stop,required TResult Function()  restart,required TResult Function( bool purgeApps)  logout,required TResult Function()  delete,}) {final _that = this;
+switch (_that) {
+case SessionActionDto_Start():
+return start();case SessionActionDto_Stop():
+return stop();case SessionActionDto_Restart():
+return restart();case SessionActionDto_Logout():
+return logout(_that.purgeApps);case SessionActionDto_Delete():
+return delete();}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  start,TResult? Function()?  stop,TResult? Function()?  restart,TResult? Function( bool purgeApps)?  logout,TResult? Function()?  delete,}) {final _that = this;
+switch (_that) {
+case SessionActionDto_Start() when start != null:
+return start();case SessionActionDto_Stop() when stop != null:
+return stop();case SessionActionDto_Restart() when restart != null:
+return restart();case SessionActionDto_Logout() when logout != null:
+return logout(_that.purgeApps);case SessionActionDto_Delete() when delete != null:
+return delete();case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class SessionActionDto_Start extends SessionActionDto {
+  const SessionActionDto_Start(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SessionActionDto_Start);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'SessionActionDto.start()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class SessionActionDto_Stop extends SessionActionDto {
+  const SessionActionDto_Stop(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SessionActionDto_Stop);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'SessionActionDto.stop()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class SessionActionDto_Restart extends SessionActionDto {
+  const SessionActionDto_Restart(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SessionActionDto_Restart);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'SessionActionDto.restart()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class SessionActionDto_Logout extends SessionActionDto {
+  const SessionActionDto_Logout({required this.purgeApps}): super._();
+  
+
+/// Also delete what the session's apps stored. From WAHA 2026.8.2.
+ final  bool purgeApps;
+
+/// Create a copy of SessionActionDto
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$SessionActionDto_LogoutCopyWith<SessionActionDto_Logout> get copyWith => _$SessionActionDto_LogoutCopyWithImpl<SessionActionDto_Logout>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SessionActionDto_Logout&&(identical(other.purgeApps, purgeApps) || other.purgeApps == purgeApps));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,purgeApps);
+}
+
+@override
+String toString() {
+    return 'SessionActionDto.logout(purgeApps: $purgeApps)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $SessionActionDto_LogoutCopyWith<$Res> implements $SessionActionDtoCopyWith<$Res> {
+  factory $SessionActionDto_LogoutCopyWith(SessionActionDto_Logout value, $Res Function(SessionActionDto_Logout) _then) = _$SessionActionDto_LogoutCopyWithImpl;
+@useResult
+$Res call({
+ bool purgeApps
+});
+
+
+
+
+}
+/// @nodoc
+class _$SessionActionDto_LogoutCopyWithImpl<$Res>
+    implements $SessionActionDto_LogoutCopyWith<$Res> {
+  _$SessionActionDto_LogoutCopyWithImpl(this._self, this._then);
+
+  final SessionActionDto_Logout _self;
+  final $Res Function(SessionActionDto_Logout) _then;
+
+/// Create a copy of SessionActionDto
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? purgeApps = null,}) {
+  return _then(SessionActionDto_Logout(
+purgeApps: null == purgeApps ? _self.purgeApps : purgeApps // ignore: cast_nullable_to_non_nullable
+as bool,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class SessionActionDto_Delete extends SessionActionDto {
+  const SessionActionDto_Delete(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is SessionActionDto_Delete);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'SessionActionDto.delete()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
 mixin _$SessionStatusDto {
 
 
@@ -4007,7 +4382,7 @@ extension UnsupportedReasonDtoPatterns on UnsupportedReasonDto {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( UnsupportedReasonDto_Engine value)?  engine,TResult Function( UnsupportedReasonDto_VersionTooOld value)?  versionTooOld,TResult Function( UnsupportedReasonDto_Tier value)?  tier,TResult Function( UnsupportedReasonDto_SessionConfig value)?  sessionConfig,TResult Function( UnsupportedReasonDto_Learned value)?  learned,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( UnsupportedReasonDto_Engine value)?  engine,TResult Function( UnsupportedReasonDto_VersionTooOld value)?  versionTooOld,TResult Function( UnsupportedReasonDto_Tier value)?  tier,TResult Function( UnsupportedReasonDto_SessionConfig value)?  sessionConfig,TResult Function( UnsupportedReasonDto_Learned value)?  learned,TResult Function( UnsupportedReasonDto_KeyScope value)?  keyScope,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case UnsupportedReasonDto_Engine() when engine != null:
@@ -4015,7 +4390,8 @@ return engine(_that);case UnsupportedReasonDto_VersionTooOld() when versionTooOl
 return versionTooOld(_that);case UnsupportedReasonDto_Tier() when tier != null:
 return tier(_that);case UnsupportedReasonDto_SessionConfig() when sessionConfig != null:
 return sessionConfig(_that);case UnsupportedReasonDto_Learned() when learned != null:
-return learned(_that);case _:
+return learned(_that);case UnsupportedReasonDto_KeyScope() when keyScope != null:
+return keyScope(_that);case _:
   return orElse();
 
 }
@@ -4033,7 +4409,7 @@ return learned(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( UnsupportedReasonDto_Engine value)  engine,required TResult Function( UnsupportedReasonDto_VersionTooOld value)  versionTooOld,required TResult Function( UnsupportedReasonDto_Tier value)  tier,required TResult Function( UnsupportedReasonDto_SessionConfig value)  sessionConfig,required TResult Function( UnsupportedReasonDto_Learned value)  learned,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( UnsupportedReasonDto_Engine value)  engine,required TResult Function( UnsupportedReasonDto_VersionTooOld value)  versionTooOld,required TResult Function( UnsupportedReasonDto_Tier value)  tier,required TResult Function( UnsupportedReasonDto_SessionConfig value)  sessionConfig,required TResult Function( UnsupportedReasonDto_Learned value)  learned,required TResult Function( UnsupportedReasonDto_KeyScope value)  keyScope,}){
 final _that = this;
 switch (_that) {
 case UnsupportedReasonDto_Engine():
@@ -4041,7 +4417,8 @@ return engine(_that);case UnsupportedReasonDto_VersionTooOld():
 return versionTooOld(_that);case UnsupportedReasonDto_Tier():
 return tier(_that);case UnsupportedReasonDto_SessionConfig():
 return sessionConfig(_that);case UnsupportedReasonDto_Learned():
-return learned(_that);}
+return learned(_that);case UnsupportedReasonDto_KeyScope():
+return keyScope(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -4055,7 +4432,7 @@ return learned(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( UnsupportedReasonDto_Engine value)?  engine,TResult? Function( UnsupportedReasonDto_VersionTooOld value)?  versionTooOld,TResult? Function( UnsupportedReasonDto_Tier value)?  tier,TResult? Function( UnsupportedReasonDto_SessionConfig value)?  sessionConfig,TResult? Function( UnsupportedReasonDto_Learned value)?  learned,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( UnsupportedReasonDto_Engine value)?  engine,TResult? Function( UnsupportedReasonDto_VersionTooOld value)?  versionTooOld,TResult? Function( UnsupportedReasonDto_Tier value)?  tier,TResult? Function( UnsupportedReasonDto_SessionConfig value)?  sessionConfig,TResult? Function( UnsupportedReasonDto_Learned value)?  learned,TResult? Function( UnsupportedReasonDto_KeyScope value)?  keyScope,}){
 final _that = this;
 switch (_that) {
 case UnsupportedReasonDto_Engine() when engine != null:
@@ -4063,7 +4440,8 @@ return engine(_that);case UnsupportedReasonDto_VersionTooOld() when versionTooOl
 return versionTooOld(_that);case UnsupportedReasonDto_Tier() when tier != null:
 return tier(_that);case UnsupportedReasonDto_SessionConfig() when sessionConfig != null:
 return sessionConfig(_that);case UnsupportedReasonDto_Learned() when learned != null:
-return learned(_that);case _:
+return learned(_that);case UnsupportedReasonDto_KeyScope() when keyScope != null:
+return keyScope(_that);case _:
   return null;
 
 }
@@ -4080,14 +4458,15 @@ return learned(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  engine,TResult Function( String min)?  versionTooOld,TResult Function()?  tier,TResult Function()?  sessionConfig,TResult Function()?  learned,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  engine,TResult Function( String min)?  versionTooOld,TResult Function()?  tier,TResult Function()?  sessionConfig,TResult Function()?  learned,TResult Function()?  keyScope,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case UnsupportedReasonDto_Engine() when engine != null:
 return engine();case UnsupportedReasonDto_VersionTooOld() when versionTooOld != null:
 return versionTooOld(_that.min);case UnsupportedReasonDto_Tier() when tier != null:
 return tier();case UnsupportedReasonDto_SessionConfig() when sessionConfig != null:
 return sessionConfig();case UnsupportedReasonDto_Learned() when learned != null:
-return learned();case _:
+return learned();case UnsupportedReasonDto_KeyScope() when keyScope != null:
+return keyScope();case _:
   return orElse();
 
 }
@@ -4105,14 +4484,15 @@ return learned();case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  engine,required TResult Function( String min)  versionTooOld,required TResult Function()  tier,required TResult Function()  sessionConfig,required TResult Function()  learned,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  engine,required TResult Function( String min)  versionTooOld,required TResult Function()  tier,required TResult Function()  sessionConfig,required TResult Function()  learned,required TResult Function()  keyScope,}) {final _that = this;
 switch (_that) {
 case UnsupportedReasonDto_Engine():
 return engine();case UnsupportedReasonDto_VersionTooOld():
 return versionTooOld(_that.min);case UnsupportedReasonDto_Tier():
 return tier();case UnsupportedReasonDto_SessionConfig():
 return sessionConfig();case UnsupportedReasonDto_Learned():
-return learned();}
+return learned();case UnsupportedReasonDto_KeyScope():
+return keyScope();}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -4126,14 +4506,15 @@ return learned();}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  engine,TResult? Function( String min)?  versionTooOld,TResult? Function()?  tier,TResult? Function()?  sessionConfig,TResult? Function()?  learned,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  engine,TResult? Function( String min)?  versionTooOld,TResult? Function()?  tier,TResult? Function()?  sessionConfig,TResult? Function()?  learned,TResult? Function()?  keyScope,}) {final _that = this;
 switch (_that) {
 case UnsupportedReasonDto_Engine() when engine != null:
 return engine();case UnsupportedReasonDto_VersionTooOld() when versionTooOld != null:
 return versionTooOld(_that.min);case UnsupportedReasonDto_Tier() when tier != null:
 return tier();case UnsupportedReasonDto_SessionConfig() when sessionConfig != null:
 return sessionConfig();case UnsupportedReasonDto_Learned() when learned != null:
-return learned();case _:
+return learned();case UnsupportedReasonDto_KeyScope() when keyScope != null:
+return keyScope();case _:
   return null;
 
 }
@@ -4330,6 +4711,38 @@ int get hashCode => runtimeType.hashCode;
 @override
 String toString() {
     return 'UnsupportedReasonDto.learned()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class UnsupportedReasonDto_KeyScope extends UnsupportedReasonDto {
+  const UnsupportedReasonDto_KeyScope(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is UnsupportedReasonDto_KeyScope);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'UnsupportedReasonDto.keyScope()';
 }
 
 

@@ -89,6 +89,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ServerPatchInput dco_decode_box_autoadd_server_patch_input(dynamic raw);
 
   @protected
+  SessionActionDto dco_decode_box_autoadd_session_action_dto(dynamic raw);
+
+  @protected
   SessionDto dco_decode_box_autoadd_session_dto(dynamic raw);
 
   @protected
@@ -239,6 +242,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ServerPatchInput dco_decode_server_patch_input(dynamic raw);
 
   @protected
+  SessionActionDto dco_decode_session_action_dto(dynamic raw);
+
+  @protected
   SessionDto dco_decode_session_dto(dynamic raw);
 
   @protected
@@ -371,6 +377,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ServerPatchInput sse_decode_box_autoadd_server_patch_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SessionActionDto sse_decode_box_autoadd_session_action_dto(
     SseDeserializer deserializer,
   );
 
@@ -549,6 +560,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ServerPatchInput sse_decode_server_patch_input(SseDeserializer deserializer);
 
   @protected
+  SessionActionDto sse_decode_session_action_dto(SseDeserializer deserializer);
+
+  @protected
   SessionDto sse_decode_session_dto(SseDeserializer deserializer);
 
   @protected
@@ -709,6 +723,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_server_patch_input(
     ServerPatchInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_session_action_dto(
+    SessionActionDto self,
     SseSerializer serializer,
   );
 
@@ -934,6 +954,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_server_patch_input(
     ServerPatchInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_session_action_dto(
+    SessionActionDto self,
     SseSerializer serializer,
   );
 
