@@ -1,25 +1,33 @@
 #!/bin/sh
 # Recorded fixtures hold no real phone number, LID or API key (spec M3-01, R5).
 # Everything under tools/fixtures/ counts as recorded, at any depth, except:
-# - generated/, which Git ignores;
-# - events/ and voice/, which are synthetic. A folder in them that has a
+# - generated/, a folder that Git ignores;
+# - events/ and voice/, which are synthetic: they may hold the made-up numbers
+#   of make_synthetic.py and nothing else. A folder in them that has a
 #   manifest.json is a recording all the same;
-# - README.md.
+# - README.md, and .DS_Store, which Git ignores.
 #
 # It doesn't trust the recorder's scrubber, and it is stricter than an id
 # with an `@`: engines also write a number on its own ("user": "1202…").
-# So any run of 6 or more digits that doesn't start with 000 fails. The one
-# exception is a Unix time between 2009 and 2033: a JSON number, alone on its
-# line, in a field that holds times. Any `x-api-key` with a value other than
-# *** fails too.
+# A recorded file fails on
+# - a run of 6 or more digits that isn't a fake: 000 or more zeros and at most
+#   5 other digits. The one exception is a Unix time between 2009 and 2033: a
+#   JSON number, alone on its line, in a field that holds times;
+# - 7 or more digits with only spaces, dots, dashes, brackets, `/` or `+`
+#   between them ("+1 202 555 0143"), once fakes, the version and the dates
+#   that the recorder writes are left out;
+# - any character but printable ASCII and 👍, which is all the scrubber writes:
+#   a name in another script, other digits, a no-break space, binary data;
+# - an `x-api-key` with a value other than ***.
 #
 # Names count as well: a file or folder may have no number in its name, not
-# even a spelled-out one, and no link may stand for either, because nobody
-# would look at what it points to.
+# even a spelled-out one, only ASCII, and no link may stand for either,
+# because nobody would look at what it points to.
 #
 # Usage: check-fixtures.sh [DIR]   (default: tools/fixtures)
-# POSIX sh; needs find, sed, grep, tr and cut. It prints the file and the
-# line, never the value. Fails closed if anything can't be read.
+# POSIX sh; needs find, sed, grep, tr, cut, sort, uniq and dirname. It prints
+# the file and the line, never the value. Fails closed if anything can't be
+# read.
 set -u
 # Bytes, not characters: a file with broken UTF-8 is still checked.
 LC_ALL=C
@@ -43,27 +51,40 @@ time_fields='timestamp|timestampMs|messageTimestamp|conversationTimestamp|lastSe
 seconds='1(2[3-9]|[3-9][0-9])[0-9]{7}'
 time_field="s/^( *\"($time_fields)\": )$seconds([0-9]{3})?(\.[0-9]{1,6})?(,?)\$/\1time\6/"
 key='[Xx]-[Aa][Pp][Ii]-[Kk][Ee][Yy]'
-masked_key="s/\"$key\": (\"\*\*\*\"|\"\"|null)//g; s/$key=\*\*\*//g"
+masked_key="s/\"$key\": (\"\*\*\*\"|\"\"|null)//g; s/$key=\*\*\*([^A-Za-z0-9*%._~+\/=-]|\$)/\1/g"
+# How the recorder writes a fake number, a message id's counter or hex: 000
+# or more zeros, then a counter of up to 5 digits.
+fake='0{3,}[0-9]{0,5}'
+no_fakes="s/(^|[^0-9])$fake([^0-9]|\$)/\1\2/g"
+# The version and dates in the manifest and the environment, and the date
+# that stands for every other one.
+no_dates='s/^( *"(version|captured)": )"[0-9.-]*"(,?)$/\1""\3/; s/2026-01-01T00:00:00Z//g'
+thumbs_up=$(printf '\360\237\221\215')
+# The made-up numbers of tools/fixtures/events/make_synthetic.py.
+made_up='11111111111|22222222222|100000000000001|100000000000099|120363000000000001|86400000000000|1782874800|1784477333|1785553199'
+no_made_up="s/(^|[^0-9])($made_up)([^0-9]|\$)/\1\3/g; s/0123456789abcdefghjkmnpqrstvwxyz//g"
 
 # Reads lines, prints the numbers of those with a number that isn't fake.
 numbers() {
-  grep -noE '[0-9]{6,}' | grep -v ':000' | cut -d: -f1 | uniq
+  grep -anoE '[0-9]{6,}' | grep -vE ":$fake\$" | cut -d: -f1 | uniq
 }
 
 # The same for a list of paths, where a number can also be spelled out.
 numbers_in_names() {
-  tr -d ' +.()_-' | numbers
+  tr -cd '0-9/\n' | numbers
 }
 
 # Prints the path $1 without `./`, and without what may not be printed.
 shown() {
   if printf '%s\n' "$1" | grep -qE "$key"; then
     echo "(a name with an x-api-key)"
-  elif [ -n "$(printf '%s\n' "$1" | numbers_in_names)" ]; then
-    printf '%s\n' "${1#./}" | sed 's/[0-9]/#/g'
-  else
-    printf '%s\n' "${1#./}"
+    return
   fi
+  name=${1#./}
+  if [ -n "$(printf '%s\n' "$name" | numbers_in_names)" ]; then
+    name=$(printf '%s\n' "$name" | sed 's/[0-9]/#/g')
+  fi
+  printf '%s\n' "$name" | sed 's/[^ -~]/?/g'
 }
 
 # Whether the path $1 is in a folder with a manifest.json, at any height.
@@ -78,24 +99,39 @@ in_recording() {
   return 1
 }
 
-# Prints one line per problem in the file $1.
+# Prints one line per problem in the file $1, which is `recorded` or
+# `synthetic` ($2).
 scan() {
-  if ! text=$(sed -E -e "$time_field" -e "$masked_key" "$1" 2>/dev/null); then
+  if [ "$2" = synthetic ]; then
+    # Twice, because a match takes the character after it.
+    rules="$no_made_up; $no_made_up"
+  else
+    rules="s/$thumbs_up//g"
+  fi
+  if ! text=$(sed -E -e "$time_field" -e "$masked_key" -e "$rules" "$1" 2>/dev/null); then
     echo "FAIL  $(shown "$1"): can't be read"
     return
   fi
   for line in $(printf '%s\n' "$text" | numbers); do
-    echo "FAIL  $(shown "$1"):$line: a number of 6 or more digits that doesn't start with 000"
+    echo "FAIL  $(shown "$1"):$line: a number of 6 or more digits that isn't a fake"
   done
-  for line in $(printf '%s\n' "$text" | grep -nE "$key" | cut -d: -f1); do
+  for line in $(printf '%s\n' "$text" | grep -anE "$key" | cut -d: -f1); do
     echo "FAIL  $(shown "$1"):$line: an x-api-key value"
+  done
+  [ "$2" = recorded ] || return 0
+  for line in $(printf '%s\n' "$text" | grep -anE '[^ -~]' | cut -d: -f1); do
+    echo "FAIL  $(shown "$1"):$line: a character the recorder never writes (a name, other digits or binary data)"
+  done
+  spelled=$(printf '%s\n' "$text" | sed -E -e "$no_fakes" -e "$no_fakes" -e "$no_dates")
+  for line in $(printf '%s\n' "$spelled" | grep -anE '[0-9]([ .()/+-]*[0-9]){6,}' | cut -d: -f1); do
+    echo "FAIL  $(shown "$1"):$line: 7 or more digits with spaces or dashes between them"
   done
 }
 
 # Lists what `find` finds outside generated/. Its own messages would print
 # names that nobody has checked yet.
 list() {
-  find . -path ./generated -prune -o "$@" -print 2>/dev/null
+  find . -path ./generated -type d -prune -o "$@" -print 2>/dev/null
 }
 
 if ! all=$(list -name '*') || ! files=$(list -type f) || ! folders=$(list -type d) ||
@@ -112,6 +148,9 @@ check_names() {
   if printf '%s\n' "$all" | grep -qE "$key"; then
     echo "FAIL  a file or folder has an x-api-key in its name"
   fi
+  for line in $(printf '%s\n' "$all" | grep -anE '[^ -~]' | cut -d: -f1); do
+    echo "FAIL  $(shown "$(printf '%s\n' "$all" | sed -n "${line}p")"): a character in the name that isn't ASCII"
+  done
 }
 
 check_links() {
@@ -139,9 +178,15 @@ check_files() {
   [ -n "$files" ] || return 0
   printf '%s\n' "$files" | sort | while IFS= read -r path; do
     case $path in
-      ./README.md) ;;
-      ./events/* | ./voice/*) if in_recording "$path"; then scan "$path"; fi ;;
-      *) scan "$path" ;;
+      ./README.md | ./.DS_Store | */.DS_Store) ;;
+      ./events/* | ./voice/*)
+        if in_recording "$path"; then
+          scan "$path" recorded
+        else
+          scan "$path" synthetic
+        fi
+        ;;
+      *) scan "$path" recorded ;;
     esac
   done
 }

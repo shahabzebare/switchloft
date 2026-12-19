@@ -33,9 +33,11 @@ rendered JPEG for `image/jpeg`, and a short text for every other type, so
 voice notes fetched from the mock don't decode. The generated files are not
 served from disk.
 
-`just check-fixtures` treats every other file and folder here as recorded, at
-any depth: no real number in it or in its name, and no links. A new folder of
-synthetic data with such numbers has to be named in
-`tools/checks/check-fixtures.sh`.
+`just check-fixtures` treats every file and folder here as recorded, at any
+depth, except `generated/` and this file: no real number in it or in its name,
+nothing but ASCII, and no links. `events/` and `voice/` are checked more
+loosely, for numbers and keys, and may hold only the made-up numbers that
+`make_synthetic.py` writes. A new folder of synthetic data, or new made-up
+numbers, have to be named in `tools/checks/check-fixtures.sh`.
 
 Everything committed under `tools/fixtures/` stays under 1 MB.

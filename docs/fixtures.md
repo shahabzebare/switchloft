@@ -101,7 +101,7 @@ From your own phone:
 
 The scrubber and the checks can't know what a person would recognise. Read every file before it is committed.
 
-1. Run the check. CI runs it too, and it must say `OK`. It looks for numbers of 6 or more digits and for API keys in every recorded file and in its name, and accepts no links. It can't tell a name from a word:
+1. Run the check. CI runs it too. Its last line must say `OK` and count your recorder folders. It fails on a number of 6 or more digits that isn't a fake, on 7 or more digits with spaces or dashes between them, on an `x-api-key` value and on anything but ASCII, in every recorded file and in its name, and on any link. It can't tell a name in Latin letters from a word:
 
    ```sh
    just check-fixtures
