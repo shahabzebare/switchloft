@@ -1,8 +1,10 @@
 //! The `reactions` table: each person's emoji on a message, one per message
 //! and reactor (spec M3-05, R7; research receiving §4.4).
 
+use rusqlite::Row;
 use waha_types::ChatId;
 
+use crate::repo::corrupt;
 use crate::repo::messages::MessagePk;
 use crate::{ReadConn, StoreError, WriteConn};
 
@@ -21,6 +23,17 @@ pub struct Reaction {
     pub ts: Option<i64>,
 }
 
+/// A reactor's row is written only when it changes, so the same reaction
+/// again counts as no change.
+const UPSERT: &str = "INSERT INTO reactions (message_pk, sender_id, emoji, ts) VALUES (?1, ?2, ?3, ?4) \
+     ON CONFLICT (message_pk, sender_id) DO UPDATE SET emoji = excluded.emoji, ts = excluded.ts \
+     WHERE reactions.emoji IS NOT excluded.emoji OR reactions.ts IS NOT excluded.ts";
+
+const REMOVE: &str = "DELETE FROM reactions WHERE message_pk = ?1 AND sender_id = ?2";
+
+const LIST: &str = "SELECT sender_id, emoji, ts FROM reactions WHERE message_pk = ?1 \
+     ORDER BY ts, sender_id";
+
 /// Stores the reactor's emoji on the message, replacing the one they had.
 /// Returns whether the row is new or changed.
 ///
@@ -28,8 +41,13 @@ pub struct Reaction {
 ///
 /// A foreign key violation when no message has `pk`, or any SQLite error.
 pub fn set(conn: &WriteConn<'_>, pk: MessagePk, reaction: &Reaction) -> Result<bool, StoreError> {
-    let _ = (conn, pk, reaction);
-    Ok(false)
+    let changed = conn.inner.prepare_cached(UPSERT)?.execute(rusqlite::params![
+        pk.get(),
+        reaction.sender_id.to_string(),
+        reaction.emoji,
+        reaction.ts
+    ])?;
+    Ok(changed > 0)
 }
 
 /// Removes the reactor's reaction from the message. Returns whether there
@@ -39,8 +57,11 @@ pub fn set(conn: &WriteConn<'_>, pk: MessagePk, reaction: &Reaction) -> Result<b
 ///
 /// Any SQLite error.
 pub fn remove(conn: &WriteConn<'_>, pk: MessagePk, sender_id: &ChatId) -> Result<bool, StoreError> {
-    let _ = (conn, pk, sender_id);
-    Ok(false)
+    let removed = conn
+        .inner
+        .prepare_cached(REMOVE)?
+        .execute(rusqlite::params![pk.get(), sender_id.to_string()])?;
+    Ok(removed > 0)
 }
 
 /// The message's reactions, oldest first, then by reactor.
@@ -50,8 +71,27 @@ pub fn remove(conn: &WriteConn<'_>, pk: MessagePk, sender_id: &ChatId) -> Result
 /// [`StoreError::Corrupt`] when a stored id doesn't decode, or any SQLite
 /// error.
 pub fn list(conn: &ReadConn<'_>, pk: MessagePk) -> Result<Vec<Reaction>, StoreError> {
-    let _ = (conn, pk);
-    Ok(Vec::new())
+    let rows = conn
+        .inner
+        .prepare_cached(LIST)?
+        .query_map([pk.get()], raw)?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(sender_id, emoji, ts)| {
+            let sender_id =
+                ChatId::parse(&sender_id).map_err(|_| corrupt("reactions", "sender_id"))?;
+            Ok(Reaction {
+                sender_id,
+                emoji,
+                ts,
+            })
+        })
+        .collect()
+}
+
+/// A row as SQLite returns it.
+fn raw(row: &Row<'_>) -> rusqlite::Result<(String, String, Option<i64>)> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
 }
 
 #[cfg(test)]

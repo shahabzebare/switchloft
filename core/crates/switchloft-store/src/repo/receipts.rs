@@ -1,9 +1,11 @@
 //! The `receipts` table: how far a message got for each member of a group
 //! (spec M3-05, R4; research receiving §4.3).
 
+use rusqlite::{OptionalExtension, Row};
 use waha_types::{Ack, ChatId};
 
 use crate::repo::messages::MessagePk;
+use crate::repo::{ack_from_column, corrupt};
 use crate::{ReadConn, StoreError, WriteConn};
 
 /// One member's ack of a message in a group.
@@ -20,6 +22,14 @@ pub struct Receipt {
     pub ts: Option<i64>,
 }
 
+const STORED_ACK: &str = "SELECT ack FROM receipts WHERE message_pk = ?1 AND participant = ?2";
+
+const UPSERT: &str = "INSERT INTO receipts (message_pk, participant, ack, ts) VALUES (?1, ?2, ?3, ?4) \
+     ON CONFLICT (message_pk, participant) DO UPDATE SET ack = excluded.ack, ts = excluded.ts";
+
+const LIST: &str =
+    "SELECT participant, ack, ts FROM receipts WHERE message_pk = ?1 ORDER BY participant";
+
 /// Stores a member's ack of the message. Like a message's own ack, it never
 /// moves backwards: the stored one is [`Ack::merge`]d with the new one, and
 /// a receipt that doesn't raise it changes nothing. Returns whether the row
@@ -31,8 +41,26 @@ pub struct Receipt {
 /// [`StoreError::Corrupt`] when the stored ack doesn't decode, or any SQLite
 /// error.
 pub fn record(conn: &WriteConn<'_>, pk: MessagePk, receipt: &Receipt) -> Result<bool, StoreError> {
-    let _ = (conn, pk, receipt);
-    Ok(false)
+    let participant = receipt.participant.to_string();
+    // One writer, inside one operation: nothing changes the row between
+    // this read and the write below.
+    let stored: Option<i64> = conn
+        .inner
+        .prepare_cached(STORED_ACK)?
+        .query_row(rusqlite::params![pk.get(), participant], |row| row.get(0))
+        .optional()?;
+    let stored = ack_from_column(stored, "receipts")?;
+    let ack = stored.map_or(receipt.ack, |stored| stored.merge(receipt.ack));
+    if stored == Some(ack) {
+        return Ok(false);
+    }
+    conn.inner.prepare_cached(UPSERT)?.execute(rusqlite::params![
+        pk.get(),
+        participant,
+        ack.code(),
+        receipt.ts
+    ])?;
+    Ok(true)
 }
 
 /// The message's receipts, by member.
@@ -42,8 +70,28 @@ pub fn record(conn: &WriteConn<'_>, pk: MessagePk, receipt: &Receipt) -> Result<
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn list(conn: &ReadConn<'_>, pk: MessagePk) -> Result<Vec<Receipt>, StoreError> {
-    let _ = (conn, pk);
-    Ok(Vec::new())
+    let rows = conn
+        .inner
+        .prepare_cached(LIST)?
+        .query_map([pk.get()], raw)?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(participant, ack, ts)| {
+            let participant =
+                ChatId::parse(&participant).map_err(|_| corrupt("receipts", "participant"))?;
+            let ack = Ack::from_code(ack).ok_or_else(|| corrupt("receipts", "ack"))?;
+            Ok(Receipt {
+                participant,
+                ack,
+                ts,
+            })
+        })
+        .collect()
+}
+
+/// A row as SQLite returns it.
+fn raw(row: &Row<'_>) -> rusqlite::Result<(String, i64, Option<i64>)> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
 }
 
 #[cfg(test)]

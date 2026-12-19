@@ -24,6 +24,10 @@ const UPSERT: &str = "INSERT INTO message_search (pk, sender_name, body_norm, se
      OR message_search.body_norm IS NOT excluded.body_norm \
      OR message_search.sender_norm IS NOT excluded.sender_norm";
 
+/// Removes a message's row; the delete trigger takes its words out of
+/// `messages_fts`.
+const REMOVE: &str = "DELETE FROM message_search WHERE pk = ?1";
+
 /// The sender name indexed for a message.
 const SENDER: &str = "SELECT sender_name FROM message_search WHERE pk = ?1";
 
@@ -54,8 +58,9 @@ const REMOVE_MARKER: &str = "DELETE FROM settings WHERE key = ?1";
 /// any other text would change what is found after the next rebuild.
 /// Messages stored without being indexed are only found after a rebuild.
 ///
-/// A revoke needs nothing here: [`search`](crate::search::search) leaves
-/// out messages whose `revoked` flag is set, whatever their row holds.
+/// [`search`](crate::search::search) leaves out messages whose `revoked`
+/// flag is set, whatever their row holds. A revoke also takes the row out
+/// with [`remove_message`].
 ///
 /// # Errors
 ///
@@ -103,7 +108,7 @@ pub fn index_body(
 ///
 /// Any SQLite error.
 pub fn remove_message(conn: &WriteConn<'_>, pk: MessagePk) -> Result<(), StoreError> {
-    let _ = (conn, pk);
+    conn.inner.prepare_cached(REMOVE)?.execute([pk.get()])?;
     Ok(())
 }
 
