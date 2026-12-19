@@ -95,6 +95,10 @@ struct Inner {
     store: Store,
     events: mpsc::Sender<UiEvent>,
     lookups: Lookups,
+    /// How many store writes learning pairs has queued: each one waits for
+    /// the writer's batch window, so tests count them.
+    #[cfg(test)]
+    writes: std::sync::atomic::AtomicUsize,
 }
 
 impl fmt::Debug for Normalizer {
@@ -114,6 +118,8 @@ impl Normalizer {
                 store,
                 events,
                 lookups: Lookups::default(),
+                #[cfg(test)]
+                writes: std::sync::atomic::AtomicUsize::new(0),
             }),
         }
     }
@@ -328,6 +334,10 @@ impl Normalizer {
         if news.is_empty() {
             return Ok(Vec::new());
         }
+        #[cfg(test)]
+        self.inner
+            .writes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (inner, session) = (Arc::clone(&self.inner), session.clone());
         // A task of its own: the write commits even when the caller stops
         // waiting, so its events must be sent even then.
@@ -345,6 +355,14 @@ impl Normalizer {
         tokio::spawn(task.in_current_span())
             .await
             .unwrap_or(Err(NormalizeError::TaskFailed))
+    }
+}
+
+#[cfg(test)]
+impl Normalizer {
+    /// How many store writes learning pairs has queued so far.
+    pub(crate) fn writes(&self) -> usize {
+        self.inner.writes.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

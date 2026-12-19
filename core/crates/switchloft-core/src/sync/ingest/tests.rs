@@ -695,6 +695,38 @@ async fn a_gows_sender_alt_is_learned_before_the_message_is_filed() {
     assert_eq!(chats, [CONTACT]);
 }
 
+/// R2 with #66, Plan §4.5: the new pairs a batch carries are learned in one
+/// write for the session, not one each. Every write waits for the store's
+/// 16 ms window, and live events wait behind it.
+#[tokio::test]
+async fn the_new_pairs_of_a_batch_are_learned_in_one_write() {
+    let h = Harness::new().await;
+    let from = |n: u32, bare: &str| {
+        wa_message(json!({
+            "id": format!("false_{GROUP}_{bare}"), "timestamp": 42, "from": GROUP,
+            "participant": format!("10000000000005{n}@lid"),
+            "_data": { "Info": { "SenderAlt": format!("5555555555{n}@s.whatsapp.net") } },
+        }))
+    };
+    let messages = vec![
+        from(1, "SA1"),
+        from(2, "SA2"),
+        from(3, "SA3"),
+        from(1, "SA4"),
+    ];
+    h.page(Origin::History, messages).await;
+    assert_eq!(h.normalizer.writes(), 1, "one write for three new pairs");
+    for (n, bare) in [(1, "SA1"), (2, "SA2"), (3, "SA3"), (1, "SA4")] {
+        let row = h
+            .message(&format!("false_{GROUP}_{bare}"))
+            .await
+            .expect("stored")
+            .message;
+        let phone = chat_id(&format!("5555555555{n}@c.us"));
+        assert_eq!(row.sender_id, Some(phone), "{bare} under the phone id");
+    }
+}
+
 /// R2: messages, the chat's last message and the search index are written
 /// together. The chat points at its newest message: an older one from
 /// history doesn't move it back.
