@@ -52,6 +52,7 @@ pub(crate) fn reconcile(
         };
         let mut row = listed_row(row, &info);
         if let Some(account) = info.me.as_ref().and_then(Account::of) {
+            // The data is the list's, which names this account.
             account.log_in(conn, &mut row)?;
         }
         events.extend(put(conn, stored.as_ref(), &row)?);

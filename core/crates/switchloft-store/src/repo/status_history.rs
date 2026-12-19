@@ -10,6 +10,10 @@
 //!
 //! Newest first means by `ts_ms`, and rows with the same `ts_ms` by the order
 //! they were stored in: the last one stored is the newest.
+//!
+//! What a change brought can belong to who was logged in then, such as the
+//! restrictions of `WORKING`. When someone else logs in, [`forget_data`]
+//! drops it, and the change stays (R7).
 
 use std::fmt;
 
@@ -46,21 +50,15 @@ const NEWEST: &str = concat!(
      ORDER BY ts_ms DESC, pk DESC LIMIT ?3"
 );
 
-/// Red stub (spec M2-03, R7): the old query.
-const NEWEST_OF: &str = NEWEST_WITH_DATA;
-
-/// Red stub (spec M2-03, R7): a query that uses the index, and changes
-/// nothing.
-const FORGET_DATA: &str = "SELECT pk FROM session_status_history \
-     WHERE server_id = ?1 AND session = ?2 AND status = ?3";
-
-const NEWEST_WITH_DATA: &str = concat!(
+const NEWEST_OF: &str = concat!(
     "SELECT ",
     change_columns!(),
-    " FROM session_status_history \
-     WHERE server_id = ?1 AND session = ?2 AND status = ?3 AND data_json IS NOT NULL \
+    " FROM session_status_history WHERE server_id = ?1 AND session = ?2 AND status = ?3 \
      ORDER BY ts_ms DESC, pk DESC LIMIT 1"
 );
+
+const FORGET_DATA: &str = "UPDATE session_status_history SET data_json = NULL \
+     WHERE server_id = ?1 AND session = ?2 AND status = ?3 AND data_json IS NOT NULL";
 
 /// What told the app about a status (R1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -201,38 +199,8 @@ pub fn newest_of(
     session: &SessionKey,
     status: &SessionStatus,
 ) -> Result<Option<StatusChange>, StoreError> {
-    // Red stub (spec M2-03, R7): the old query.
-    newest_with_data(conn, session, status)
-}
-
-/// Forgets what the session's rows with `status` brought: their data goes,
-/// the changes stay.
-///
-/// # Errors
-///
-/// Any SQLite error.
-pub fn forget_data(
-    _conn: &WriteConn<'_>,
-    _session: &SessionKey,
-    _status: &SessionStatus,
-) -> Result<(), StoreError> {
-    // Red stub (spec M2-03, R7).
-    Ok(())
-}
-
-/// The session's newest row with `status` that has data, if any.
-///
-/// # Errors
-///
-/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
-/// error.
-pub fn newest_with_data(
-    conn: &ReadConn<'_>,
-    session: &SessionKey,
-    status: &SessionStatus,
-) -> Result<Option<StatusChange>, StoreError> {
     conn.inner
-        .prepare_cached(NEWEST_WITH_DATA)?
+        .prepare_cached(NEWEST_OF)?
         .query_row(
             rusqlite::params![session.server.to_string(), session.name, status.as_str()],
             RawChange::from_row,
@@ -240,6 +208,27 @@ pub fn newest_with_data(
         .optional()?
         .map(RawChange::decode)
         .transpose()
+}
+
+/// Forgets what the session's rows with `status` brought: their data goes,
+/// the changes stay. For data that belonged to who was logged in then, such
+/// as the restrictions of `WORKING`, when someone else is now (spec M2-03,
+/// R7).
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn forget_data(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    status: &SessionStatus,
+) -> Result<(), StoreError> {
+    // Not cached: it runs when another account logs in, which is rare.
+    conn.inner.execute(
+        FORGET_DATA,
+        rusqlite::params![session.server.to_string(), session.name, status.as_str()],
+    )?;
+    Ok(())
 }
 
 /// A row as SQLite returns it, before decoding.

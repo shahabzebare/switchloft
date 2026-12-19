@@ -1,5 +1,5 @@
--- Schema v6 (spec M2-03, R1 and R6): each session's status history, and two
--- more things WAHA says about a session.
+-- Schema v6 (spec M2-03, R1, R6 and R7): each session's status history, and
+-- three more things WAHA says about a session.
 --
 -- The history has one row for each status a session went into, and when. A
 -- row comes from a session.status event (`event`), from the last few changes
@@ -24,5 +24,6 @@ CREATE TABLE session_status_history (
 CREATE INDEX session_status_history_by_session_ts
     ON session_status_history (server_id, session, ts_ms, pk);
 
-ALTER TABLE sessions ADD COLUMN me_jid TEXT;          -- the account's id with its device number
-ALTER TABLE sessions ADD COLUMN assigned_worker TEXT; -- the WAHA worker that runs the session
+ALTER TABLE sessions ADD COLUMN me_jid TEXT;               -- the account's id with its device number
+ALTER TABLE sessions ADD COLUMN assigned_worker TEXT;      -- the WAHA worker that runs the session
+ALTER TABLE sessions ADD COLUMN me_restrictions_json TEXT; -- me.reachoutTimelock and me.messageCapping, in WAHA's shape

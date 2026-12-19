@@ -41,7 +41,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use switchloft_store::repo::accounts;
 use switchloft_store::repo::sessions::{self, Session};
-use switchloft_store::repo::settings;
+use switchloft_store::repo::{settings, status_history};
 use switchloft_store::{ReadConn, StoreError, WriteConn};
 use waha_types::{
     ChatId, MeInfo, MessageCapping, ReachoutTimelock, ServerId, SessionKey, SessionStatus,
@@ -499,6 +499,10 @@ struct Account {
     pushname: Option<String>,
     /// The id with the device number, as sent (spec M2-03, R6).
     jid: Option<String>,
+    /// `me.reachoutTimelock`, once WAHA has seen one (spec M2-03, R7).
+    reachout_timelock: Option<ReachoutTimelock>,
+    /// `me.messageCapping`, once WAHA has seen it.
+    message_capping: Option<MessageCapping>,
 }
 
 impl Account {
@@ -515,6 +519,8 @@ impl Account {
             lid,
             pushname: me.push_name.clone(),
             jid: me.jid.clone(),
+            reachout_timelock: me.reachout_timelock.clone(),
+            message_capping: me.message_capping.clone(),
         })
     }
 
@@ -528,36 +534,53 @@ impl Account {
 
     /// The account in a row.
     fn stored(row: &Session) -> Option<Self> {
+        let (reachout_timelock, message_capping) =
+            restrictions_in(row.me_restrictions_json.as_deref());
         Some(Self {
             id: row.me_id.clone()?,
             lid: row.me_lid.clone(),
             pushname: row.me_pushname.clone(),
             jid: row.me_jid.clone(),
+            reachout_timelock,
+            message_capping,
         })
     }
 
     /// Makes what is stored under the session's name this account's: the chats
     /// and messages of another one are kept apart from here on, and come back
-    /// with it (spec M1-15b, R2).
-    fn claim(&self, conn: &WriteConn<'_>, session: &SessionKey) -> Result<(), StoreError> {
-        if accounts::claim(conn, session, &self.id, self.lid.as_ref())? {
+    /// with it (spec M1-15b, R2). Returns whether that is another account than
+    /// before.
+    fn claim(&self, conn: &WriteConn<'_>, session: &SessionKey) -> Result<bool, StoreError> {
+        let is_another = accounts::claim(conn, session, &self.id, self.lid.as_ref())?;
+        if is_another {
             let server = session.server;
             tracing::info!(%server, "a session has another account, the old one's chats are kept apart");
         }
-        Ok(())
+        Ok(is_another)
     }
 
     /// Writes the account into a row, and [claims](Self::claim) what is stored
     /// for the session. Both are one write, so nobody sees one account with
     /// the other's chats.
-    fn log_in(&self, conn: &WriteConn<'_>, row: &mut Session) -> Result<(), StoreError> {
-        self.claim(conn, &row.key)?;
+    ///
+    /// The restrictions are an account's too (spec M2-03, R7). When this is
+    /// another account than before, what the old one's `WORKING` brought
+    /// leaves the status history, so that the detail never shows it for this
+    /// one. Returns whether it is another account: the data of a `WORKING`
+    /// row is then the old one's, unless it came with this account.
+    fn log_in(&self, conn: &WriteConn<'_>, row: &mut Session) -> Result<bool, StoreError> {
+        let is_another = self.claim(conn, &row.key)?;
+        if is_another {
+            status_history::forget_data(conn, &row.key, &SessionStatus::Working)?;
+        }
         self.apply_to(row);
-        Ok(())
+        Ok(is_another)
     }
 
-    /// Some events leave the LID, the phone number, the name or the jid out:
-    /// for the same account the stored ones still stand.
+    /// Some events leave the LID, the phone number, the name, the jid or a
+    /// restriction out: for the same account the stored ones still stand.
+    /// `me` names a restriction only once WAHA has seen one (research
+    /// sessions §4.4), and a WAHA that restarted hasn't yet.
     fn apply_to(&self, row: &mut Session) {
         let mut account = self.clone();
         if let Some(stored) = Self::stored(row).filter(|stored| stored.is_same(self)) {
@@ -567,11 +590,15 @@ impl Account {
             account.lid = account.lid.or(stored.lid);
             account.pushname = account.pushname.or(stored.pushname);
             account.jid = account.jid.or(stored.jid);
+            account.reachout_timelock = account.reachout_timelock.or(stored.reachout_timelock);
+            account.message_capping = account.message_capping.or(stored.message_capping);
         }
+        let restrictions = restrictions(account.reachout_timelock, account.message_capping, None);
         row.me_id = Some(account.id);
         row.me_lid = account.lid;
         row.me_pushname = account.pushname;
         row.me_jid = account.jid;
+        row.me_restrictions_json = restrictions.to_json().map(|json| json.to_string());
     }
 }
 
@@ -591,6 +618,21 @@ fn data_json(status: &SessionStatus, data: StatusData, me: Option<&MeInfo>) -> O
         data => data,
     };
     data.to_json().map(|json| json.to_string())
+}
+
+/// The restrictions in stored `WORKING` data, or in what is stored of `me`'s.
+/// Text that isn't JSON has none.
+pub(super) fn restrictions_in(
+    data_json: Option<&str>,
+) -> (Option<ReachoutTimelock>, Option<MessageCapping>) {
+    let data = data_json.and_then(|json| serde_json::from_str(json).ok());
+    match StatusData::from_parts(&SessionStatus::Working, data) {
+        StatusData::Working {
+            reachout_timelock,
+            message_capping,
+        } => (reachout_timelock, message_capping),
+        _ => (None, None),
+    }
 }
 
 /// What comes with `WORKING`: the given restrictions, and from `me` the ones

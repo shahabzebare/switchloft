@@ -14,7 +14,8 @@ use crate::{ReadConn, StoreError, WriteConn};
 macro_rules! session_columns {
     () => {
         "server_id, name, status, status_data_json, me_id, me_lid, me_pushname, metadata_json, \
-         config_json, config_hash, color, last_activity_at, status_at, me_jid, assigned_worker"
+         config_json, config_hash, color, last_activity_at, status_at, me_jid, assigned_worker, \
+         me_restrictions_json"
     };
 }
 
@@ -23,14 +24,15 @@ macro_rules! session_columns {
 const UPSERT: &str = concat!(
     "INSERT INTO sessions (",
     session_columns!(),
-    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
      ON CONFLICT (server_id, name) DO UPDATE SET \
      status = excluded.status, status_data_json = excluded.status_data_json, \
      me_id = excluded.me_id, me_lid = excluded.me_lid, me_pushname = excluded.me_pushname, \
      metadata_json = excluded.metadata_json, config_json = excluded.config_json, \
      config_hash = excluded.config_hash, \
      last_activity_at = excluded.last_activity_at, status_at = excluded.status_at, \
-     me_jid = excluded.me_jid, assigned_worker = excluded.assigned_worker"
+     me_jid = excluded.me_jid, assigned_worker = excluded.assigned_worker, \
+     me_restrictions_json = excluded.me_restrictions_json"
 );
 
 const SET_COLOR: &str = "UPDATE sessions SET color = ?3 WHERE server_id = ?1 AND name = ?2";
@@ -191,6 +193,7 @@ pub fn upsert(conn: &WriteConn<'_>, session: &Session) -> Result<(), StoreError>
             session.status_at,
             session.me_jid,
             session.assigned_worker,
+            session.me_restrictions_json,
         ])?;
     Ok(())
 }
@@ -344,6 +347,7 @@ struct RawSession {
     status_at: Option<i64>,
     me_jid: Option<String>,
     assigned_worker: Option<String>,
+    me_restrictions_json: Option<String>,
 }
 
 impl RawSession {
@@ -364,6 +368,7 @@ impl RawSession {
             status_at: row.get(12)?,
             me_jid: row.get(13)?,
             assigned_worker: row.get(14)?,
+            me_restrictions_json: row.get(15)?,
         })
     }
 
@@ -393,7 +398,7 @@ impl RawSession {
             last_activity_at: self.last_activity_at,
             me_jid: self.me_jid,
             assigned_worker: self.assigned_worker,
-            me_restrictions_json: None,
+            me_restrictions_json: self.me_restrictions_json,
         })
     }
 }

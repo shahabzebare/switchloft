@@ -15,6 +15,8 @@ use waha_types::{
     SessionStatus, StatusData, Tier, WahaVersion,
 };
 
+use super::restrictions_in;
+
 /// How many changes of the status the detail has, the newest first (R6).
 pub const DETAIL_HISTORY: usize = 20;
 
@@ -51,10 +53,10 @@ pub struct SessionDetail {
     /// The WAHA worker that runs the session, as the last list of sessions
     /// said.
     pub assigned_worker: Option<String>,
-    /// The reach-out timelock, from the newest `WORKING` data that has any,
-    /// which holds `me`'s when the event names none (R7).
+    /// The reach-out timelock, from the latest `WORKING` data, or else from
+    /// the account's `me` (R7).
     pub timelock: Option<ReachoutTimelock>,
-    /// The message capping, from the same data.
+    /// The message capping, the same way.
     pub capping: Option<MessageCapping>,
     /// Why the session failed, while its status is `FAILED` and the engine
     /// said why (GOWS only).
@@ -170,6 +172,7 @@ pub(crate) fn read(
         config_hash: _,
         // In `timelock`, `capping` and `failure`.
         status_data_json: _,
+        // In `timelock` and `capping`.
         me_restrictions_json: _,
     } = row;
     Ok(Some(SessionDetail {
@@ -196,26 +199,26 @@ pub(crate) fn read(
     }))
 }
 
-/// The restrictions of the newest `WORKING` data that has any (R7): the
-/// row's while it is `WORKING`, or else the history's. Either holds `me`'s
-/// restrictions where the event named none: they are stored that way.
+/// The restrictions (R7): those of the latest `WORKING` data, which is the
+/// row's while it is `WORKING`, or else the newest `WORKING` change's in the
+/// history, also when it brought none. What that data doesn't name comes
+/// from the account's `me`, whatever the status.
+///
+/// Neither reaches back to another account: when one logs in, what the old
+/// one's `WORKING` brought goes, and `me` is the current one's.
 fn restrictions(
     conn: &ReadConn<'_>,
     row: &Session,
 ) -> Result<(Option<ReachoutTimelock>, Option<MessageCapping>), StoreError> {
     let working = SessionStatus::Working;
-    let data = match &row.status_data_json {
-        Some(data) if row.status == working => Some(data.clone()),
-        _ => status_history::newest_with_data(conn, &row.key, &working)?
-            .and_then(|change| change.data_json),
+    let data = if row.status == working {
+        row.status_data_json.clone()
+    } else {
+        status_history::newest_of(conn, &row.key, &working)?.and_then(|change| change.data_json)
     };
-    Ok(match typed(&working, data.as_deref()) {
-        StatusData::Working {
-            reachout_timelock,
-            message_capping,
-        } => (reachout_timelock, message_capping),
-        _ => (None, None),
-    })
+    let (timelock, capping) = restrictions_in(data.as_deref());
+    let (me_timelock, me_capping) = restrictions_in(row.me_restrictions_json.as_deref());
+    Ok((timelock.or(me_timelock), capping.or(me_capping)))
 }
 
 /// A change of the history, with the event of a GOWS reason.

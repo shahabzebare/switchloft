@@ -77,6 +77,7 @@ pub(super) fn store(
     row.status_data_json = data_json.clone();
     row.status_at = Some(at);
     if let Some(account) = account {
+        // The data is this event's, which came with this account.
         account.log_in(conn, &mut row)?;
     }
     let told = put(conn, stored.as_ref(), &row)?;
@@ -87,6 +88,10 @@ pub(super) fn store(
 /// Stores the account an event names (R5). A session that isn't stored stays
 /// that way: its first `session.status` brings the account along. Chats are
 /// stored under its name even so, and they are this account's from now on.
+///
+/// A `WORKING` session that has another account now keeps its status, but
+/// not what the old account's `WORKING` brought: its restrictions are that
+/// account's (spec M2-03, R7).
 pub(super) fn store_account(
     conn: &WriteConn<'_>,
     key: &SessionKey,
@@ -97,7 +102,9 @@ pub(super) fn store_account(
         return Ok(None);
     };
     let mut row = stored.clone();
-    account.log_in(conn, &mut row)?;
+    if account.log_in(conn, &mut row)? && row.status == SessionStatus::Working {
+        row.status_data_json = None;
+    }
     put(conn, Some(&stored), &row)
 }
 
