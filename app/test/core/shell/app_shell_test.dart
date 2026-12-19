@@ -155,6 +155,16 @@ void main() {
     expect(reached, AppDestination.values);
   });
 
+  testWidgets('Shift+Tab from a screen with nothing to focus reaches the '
+      'rail, from its end (R2)', (tester) async {
+    await pumpSwitchloft(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+    await tester.pump();
+    expect(_focusedItem(), AppDestination.settings);
+  });
+
   testWidgets('a focused rail item opens with Enter (R2)', (tester) async {
     final container = await pumpSwitchloft(tester);
     for (var i = 0; i < 20 && _focusedItem() != AppDestination.servers; i++) {

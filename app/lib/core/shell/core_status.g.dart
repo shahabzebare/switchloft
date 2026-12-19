@@ -8,15 +8,18 @@ part of 'core_status.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// The core's status, from its first list of servers and then its events.
+/// The core's status (`coreStatusProvider`): its first list of servers, then
+/// the server and error events that the [UiEventDispatcher] routes to it.
 
 @ProviderFor(CoreStatusNotifier)
 final coreStatusProvider = CoreStatusNotifierProvider._();
 
-/// The core's status, from its first list of servers and then its events.
+/// The core's status (`coreStatusProvider`): its first list of servers, then
+/// the server and error events that the [UiEventDispatcher] routes to it.
 final class CoreStatusNotifierProvider
     extends $NotifierProvider<CoreStatusNotifier, CoreStatus> {
-  /// The core's status, from its first list of servers and then its events.
+  /// The core's status (`coreStatusProvider`): its first list of servers, then
+  /// the server and error events that the [UiEventDispatcher] routes to it.
   CoreStatusNotifierProvider._()
     : super(
         from: null,
@@ -45,9 +48,10 @@ final class CoreStatusNotifierProvider
 }
 
 String _$coreStatusNotifierHash() =>
-    r'2121aa6ad6e143e91c31c6128ba519d3962b156f';
+    r'f3cf371f27cb2be2d6e6d4d76f0711af5d9b9757';
 
-/// The core's status, from its first list of servers and then its events.
+/// The core's status (`coreStatusProvider`): its first list of servers, then
+/// the server and error events that the [UiEventDispatcher] routes to it.
 
 abstract class _$CoreStatusNotifier extends $Notifier<CoreStatus> {
   CoreStatus build();
