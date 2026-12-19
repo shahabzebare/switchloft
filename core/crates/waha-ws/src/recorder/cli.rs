@@ -29,7 +29,8 @@ event and message kind, and stops when you press Enter. See docs/fixtures.md.
   --block-list FILE  your own list of phone numbers, one per line, each with
                      its country code (+964 750 ...), kept outside every Git
                      repository. A file that contains one is not written, also
-                     if the country code is missing there
+                     if the country code is missing there. Without its area
+                     code, a number may not be found
   --out DIR          write to DIR/<engine>/ instead
   -h, --help         show this help
 

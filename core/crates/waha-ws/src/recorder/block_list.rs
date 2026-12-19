@@ -114,7 +114,11 @@ impl BlockList {
         }
         // Separators go and everything else stays, so digits of two values
         // never come together.
-        let joined: String = text.chars().filter(|&c| !is_separator(c)).collect();
+        let joined: String = text
+            .chars()
+            .filter(|&c| !is_separator(c))
+            .map(|c| ascii_digit(c).unwrap_or(c))
+            .collect();
         self.0.iter().any(|number| joined.contains(number.as_str()))
     }
 }
@@ -134,10 +138,15 @@ const TWO_DIGIT_CODES: [&str; 44] = [
     "66", "81", "82", "84", "86", "90", "91", "92", "93", "94", "95", "98",
 ];
 
-/// What every form of a number has in common: its digits without the country
-/// code and without the 0 that stands for it at home (`0750 …`, `(0)20 …`).
-/// Whoever finds this in a text has found the longer forms too. A number too
-/// short for that keeps its country code.
+/// How many of a number's last digits are searched for. Some forms have a
+/// digit that others don't, in front of these: Brazil's mobile 9 and Mexico's
+/// 1 after +52.
+const LAST_DIGITS: usize = 8;
+
+/// What every form of a number has in common: its last [`LAST_DIGITS`]
+/// digits, without the country code and without the 0 that stands for it at
+/// home (`0750 …`, `(0)20 …`). Whoever finds this in a text has found the
+/// longer forms too. A number too short for that keeps its country code.
 ///
 /// `digits` has no 0 in front: `00` and `0` are dialled, not part of an id.
 fn shortest_form(digits: &str) -> &str {
@@ -151,13 +160,41 @@ fn shortest_form(digits: &str) -> &str {
     if local.len() < MIN_LOCAL_DIGITS {
         digits
     } else {
-        local
+        &local[local.len().saturating_sub(LAST_DIGITS)..]
     }
 }
 
-/// What people put between the digits of a phone number.
+/// What people put between the digits of a phone number: ASCII, `_` and `,`,
+/// thin and no-break spaces, dashes and the minus sign.
 fn is_separator(c: char) -> bool {
-    matches!(c, '+' | ' ' | '.' | '-' | '(' | ')' | '/')
+    matches!(
+        c,
+        '+' | ' '
+            | '.'
+            | '-'
+            | '('
+            | ')'
+            | '/'
+            | '_'
+            | ','
+            | '\u{a0}'
+            | '\u{2007}'
+            | '\u{2009}'
+            | '\u{202f}'
+            | '\u{2010}'..='\u{2015}' | '\u{2212}'
+    )
+}
+
+/// The ASCII digit for an Arabic, Persian or full-width one.
+fn ascii_digit(c: char) -> Option<char> {
+    let zero = match c {
+        '0'..='9' => return Some(c),
+        '\u{660}'..='\u{669}' => 0x660,
+        '\u{6f0}'..='\u{6f9}' => 0x6f0,
+        '\u{ff10}'..='\u{ff19}' => 0xff10,
+        _ => return None,
+    };
+    char::from_digit(u32::from(c) - zero, 10)
 }
 
 /// The top folder of the Git repository or linked worktree that holds `path`,

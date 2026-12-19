@@ -40,7 +40,7 @@ Media is never downloaded.
   - If the session you have was paired without the store, leave it as it is: create a new test session with the store on, and scan the QR code there.
 - [ ] You have a second phone, or a helper, and a small test group with that phone in it. At least one member must show up as `@lid`.
 - [ ] Optional but recommended: a **block list**, a text file with the phone numbers that must never appear, one per line. Put in your own number, the helper's and your family's. A file that contains one is not written.
-  - Write each number **with its country code**: `+964 750 123 4567`, not `0750 123 4567`. It is then also found as it is dialled at home, if it has at least 7 digits without the country code.
+  - Write each number **with its country code**: `+964 750 123 4567`, not `0750 123 4567`. It is then also found as it is dialled at home, if it has at least 7 digits without the country code, and with or without a digit that only some forms have, such as Brazil's mobile 9. A number written without its area code (`555-0143` for `+1 202 555 0143`) may not be found.
   - Keep it **outside this and every other Git repository**, for example in `~/switchloft-numbers.txt`. The recorder refuses a list inside one.
 
 Use a session with as few private chats as you can: the recorder sees everything that arrives while it runs.
