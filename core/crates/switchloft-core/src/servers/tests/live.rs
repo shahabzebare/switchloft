@@ -486,6 +486,39 @@ async fn a_sign_of_a_session_makes_the_next_empty_list_a_first_one() {
     }
 }
 
+/// R1 (M1-15b): an event that comes while an empty list is on its way may be
+/// newer than the list, as when WAHA starts a session just after it answered.
+/// So the next empty list is a first one again, and only the one after it
+/// deletes.
+#[tokio::test]
+async fn an_event_while_an_empty_list_is_on_its_way_is_a_sign_of_a_session() {
+    for with_a_status in [true, false] {
+        let mock = mock().await;
+        let app = App::start().await;
+        let (server, mut pump, _) = by_hand(&app, &mock).await;
+        resync(&mut pump, server.id).await;
+        for name in [SESSION, STOPPED_SESSION] {
+            mock.remove_session(name).expect("removes");
+        }
+        let names = app.names(server.id).await;
+        pump.handle(WsOutput::Signal(WsSignal::Connected { server: server.id }))
+            .await;
+        let event = if with_a_status {
+            status_event(SESSION, 1, status("STARTING"))
+        } else {
+            WsOutput::Event(Box::new(envelope()))
+        };
+        pump.handle(event).await;
+        within("the resync ends", pump.finish_resync()).await;
+        assert_eq!(app.names(server.id).await, names, "a first empty list");
+
+        resync(&mut pump, server.id).await;
+        assert_eq!(app.names(server.id).await, names, "status: {with_a_status}");
+        resync(&mut pump, server.id).await;
+        assert_eq!(app.names(server.id).await, [""; 0], "nothing since");
+    }
+}
+
 /// Note on M1-14: the old key saw one session, and the new one sees them all.
 #[tokio::test]
 async fn a_wider_key_brings_the_other_sessions() {
