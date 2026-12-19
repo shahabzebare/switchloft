@@ -10,6 +10,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/002_search.sql")),
     M::up(include_str!("migrations/003_server_insecure_http.sql")),
     M::up(include_str!("migrations/004_session_status_at.sql")),
+    M::up(include_str!("migrations/005_session_accounts.sql")),
 ];
 
 /// The migration set.
@@ -17,7 +18,7 @@ pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRAT
 
 /// The schema version of every open store: `user_version` after every
 /// migration.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 #[cfg(test)]
 mod tests {
@@ -254,7 +255,8 @@ mod tests {
     }
 
     /// AC1, R1, R3: an empty file migrates to the latest version and gets
-    /// every table: v1's, and v2's search tables (spec M1-11).
+    /// every table: v1's, v2's search tables (spec M1-11) and v5's accounts
+    /// (spec M1-15b).
     #[test]
     fn empty_file_migrates_to_the_latest_version() {
         let dir = TempDir::new("empty-file");
@@ -266,7 +268,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 4);
+        assert_eq!(MIGRATION_LIST.len(), 5);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -277,6 +279,7 @@ mod tests {
             .iter()
             .map(|(t, _)| *t)
             .chain(V2_TABLES.iter().copied())
+            .chain(["session_accounts"])
             .map(str::to_owned)
             .collect();
         assert_eq!(tables, expected);
@@ -863,6 +866,59 @@ mod tests {
         let dir = TempDir::new("snapshot-v4");
         let conn = migrated(&dir, 4);
         insta::assert_snapshot!("schema_v4", schema_text(&conn));
+    }
+
+    /// Spec M1-15b, R2: schema v5 adds `session_accounts`. What is stored for a
+    /// session belongs to the account its row names. A row without a plain
+    /// phone id says nothing: the next `me` does.
+    #[test]
+    fn migration_5_remembers_the_account_of_each_session() {
+        let dir = TempDir::new("v5-accounts");
+        let mut conn = migrated(&dir, 4);
+        insert_message(&conn, "A");
+        for (name, me_id, me_lid) in [
+            ("both", Some("1@c.us"), Some("9@lid")),
+            ("phone", Some("2@c.us"), None),
+            ("device", Some("3:12@c.us"), None),
+            ("lid", Some("8@lid"), None),
+            ("nobody", None, None),
+        ] {
+            conn.execute(
+                "INSERT INTO sessions (server_id, name, status, me_id, me_lid) \
+                 SELECT id, ?1, 'STOPPED', ?2, ?3 FROM servers",
+                [Some(name), me_id, me_lid],
+            )
+            .expect("inserts the session");
+        }
+        MIGRATIONS.to_version(&mut conn, 5).expect("migrates");
+        assert_eq!(
+            columns(&conn, "session_accounts"),
+            ["pk", "server_id", "name", "session", "pn", "lid"]
+        );
+        let rows = strings(
+            &conn,
+            "SELECT name || ' ' || session || ' ' || pn || ' ' || coalesce(lid, '-') \
+             FROM session_accounts ORDER BY name",
+        );
+        assert_eq!(rows, ["both both 1@c.us 9@lid", "phone phone 2@c.us -"]);
+        assert_eq!(
+            keys(&conn, "session_accounts"),
+            Keys {
+                primary: owned(&["pk"]),
+                unique: BTreeSet::from([owned(&["server_id", "session"])]),
+                indexes: BTreeSet::new(),
+            }
+        );
+        conn.execute("UPDATE session_accounts SET pn = NULL", [])
+            .expect_err("an account has at least one id");
+    }
+
+    /// Schema v5 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v5_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v5");
+        let conn = migrated(&dir, 5);
+        insta::assert_snapshot!("schema_v5", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

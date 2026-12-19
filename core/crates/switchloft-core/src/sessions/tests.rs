@@ -6,8 +6,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
+use switchloft_store::repo::chats::{self, Chat, ChatFilter};
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::{Store, StoreError};
+use tokio::sync::mpsc;
+use waha_api::ClientConfig;
 use waha_types::{Engine, ServerId, SessionStatusBody, Tier};
 
 use super::*;
@@ -148,6 +151,84 @@ impl Db {
             .expect("reads")
             .expect("the session is stored")
     }
+
+    /// Stores a chat of `default`, named after whose it is.
+    async fn add_chat(&self, name: &str) {
+        let chat = chat_named(self.key("default"), name);
+        self.write(move |conn| chats::upsert(conn, &chat)).await;
+    }
+
+    /// The names of the chats of `default`, which are the ones in the unified
+    /// inbox too.
+    async fn chats(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        for filter in [ChatFilter::Session(self.key("default")), ChatFilter::All] {
+            let page = self
+                .store
+                .read(move |conn| chats::page(conn, &filter, None, 100))
+                .await
+                .expect("reads");
+            let names = page.items.into_iter().filter_map(|stored| stored.chat.name);
+            found.push(names.collect::<Vec<_>>());
+        }
+        assert_eq!(found[0], found[1], "the session's, and all");
+        found.swap_remove(0)
+    }
+
+    /// What a socket's task does with the server's events, without a
+    /// socket. Its client's address is never dialled: only a resync asks the
+    /// server, and these tests start none. Keep the receiver: the UI's events
+    /// go there.
+    fn live(&self) -> (LiveSessions, mpsc::Receiver<UiEvent>) {
+        let (sender, events) = mpsc::channel(1024);
+        let url = "http://127.0.0.1:9".parse().expect("a URL");
+        let client = WahaClient::new(ClientConfig::new(url)).expect("a client");
+        let live = LiveSessions::new(
+            self.server,
+            KeyScope::Admin,
+            client,
+            Changes::new(self.store.clone(), sender.clone()),
+            Normalizer::new(self.store.clone(), sender),
+        );
+        (live, events)
+    }
+}
+
+/// Any event of `default` that names this account.
+fn event_of(me: Value) -> Envelope {
+    Envelope {
+        id: "evt_1".to_owned(),
+        timestamp: AT,
+        event: "presence.update".to_owned(),
+        session: "default".to_owned(),
+        metadata: None,
+        me: Some(self::me(me)),
+        engine: None,
+        environment: None,
+        payload: Event::Unknown {
+            event: "presence.update".to_owned(),
+            payload: Value::Null,
+        },
+    }
+}
+
+/// A chat with the same friend, whoever the account is.
+pub(crate) fn chat_named(session: SessionKey, name: &str) -> Chat {
+    Chat {
+        session,
+        chat_id: ChatId::parse("15550003333@c.us").expect("a chat id"),
+        name: Some(name.to_owned()),
+        avatar_media: None,
+        last_msg_pk: None,
+        last_ts: 1,
+        unread: 0,
+        unread_mentions: 0,
+        archived: false,
+        pinned: false,
+        muted_until: None,
+        draft: None,
+        raw_json: None,
+    }
 }
 
 fn me(me: Value) -> MeInfo {
@@ -183,6 +264,9 @@ fn capping(used: i64) -> Value {
 
 const ME: &str = "11111111111@c.us";
 const ME_LID: &str = "100000000000001@lid";
+/// Someone else.
+const OTHER: &str = "22222222222@c.us";
+const OTHER_LID: &str = "100000000000002@lid";
 
 /// When the events here are sent, in Unix milliseconds.
 const AT: i64 = 1_767_225_647_123;
@@ -641,10 +725,9 @@ async fn a_me_without_a_lid_keeps_it_for_the_same_account_only() {
     assert_eq!(db.account(json!({ "id": ME })).await, None);
     assert_eq!(db.row().await.me_lid, chat(ME_LID));
 
-    let other = "22222222222@c.us";
-    db.account(json!({ "id": other })).await;
+    db.account(json!({ "id": OTHER })).await;
     let row = db.row().await;
-    assert_eq!((row.me_id, row.me_lid), (chat(other), None));
+    assert_eq!((row.me_id, row.me_lid), (chat(OTHER), None));
     assert_eq!(row.me_pushname, None);
 }
 
@@ -658,7 +741,14 @@ fn the_accounts_ids_have_no_device_number() {
     .expect("an account");
     assert_eq!(Some(with_device.id), chat(ME));
     assert_eq!(with_device.lid, chat(ME_LID));
-    for id in ["", "11111111111", "a b@c.us"] {
+    for (id, expected) in [
+        ("11111111111:12@s.whatsapp.net", ME),
+        ("100000000000001:12@lid", ME_LID),
+    ] {
+        let alone = account(json!({ "id": id })).expect("an account");
+        assert_eq!((Some(alone.id), alone.lid), (chat(expected), None));
+    }
+    for id in ["", "11111111111", "a b@c.us", "1@g.us", "status@broadcast"] {
         assert_eq!(account(json!({ "id": id })), None, "{id:?}");
     }
     let odd_lid = account(json!({ "id": ME, "lid": "nonsense" })).expect("an account");
@@ -670,6 +760,163 @@ fn the_accounts_ids_have_no_device_number() {
 async fn an_account_alone_adds_no_session() {
     let db = Db::new().await;
     assert_eq!(db.account(json!({ "id": ME })).await, None);
+    assert_eq!(db.names().await, [""; 0]);
+}
+
+/// `me` can name the account by its LID alone. The phone number stays known.
+#[tokio::test]
+async fn a_me_with_only_the_lid_keeps_the_phone_number() {
+    let db = Db::new().await;
+    db.status(AT, json!({ "status": "WORKING" })).await;
+    db.account(json!({ "id": ME, "lid": ME_LID, "pushName": "Me" }))
+        .await;
+    assert_eq!(db.account(json!({ "id": ME_LID })).await, None);
+    assert_eq!(db.row().await.me_id, chat(ME));
+
+    db.account(json!({ "id": "100000000000002@lid" })).await;
+    let row = db.row().await;
+    assert_eq!(row.me_id, chat("100000000000002@lid"), "someone else");
+    assert_eq!((row.me_lid, row.me_pushname), (None, None));
+}
+
+// ---- Another account (spec M1-15b, R2) -------------------------------------------
+
+/// AC2 (M1-15b, R2): whatever says that the session belongs to someone else, a
+/// list, a status or any other event, the old chats are gone from view. They
+/// come back with their account.
+#[tokio::test]
+async fn another_account_never_shows_the_old_ones_chats() {
+    for way in ["list", "status", "event"] {
+        let db = Db::new().await;
+        let log_in = async |at: i64, id: &str| {
+            let me = json!({ "id": id, "pushName": "Me" });
+            match way {
+                "list" => {
+                    db.list(listed(json!({ "status": "WORKING", "me": me })))
+                        .await;
+                }
+                "status" => {
+                    db.status_with_me(at, json!({ "status": "WORKING" }), Some(me))
+                        .await;
+                }
+                _ => {
+                    db.account(me).await;
+                }
+            }
+        };
+        db.status(AT, json!({ "status": "SCAN_QR_CODE" })).await;
+        log_in(AT + 1, ME).await;
+        db.add_chat("mine").await;
+        assert_eq!(db.chats().await, ["mine"], "{way}");
+
+        log_in(AT + 2, OTHER).await;
+        assert_eq!(db.chats().await, [""; 0], "{way}");
+        assert_eq!(db.row().await.me_id, chat(OTHER), "{way}");
+        db.add_chat("the other's").await;
+
+        log_in(AT + 3, ME).await;
+        assert_eq!(db.chats().await, ["mine"], "{way}");
+        log_in(AT + 4, OTHER).await;
+        assert_eq!(db.chats().await, ["the other's"], "{way}");
+    }
+}
+
+/// AC2 (M1-15b, R2): a missing or unreadable `me` is not a change, and one
+/// account has several names.
+#[tokio::test]
+async fn the_same_account_or_none_keeps_the_chats() {
+    let db = Db::new().await;
+    let log_in = |me: Value| db.list(listed(json!({ "status": "WORKING", "me": me })));
+    log_in(json!({ "id": ME, "lid": ME_LID })).await;
+    db.add_chat("mine").await;
+    for me in [
+        json!(null),
+        json!({ "id": "" }),
+        json!({ "id": "nobody" }),
+        json!({ "id": "1@g.us" }),
+        json!({ "id": ME }),
+        json!({ "id": "11111111111:12@s.whatsapp.net" }),
+        json!({ "id": ME, "lid": "100000000000001:3@lid" }),
+        json!({ "id": ME_LID }),
+        json!({ "id": ME_LID, "lid": ME }),
+        json!({ "id": ME, "lid": "nonsense" }),
+    ] {
+        log_in(me.clone()).await;
+        assert_eq!(db.chats().await, ["mine"], "{me}");
+    }
+    for status in ["STOPPED", "STARTING", "SCAN_QR_CODE"] {
+        db.status(AT, json!({ "status": status })).await;
+        assert_eq!(db.chats().await, ["mine"], "{status}");
+    }
+}
+
+/// AC2 (M1-15b, R2): the chats outlive the session's row, so the next session
+/// of that name finds them. They are shown until it is certain that it is
+/// someone else's.
+#[tokio::test]
+async fn a_session_that_comes_back_shows_the_chats_of_its_own_account_only() {
+    for (id, expected) in [
+        (Some(ME), &["mine"][..]),
+        (None, &["mine"]),
+        (Some(OTHER), &[]),
+    ] {
+        let db = Db::new().await;
+        let me = json!({ "id": ME, "lid": ME_LID });
+        db.list(listed(json!({ "status": "WORKING", "me": me })))
+            .await;
+        db.add_chat("mine").await;
+        db.list(json!([])).await;
+        assert_eq!(db.names().await, [""; 0], "the session is gone");
+
+        let me = id.map(|id| json!({ "id": id }));
+        db.list(listed(json!({ "me": me }))).await;
+        assert_eq!(db.chats().await, expected, "{id:?}");
+    }
+}
+
+/// AC2 (M1-15b, R2): `me` can name a returning account by its LID alone,
+/// with nothing that pairs it with a phone number in the current account's
+/// aliases: the other account's own pair went apart with its chats. The
+/// account kept apart has that LID, so it is back.
+#[tokio::test]
+async fn a_lid_alone_brings_back_the_account_that_has_it() {
+    let db = Db::new().await;
+    let (mut live, mut events) = db.live();
+    let key = db.key("default");
+    db.status(AT, json!({ "status": "WORKING" })).await;
+    live.on_event(&event_of(json!({ "id": OTHER, "lid": OTHER_LID })))
+        .await;
+    db.add_chat("the other's").await;
+    live.on_event(&event_of(json!({ "id": ME }))).await;
+    db.add_chat("mine").await;
+    let other_lid = ChatId::parse(OTHER_LID).expect("an id");
+    let canonical = live.normalizer.canonical(&key, &other_lid).await;
+    assert_eq!(canonical.ok(), Some(other_lid), "the pair went apart");
+
+    while events.try_recv().is_ok() {}
+    live.on_event(&event_of(json!({ "id": OTHER_LID }))).await;
+    assert_eq!(db.chats().await, ["the other's"]);
+    assert_eq!(db.row().await.me_id, chat(OTHER_LID));
+    let told: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert!(
+        told.iter().any(|event| matches!(event,
+            UiEvent::SessionUpsert { session } if session.me_id == chat(OTHER_LID))),
+        "the UI reads the chats again: {told:?}"
+    );
+    live.on_event(&event_of(json!({ "id": ME }))).await;
+    assert_eq!(db.chats().await, ["mine"]);
+}
+
+/// Whoever stores messages goes by the session's name, also while its row is
+/// missing. So the account counts then too, though it adds no session.
+#[tokio::test]
+async fn an_event_of_a_session_without_a_row_names_its_account_too() {
+    let db = Db::new().await;
+    db.list(listed(json!({ "me": { "id": ME } }))).await;
+    db.add_chat("mine").await;
+    db.list(json!([])).await;
+    assert_eq!(db.account(json!({ "id": OTHER })).await, None);
+    assert_eq!(db.chats().await, [""; 0]);
     assert_eq!(db.names().await, [""; 0]);
 }
 

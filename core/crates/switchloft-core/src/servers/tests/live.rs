@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::io;
 use std::sync::Once;
 
+use switchloft_store::repo::chats::{self, ChatFilter};
 use waha_types::{ChatId, SessionKey, WorkerInfo};
 use waha_ws::{Envelope, Event};
 
@@ -13,7 +14,8 @@ use super::*;
 use crate::caps::{LearnedSet, LearnedStore, Reason};
 use crate::events::SessionView;
 use crate::servers::pump::Pump;
-use crate::sleep::tests::FakeClock;
+use crate::sessions::tests::chat_named;
+use crate::sleep::tests::{FakeClock, Hands};
 
 // ---- The harness -----------------------------------------------------------
 
@@ -41,6 +43,17 @@ impl App {
         );
         (app.servers, app.outputs, app.events) = (servers, outputs, events);
         app
+    }
+
+    /// A new app whose computer the test can put to sleep.
+    async fn on_a_fake_clock() -> (Self, Arc<FakeClock>, Hands) {
+        let dir = TempDir::new();
+        let store = Store::open(&dir.0).await.expect("opens the store");
+        let (clock, hands) = FakeClock::new();
+        let secrets = Arc::new(TestSecrets::default());
+        let on_clock = Arc::clone(&clock) as Arc<dyn Clock>;
+        let app = Self::on_clock(dir, store, secrets, Backoff::default(), on_clock);
+        (app, clock, hands)
     }
 
     /// The next [`UiEvent::ServerChanged`], for `server`: its row and state.
@@ -79,7 +92,27 @@ impl App {
     /// Opens every socket again, and returns once the one of `server` is open.
     async fn reconnect(&mut self, server: ServerId) {
         self.servers.connect_all().await.expect("reconnects");
+        self.reopened(server).await;
+    }
+
+    /// Returns once the socket of `server` has opened again.
+    async fn reopened(&mut self, server: ServerId) {
         while !matches!(self.signal(server).await, WsSignal::Reconnected { .. }) {}
+    }
+
+    /// The socket is still the same one: the next thing it brings is the
+    /// event the mock sends now, and no signal.
+    async fn expect_the_same_socket(&mut self, mock: &MockHandle, what: &str) {
+        let id = mock
+            .emit(SESSION, "session.status", status_payload())
+            .expect("emit");
+        let item = within("the event arrives", self.outputs.recv())
+            .await
+            .expect("the channel is open");
+        assert!(
+            matches!(&item.output, WsOutput::Event(envelope) if envelope.id == id),
+            "{what}: {item:?}"
+        );
     }
 
     /// Everything the UI has been told and nobody has read.
@@ -97,6 +130,33 @@ impl App {
         let mut rows = self.sessions(server).await;
         rows.retain(|row| row.key.name == SESSION);
         rows.pop().expect("the session is stored")
+    }
+
+    /// Stores a chat of `default`, named after whose it is.
+    async fn add_chat(&self, server: ServerId, name: &str) {
+        let chat = chat_named(session_key(server, SESSION), name);
+        let storing = self.store.write(move |conn| chats::upsert(conn, &chat));
+        storing.await.expect("stores the chat");
+    }
+
+    /// The names of the chats in the unified inbox.
+    async fn chats(&self) -> Vec<String> {
+        let reading = self
+            .store
+            .read(|conn| chats::page(conn, &ChatFilter::All, None, 100));
+        let items = reading.await.expect("reads").items;
+        items.into_iter().filter_map(|it| it.chat.name).collect()
+    }
+
+    /// The canonical id of the account's LID: its phone id once the two are
+    /// known as one person.
+    async fn canonical_me(&self, server: ServerId) -> String {
+        let lid = ChatId::parse(ME_LID).expect("an id");
+        self.normalizer
+            .canonical(&session_key(server, SESSION), &lid)
+            .await
+            .expect("looks up")
+            .to_string()
     }
 
     /// The event the mock has just sent, as the rest of the core gets it. By
@@ -126,6 +186,11 @@ fn changed(server: Server, state: Option<ServerState>, session_count: u32) -> Ui
         session_count,
     };
     UiEvent::ServerChanged { server }
+}
+
+fn session_key(server: ServerId, name: &str) -> SessionKey {
+    let name = name.to_owned();
+    SessionKey { server, name }
 }
 
 /// How often the mock was asked for every session.
@@ -185,6 +250,24 @@ fn envelope() -> Envelope {
             payload: serde_json::Value::Null,
         },
     }
+}
+
+/// An event of `default` that names this account.
+fn event_of(me: serde_json::Value) -> WsOutput {
+    WsOutput::Event(Box::new(Envelope {
+        me: serde_json::from_value(me).expect("a me"),
+        ..envelope()
+    }))
+}
+
+/// A `session.status` event, sent `later` milliseconds after [`envelope`].
+fn status_event(session: &str, later: i64, payload: serde_json::Value) -> WsOutput {
+    WsOutput::Event(Box::new(Envelope {
+        session: session.to_owned(),
+        timestamp: envelope().timestamp + later,
+        payload: Event::SessionStatus(serde_json::from_value(payload).expect("a payload")),
+        ..envelope()
+    }))
 }
 
 fn environment(version: &str) -> WahaEnvironment {
@@ -358,6 +441,221 @@ async fn an_answer_that_fails_or_does_not_decode_deletes_nothing() {
     }
 }
 
+/// How many sessions the UI was told are gone.
+fn removals(events: &[UiEvent]) -> usize {
+    let is_removal = |event: &&UiEvent| matches!(event, UiEvent::SessionRemoved { .. });
+    events.iter().filter(is_removal).count()
+}
+
+/// AC1 (M1-15b, R1): WAHA may have no sessions yet while it starts. An answer
+/// that fails says nothing either way.
+#[tokio::test]
+async fn one_empty_list_keeps_the_sessions_and_the_next_one_deletes_them() {
+    for fails_between in [false, true] {
+        let mock = mock().await;
+        let mut app = App::start().await;
+        let (server, mut pump, _) = by_hand(&app, &mock).await;
+        resync(&mut pump, server.id).await;
+        for name in [SESSION, STOPPED_SESSION] {
+            mock.remove_session(name).expect("removes");
+        }
+        let before = app.sessions(server.id).await;
+        app.told();
+        resync(&mut pump, server.id).await;
+        assert_eq!(app.sessions(server.id).await, before, "it may be starting");
+        assert_eq!(removals(&app.told()), 0);
+        if fails_between {
+            mock.fault("/api/sessions", Fault::status(403))
+                .expect("fault");
+            resync(&mut pump, server.id).await;
+            assert_eq!(app.sessions(server.id).await, before, "no answer");
+        }
+
+        resync(&mut pump, server.id).await;
+        assert_eq!(app.names(server.id).await, [""; 0], "it says so again");
+        assert_eq!(removals(&app.told()), 2);
+    }
+}
+
+/// R1 (M1-15b): a list with a session in it, or an event of one, shows that
+/// the empty list wasn't the whole truth. The next empty one is a first one
+/// again: otherwise the second restart of a server would delete everything.
+#[tokio::test]
+async fn a_sign_of_a_session_makes_the_next_empty_list_a_first_one() {
+    for with_an_event in [true, false] {
+        let mock = mock().await;
+        let app = App::start().await;
+        let (server, mut pump, client) = by_hand(&app, &mock).await;
+        resync(&mut pump, server.id).await;
+        for name in [SESSION, STOPPED_SESSION] {
+            mock.remove_session(name).expect("removes");
+        }
+        resync(&mut pump, server.id).await;
+        let names = app.names(server.id).await;
+        if with_an_event {
+            pump.handle(WsOutput::Event(Box::new(envelope()))).await;
+        } else {
+            let request = waha_api::SessionCreateRequest {
+                name: Some("new".to_owned()),
+                start: Some(false),
+                ..Default::default()
+            };
+            client.create_session(&request).await.expect("creates");
+            resync(&mut pump, server.id).await;
+            assert_eq!(app.names(server.id).await, ["new"], "a whole list");
+            mock.remove_session("new").expect("removes");
+        }
+        let kept = if with_an_event {
+            names
+        } else {
+            vec!["new".to_owned()]
+        };
+        resync(&mut pump, server.id).await;
+        assert_eq!(app.names(server.id).await, kept, "event: {with_an_event}");
+        resync(&mut pump, server.id).await;
+        assert_eq!(app.names(server.id).await, [""; 0]);
+    }
+}
+
+/// R1 (M1-15b): an event that comes while an empty list is on its way may be
+/// newer than the list, as when WAHA starts a session just after it answered.
+/// So the next empty list is a first one again, and only the one after it
+/// deletes.
+#[tokio::test]
+async fn an_event_while_an_empty_list_is_on_its_way_is_a_sign_of_a_session() {
+    for with_a_status in [true, false] {
+        let mock = mock().await;
+        let app = App::start().await;
+        let (server, mut pump, _) = by_hand(&app, &mock).await;
+        resync(&mut pump, server.id).await;
+        for name in [SESSION, STOPPED_SESSION] {
+            mock.remove_session(name).expect("removes");
+        }
+        let names = app.names(server.id).await;
+        pump.handle(WsOutput::Signal(WsSignal::Connected { server: server.id }))
+            .await;
+        let event = if with_a_status {
+            status_event(SESSION, 1, status("STARTING"))
+        } else {
+            WsOutput::Event(Box::new(envelope()))
+        };
+        pump.handle(event).await;
+        within("the resync ends", pump.await_resync()).await;
+        assert_eq!(app.names(server.id).await, names, "a first empty list");
+
+        resync(&mut pump, server.id).await;
+        assert_eq!(app.names(server.id).await, names, "status: {with_a_status}");
+        resync(&mut pump, server.id).await;
+        assert_eq!(app.names(server.id).await, [""; 0], "nothing since");
+    }
+}
+
+/// A server with no sessions behind it, and the task of its socket: its last
+/// list was empty, and its rows are still there.
+async fn after_one_empty_list(app: &App, mock: &MockHandle) -> (Server, Pump, WahaClient) {
+    let (server, mut pump, client) = by_hand(app, mock).await;
+    resync(&mut pump, server.id).await;
+    for name in [SESSION, STOPPED_SESSION] {
+        mock.remove_session(name).expect("removes");
+    }
+    resync(&mut pump, server.id).await;
+    let names = app.names(server.id).await;
+    assert_eq!(names, [SESSION, STOPPED_SESSION], "it may be starting");
+    (server, pump, client)
+}
+
+/// R1 (M1-15b): the store remembers the empty list. So the second one deletes
+/// also after the app was closed in between, or after a change of the server
+/// started its socket's task again. Otherwise a server whose sessions were
+/// deleted while the app was closed would show them on every start. A sign
+/// of a session in between is remembered too.
+#[tokio::test]
+async fn an_empty_list_is_remembered_after_a_restart() {
+    for (restarts, with_an_event) in [(true, false), (false, false), (true, true)] {
+        let mock = mock().await;
+        let mut app = App::start().await;
+        let (server, mut pump, client) = after_one_empty_list(&app, &mock).await;
+        if with_an_event {
+            pump.handle(WsOutput::Event(Box::new(envelope()))).await;
+        }
+        drop(pump);
+        if restarts {
+            app = app.restart();
+        }
+        let mut pump = Pump::new(&app.servers.inner, &server, KeyScope::Admin, client);
+        resync(&mut pump, server.id).await;
+        if with_an_event {
+            let names = app.names(server.id).await;
+            assert_eq!(names, [SESSION, STOPPED_SESSION], "a sign of a session");
+            resync(&mut pump, server.id).await;
+        }
+        assert_eq!(app.names(server.id).await, [""; 0], "restarts: {restarts}");
+    }
+}
+
+/// R1 (M1-15b): an event shows a session also when the store can't delete the
+/// mark. Until it can, the run itself remembers the event.
+#[tokio::test]
+async fn an_event_counts_when_the_mark_is_not_deleted() {
+    let mock = mock().await;
+    let app = App::start().await;
+    let (server, mut pump, _) = after_one_empty_list(&app, &mock).await;
+    app.change(
+        "CREATE TRIGGER keep_settings BEFORE DELETE ON settings
+         BEGIN SELECT RAISE(ABORT, 'kept'); END",
+    );
+    pump.handle(WsOutput::Event(Box::new(envelope()))).await;
+    resync(&mut pump, server.id).await;
+    let names = app.names(server.id).await;
+    assert_eq!(names, [SESSION, STOPPED_SESSION], "a sign of a session");
+
+    app.change("DROP TRIGGER keep_settings");
+    resync(&mut pump, server.id).await;
+    assert_eq!(app.names(server.id).await, [""; 0], "nothing since");
+}
+
+/// R1 (M1-15b): a mark that doesn't decode is no mark. It never stops a list
+/// from being stored, and the list writes over it.
+#[tokio::test]
+async fn a_mark_that_does_not_decode_counts_as_none() {
+    let mock = mock().await;
+    let app = App::start().await;
+    let (server, mut pump, _) = by_hand(&app, &mock).await;
+    resync(&mut pump, server.id).await;
+    app.change(&format!(
+        "INSERT INTO settings (key, value_json) VALUES ('{}', 'not JSON')",
+        crate::sessions::empty_list_key(server.id)
+    ));
+    for name in [SESSION, STOPPED_SESSION] {
+        mock.remove_session(name).expect("removes");
+    }
+    resync(&mut pump, server.id).await;
+    let names = app.names(server.id).await;
+    assert_eq!(names, [SESSION, STOPPED_SESSION], "a first empty list");
+    resync(&mut pump, server.id).await;
+    assert_eq!(app.names(server.id).await, [""; 0], "it was stored");
+}
+
+/// R7 of M1-14 with R1 of M1-15b: what the store remembers about the last
+/// list goes with the server.
+#[tokio::test]
+async fn a_removed_server_leaves_no_mark_of_an_empty_list() {
+    let mock = mock().await;
+    let app = App::start().await;
+    let (server, pump, _) = after_one_empty_list(&app, &mock).await;
+    drop(pump);
+    let is_marked = |app: &App| {
+        let rows = rows_about(&app.sql(), server.id);
+        rows.iter().any(|(table, _)| table == "settings")
+    };
+    assert!(is_marked(&app), "there is something to remove");
+
+    within("the remove finishes", app.servers.remove(server.id))
+        .await
+        .expect("removes");
+    assert!(!is_marked(&app));
+}
+
 /// Note on M1-14: the old key saw one session, and the new one sees them all.
 #[tokio::test]
 async fn a_wider_key_brings_the_other_sessions() {
@@ -498,6 +796,123 @@ async fn a_burst_during_a_slow_resync_loses_nothing() {
     assert!((0..BURST).all(|n| told[n] == format!("STATUS_{n}")));
 }
 
+/// AC3 (M1-15b, R3): the list is the last word about a session that is gone.
+/// Its STOPPED can arrive before the list or just after it. What says that
+/// there is a session again counts.
+#[tokio::test]
+async fn a_removed_session_does_not_come_back_with_a_late_event() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let (server, mut pump, _) = by_hand(&app, &mock).await;
+    resync(&mut pump, server.id).await;
+    mock.remove_session(STOPPED_SESSION).expect("removes");
+    app.told();
+    pump.handle(WsOutput::Signal(WsSignal::Connected { server: server.id }))
+        .await;
+    pump.handle(status_event(STOPPED_SESSION, 1, status("STARTING")))
+        .await;
+    pump.handle(status_event(STOPPED_SESSION, 2, status("STOPPED")))
+        .await;
+    pump.handle(status_event("new", 3, status("STARTING")))
+        .await;
+    within("the resync ends", pump.await_resync()).await;
+    assert_eq!(app.names(server.id).await, [SESSION, "new"]);
+    let of_the_removed: Vec<UiEvent> = app
+        .told()
+        .into_iter()
+        .filter(|event| format!("{event:?}").contains(STOPPED_SESSION))
+        .collect();
+    assert_eq!(of_the_removed, [removed(server.id, STOPPED_SESSION)]);
+
+    pump.handle(status_event(STOPPED_SESSION, 2, status("STOPPED")))
+        .await;
+    assert_eq!(app.names(server.id).await, [SESSION, "new"], "still late");
+    for next in ["STARTING", "STOPPED"] {
+        pump.handle(status_event(STOPPED_SESSION, 4, status(next)))
+            .await;
+        let names = app.names(server.id).await;
+        assert_eq!(names, [SESSION, "new", STOPPED_SESSION], "{next}");
+    }
+}
+
+/// AC5 (M1-15b, R6): a passkey challenge and its confirmation code expire
+/// quickly. What came before a lost connection is dropped, whatever the list
+/// says, and what comes after it stays.
+#[tokio::test]
+async fn passkey_data_from_before_a_lost_connection_is_dropped() {
+    const REQUIRED: &str = r#"[{ "name": "default", "status": "PASSKEY_REQUIRED" }]"#;
+    const CONFIRMATION: &str =
+        r#"[{ "name": "default", "status": "PASSKEY_CONFIRMATION_REQUIRED" }]"#;
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let (server, _, _) = by_hand(&app, &mock).await;
+    let failed = json!({ "status": "FAILED", "data": { "reason": { "event": "LoggedOut" } } });
+    let data = async |app: &App, name: &str| {
+        let mut rows = app.sessions(server.id).await;
+        rows.retain(|row| row.key.name == name);
+        rows.pop().expect("the session is stored").status_data_json
+    };
+    for (body, status, old, new) in [
+        (
+            REQUIRED,
+            "PASSKEY_REQUIRED",
+            json!({ "challenge": "OLD", "allowCredentials": [] }),
+            json!({ "challenge": "NEW", "allowCredentials": [] }),
+        ),
+        (
+            CONFIRMATION,
+            "PASSKEY_CONFIRMATION_REQUIRED",
+            json!({ "code": "1111" }),
+            json!({ "code": "2222" }),
+        ),
+    ] {
+        let url = other_web_server(body).await;
+        let client = WahaClient::new(ClientConfig::new(url.parse().expect("a URL")));
+        let client = client.expect("a client");
+        let row = app.row(server.id).await;
+        let mut pump = Pump::new(&app.servers.inner, &row, KeyScope::Admin, client);
+        resync(&mut pump, server.id).await;
+        let event = |later, data| {
+            let payload = json!({ "status": status, "data": data });
+            status_event(SESSION, later, payload)
+        };
+        pump.handle(event(10, old)).await;
+        assert!(data(&app, SESSION).await.is_some(), "{status}");
+        pump.handle(status_event("banned", 10, failed.clone()))
+            .await;
+        app.told();
+
+        pump.handle(WsOutput::Signal(WsSignal::Disconnected {
+            server: server.id,
+            reason: DisconnectReason::PingTimeout,
+        }))
+        .await;
+        pump.handle(WsOutput::Signal(WsSignal::Reconnected {
+            server: server.id,
+            gap_since: 1,
+        }))
+        .await;
+        assert_eq!(data(&app, SESSION).await, None, "{status}");
+        assert!(
+            data(&app, "banned").await.is_some(),
+            "a reason still stands"
+        );
+        let told = app.told();
+        assert!(
+            told.iter().any(|event| matches!(event,
+                UiEvent::SessionStatus { session, data: StatusData::None, .. }
+                    if session.name == SESSION)),
+            "{told:?}"
+        );
+
+        pump.handle(event(20, new.clone())).await;
+        within("the resync ends", pump.await_resync()).await;
+        let stored = data(&app, SESSION).await.expect("the new data");
+        let stored: serde_json::Value = serde_json::from_str(&stored).expect("JSON");
+        assert_eq!(stored, new, "{status}");
+    }
+}
+
 // ---- The account (R5) ------------------------------------------------------------
 
 /// R5, and what `normalize` needs: the account of an event is stored, and its
@@ -580,6 +995,81 @@ async fn a_resync_learns_the_two_ids_of_each_account() {
         matches!(&told[..], [UiEvent::ServerChanged { .. }]),
         "the connect, and no session: {told:?}"
     );
+}
+
+/// AC5 (M1-15b, R5): without the pair the account's own LID would stay a chat
+/// of its own until the next connect.
+#[tokio::test]
+async fn a_pair_that_was_not_stored_is_stored_with_the_next_event() {
+    let mock = mock().await;
+    let app = App::start().await;
+    let (server, mut pump, _) = by_hand(&app, &mock).await;
+    app.change(
+        "CREATE TRIGGER refuse BEFORE INSERT ON chat_aliases
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    );
+    let event = || event_of(json!({ "id": ME, "lid": ME_LID, "pushName": "Me" }));
+    pump.handle(event()).await;
+    assert_eq!(app.canonical_me(server.id).await, ME_LID);
+    app.change("DROP TRIGGER refuse");
+    pump.handle(event()).await;
+    assert_eq!(app.canonical_me(server.id).await, ME);
+}
+
+/// AC2 (M1-15b, R2): the rest of the core stores an event's message under the
+/// session's name. By the time it gets the event, the old account's chats are
+/// gone from there.
+#[tokio::test]
+async fn the_chats_change_before_an_event_of_another_account_is_passed_on() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let (server, mut pump, _) = by_hand(&app, &mock).await;
+    resync(&mut pump, server.id).await;
+    app.add_chat(server.id, "mine").await;
+    while app.outputs.try_recv().is_ok() {}
+    pump.handle(event_of(json!({ "id": "22222222222@c.us" })))
+        .await;
+    let passed_on = app.outputs.try_recv().expect("the event");
+    assert!(matches!(passed_on.output, WsOutput::Event(_)));
+    assert_eq!(app.chats().await, [""; 0]);
+    assert!(
+        app.told().iter().any(|event| matches!(event,
+            UiEvent::SessionUpsert { session } if session.me_id == ChatId::parse("22222222222@c.us").ok())),
+        "the UI reads the chats again"
+    );
+    pump.handle(event_of(json!({ "id": ME, "lid": ME_LID })))
+        .await;
+    assert_eq!(app.chats().await, ["mine"]);
+}
+
+/// R2 (M1-15b): a list that was made before the login must not bring the old
+/// account back, not even for a moment: a message of the new one could be
+/// stored among its chats just then.
+#[tokio::test]
+async fn an_older_list_never_brings_the_old_account_back() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let (server, mut pump, _) = by_hand(&app, &mock).await;
+    resync(&mut pump, server.id).await;
+    app.add_chat(server.id, "mine").await;
+    pump.handle(WsOutput::Signal(WsSignal::Connected { server: server.id }))
+        .await;
+    pump.handle(event_of(json!({ "id": "22222222222@c.us" })))
+        .await;
+    app.told();
+    within("the resync ends", pump.await_resync()).await;
+    assert_eq!(app.chats().await, [""; 0]);
+    let accounts: Vec<_> = app
+        .told()
+        .into_iter()
+        .filter_map(|event| match event {
+            UiEvent::SessionUpsert { session } => session.me_id,
+            _ => None,
+        })
+        .map(|id| id.to_string())
+        .filter(|id| id == ME)
+        .collect();
+    assert_eq!(accounts, [""; 0], "the UI hears nothing of the old one");
 }
 
 // ---- What the server runs (R6) ------------------------------------------------------
@@ -1272,11 +1762,7 @@ async fn no_secret_of_a_session_is_ever_logged() {
 #[tokio::test]
 async fn after_a_sleep_every_socket_opens_again() {
     let mocks = [mock().await, mock().await];
-    let dir = TempDir::new();
-    let store = Store::open(&dir.0).await.expect("opens the store");
-    let (clock, mut hands) = FakeClock::new();
-    let secrets = Arc::new(TestSecrets::default());
-    let mut app = App::on_clock(dir, store, secrets, Backoff::default(), clock);
+    let (mut app, clock, mut hands) = App::on_a_fake_clock().await;
     let mut servers = Vec::new();
     for mock in &mocks {
         servers.push(app.connected(mock).await.id);
@@ -1323,6 +1809,7 @@ async fn after_a_sleep_every_socket_opens_again() {
     assert_eq!(sockets(), [2, 2]);
 
     // The OS can say so too, and sooner.
+    clock.move_by(Duration::from_secs(60));
     app.servers.on_system_resume().await;
     for _ in 0..4 {
         loop {
@@ -1333,6 +1820,36 @@ async fn after_a_sleep_every_socket_opens_again() {
         }
     }
     assert_eq!(sockets(), [3, 3]);
+}
+
+/// AC4 (M1-15b, R4): the OS and the timer notice the same wake-up, and either
+/// can be first. The next one counts again.
+#[tokio::test]
+async fn one_wake_up_opens_each_socket_once() {
+    let mock = mock().await;
+    let (mut app, clock, mut hands) = App::on_a_fake_clock().await;
+    let server = app.connected(&mock).await.id;
+    let sockets = || requests(&mock, "/ws");
+    hands.waiting().await;
+
+    clock.move_by(Duration::from_secs(600));
+    app.servers.on_system_resume().await;
+    app.reopened(server).await;
+    hands.tick(Duration::from_secs(5)).await;
+    app.expect_the_same_socket(&mock, "the timer sees the same gap")
+        .await;
+    assert_eq!(sockets(), 2);
+
+    hands.tick(Duration::from_secs(600)).await;
+    app.reopened(server).await;
+    app.servers.on_system_resume().await;
+    app.expect_the_same_socket(&mock, "the OS is late").await;
+    assert_eq!(sockets(), 3);
+
+    clock.move_by(Duration::from_secs(600));
+    app.servers.on_system_resume().await;
+    app.reopened(server).await;
+    assert_eq!(sockets(), 4, "it slept again");
 }
 
 /// The watch must not keep the sockets alive.

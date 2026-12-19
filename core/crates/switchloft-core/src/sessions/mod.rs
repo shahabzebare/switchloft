@@ -8,6 +8,10 @@
 //!   session's status, and the account (`me`) on any event changes the
 //!   account ([`status`]).
 //!
+//! Chats and messages are stored by the session's name, and a session can be
+//! logged in as someone else later. So the account is stored together with
+//! whose chats those are ([`Account::log_in`]; spec M1-15b, R2).
+//!
 //! Nothing here asks WAHA on a timer (R10).
 //!
 //! [`LiveSessions`] does this for one socket. The task behind the socket in
@@ -17,11 +21,14 @@
 mod resync;
 mod status;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use serde_json::Value;
+use switchloft_store::repo::accounts;
 use switchloft_store::repo::sessions::{self, Session};
+use switchloft_store::repo::settings;
 use switchloft_store::{ReadConn, StoreError, WriteConn};
 use waha_types::{
     ChatId, MeInfo, MessageCapping, ReachoutTimelock, ServerId, SessionKey, SessionStatus,
@@ -34,7 +41,7 @@ use waha_api::{ApiError, SessionInfo, WahaClient};
 use waha_ws::{Envelope, Event};
 
 use crate::events::{Changes, SessionView, UiEvent};
-use crate::normalize::{AliasSource, Normalizer, lid_pair};
+use crate::normalize::{AliasSource, Normalizer, lid_pair, without_device};
 use crate::servers::KeyScope;
 use status::StatusReport;
 
@@ -50,6 +57,13 @@ const MAX_WAITING: usize = waha_ws::OUTPUT_CAPACITY;
 /// What the request for the sessions came back with.
 pub(crate) type Listed = Result<Result<Vec<SessionInfo>, ApiError>, JoinError>;
 
+/// The `settings` key that marks a server whose last list was empty, while
+/// nothing has shown a session since (spec M1-15b, R1). It is stored, so the
+/// next run knows it too. A removed server takes it along.
+pub(crate) fn empty_list_key(server: ServerId) -> String {
+    format!("sessions.empty_list.{server}")
+}
+
 /// Keeps the sessions of one server up to date, for one socket.
 pub(crate) struct LiveSessions {
     server: ServerId,
@@ -64,10 +78,31 @@ pub(crate) struct LiveSessions {
     waiting: Vec<StatusReport>,
     /// The account each session's events have named since the last connect.
     /// Almost every event repeats it, and only a change is worth a write.
-    accounts: HashMap<String, Account>,
+    accounts: HashMap<String, Named>,
     /// Whether the server has more or fewer sessions than when somebody last
     /// asked ([`LiveSessions::take_new_count`]).
     has_new_count: bool,
+    /// Whether the store may hold the mark of an empty list for the server
+    /// ([`empty_list_key`]). Until a write here says otherwise it may: the
+    /// mark outlives the app (spec M1-15b, R1).
+    may_be_marked: bool,
+    /// Whether an event has come since the request in flight was sent. It may
+    /// be newer than the answer, so an empty answer isn't the last word.
+    saw_event: bool,
+    /// Whether an event has come since the last list was stored. The mark
+    /// says so too, unless deleting it failed.
+    event_since_list: bool,
+    /// The names of the sessions the last list removed, as long as nothing
+    /// says that there is one again (spec M1-15b, R3).
+    removed: HashSet<String>,
+}
+
+/// The account a session's events name.
+struct Named {
+    account: Account,
+    /// Whether its two ids are known as one person's. If not, the next event
+    /// tries again (spec M1-15b, R5).
+    is_paired: bool,
 }
 
 impl LiveSessions {
@@ -88,6 +123,10 @@ impl LiveSessions {
             waiting: Vec::new(),
             accounts: HashMap::new(),
             has_new_count: false,
+            may_be_marked: true,
+            saw_event: false,
+            event_since_list: false,
+            removed: HashSet::new(),
         }
     }
 
@@ -99,7 +138,10 @@ impl LiveSessions {
         self.request = JoinSet::new();
         let waiting = std::mem::take(&mut self.waiting);
         self.store_said(waiting, Vec::new()).await;
+        self.drop_passkey_data().await;
         self.accounts.clear();
+        self.removed.clear();
+        self.saw_event = false;
         let (client, scope) = (self.client.clone(), self.scope.clone());
         let request = async move {
             match scope {
@@ -128,7 +170,11 @@ impl LiveSessions {
     /// sent, which is newer (R2).
     ///
     /// Without a whole answer nothing is deleted or changed. The next connect
-    /// asks again: there is no timer that would (R10).
+    /// asks again: there is no timer that would (R10). An empty answer deletes
+    /// nothing either, unless the one before it was empty too, also in an
+    /// earlier run, and no event came in between (spec M1-15b, R1). A status
+    /// that waited for the answer can't bring back a session the answer
+    /// removed: it is the older one (spec M1-15b, R3).
     pub(crate) async fn finish_resync(&mut self, listed: Listed) {
         let server = self.server;
         match listed {
@@ -138,9 +184,11 @@ impl LiveSessions {
             }
             Err(_) => tracing::error!(%server, "a resync panicked"),
         }
-        let waiting = std::mem::take(&mut self.waiting);
+        let mut waiting = std::mem::take(&mut self.waiting);
+        waiting.retain(|report| !self.removed.contains(&report.key.name));
         let accounts = self.accounts.iter();
-        let accounts = accounts.map(|(name, account)| (self.key(name.clone()), account.clone()));
+        let accounts =
+            accounts.map(|(name, named)| (self.key(name.clone()), named.account.clone()));
         self.store_said(waiting, accounts.collect()).await;
     }
 
@@ -159,22 +207,41 @@ impl LiveSessions {
     pub(crate) async fn on_event(&mut self, envelope: &Envelope) {
         let key = self.key(envelope.session.clone());
         let me = envelope.me.as_ref();
-        if let Some(account) = me.and_then(Account::of)
-            && self.accounts.get(&key.name) != Some(&account)
-            && self
-                .store_said(Vec::new(), vec![(key.clone(), account.clone())])
-                .await
-        {
-            self.learn_pair(&key, &account).await;
-            self.accounts.insert(key.name.clone(), account);
+        self.saw_event = true;
+        self.event_since_list = true;
+        if self.may_be_marked {
+            self.may_be_marked = !self.unmark_empty().await;
+        }
+        if let Some(account) = me.and_then(Account::of) {
+            self.on_account(&key, account).await;
         }
         if let Event::SessionStatus(body) = &envelope.payload {
+            // It can come just after the list that removed the session.
+            if body.status == SessionStatus::Stopped && self.removed.contains(&key.name) {
+                return;
+            }
+            self.removed.remove(&key.name);
             let report = StatusReport::new(key, envelope.timestamp, body, me);
             if self.request.is_empty() {
                 self.store_said(vec![report], Vec::new()).await;
             } else {
                 self.waiting.push(report);
             }
+        }
+    }
+
+    /// Stores the account an event names, unless it is the one the last event
+    /// named and all of it is stored.
+    async fn on_account(&mut self, key: &SessionKey, account: Account) {
+        let named = self.accounts.get(&key.name);
+        if named.is_some_and(|named| named.is_paired && named.account == account) {
+            return;
+        }
+        let accounts = vec![(key.clone(), account.clone())];
+        if self.store_said(Vec::new(), accounts).await {
+            let is_paired = self.learn_pair(key, &account).await;
+            let named = Named { account, is_paired };
+            self.accounts.insert(key.name.clone(), named);
         }
     }
 
@@ -205,7 +272,21 @@ impl LiveSessions {
         Ok(())
     }
 
-    async fn store_list(&mut self, listed: Vec<SessionInfo>) {
+    /// Makes the table match a list the server sent. A session that isn't in
+    /// it is gone, if the key would show it.
+    async fn store_list(&mut self, mut listed: Vec<SessionInfo>) {
+        let is_empty = listed.is_empty();
+        // An event that came in the meantime may be newer than the answer.
+        let marks = is_empty && !self.saw_event;
+        for info in &mut listed {
+            // An event has named another account since the request was sent.
+            // The old one must not come back, not even until the events are
+            // stored: what they brought may be stored at the same time.
+            if let Some(Named { account, .. }) = self.accounts.get(&info.name) {
+                let is_same = |me: &MeInfo| Account::of(me).is_some_and(|me| me.is_same(account));
+                info.me = info.me.take().filter(is_same);
+            }
+        }
         let accounts: Vec<_> = listed
             .iter()
             .filter_map(|info| {
@@ -213,12 +294,35 @@ impl LiveSessions {
                 Some((self.key(info.name.clone()), account))
             })
             .collect();
-        let (server, is_whole_list) = (self.server, self.scope == KeyScope::Admin);
+        let server = self.server;
+        let is_admin = self.scope == KeyScope::Admin;
+        let event_since_list = self.event_since_list;
         let stored = self
-            .write(move |conn| reconcile(conn, server, listed, is_whole_list))
+            .changes
+            .write(move |conn| {
+                // Research doesn't say whether WAHA can list nothing while it
+                // starts (sessions §10, item 14). So an empty list counts only
+                // when the one after the next connect says the same, with no
+                // event in between, also when the app was closed in between.
+                let was_empty = !event_since_list && is_marked_empty(conn, server)?;
+                let is_first_empty = is_empty && !was_empty;
+                mark_empty(conn, server, marks)?;
+                let is_whole_list = is_admin && !is_first_empty;
+                let events = reconcile(conn, server, listed, is_whole_list)?;
+                let removed = events.iter().filter_map(|event| match event {
+                    UiEvent::SessionRemoved { session } => Some(session.name.clone()),
+                    _ => None,
+                });
+                Ok(((removed.collect(), is_first_empty), events))
+            })
             .await;
         match stored {
-            Ok(()) => tracing::debug!(%server, "the sessions were resynced"),
+            Ok((removed, is_first_empty)) => {
+                self.removed = removed;
+                self.may_be_marked = marks;
+                self.event_since_list = false;
+                tracing::debug!(%server, is_first_empty, "the sessions were resynced");
+            }
             Err(error) => {
                 tracing::warn!(%server, %error, "the resynced sessions were not stored");
             }
@@ -256,19 +360,73 @@ impl LiveSessions {
         stored.is_ok()
     }
 
+    /// Deletes the mark of an empty list: an event has shown a session (spec
+    /// M1-15b, R1). Returns whether it is gone. If not, the next event tries
+    /// again.
+    async fn unmark_empty(&self) -> bool {
+        let server = self.server;
+        let unmarked = self
+            .changes
+            .store
+            .write(move |conn| mark_empty(conn, server, false))
+            .await;
+        if let Err(error) = &unmarked {
+            tracing::warn!(%server, %error, "the mark of an empty list was not deleted");
+        }
+        unmarked.is_ok()
+    }
+
+    /// Forgets the passkey challenges and codes from before this connect: they
+    /// expire quickly (spec M1-15b, R6). A new one waits for the list like
+    /// every status, so this can't reach it.
+    async fn drop_passkey_data(&self) {
+        let server = self.server;
+        let dropped = self
+            .changes
+            .write(move |conn| Ok(((), status::drop_passkey_data(conn, server)?)))
+            .await;
+        if let Err(error) = dropped {
+            tracing::warn!(%server, %error, "old passkey data was not dropped");
+        }
+    }
+
     /// Both ids of the account are one person. `normalize` needs this pair
-    /// before any other, to tell a wrong one: see [`AliasSource`].
-    async fn learn_pair(&self, session: &SessionKey, account: &Account) {
+    /// before any other, to tell a wrong one: see [`AliasSource`]. Returns
+    /// whether it is known now, also when there is no pair.
+    async fn learn_pair(&self, session: &SessionKey, account: &Account) -> bool {
         let Some(lid) = account.lid.clone() else {
-            return;
+            return true;
         };
         let learned = self
             .normalizer
             .learn_alias(session, lid, account.id.clone(), AliasSource::Me)
             .await;
-        if let Err(error) = learned {
+        if let Err(error) = &learned {
             tracing::warn!(server = %self.server, %error, "the account's two ids were not stored");
         }
+        learned.is_ok()
+    }
+}
+
+/// Whether the server's last list was empty, and nothing has shown a session
+/// since. A stored value that doesn't decode is no mark: the next list writes
+/// over it.
+fn is_marked_empty(conn: &ReadConn<'_>, server: ServerId) -> Result<bool, StoreError> {
+    match settings::get(conn, &empty_list_key(server)) {
+        Ok(value) => Ok(value == Some(Value::Bool(true))),
+        Err(StoreError::Corrupt { .. }) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Stores whether the server's last list was empty, while nothing has shown a
+/// session since.
+fn mark_empty(conn: &WriteConn<'_>, server: ServerId, is_empty: bool) -> Result<(), StoreError> {
+    let key = empty_list_key(server);
+    if is_empty {
+        settings::set(conn, &key, &Value::Bool(true))
+    } else {
+        settings::delete(conn, &key).map(|_| ())
     }
 }
 
@@ -281,29 +439,72 @@ struct Account {
 }
 
 impl Account {
-    /// `None` when the id isn't a chat id. The ids come without a device
+    /// `None` when the id isn't a person's. The ids come without a device
     /// number, like the chat ids they are compared with.
     fn of(me: &MeInfo) -> Option<Self> {
         let pair = me.lid.as_deref().and_then(|lid| lid_pair(lid, &me.id));
         let (id, lid) = match pair {
             Some((lid, id)) => (id, Some(lid)),
-            None => (ChatId::parse(&me.id).ok()?, None),
+            None => (without_device(&ChatId::parse(&me.id).ok()?)?, None),
         };
-        Some(Self {
+        matches!(id, ChatId::Contact(_) | ChatId::Lid(_)).then(|| Self {
             id,
             lid,
             pushname: me.push_name.clone(),
         })
     }
 
-    /// Writes the account into a row. Some events leave the LID or the name
-    /// out: for the same account the stored ones still stand.
+    /// Whether both are known to be one account. `me` can name it by the phone
+    /// number, by both ids, or by the LID alone.
+    fn is_same(&self, other: &Self) -> bool {
+        self.id == other.id
+            || self.lid.as_ref() == Some(&other.id)
+            || other.lid.as_ref() == Some(&self.id)
+    }
+
+    /// The account in a row.
+    fn stored(row: &Session) -> Option<Self> {
+        Some(Self {
+            id: row.me_id.clone()?,
+            lid: row.me_lid.clone(),
+            pushname: row.me_pushname.clone(),
+        })
+    }
+
+    /// Makes what is stored under the session's name this account's: the chats
+    /// and messages of another one are kept apart from here on, and come back
+    /// with it (spec M1-15b, R2).
+    fn claim(&self, conn: &WriteConn<'_>, session: &SessionKey) -> Result<(), StoreError> {
+        if accounts::claim(conn, session, &self.id, self.lid.as_ref())? {
+            let server = session.server;
+            tracing::info!(%server, "a session has another account, the old one's chats are kept apart");
+        }
+        Ok(())
+    }
+
+    /// Writes the account into a row, and [claims](Self::claim) what is stored
+    /// for the session. Both are one write, so nobody sees one account with
+    /// the other's chats.
+    fn log_in(&self, conn: &WriteConn<'_>, row: &mut Session) -> Result<(), StoreError> {
+        self.claim(conn, &row.key)?;
+        self.apply_to(row);
+        Ok(())
+    }
+
+    /// Some events leave the LID, the phone number or the name out: for the
+    /// same account the stored ones still stand.
     fn apply_to(&self, row: &mut Session) {
-        let Self { id, lid, pushname } = self.clone();
-        let is_same = row.me_id.as_ref() == Some(&id);
-        row.me_id = Some(id);
-        row.me_lid = lid.or(row.me_lid.take().filter(|_| is_same));
-        row.me_pushname = pushname.or(row.me_pushname.take().filter(|_| is_same));
+        let mut account = self.clone();
+        if let Some(stored) = Self::stored(row).filter(|stored| stored.is_same(self)) {
+            if stored.lid.as_ref() == Some(&account.id) {
+                account.id = stored.id;
+            }
+            account.lid = account.lid.or(stored.lid);
+            account.pushname = account.pushname.or(stored.pushname);
+        }
+        row.me_id = Some(account.id);
+        row.me_lid = account.lid;
+        row.me_pushname = account.pushname;
     }
 }
 

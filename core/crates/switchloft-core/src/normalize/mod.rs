@@ -43,6 +43,7 @@ use waha_types::{ChatId, SessionKey};
 use crate::events::UiEvent;
 use lookups::{Lookup, LookupKey, Lookups};
 
+pub(crate) use aliases::without_device;
 pub use aliases::{AliasSource, lid_pair, sender_lid_pair};
 pub use merge::MergeOutcome;
 pub use waha_api::merge_param;
