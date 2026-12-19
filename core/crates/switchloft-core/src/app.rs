@@ -27,7 +27,7 @@ use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX, ServerFacts
 use crate::events::{ChatRef, SessionView, UiEvent};
 use crate::normalize::Normalizer;
 use crate::servers::Servers;
-use crate::sessions::EMPTY_LIST_PREFIX;
+use crate::sessions::{ActionError, EMPTY_LIST_PREFIX, SessionAction, StartedAction};
 
 /// How many events may wait for the UI's side of the channel.
 const EVENT_CAPACITY: usize = 1024;
@@ -260,6 +260,26 @@ impl App {
                 .map(|action| (action, self.caps.can(&server, Some(&session), action)))
                 .to_vec()
         }))
+    }
+
+    /// Starts, stops, restarts, logs out or deletes a session (spec M2-02),
+    /// and returns once the server's answer is stored. Later changes come
+    /// over the socket, as [`UiEvent`]s.
+    ///
+    /// # Errors
+    ///
+    /// [`ActionError`]. A `NotAllowed` one sent nothing.
+    pub async fn session_action(
+        &self,
+        session: &SessionKey,
+        action: SessionAction,
+    ) -> Result<(), ActionError> {
+        crate::sessions::action(&self.servers, session, action).await
+    }
+
+    /// The last action started on the session in this run, and when.
+    pub fn started_action(&self, session: &SessionKey) -> Option<StartedAction> {
+        self.servers.started_action(session)
     }
 
     /// Every setting of the user by key, with its value as JSON text. A value

@@ -48,13 +48,13 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tracing::Instrument;
 use waha_api::{ClientConfig, ConfigError, SessionInfo, WahaClient};
-use waha_types::{Engine, ServerId, Tier, WahaEnvironment};
+use waha_types::{Engine, ServerId, SessionKey, Tier, WahaEnvironment};
 use waha_ws::{ApiKey, Backoff, Scope, WsClient, WsConfig, WsError, WsHandle, WsOutput};
 
 use crate::caps::{self, Caps, ServerFacts, SettingsLearnedStore};
 use crate::events::{Changes, ServerView, UiEvent};
 use crate::normalize::Normalizer;
-use crate::sessions;
+use crate::sessions::{self, ActionLog, StartedAction};
 use crate::sleep::{self, Clock, SystemClock, Wakes};
 use probe::{Probed, Progress, Target};
 use pump::{Pump, States};
@@ -358,6 +358,8 @@ struct Inner {
     /// probed together. In an `Arc` because the task that stores the change
     /// takes the guard along: its caller may be gone by then.
     updates: Arc<tokio::sync::Mutex<()>>,
+    /// The last action started on each session (spec M2-02, R9).
+    started: ActionLog,
 }
 
 type Links = HashMap<ServerId, Link>;
@@ -460,6 +462,7 @@ impl Servers {
             states: Arc::default(),
             links: Arc::default(),
             updates: Arc::default(),
+            started: ActionLog::default(),
         });
         (Self { inner }, receiver)
     }
@@ -760,6 +763,16 @@ impl Servers {
     /// finish.
     pub fn state(&self, id: ServerId) -> Option<ServerState> {
         self.inner.states.map().get(&id).cloned()
+    }
+
+    /// The last action started on the session in this run (spec M2-02, R9).
+    pub fn started_action(&self, session: &SessionKey) -> Option<StartedAction> {
+        self.inner.started.last(session)
+    }
+
+    /// Where [`sessions::action`] records what it starts.
+    pub(crate) fn action_log(&self) -> &ActionLog {
+        &self.inner.started
     }
 }
 

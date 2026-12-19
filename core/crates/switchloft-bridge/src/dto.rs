@@ -314,6 +314,27 @@ pub struct SessionRef {
     pub name: String,
 }
 
+/// What the user can do to a session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum SessionActionDto {
+    /// Start it.
+    Start,
+    /// Stop it, keeping its login and config.
+    Stop,
+    /// Stop it if it runs, then start it.
+    Restart,
+    /// Remove its login, keeping its config. A running session starts again
+    /// and asks for a new QR code.
+    Logout {
+        /// Also delete what the session's apps stored. From WAHA 2026.8.2.
+        purge_apps: bool,
+    },
+    /// Delete it on the server, with its login and config. It can't be
+    /// undone.
+    Delete,
+}
+
 /// Names a chat.
 pub struct ChatRef {
     /// The server's id.
@@ -547,6 +568,9 @@ pub enum UnsupportedReasonDto {
     SessionConfig,
     /// The server said so when it was tried.
     Learned,
+    /// The server's API key may not do it: the server said so when it was
+    /// tried. It holds until the key changes, or the app starts again.
+    KeyScope,
 }
 
 /// What a session may be able to do. `switchloft_core::caps::Action` says
@@ -610,6 +634,21 @@ pub enum ActionDto {
     MultipleSessions,
     /// Send images, files, voice notes and videos.
     SendMedia,
+    /// Start a session.
+    StartSession,
+    /// Stop a session.
+    StopSession,
+    /// Restart a session.
+    RestartSession,
+    /// Log a session out.
+    LogoutSession,
+    /// Purge the data of the session's apps as it logs out.
+    LogoutPurgeApps,
+    /// Delete a session.
+    DeleteSession,
+    /// Not an action to offer: whether the server has the routes of each
+    /// session. Without them, start and stop still work.
+    LifecycleRoutes,
 }
 
 // ---- Settings -------------------------------------------------------------------------

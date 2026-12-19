@@ -231,6 +231,15 @@ pub(crate) static TABLE: &[Rule] = &[
     // Plan §7 row: "Multiple sessions / media sending | all | | | | Before
     // 2026.6 the CORE tier allowed 1 session and no media" (media).
     Rule::new(Action::SendMedia, [Y, Y, Y, Y], None, CORE_BEFORE_2026_6_1),
+    // The session lifecycle (spec M2-02) isn't in Plan §7. Research sessions
+    // §2.3 and §3.1 give every engine each action.
+    Rule::new(Action::StartSession, [Y, Y, Y, Y], None, None),
+    Rule::new(Action::StopSession, [Y, Y, Y, Y], None, None),
+    Rule::new(Action::RestartSession, [Y, Y, Y, Y], None, None),
+    Rule::new(Action::LogoutSession, [Y, Y, Y, Y], None, None),
+    Rule::new(Action::LogoutPurgeApps, [Y, Y, Y, Y], None, None),
+    Rule::new(Action::DeleteSession, [Y, Y, Y, Y], None, None),
+    Rule::new(Action::LifecycleRoutes, [Y, Y, Y, Y], None, None),
 ];
 
 /// The rule for `action`. Tests check that every action has exactly one,
@@ -332,9 +341,9 @@ mod tests {
     /// Every session condition off.
     const ALL_OFF: &str = r#"{"noweb":{"store":{"enabled":false}},"webjs":{"tagsEventsOn":false}}"#;
 
-    /// Spec R4: each gated action, one build below its minimum, and the
-    /// minimum.
-    const GATES: [(Action, &str, &str); 9] = [
+    /// Spec R4 (and spec M2-02, R3 and R5): each gated action, one build
+    /// below its minimum, and the minimum.
+    const GATES: [(Action, &str, &str); 14] = [
         (Action::Merge, "2026.3.0", "2026.3.1"),
         (Action::PregeneratedMessageId, "2026.4.2", "2026.4.3"),
         (Action::PasskeyPairing, "2026.7.0", "2026.7.1"),
@@ -344,6 +353,11 @@ mod tests {
         (Action::SendSticker, "2026.8.1", "2026.8.2"),
         (Action::MemberTags, "2026.10.0", "2026.10.1"),
         (Action::ScopedApiKeys, "2026.4.2", "2026.4.3"),
+        (Action::RestartSession, "2024.9.0", "2024.9.1"),
+        (Action::LogoutSession, "2024.9.0", "2024.9.1"),
+        (Action::LogoutPurgeApps, "2026.8.1", "2026.8.2"),
+        (Action::DeleteSession, "2024.9.0", "2024.9.1"),
+        (Action::LifecycleRoutes, "2024.9.0", "2024.9.1"),
     ];
 
     fn version(text: &str) -> WahaVersion {
@@ -598,6 +612,46 @@ mod tests {
         for action in [Action::MultipleSessions, Action::SendMedia] {
             assert_eq!(row(action), [YES, YES, YES, YES], "{action:?}");
         }
+    }
+
+    /// Spec M2-02: research sessions §2.3 and §3.1 give every engine each
+    /// lifecycle action.
+    #[test]
+    fn session_lifecycle_rows_are_yes_on_every_engine() {
+        for action in [
+            Action::StartSession,
+            Action::StopSession,
+            Action::RestartSession,
+            Action::LogoutSession,
+            Action::LogoutPurgeApps,
+            Action::DeleteSession,
+            Action::LifecycleRoutes,
+        ] {
+            assert_eq!(row(action), [YES, YES, YES, YES], "{action:?}");
+        }
+    }
+
+    /// Spec M2-02, R3: a server before 2024.9.1 starts and stops through
+    /// the deprecated routes, and can't restart, log out or delete.
+    #[test]
+    fn before_2024_9_1_only_start_and_stop_are_there() {
+        let caps = Caps::new();
+        let old = server(Engine::Gows, Some("2024.8.0"), Tier::Plus);
+        for action in [Action::StartSession, Action::StopSession] {
+            assert_eq!(caps.can(&old, None, action), YES, "{action:?}");
+        }
+        for action in [
+            Action::RestartSession,
+            Action::LogoutSession,
+            Action::DeleteSession,
+            Action::LifecycleRoutes,
+        ] {
+            assert_eq!(caps.can(&old, None, action), too_old("2024.9.1"), "{action:?}");
+        }
+        assert_eq!(
+            caps.can(&old, None, Action::LogoutPurgeApps),
+            too_old("2026.8.2")
+        );
     }
 
     // ---- AC2: minimum versions (R4) ------------------------------------

@@ -21,7 +21,8 @@
 mod learn;
 mod table;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 
 use serde_json::Value;
@@ -131,11 +132,33 @@ pub enum Reason {
     /// The server answered an earlier call with "not implemented" (501) or
     /// a missing route (404), so the app learned it isn't there.
     LearnedUnsupported,
+    /// The server's API key may not do it: the server answered an earlier
+    /// call with 403, as it does for a key without the `control` or `delete`
+    /// scope (research sessions §6.3). It holds until the server's URL or
+    /// key changes, or the app starts again.
+    KeyScope,
+}
+
+impl fmt::Display for Reason {
+    /// Why, in plain English, for an error message.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Reason::EngineUnsupported => f.write_str("the server's engine doesn't have it"),
+            Reason::VersionTooOld { min } => {
+                write!(f, "the server is older than WAHA {}", min.as_str())
+            }
+            Reason::TierLimit => f.write_str("the server's tier doesn't have it"),
+            Reason::SessionConfig => f.write_str("the session's config turns it off"),
+            Reason::LearnedUnsupported => f.write_str("the server said that it doesn't have it"),
+            Reason::KeyScope => f.write_str("the server's API key may not do it"),
+        }
+    }
 }
 
 /// One action the UI may offer: one per Plan §7 row, with rows that cover
-/// two actions split. `table.rs` says which engines, versions and tiers
-/// support each.
+/// two actions split, then the session lifecycle (spec M2-02), which Plan §7
+/// doesn't list. `table.rs` says which engines, versions and tiers support
+/// each.
 ///
 /// Row notes are in the variant docs. `can` doesn't check them: the
 /// callers do.
@@ -235,11 +258,32 @@ pub enum Action {
     /// Send media: images, files, voice and video. CORE servers before
     /// 2026.6.1 couldn't.
     SendMedia,
+    /// Start a session. Every server can: one older than 2024.9.1 through
+    /// the deprecated route (see [`Action::LifecycleRoutes`]).
+    StartSession,
+    /// Stop a session, keeping its login. Every server can, like
+    /// [`Action::StartSession`].
+    StopSession,
+    /// Restart a session. From 2024.9.1.
+    RestartSession,
+    /// Log a session out, keeping its config. From 2024.9.1. The deprecated
+    /// route of older servers **deletes** the session, so it is never used.
+    LogoutSession,
+    /// Purge the data of the session's apps as it logs out. From 2026.8.2.
+    /// The logout itself needs [`Action::LogoutSession`] too.
+    LogoutPurgeApps,
+    /// Delete a session. From 2024.9.1.
+    DeleteSession,
+    /// The per-session lifecycle routes, `POST /api/sessions/{name}/start`
+    /// and the rest. From 2024.9.1 (research apps §8.3). Not something to
+    /// offer: it says which routes start and stop take. Before it, they take
+    /// the deprecated ones, which name the session in the body.
+    LifecycleRoutes,
 }
 
 impl Action {
-    /// Every action, in Plan §7 row order.
-    pub const ALL: [Action; 28] = [
+    /// Every action, in Plan §7 row order, then the session lifecycle.
+    pub const ALL: [Action; 35] = [
         Action::ChatsApi,
         Action::Merge,
         Action::GapFillAllMessages,
@@ -268,6 +312,13 @@ impl Action {
         Action::ScopedApiKeys,
         Action::MultipleSessions,
         Action::SendMedia,
+        Action::StartSession,
+        Action::StopSession,
+        Action::RestartSession,
+        Action::LogoutSession,
+        Action::LogoutPurgeApps,
+        Action::DeleteSession,
+        Action::LifecycleRoutes,
     ];
 
     /// The action's stable name, as stored with learned answers: for
@@ -302,6 +353,13 @@ impl Action {
             Action::ScopedApiKeys => "scoped_api_keys",
             Action::MultipleSessions => "multiple_sessions",
             Action::SendMedia => "send_media",
+            Action::StartSession => "start_session",
+            Action::StopSession => "stop_session",
+            Action::RestartSession => "restart_session",
+            Action::LogoutSession => "logout_session",
+            Action::LogoutPurgeApps => "logout_purge_apps",
+            Action::DeleteSession => "delete_session",
+            Action::LifecycleRoutes => "lifecycle_routes",
         }
     }
 
@@ -352,6 +410,9 @@ pub struct Caps {
     /// It holds, per server, what a read of the store may not show:
     /// see [`Unsaved`].
     persist: tokio::sync::Mutex<HashMap<ServerId, Unsaved>>,
+    /// The actions each server's API key may not do ([`Caps::forbid`]), in
+    /// memory only.
+    forbidden: RwLock<HashMap<ServerId, BTreeSet<Action>>>,
 }
 
 /// What a read of one server's stored set may not show, kept under
@@ -540,6 +601,20 @@ impl Caps {
         let mut unsaved = self.persist.lock().await;
         unsaved.insert(server, Unsaved::Forgotten);
         self.slots_mut().remove(&server);
+    }
+
+    /// Records that the server's API key may not do `action`: the server
+    /// answered 403 (spec M2-02, R6). From now on `can` says
+    /// `No(KeyScope)` for it, unless the table has a reason of its own,
+    /// until [`Caps::clear_forbidden`].
+    pub(crate) fn forbid(&self, server: ServerId, action: Action) {
+        let _ = (server, action);
+    }
+
+    /// Forgets what the server's key may not do: it has another key or URL
+    /// now, or none.
+    pub(crate) fn clear_forbidden(&self, server: ServerId) {
+        let _ = server;
     }
 
     /// The answer learned for `action` on `server`, if its set's tag
@@ -1482,6 +1557,66 @@ mod tests {
         assert_eq!(caps.can(&gows, None, Action::Forward), LEARNED_NO);
         let reloaded = loaded(&store.inner, &gows).await;
         assert_eq!(reloaded.can(&gows, None, Action::Forward), LEARNED_NO);
+    }
+
+    // ---- Spec M2-02, R6: what the key may not do ----------------------------
+
+    const KEY_NO: Capability = Capability::No(Reason::KeyScope);
+
+    /// A 403 holds for the server's key: that action on that server only,
+    /// until the key changes.
+    #[test]
+    fn a_forbidden_action_is_no_for_that_server_until_its_key_changes() {
+        let caps = Caps::new();
+        let (server, other) = (gows(), facts(2, Engine::Gows, Some("2026.10.1")));
+        caps.forbid(server.id, Action::DeleteSession);
+        assert_eq!(caps.can(&server, None, Action::DeleteSession), KEY_NO);
+        assert_eq!(caps.can(&server, None, Action::StopSession), YES);
+        assert_eq!(caps.can(&other, None, Action::DeleteSession), YES);
+        // Another engine or version is the same key.
+        let upgraded = facts(1, Engine::Gows, Some("2026.11.1"));
+        assert_eq!(caps.can(&upgraded, None, Action::DeleteSession), KEY_NO);
+        caps.clear_forbidden(server.id);
+        assert_eq!(caps.can(&server, None, Action::DeleteSession), YES);
+    }
+
+    /// It overrides Yes and Unknown, never the table's own No.
+    #[test]
+    fn a_forbidden_action_keeps_the_tables_reason_for_a_definite_no() {
+        let caps = Caps::new();
+        let old = facts(1, Engine::Gows, Some("2024.8.0"));
+        let unversioned = facts(1, Engine::Gows, None);
+        for action in [Action::RestartSession, Action::StopSession] {
+            caps.forbid(old.id, action);
+        }
+        let too_old = Capability::No(Reason::VersionTooOld {
+            min: WahaVersion::V2024_9_1,
+        });
+        assert_eq!(caps.can(&old, None, Action::RestartSession), too_old);
+        assert_eq!(caps.can(&old, None, Action::StopSession), KEY_NO);
+        assert_eq!(caps.can(&unversioned, None, Action::RestartSession), KEY_NO);
+    }
+
+    /// A removed server's key is gone with it.
+    #[tokio::test]
+    async fn forget_drops_what_the_key_may_not_do() {
+        let caps = Caps::new();
+        let server = gows();
+        caps.forbid(server.id, Action::DeleteSession);
+        caps.forget(server.id).await;
+        assert_eq!(caps.can(&server, None, Action::DeleteSession), YES);
+    }
+
+    #[test]
+    fn each_reason_says_why_in_words() {
+        let too_old = Reason::VersionTooOld {
+            min: WahaVersion::V2024_9_1,
+        };
+        assert_eq!(too_old.to_string(), "the server is older than WAHA 2024.9.1");
+        assert_eq!(
+            Reason::KeyScope.to_string(),
+            "the server's API key may not do it"
+        );
     }
 
     // ---- Spec M1-14, R7: a removed server ----------------------------------

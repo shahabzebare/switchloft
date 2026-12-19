@@ -674,6 +674,11 @@ fn deprecated_session_routes_are_only_in_compat() {
     for route in ["/api/sessions/logout", "/api/version"] {
         assert!(holding(route).is_empty(), "{route}: {:?}", holding(route));
     }
+    // `logout: true` on the old stop route deletes the session (spec M2-02,
+    // R4).
+    for body in ["logout: true", "\"logout\": true", "\"logout\":true"] {
+        assert!(holding(body).is_empty(), "{body}: {:?}", holding(body));
+    }
     // The scan reads the real sources.
     assert!(!holding("/api/server/version").is_empty());
 }

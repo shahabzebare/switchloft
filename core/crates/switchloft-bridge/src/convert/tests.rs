@@ -374,9 +374,31 @@ fn every_action_has_its_dto() {
         (Reason::TierLimit, UnsupportedReasonDto::Tier),
         (Reason::SessionConfig, UnsupportedReasonDto::SessionConfig),
         (Reason::LearnedUnsupported, UnsupportedReasonDto::Learned),
+        (Reason::KeyScope, UnsupportedReasonDto::KeyScope),
     ] {
         let expected = SupportDto::No { reason: expected };
         assert_eq!(support(Capability::No(reason)), expected);
+    }
+}
+
+/// Spec M2-02, R10: each action Dart names is the core's.
+#[test]
+fn every_session_action_has_its_core_action() {
+    for (dto, expected) in [
+        (SessionActionDto::Start, SessionAction::Start),
+        (SessionActionDto::Stop, SessionAction::Stop),
+        (SessionActionDto::Restart, SessionAction::Restart),
+        (
+            SessionActionDto::Logout { purge_apps: false },
+            SessionAction::Logout { purge_apps: false },
+        ),
+        (
+            SessionActionDto::Logout { purge_apps: true },
+            SessionAction::Logout { purge_apps: true },
+        ),
+        (SessionActionDto::Delete, SessionAction::Delete),
+    ] {
+        assert_eq!(session_action(dto), expected, "{dto:?}");
     }
 }
 

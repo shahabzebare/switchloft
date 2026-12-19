@@ -11,6 +11,7 @@ use std::error::Error as _;
 
 use switchloft_core::StoreError;
 use switchloft_core::app::SettingError;
+use switchloft_core::sessions::ActionError;
 use switchloft_core::servers::{
     AddServerError, ApiError, NetworkKind, ProbeStep, ServersError, UpdateServerError,
 };
@@ -109,6 +110,12 @@ impl From<UpdateServerError> for BridgeError {
             UpdateServerError::KeyMissing => Self::new(ErrorCode::KeyMissing, error),
             error => Self::new(ErrorCode::Internal, error),
         }
+    }
+}
+
+impl From<ActionError> for BridgeError {
+    fn from(error: ActionError) -> Self {
+        Self::new(ErrorCode::Internal, error)
     }
 }
 

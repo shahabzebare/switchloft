@@ -69,7 +69,7 @@ impl App {
 
     /// The session counts the UI has been told about and nobody has read. No
     /// other event may come after the last one.
-    fn told_counts(&mut self) -> Vec<u32> {
+    pub(super) fn told_counts(&mut self) -> Vec<u32> {
         let told = self.told();
         if told
             .iter()
@@ -116,11 +116,11 @@ impl App {
     }
 
     /// Everything the UI has been told and nobody has read.
-    fn told(&mut self) -> Vec<UiEvent> {
+    pub(super) fn told(&mut self) -> Vec<UiEvent> {
         std::iter::from_fn(|| self.events.try_recv().ok()).collect()
     }
 
-    async fn names(&self, server: ServerId) -> Vec<String> {
+    pub(super) async fn names(&self, server: ServerId) -> Vec<String> {
         let rows = self.sessions(server).await;
         rows.into_iter().map(|row| row.key.name).collect()
     }

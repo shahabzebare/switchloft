@@ -17,7 +17,13 @@
 //! [`LiveSessions`] does this for one socket. The task behind the socket in
 //! [`servers`](crate::servers) owns it, and hands it every connect and event
 //! in order.
+//!
+//! [`action`] starts, stops, restarts, logs out and deletes a session (spec
+//! M2-02). Its request goes through the same task, so that its answer is
+//! stored in order with the events.
 
+mod actions;
+mod calls;
 mod resync;
 mod status;
 #[cfg(test)]
@@ -45,6 +51,9 @@ use crate::normalize::{AliasSource, Normalizer, lid_pair, without_device};
 use crate::servers::KeyScope;
 use status::StatusReport;
 
+pub(crate) use actions::{ActionLog, action};
+pub use actions::{ActionError, SessionAction, StartedAction};
+pub(crate) use calls::{Call, CallRequest, Called};
 pub(crate) use resync::reconcile;
 
 /// How many session colors there are: indigo, magenta, orange, ocean, violet
@@ -99,6 +108,12 @@ pub(crate) struct LiveSessions {
     /// The names of the sessions the last list removed, as long as nothing
     /// says that there is one again (spec M1-15b, R3).
     removed: HashSet<String>,
+    /// The lifecycle requests that are out, each in a task of its own (spec
+    /// M2-02).
+    calls: JoinSet<Called>,
+    /// How many `session.status` events of each session have come, so that
+    /// an answer can tell whether one came after its request was sent.
+    heard: HashMap<String, u64>,
 }
 
 /// The account a session's events name.
@@ -131,6 +146,8 @@ impl LiveSessions {
             saw_event: false,
             event_since_list: false,
             removed: HashSet::new(),
+            calls: JoinSet::new(),
+            heard: HashMap::new(),
         }
     }
 
@@ -413,6 +430,17 @@ impl LiveSessions {
         }
         learned.is_ok()
     }
+}
+
+/// Runs in the write that deletes a session's row after the server deleted
+/// the session (spec M2-02, R8), and returns what the UI hears about it. It
+/// does nothing yet: #46 deletes the session's status history here, and tells
+/// the UI.
+pub(crate) fn on_deleted(
+    _conn: &WriteConn<'_>,
+    _session: &SessionKey,
+) -> Result<Vec<UiEvent>, StoreError> {
+    Ok(Vec::new())
 }
 
 /// Whether the server's last list was empty, and nothing has shown a session

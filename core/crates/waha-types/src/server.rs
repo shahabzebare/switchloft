@@ -100,6 +100,11 @@ pub struct WahaVersion {
 }
 
 impl WahaVersion {
+    /// 2024.9.1: the per-session lifecycle routes, `POST
+    /// /api/sessions/{name}/start` and the rest, and `GET
+    /// /api/server/version`. Older servers have only the deprecated routes
+    /// (research apps §8.3).
+    pub const V2024_9_1: WahaVersion = WahaVersion::known(2024, 9, 1, "2024.9.1");
     /// 2026.3.1: NOWEB and GOWS merge `@lid` and `@c.us` chats, and the
     /// `merge` query param exists (research receiving §6, apps §8.3).
     pub const V2026_3_1: WahaVersion = WahaVersion::known(2026, 3, 1, "2026.3.1");
@@ -115,8 +120,9 @@ impl WahaVersion {
     /// 2026.8.1: message capping, `GET /api/sessions/{s}/capping` (research
     /// apps §8.3).
     pub const V2026_8_1: WahaVersion = WahaVersion::known(2026, 8, 1, "2026.8.1");
-    /// 2026.8.2: `POST /api/sendSticker` and group join requests (research
-    /// apps §8.3, sending §10, contacts §6).
+    /// 2026.8.2: `POST /api/sendSticker`, group join requests and a logout
+    /// that purges the apps' data (research apps §8.3, sending §10,
+    /// contacts §6).
     pub const V2026_8_2: WahaVersion = WahaVersion::known(2026, 8, 2, "2026.8.2");
     /// 2026.10.1: group member tags and their event (research apps §8.3,
     /// contacts §6, "Feature → minimum server version").
@@ -385,6 +391,7 @@ mod tests {
     #[test]
     fn waha_version_constants_match_their_strings() {
         let constants = [
+            (WahaVersion::V2024_9_1, "2024.9.1"),
             (WahaVersion::V2026_3_1, "2026.3.1"),
             (WahaVersion::V2026_4_3, "2026.4.3"),
             (WahaVersion::V2026_6_1, "2026.6.1"),
