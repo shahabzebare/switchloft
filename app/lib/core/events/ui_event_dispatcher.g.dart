@@ -8,12 +8,14 @@ part of 'ui_event_dispatcher.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// The app's one [UiEventDispatcher].
+/// The app's one [UiEventDispatcher], on the core's stream. When the core
+/// didn't start, nothing is asked of it, so it gets no events.
 
 @ProviderFor(uiEventDispatcher)
 final uiEventDispatcherProvider = UiEventDispatcherProvider._();
 
-/// The app's one [UiEventDispatcher].
+/// The app's one [UiEventDispatcher], on the core's stream. When the core
+/// didn't start, nothing is asked of it, so it gets no events.
 
 final class UiEventDispatcherProvider
     extends
@@ -23,7 +25,8 @@ final class UiEventDispatcherProvider
           UiEventDispatcher
         >
     with $Provider<UiEventDispatcher> {
-  /// The app's one [UiEventDispatcher].
+  /// The app's one [UiEventDispatcher], on the core's stream. When the core
+  /// didn't start, nothing is asked of it, so it gets no events.
   UiEventDispatcherProvider._()
     : super(
         from: null,
@@ -58,4 +61,4 @@ final class UiEventDispatcherProvider
   }
 }
 
-String _$uiEventDispatcherHash() => r'4c3ee77aab92bb2f9e1e7184c212160fa8f2966a';
+String _$uiEventDispatcherHash() => r'b82a688f6fcbe92b58e37700ce5b1e2019c57249';
