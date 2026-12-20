@@ -801,6 +801,18 @@ impl Servers {
         WeakServers(Arc::downgrade(&self.inner))
     }
 
+    /// What its sessions write and tell through.
+    #[cfg(test)]
+    pub(crate) fn changes(&self) -> &Changes {
+        &self.inner.changes
+    }
+
+    /// The normalizer it hands the account's ids to.
+    #[cfg(test)]
+    pub(crate) fn normalizer(&self) -> &Normalizer {
+        &self.inner.normalizer
+    }
+
     /// The REST client of the server's socket, with its URL and key. `None`
     /// when the server has no socket.
     pub(crate) async fn client(&self, server: ServerId) -> Option<WahaClient> {

@@ -407,6 +407,11 @@ impl Normalizer {
     pub(crate) fn writes(&self) -> usize {
         self.inner.writes.load(std::sync::atomic::Ordering::Relaxed)
     }
+
+    /// What it writes and tells through.
+    pub(crate) fn changes(&self) -> &Changes {
+        &self.inner.changes
+    }
 }
 
 /// Names the server in the log lines of a request: the client doesn't know

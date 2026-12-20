@@ -336,6 +336,13 @@ impl Changes {
         tokio::spawn(task.in_current_span());
     }
 
+    /// Whether the events of `other`'s writes keep their order with those of
+    /// this one's.
+    #[cfg(test)]
+    pub(crate) fn shares_order_with(&self, other: &Changes) -> bool {
+        Arc::ptr_eq(&self.turns, &other.turns)
+    }
+
     /// Sends one event, for what isn't stored. It waits while the channel is
     /// full.
     pub(crate) async fn tell(&self, event: UiEvent) {

@@ -1015,6 +1015,20 @@ async fn unread_counts_follow_the_chat_in_view() {
     assert_eq!(app.unread_summary().await.expect("reads").total, lower);
 }
 
+/// Every writer of the running core tells in one order (see `Changes`):
+/// ingest and the resets, the sessions of every server, and merges. So a
+/// snapshot of a session that one of them read never reaches the UI after a
+/// newer one that another stored.
+#[tokio::test]
+async fn every_writer_tells_in_one_order() {
+    let dir = TempDir::new();
+    let (app, _events) = start(&dir).await;
+    let servers = app.servers.changes();
+    assert!(servers.shares_order_with(&app.changes), "the sessions'");
+    let merges = app.servers.normalizer().changes();
+    assert!(merges.shares_order_with(&app.changes), "the merges'");
+}
+
 // ---- Settings -------------------------------------------------------------------
 
 /// R1: the user's settings. What the core keeps in the same table can't be
