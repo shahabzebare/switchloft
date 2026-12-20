@@ -66,8 +66,22 @@ const SET_LAST_OVERVIEW_AT: &str =
 ///
 /// Any SQLite error.
 pub fn get(conn: &ReadConn<'_>, session: &SessionKey) -> Result<Option<SyncState>, StoreError> {
-    let _ = conn;
-    Ok(None)
+    let row = conn
+        .inner
+        .prepare_cached(GET)?
+        .query_row(
+            rusqlite::params![session.server.to_string(), session.name],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    Ok(row.map(
+        |(last_event_ts, last_overview_at, gap_fill_cursor)| SyncState {
+            session: session.clone(),
+            last_event_ts,
+            last_overview_at,
+            gap_fill_cursor,
+        },
+    ))
 }
 
 /// Stores the row, replacing the session's stored one.
@@ -77,7 +91,13 @@ pub fn get(conn: &ReadConn<'_>, session: &SessionKey) -> Result<Option<SyncState
 /// A foreign key violation when the server doesn't exist, or any SQLite
 /// error.
 pub fn upsert(conn: &WriteConn<'_>, state: &SyncState) -> Result<(), StoreError> {
-    let _ = conn;
+    conn.inner.prepare_cached(UPSERT)?.execute(rusqlite::params![
+        state.session.server.to_string(),
+        state.session.name,
+        state.last_event_ts,
+        state.last_overview_at,
+        state.gap_fill_cursor,
+    ])?;
     Ok(())
 }
 
@@ -93,8 +113,10 @@ pub fn raise_last_event_ts(
     session: &SessionKey,
     ts: i64,
 ) -> Result<bool, StoreError> {
-    let _ = conn;
-    Ok(false)
+    let changed = conn.inner.prepare_cached(RAISE_LAST_EVENT_TS)?.execute(
+        rusqlite::params![session.server.to_string(), session.name, ts],
+    )?;
+    Ok(changed > 0)
 }
 
 /// Opens a gap for the session, unless one is open: the cursor becomes
@@ -108,8 +130,14 @@ pub fn open_gap(
     conn: &WriteConn<'_>,
     session: &SessionKey,
 ) -> Result<Option<Option<i64>>, StoreError> {
-    let _ = conn;
-    Ok(None)
+    Ok(conn
+        .inner
+        .prepare_cached(OPEN_GAP)?
+        .query_row(
+            rusqlite::params![session.server.to_string(), session.name],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// [`open_gap`] for every session of the server, but those of an earlier
@@ -119,8 +147,10 @@ pub fn open_gap(
 ///
 /// Any SQLite error.
 pub fn open_gaps(conn: &WriteConn<'_>, server: ServerId) -> Result<usize, StoreError> {
-    let _ = conn;
-    Ok(0)
+    Ok(conn
+        .inner
+        .prepare_cached(OPEN_GAPS)?
+        .execute([server.to_string()])?)
 }
 
 /// Sets where filling the session's gap goes on: `None` closes it.
@@ -133,7 +163,11 @@ pub fn set_gap_fill_cursor(
     session: &SessionKey,
     cursor: Option<i64>,
 ) -> Result<(), StoreError> {
-    let _ = conn;
+    conn.inner.prepare_cached(SET_GAP_FILL_CURSOR)?.execute(rusqlite::params![
+        session.server.to_string(),
+        session.name,
+        cursor
+    ])?;
     Ok(())
 }
 
@@ -147,7 +181,11 @@ pub fn set_last_overview_at(
     session: &SessionKey,
     at: i64,
 ) -> Result<(), StoreError> {
-    let _ = conn;
+    conn.inner.prepare_cached(SET_LAST_OVERVIEW_AT)?.execute(rusqlite::params![
+        session.server.to_string(),
+        session.name,
+        at
+    ])?;
     Ok(())
 }
 

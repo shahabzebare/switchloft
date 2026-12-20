@@ -200,6 +200,21 @@ pub(crate) const PAGE_NEWER_AFTER: &str = concat!(
      AND (ts, pk) > (?4, ?5) ORDER BY ts ASC, pk ASC LIMIT ?6"
 );
 
+/// `?4` is the time to page back from, `?5` how many messages a page has
+/// before its oldest second is filled up.
+pub(crate) const OLDER_THAN: &str = concat!(
+    "SELECT ",
+    message_columns!(),
+    " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 AND ts < ?4 \
+     AND ts >= (SELECT min(ts) FROM (SELECT ts FROM messages \
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 AND ts < ?4 \
+     ORDER BY ts DESC, pk DESC LIMIT ?5)) \
+     ORDER BY ts DESC, pk DESC"
+);
+
+const TS_BOUNDS: &str = "SELECT min(ts), max(ts) FROM messages \
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3";
+
 /// Inserts the message, or updates WAHA's columns of the stored one, which
 /// keeps its row id. The ack never moves backwards: the stored ack is
 /// [`Ack::merge`]d with the new one, and a missing new ack keeps the stored
@@ -537,8 +552,21 @@ pub fn older_than(
     before_ts: Option<i64>,
     limit: usize,
 ) -> Result<Vec<StoredMessage>, StoreError> {
-    let _ = (conn, session, chat_id, before_ts, limit);
-    Ok(Vec::new())
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    query(
+        conn,
+        OLDER_THAN,
+        rusqlite::params![
+            session.server.to_string(),
+            session.name,
+            chat_id.to_string(),
+            before_ts.unwrap_or(i64::MAX),
+            limit
+        ],
+    )
 }
 
 /// The times of the chat's oldest and newest stored messages, in Unix
@@ -552,8 +580,16 @@ pub fn ts_bounds(
     session: &SessionKey,
     chat_id: &ChatId,
 ) -> Result<Option<(i64, i64)>, StoreError> {
-    let _ = (conn, session, chat_id);
-    Ok(None)
+    let (oldest, newest): (Option<i64>, Option<i64>) =
+        conn.inner.prepare_cached(TS_BOUNDS)?.query_row(
+            rusqlite::params![
+                session.server.to_string(),
+                session.name,
+                chat_id.to_string()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+    Ok(oldest.zip(newest))
 }
 
 /// Runs a message query and decodes its rows.

@@ -156,6 +156,13 @@ const SET_ARCHIVED: &str = concat!("UPDATE chats SET archived = ?4", where_chat!
 const SET_PINNED: &str = concat!("UPDATE chats SET pinned = ?4", where_chat!());
 const SET_MUTED_UNTIL: &str = concat!("UPDATE chats SET muted_until = ?4", where_chat!());
 const SET_DRAFT: &str = concat!("UPDATE chats SET draft = ?4", where_chat!());
+const HISTORY_START_REACHED: &str =
+    concat!("SELECT history_start_reached FROM chats", where_chat!());
+const SET_HISTORY_START_REACHED: &str =
+    concat!("UPDATE chats SET history_start_reached = 1", where_chat!());
+/// The index on `(server_id, session, last_ts)` finds it from the top.
+const NEWEST_TS: &str = "SELECT max(last_ts) FROM chats \
+     WHERE server_id = ?1 AND session = ?2 AND last_msg_pk IS NOT NULL";
 
 /// Replaces every column but the server and session of the row `?1`.
 const REPLACE: &str = "UPDATE chats SET chat_id = ?2, kind = ?3, name = ?4, avatar_media = ?5, \
@@ -459,8 +466,19 @@ pub fn history_start_reached(
     session: &SessionKey,
     chat_id: &ChatId,
 ) -> Result<bool, StoreError> {
-    let _ = (conn, session, chat_id);
-    Ok(false)
+    let reached: Option<bool> = conn
+        .inner
+        .prepare_cached(HISTORY_START_REACHED)?
+        .query_row(
+            rusqlite::params![
+                session.server.to_string(),
+                session.name,
+                chat_id.to_string()
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(reached.unwrap_or(false))
 }
 
 /// Marks that paging back through the chat reached its first message: WAHA
@@ -475,8 +493,7 @@ pub fn set_history_start_reached(
     session: &SessionKey,
     chat_id: &ChatId,
 ) -> Result<(), StoreError> {
-    let _ = (conn, session, chat_id);
-    Ok(())
+    set(conn, SET_HISTORY_START_REACHED, session, chat_id, &[])
 }
 
 /// The time of the newest message of the session's chats, in Unix seconds:
@@ -487,8 +504,10 @@ pub fn set_history_start_reached(
 ///
 /// Any SQLite error.
 pub fn newest_ts(conn: &ReadConn<'_>, session: &SessionKey) -> Result<Option<i64>, StoreError> {
-    let _ = (conn, session);
-    Ok(None)
+    Ok(conn.inner.prepare_cached(NEWEST_TS)?.query_row(
+        rusqlite::params![session.server.to_string(), session.name],
+        |row| row.get(0),
+    )?)
 }
 
 /// Runs a setter: `?1` to `?3` are the chat's key, then `values` from `?4`.
