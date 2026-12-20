@@ -167,7 +167,7 @@ pub(crate) struct SyncEngine {
 pub(super) struct Shared {
     pub(super) changes: Changes,
     pub(super) ingest: Ingest,
-    caps: Arc<Caps>,
+    pub(super) caps: Arc<Caps>,
     pub(super) remote: Arc<dyn Remote>,
     /// For the progress throttle (R8) and `last_overview_at`.
     pub(super) clock: Arc<dyn Clock>,
@@ -211,6 +211,8 @@ pub(super) struct Machine {
 /// What the store says about a session, for one step.
 pub(super) struct Facts {
     status: SessionStatus,
+    /// What the session's server runs, as the capability registry reads it.
+    pub(super) server: ServerFacts,
     pub(super) engine: Engine,
     /// The session's `sync_state` row: `None` before its first sync.
     pub(super) state: Option<SyncState>,
@@ -645,12 +647,14 @@ fn judge(caps: &Caps, server: &Server, row: &Session, state: Option<SyncState>) 
         Capability::No(reason) => Some(Unavailable::Capability(reason)),
         Capability::Yes | Capability::Unknown => None,
     });
+    let all_messages = can(Action::GapFillAllMessages) == Capability::Yes;
     Facts {
         status: row.status.clone(),
+        server: server_facts,
         engine: server.engine,
         state,
         unavailable,
-        all_messages: can(Action::GapFillAllMessages) == Capability::Yes,
+        all_messages,
     }
 }
 

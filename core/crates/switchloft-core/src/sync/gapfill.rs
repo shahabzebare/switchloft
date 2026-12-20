@@ -13,7 +13,10 @@
 //!   arrives meanwhile comes at the end and the offsets hold. The cursor
 //!   moves to each stored page's newest message, so a gap-fill that stops
 //!   goes on from there. A server without the `all` chat (404, 501) is filled
-//!   chat by chat instead.
+//!   chat by chat instead, and the registry learns it (Plan §7: a 404 or 501
+//!   downgrades the action for that server at runtime), so its next
+//!   gap-fills go chat by chat at once. A 404 counts only once the session
+//!   answers the overview: then the route was missing, not the session.
 //! - **WEBJS and WPP**: the first overview page, then each chat whose
 //!   `lastMessage` is newer than its newest stored message, newest first, 50
 //!   at a time by offset until a page is shorter, from that message (or from
@@ -24,8 +27,10 @@
 //! [`Action::GapFillAllMessages`]: crate::caps::Action::GapFillAllMessages
 
 use switchloft_store::repo::sync_state;
-use waha_api::{ApiError, MessagesQuery, SortOrder};
+use waha_api::{ApiError, ChatSummary, MessagesQuery, SortOrder};
 use waha_types::{ChatId, SessionKey};
+
+use crate::caps::{Action, Learned, SettingsLearnedStore};
 
 use super::engine::{ALL_PAGE, Facts, PAGE, Shared, SyncError, SyncPhase};
 use super::ingest::Origin;
@@ -107,8 +112,12 @@ impl Shared {
                 Err(RemoteError::Api(ApiError::NotFound { .. } | ApiError::Unsupported { .. }))
                     if offset == 0 =>
                 {
-                    tracing::debug!(server = %session.server, "no all chat: the gap fills chat by chat");
-                    return self.fill_by_chat(session, facts, from).await;
+                    tracing::debug!(server = %session.server, session = %session.name, "no all chat: the gap fills chat by chat");
+                    // A session that answers the overview exists: the 404
+                    // was the route's.
+                    let rows = self.remote.overview(session, PAGE, 0).await?;
+                    self.learn_no_all_chat(session, facts).await;
+                    return self.fill_from_overview(session, facts, from, rows).await;
                 }
                 Err(error) => return Err(error.into()),
             };
@@ -131,6 +140,24 @@ impl Shared {
         }
     }
 
+    /// Records that the session's server has no `all` chat. A save that
+    /// fails still holds for this run.
+    async fn learn_no_all_chat(&self, session: &SessionKey, facts: &Facts) {
+        let learned = SettingsLearnedStore::new(self.changes.store.clone());
+        let saved = self
+            .caps
+            .learn(
+                &learned,
+                &facts.server,
+                Action::GapFillAllMessages,
+                Learned::Unsupported,
+            )
+            .await;
+        if let Err(error) = saved {
+            tracing::warn!(server = %session.server, %error, "that the server has no all chat was not saved");
+        }
+    }
+
     /// Chat by chat, from the first overview page (WEBJS, WPP).
     async fn fill_by_chat(
         &self,
@@ -139,6 +166,17 @@ impl Shared {
         from: i64,
     ) -> Result<(), SyncError> {
         let rows = self.remote.overview(session, PAGE, 0).await?;
+        self.fill_from_overview(session, facts, from, rows).await
+    }
+
+    /// [`Shared::fill_by_chat`] once the first overview page is in.
+    async fn fill_from_overview(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+        from: i64,
+        rows: Vec<ChatSummary>,
+    ) -> Result<(), SyncError> {
         let heads = self.store_overview(session, rows).await?;
         let behind: Vec<(ChatId, i64)> = heads
             .into_iter()
