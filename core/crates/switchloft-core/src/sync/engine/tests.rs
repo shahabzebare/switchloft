@@ -1092,6 +1092,36 @@ async fn a_history_page_that_stores_nothing_in_the_chat_asks_once() {
     }
 }
 
+/// R10: one history page asks WAHA at most four times, also when each of
+/// WAHA's pages adds a little to the chat: here one message in five is
+/// filed under it, the rest under another chat.
+#[tokio::test]
+async fn a_history_page_asks_waha_at_most_four_times() {
+    const CHAT: &str = "55555550002@c.us";
+    const OTHER: &str = "55555550099@c.us";
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let sparse: Vec<Value> = (0..100)
+        .map(|n| {
+            let mut message = missed(CHAT, "UNUSED", START_S - 10 * 180 - n);
+            let chat = if n % 5 == 0 { CHAT } else { OTHER };
+            message["id"] = json!(format!("false_{chat}_SPARSE{n:03}"));
+            message
+        })
+        .collect();
+    h.mock.store_messages(SESSION, sparse).expect("stores");
+    let asked = h.probe.asked().len();
+
+    let page = within("a page", h.sync.history_page(h.chat(CHAT), None, 10))
+        .await
+        .expect("a page");
+
+    let after = h.probe.asked().split_off(asked);
+    assert_eq!(after.len(), 4, "{after:?}");
+    assert!(page.incomplete);
+    assert_eq!(page.messages.len(), 5, "two, then one a page");
+}
+
 /// AC3 (R7): a chat whose newest 120 messages are missing fetches pages
 /// until one reaches the newest stored message.
 #[tokio::test]
