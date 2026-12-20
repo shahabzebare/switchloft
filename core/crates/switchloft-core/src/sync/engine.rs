@@ -212,7 +212,8 @@ pub(super) struct Machine {
 pub(super) struct Facts {
     status: SessionStatus,
     pub(super) engine: Engine,
-    state: Option<SyncState>,
+    /// The session's `sync_state` row: `None` before its first sync.
+    pub(super) state: Option<SyncState>,
     pub(super) unavailable: Option<Unavailable>,
     /// Whether the gap-fill pages every chat at once (NOWEB, GOWS).
     pub(super) all_messages: bool,

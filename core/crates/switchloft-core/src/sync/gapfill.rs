@@ -2,7 +2,10 @@
 //! receiving §7.3).
 //!
 //! The gap starts at the session's gap cursor: its last event when the
-//! socket opened or dropped, or where an earlier gap-fill stopped.
+//! socket opened or dropped, or where an earlier gap-fill stopped. A row
+//! without either starts at its last overview, and one without that too has
+//! nothing to start from: a gap-fill never asks from 0, which is every
+//! message the server has.
 //!
 //! - **NOWEB and GOWS** ([`Action::GapFillAllMessages`]): one query over every
 //!   chat, `chats/all/messages` from the cursor, oldest first, 100 at a time
@@ -49,12 +52,17 @@ impl Shared {
             // No row: the session's rows went with its account meanwhile.
             Ok(None) => Ok(()),
             Ok(Some(cursor)) => {
-                // No message time yet: everything is in the gap.
-                let from = cursor.unwrap_or(0);
-                if facts.all_messages {
-                    self.fill_all(session, facts, from).await
-                } else {
-                    self.fill_by_chat(session, facts, from).await
+                let overview = facts
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.last_overview_at);
+                match cursor.or(overview) {
+                    Some(from) if facts.all_messages => self.fill_all(session, facts, from).await,
+                    Some(from) => self.fill_by_chat(session, facts, from).await,
+                    None => {
+                        tracing::debug!(server = %session.server, session = %session.name, "a gap without a start was not filled");
+                        Ok(())
+                    }
                 }
             }
             Err(error) => Err(error.into()),

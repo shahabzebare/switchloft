@@ -4,7 +4,9 @@
 //! each row is stored as a chat (R3). Then the 30 newest direct and group
 //! chats get their 50 newest messages: channels, statuses and broadcasts
 //! wait until the user opens them. Last, the session's `sync_state` row says
-//! that it is synced, with the newest stored message as its last event.
+//! that it is synced, with the newest stored message as its last event, or
+//! the time the first sync started when it stored none: a gap-fill never
+//! starts from nothing, which would be every message the server has.
 
 use switchloft_store::repo::chats;
 use switchloft_store::repo::sessions;
@@ -25,6 +27,7 @@ impl Shared {
         session: &SessionKey,
         facts: &Facts,
     ) -> Result<(), SyncError> {
+        let started = unix_s(&*self.clock);
         self.enter(session, SyncPhase::Initial).await;
         let chats = self.page_overview(session).await?;
         let newest: Vec<ChatId> = chats
@@ -52,7 +55,7 @@ impl Shared {
             }
             self.progress(session, done + 1, total).await;
         }
-        self.finish_initial(session).await
+        self.finish_initial(session, started).await
     }
 
     /// Every overview page, stored as it comes (R3), until one has fewer
@@ -73,11 +76,13 @@ impl Shared {
         }
     }
 
-    /// Stores the session's `sync_state` row, then goes `Live`. When its
-    /// socket dropped during the first sync, the row has a gap open from the
-    /// newest message stored before the drop, and a gap-fill follows.
-    /// Otherwise a resync that came meanwhile has nothing more to bring.
-    async fn finish_initial(&self, session: &SessionKey) -> Result<(), SyncError> {
+    /// Stores the session's `sync_state` row, then goes `Live`. Its last
+    /// event is the newest stored message, or `started`, the time the first
+    /// sync started, in Unix seconds, when there is none. When its socket
+    /// dropped during the first sync, the row has a gap open from the newest
+    /// message stored before the drop, and a gap-fill follows. Otherwise a
+    /// resync that came meanwhile has nothing more to bring.
+    async fn finish_initial(&self, session: &SessionKey, started: i64) -> Result<(), SyncError> {
         let _gaps = self.gaps.lock().await;
         let gap = self
             .machines()
@@ -95,7 +100,7 @@ impl Shared {
                     return Ok((false, Vec::new()));
                 }
                 let state = SyncState {
-                    last_event_ts: chats::newest_ts(conn, &key)?,
+                    last_event_ts: chats::newest_ts(conn, &key)?.or(Some(started)),
                     last_overview_at: Some(now),
                     gap_fill_cursor: cursor,
                     session: key,

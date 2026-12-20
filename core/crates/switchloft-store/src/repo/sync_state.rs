@@ -20,7 +20,9 @@ pub struct SyncState {
     /// The session.
     pub session: SessionKey,
     /// The newest message time from the socket or a gap-fill, in Unix
-    /// seconds. `None` while there is none.
+    /// seconds. The first sync starts it at the newest message it stored,
+    /// or at the time it started when it stored none. `None` while there is
+    /// none.
     pub last_event_ts: Option<i64>,
     /// When the chat list was last paged, in Unix seconds by this computer's
     /// clock.
