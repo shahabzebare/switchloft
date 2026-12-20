@@ -609,7 +609,9 @@ impl Shared {
 
     /// Stores overview rows (R3): each chat with its name, and its picture
     /// and `lastMessage` as its `raw_json`. `lastMessage` is no message
-    /// row: it is the chat's preview until a newer message is stored.
+    /// row: it is the chat's preview until a newer message is stored. A
+    /// chat without a stored last message takes the preview's time as its
+    /// `last_ts`, so the stored chat list keeps the overview's order.
     /// Returns each row as a gap-fill compares it, in the server's order.
     pub(super) async fn store_overview(
         &self,
@@ -700,19 +702,30 @@ fn store_overview(
             None => {
                 let chat = Chat {
                     name: row.name,
+                    // The preview's time, so the list keeps the overview's
+                    // order. No message is the last one yet.
+                    last_ts: last_message_ts.unwrap_or(0),
                     raw_json: Some(preview),
                     ..ingest::new_chat(session, chat_id.clone())
                 };
                 (Some(chat), 0)
             }
             Some(stored) => {
-                let cached_ts = if stored.chat.last_msg_pk.is_some() {
-                    stored.chat.last_ts
+                // A chat with a last message keeps its time: the message
+                // that is stored next moves it. One without takes the
+                // preview's, and never goes back (`merge_into` does the
+                // same): the first message stored at or after it becomes
+                // the last one.
+                let (last_ts, cached_ts) = if stored.chat.last_msg_pk.is_some() {
+                    (stored.chat.last_ts, stored.chat.last_ts)
                 } else {
-                    0
+                    let last_ts = last_message_ts
+                        .map_or(stored.chat.last_ts, |ts| ts.max(stored.chat.last_ts));
+                    (last_ts, 0)
                 };
                 let chat = Chat {
                     name: row.name.or_else(|| stored.chat.name.clone()),
+                    last_ts,
                     raw_json: Some(preview),
                     ..stored.chat.clone()
                 };
