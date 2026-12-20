@@ -1063,13 +1063,21 @@ async fn patches_taken_by_a_batch_that_fails_wait_again() {
     );
 }
 
-/// R9: a batch that fails never sends the fetches it would have, so the
-/// next patch for the same message asks for it.
-#[tokio::test(start_paused = true)]
-async fn a_fetch_that_a_failed_batch_never_sent_is_asked_for_later() {
-    let h = Harness::with_hooks(vec![Arc::new(Breaks("BREAKS"))]).await;
-    // One batch: the edit asks, then the page breaks the write.
-    h.live(edit("A1", Some("MISSING"), "new", 10)).await;
+/// R9: a batch that fails still sends the fetches it asked for: its
+/// patches wait on, so their messages are still wanted. One edit alone in
+/// the batch is enough, and its message is asked for once.
+#[tokio::test]
+async fn a_batch_that_fails_still_sends_its_fetches() {
+    let mut h = Harness::with_hooks(vec![Arc::new(Breaks("BREAKS"))]).await;
+    h.fetches.give(
+        Route::BareId("MISSING".to_owned()),
+        incoming("MISSING", 5, "before the edit"),
+    );
+    // One batch: the edit asks, then the page breaks the write. The test
+    // runtime has one thread, so ingest's task takes both once this one
+    // waits for the page.
+    h.live(edit("A1", Some("MISSING"), "after the edit", 10))
+        .await;
     let failed = h
         .ingest
         .page(
@@ -1080,14 +1088,53 @@ async fn a_fetch_that_a_failed_batch_never_sent_is_asked_for_later() {
         )
         .await;
     assert!(failed.is_err(), "the batch fails");
-    assert_eq!(h.fetches.asked(), [], "nothing was sent");
-    h.live(reaction(&incoming_id("MISSING"), None, CONTACT, "👍", 11.0))
-        .await;
-    h.settle_unguarded().await;
+    let signal = h.fetched().await;
+    let row = h.stored(&incoming_id("MISSING")).await;
+    assert_eq!(signal.pk, row.pk);
+    assert_eq!(row.message.body.as_deref(), Some("after the edit"));
     assert_eq!(
         h.fetches.asked(),
         [("default".to_owned(), Route::BareId("MISSING".to_owned()))]
     );
+}
+
+/// R8: a batch that fails puts back what it took in its place in line,
+/// next to what came in it: a reaction that waited before the batch, and a
+/// second one from the same person in it, apply in the order they came
+/// when their message comes.
+#[tokio::test]
+async fn a_batch_that_fails_keeps_its_waiting_patches_in_order() {
+    let h = Harness::with_hooks(vec![Arc::new(Breaks("BREAKS"))]).await;
+    let target = incoming_id("ORDERED");
+    h.live(reaction(&target, None, CONTACT, "👍", 10.0)).await;
+    h.settle().await;
+    // One batch: the same bare id in another chat takes the reaction, which
+    // waits on, a second reaction waits too, then the page breaks the write.
+    let elsewhere = "33333333333@c.us";
+    h.live(any(wa_message(json!({
+        "id": format!("false_{elsewhere}_ORDERED"), "timestamp": 5, "from": elsewhere,
+    }))))
+    .await;
+    h.live(reaction(&target, None, CONTACT, "❤️", 11.0)).await;
+    let failed = h
+        .ingest
+        .page(
+            h.session(),
+            Engine::Gows,
+            Origin::History,
+            vec![own("BREAKS", 12)],
+        )
+        .await;
+    assert!(failed.is_err(), "the batch fails");
+    h.page(vec![incoming("ORDERED", 5, "the target")]).await;
+    let pk = h.stored(&target).await.pk;
+    let reactions: Vec<String> = h
+        .reactions(pk)
+        .await
+        .into_iter()
+        .map(|reaction| reaction.emoji)
+        .collect();
+    assert_eq!(reactions, ["❤️"], "the second one last");
 }
 
 // ---- R9: asking for what patches wait for ------------------------------------------
