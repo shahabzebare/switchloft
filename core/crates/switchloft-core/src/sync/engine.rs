@@ -394,7 +394,8 @@ impl SyncEngine {
             !std::mem::replace(&mut machine.running, true)
         };
         if start {
-            let span = tracing::info_span!("sync", server = %session.server);
+            let span =
+                tracing::info_span!("sync", server = %session.server, session = %session.name);
             let task = work(Arc::clone(shared), session).instrument(span);
             let mut tasks = shared.tasks();
             // Forget the ones that are done.
