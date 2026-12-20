@@ -469,7 +469,14 @@ impl Servers {
         normalizer: Normalizer,
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
         let clock = Arc::new(SystemClock);
-        Self::build(changes, secrets, caps, normalizer, clock, Backoff::default())
+        Self::build(
+            changes,
+            secrets,
+            caps,
+            normalizer,
+            clock,
+            Backoff::default(),
+        )
     }
 
     /// [`Servers::sharing`] with another clock and reconnect timing. Tests
