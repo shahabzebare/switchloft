@@ -173,3 +173,32 @@ async fn the_events_of_two_writes_go_out_in_the_order_the_writes_ran() {
     expected.push(status(&key, SessionStatus::Stopped));
     assert_eq!(told, expected, "each write's events, in order");
 }
+
+/// A write that fails, or whose operation panics, still has its turn: the
+/// writes that ran after it tell theirs.
+#[tokio::test]
+async fn a_write_that_failed_does_not_hold_up_the_ones_after_it() {
+    let dir = TempDir::new();
+    let store = Store::open(&dir.0).await.expect("opens");
+    let (sender, mut events) = mpsc::channel(4);
+    let changes = Changes::new(store, sender);
+    let key = session_key();
+
+    // Joined, so they run in this order.
+    let failed = changes.write(|_| Err::<((), Vec<UiEvent>), _>(StoreError::TaskFailed));
+    let panicked = changes.write(|_| -> Result<((), Vec<UiEvent>), StoreError> {
+        panic!("the operation panics")
+    });
+    let event = status(&key, SessionStatus::Working);
+    let after = changes.write({
+        let event = event.clone();
+        move |_| Ok(((), vec![event]))
+    });
+    let (failed, panicked, after) =
+        within("the writes", async { tokio::join!(failed, panicked, after) }).await;
+
+    assert!(matches!(failed, Err(StoreError::TaskFailed)), "{failed:?}");
+    assert!(matches!(panicked, Err(StoreError::OpPanicked)), "{panicked:?}");
+    after.expect("writes");
+    assert_eq!(within("the event", events.recv()).await, Some(event));
+}

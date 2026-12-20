@@ -13,12 +13,12 @@
 mod tests;
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use switchloft_store::repo::chats::{self, UnreadTotals};
 use switchloft_store::repo::sessions::Session;
 use switchloft_store::{ReadConn, Store, StoreError, WriteConn};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::{RwLock, mpsc, oneshot};
 use tracing::Instrument;
 use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
 
@@ -242,6 +242,14 @@ impl fmt::Debug for SessionView {
 }
 
 /// The store, and the channel that hears about every change in it.
+///
+/// **Order.** The events of its writes go out in the order the writes ran on
+/// the store's writer thread, which is the order they are committed in, also
+/// when two writers' batches commit together. An event tells its thing as a
+/// write read it, and the bridge keeps the newest event of each thing, so a
+/// write's events must not overtake those of one that ran before it. Every
+/// writer whose events are about the same things shares one `Changes` (or a
+/// clone of it).
 #[derive(Clone)]
 pub(crate) struct Changes {
     pub(crate) store: Store,
@@ -249,6 +257,8 @@ pub(crate) struct Changes {
     /// Every [`Changes::write`] shares it until its events are sent, so
     /// [`Changes::tell_after`] can wait for them.
     telling: Arc<RwLock<()>>,
+    /// The turns of the writes to tell, in the order they ran.
+    turns: Arc<Turns>,
 }
 
 impl Changes {
@@ -257,12 +267,17 @@ impl Changes {
             store,
             events,
             telling: Arc::default(),
+            turns: Arc::default(),
         }
     }
 
     /// Runs `op`, and sends the events it returns once its writes are
-    /// committed. Both happen even when the caller stops waiting: the write
+    /// committed, after the events of every write that ran before it (see
+    /// [`Changes`]). Both happen even when the caller stops waiting: the write
     /// does anyway ([`Store::write`]), and the UI must hear about it.
+    ///
+    /// It returns once its events are sent. A write without events also waits
+    /// for the writes that ran before it to tell theirs.
     pub(crate) async fn write<T, F>(&self, op: F) -> Result<T, StoreError>
     where
         T: Send + 'static,
@@ -271,11 +286,34 @@ impl Changes {
         let this = self.clone();
         let task = async move {
             let _telling = this.telling.read().await;
-            let (value, events) = this.store.write(op).await?;
-            for event in events {
-                this.tell(event).await;
+            // Taken on the writer thread as `op` runs, so the turns are in the
+            // order the writes ran: in a batch too.
+            let taken = Arc::new(Mutex::new(None));
+            let (turns, turn) = (Arc::clone(&this.turns), Arc::clone(&taken));
+            let written = this
+                .store
+                .write(move |conn| {
+                    *turn.lock().unwrap_or_else(PoisonError::into_inner) = Some(turns.take());
+                    op(conn)
+                })
+                .await;
+            let (result, events) = match written {
+                Ok((value, events)) => (Ok(value), events),
+                Err(error) => (Err(error), Vec::new()),
+            };
+            // A write whose `op` never ran has no turn, and nothing to tell.
+            // One that ran and failed waits for its turn all the same: the
+            // writes after it wait for it.
+            let turn = taken.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(mut turn) = turn {
+                turn.wait().await;
+                for event in events {
+                    this.tell(event).await;
+                }
+                // The next write tells now.
+                drop(turn);
             }
-            Ok(value)
+            result
         };
         tokio::spawn(task.in_current_span())
             .await
@@ -303,5 +341,45 @@ impl Changes {
     pub(crate) async fn tell(&self, event: UiEvent) {
         // Nobody listens any more: the app is shutting down.
         let _ = self.events.send(event).await;
+    }
+}
+
+/// The order in which [`Changes::write`] tells: each write's turn comes after
+/// the turn of the write that ran before it.
+#[derive(Default)]
+struct Turns {
+    /// Ends once the last write that ran has told its events, or is gone.
+    last: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl Turns {
+    /// The turn of the write that runs now, after the last one. Only the
+    /// store's writer thread takes turns, as it runs each write.
+    fn take(&self) -> Turn {
+        let (done, next) = oneshot::channel();
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        Turn {
+            before: last.replace(next),
+            _done: done,
+        }
+    }
+}
+
+/// One write's place in the order. Once it is dropped, the next write tells:
+/// also when its task panicked or was cancelled.
+struct Turn {
+    /// Ends once the write before it has told its events.
+    before: Option<oneshot::Receiver<()>>,
+    /// Dropped with the turn, which ends the next turn's `before`.
+    _done: oneshot::Sender<()>,
+}
+
+impl Turn {
+    /// Waits until the write that ran before it has told its events.
+    async fn wait(&mut self) {
+        if let Some(before) = self.before.take() {
+            // The error is what it waits for: the sender is dropped.
+            let _ = before.await;
+        }
     }
 }
