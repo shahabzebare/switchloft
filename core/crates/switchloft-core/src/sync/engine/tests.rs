@@ -604,12 +604,8 @@ fn chat_number(n: i64) -> String {
     }
 }
 
-/// AC1 (R2, R3): 120 chats are three overview pages; the 30 newest direct
-/// and group chats get their newest messages; `lastMessage` is the preview,
-/// not a message row.
-#[tokio::test]
-async fn the_first_sync_pages_the_chat_list_and_fetches_30_chats() {
-    let mut h = Harness::start(MockConfig::default()).await;
+/// Adds [`chat_number`]'s 117 chats to the mock, one message each.
+fn add_117_chats(h: &Harness) {
     let added: Vec<Value> = (0..117)
         .map(|n| {
             let chat = chat_number(n);
@@ -622,6 +618,15 @@ async fn the_first_sync_pages_the_chat_list_and_fetches_30_chats() {
         })
         .collect();
     h.mock.store_messages(SESSION, added).expect("stores");
+}
+
+/// AC1 (R2, R3): 120 chats are three overview pages; the 30 newest direct
+/// and group chats get their newest messages; `lastMessage` is the preview,
+/// not a message row.
+#[tokio::test]
+async fn the_first_sync_pages_the_chat_list_and_fetches_30_chats() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    add_117_chats(&h);
 
     h.first_sync().await;
 
@@ -729,6 +734,41 @@ async fn the_first_sync_pages_the_chat_list_and_fetches_30_chats() {
     assert_eq!(state.gap_fill_cursor, None);
     assert_eq!(state.last_overview_at, Some(START_S));
     assert_eq!(h.sync.phase(&h.session), SyncPhase::Live);
+}
+
+/// R3, Plan §2 (paint from SQLite): after the first sync the stored chat
+/// list comes in the overview's order, newest first, also for the 90 chats
+/// whose `lastMessage` is only a preview.
+#[tokio::test]
+async fn the_stored_chat_list_keeps_the_overviews_order() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    add_117_chats(&h);
+    h.first_sync().await;
+
+    let overview_client = client(&h.mock);
+    let mut overview = Vec::new();
+    for offset in [0, 50, 100] {
+        let rows = overview_client
+            .chats_overview(SESSION, 50, offset, &[])
+            .await
+            .expect("a page");
+        overview.extend(rows.into_iter().map(|row| row.id));
+    }
+    assert_eq!(overview.len(), 120);
+    let session = h.session.clone();
+    let stored: Vec<String> = h
+        .store
+        .read(move |conn| {
+            let page = chats_repo::page(conn, &ChatFilter::Session(session), None, 500)?;
+            Ok(page
+                .items
+                .into_iter()
+                .map(|row| row.chat.chat_id.to_string())
+                .collect())
+        })
+        .await
+        .expect("reads");
+    assert_eq!(stored, overview);
 }
 
 /// R2: a session that has synced once doesn't sync from scratch again.
