@@ -680,6 +680,202 @@ async fn on_webjs_an_uncached_edit_waits_for_its_message_without_a_call() {
     assert_eq!(asked_for(&mock, bare), []);
 }
 
+/// Waits for a `MessagesUpsert` that holds the message `id`, unless `seen`
+/// has it, and keeps every message the events hold in `seen`.
+async fn upserted(
+    events: &mut mpsc::Receiver<UiEvent>,
+    seen: &mut Vec<crate::events::StoredMessage>,
+    id: &waha_types::MessageId,
+) {
+    within("the message", async {
+        while !seen.iter().any(|row| row.message.id == *id) {
+            if let UiEvent::MessagesUpsert { messages } =
+                events.recv().await.expect("the core runs")
+            {
+                seen.extend(messages);
+            }
+        }
+    })
+    .await;
+}
+
+/// Emits an edit of the message `bare`, which the mock has and the core
+/// never stored, then the message itself, and checks that the edit waited
+/// for it without a call for it.
+async fn edit_waits_without_a_call(
+    events: &mut mpsc::Receiver<UiEvent>,
+    mock: &MockHandle,
+    bare: &str,
+) {
+    use waha_mock::seed::ENGLISH_CHAT;
+    use waha_types::MessageId;
+
+    mock.emit(
+        SESSION,
+        "message.edited",
+        edit_of(mock, bare, "edited on the phone"),
+    )
+    .expect("emits");
+    // Once another message from after the edit is stored, the edit's batch
+    // is committed and its fetch, if any, on its way.
+    let later = original(mock, &format!("{bare}LATER"));
+    let later_id = MessageId::parse(later["id"].as_str().expect("an id")).expect("an id");
+    mock.emit(SESSION, "message.any", later).expect("emits");
+    let mut seen = Vec::new();
+    upserted(events, &mut seen, &later_id).await;
+    mock.emit(SESSION, "message.any", original(mock, bare))
+        .expect("emits");
+    let id = MessageId::parse(&format!("false_{ENGLISH_CHAT}_{bare}")).expect("an id");
+    upserted(events, &mut seen, &id).await;
+    assert_eq!(asked_for(mock, bare), []);
+    let stored = seen.iter().find(|row| row.message.id == id).expect("seen");
+    assert_eq!(stored.message.body.as_deref(), Some("edited on the phone"));
+}
+
+/// R9: on NOWEB without its store (the mock's session config doesn't turn
+/// `noweb.store.enabled` on), an edit for a message the core never stored
+/// asks nothing: the capability registry says the chats API isn't there,
+/// though the mock would answer. It applies when the message comes.
+#[tokio::test]
+async fn on_noweb_without_its_store_an_uncached_edit_makes_no_call() {
+    use crate::caps::{Action, Capability};
+
+    let bare = "3EB0UNCACHED03";
+    let dir = TempDir::new();
+    let (app, mut events, mock, server) = connected_to(&dir, waha_mock::Engine::Noweb, |mock| {
+        mock.emit(SESSION, "message.any", original(mock, bare))
+            .expect("the mock stores the message");
+    })
+    .await;
+    let key = SessionKey {
+        server,
+        name: SESSION.to_owned(),
+    };
+    let (server_facts, session_facts) = app
+        .servers()
+        .facts(key)
+        .await
+        .expect("reads")
+        .expect("the session is stored");
+    assert_eq!(
+        app.servers()
+            .caps()
+            .can(&server_facts, Some(&session_facts), Action::ChatsApi),
+        Capability::No(Reason::SessionConfig),
+        "the store is off"
+    );
+    edit_waits_without_a_call(&mut events, &mock, bare).await;
+}
+
+/// R9: on GOWS, once the registry learned that the server has no
+/// `chats/all` lookup, an edit for a message the core never stored asks
+/// nothing, though the chats API is there. It applies when the message
+/// comes.
+#[tokio::test]
+async fn on_gows_without_the_bare_id_lookup_an_uncached_edit_makes_no_call() {
+    use crate::caps::{Action, Capability};
+
+    let bare = "3EB0UNCACHED05";
+    let dir = TempDir::new();
+    let (app, mut events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |mock| {
+        mock.emit(SESSION, "message.any", original(mock, bare))
+            .expect("the mock stores the message");
+    })
+    .await;
+    let key = SessionKey {
+        server,
+        name: SESSION.to_owned(),
+    };
+    let (server_facts, session_facts) = app
+        .servers()
+        .facts(key)
+        .await
+        .expect("reads")
+        .expect("the session is stored");
+    let caps = app.servers().caps();
+    caps.learn(
+        &SettingsLearnedStore::new(app.store.clone()),
+        &server_facts,
+        Action::GapFillAllMessages,
+        Learned::Unsupported,
+    )
+    .await
+    .expect("learns");
+    let can = |action| caps.can(&server_facts, Some(&session_facts), action);
+    assert_eq!(can(Action::ChatsApi), Capability::Yes);
+    assert_eq!(
+        can(Action::GapFillAllMessages),
+        Capability::No(Reason::LearnedUnsupported)
+    );
+    edit_waits_without_a_call(&mut events, &mock, bare).await;
+}
+
+/// AC5 (R9): on WEBJS, a reaction to a message the core never stored makes
+/// one `GET /api/{session}/chats/{chat}/messages/{fullId}` call, without
+/// media: the reaction names the full id. The message goes in, and the
+/// reaction applies to it.
+#[tokio::test]
+async fn on_webjs_an_uncached_reaction_fetches_its_message_by_full_id() {
+    use switchloft_store::repo::reactions;
+    use waha_mock::seed::{ENGLISH_CHAT, ME};
+    use waha_types::MessageId;
+
+    let bare = "3EB0UNCACHED04";
+    let dir = TempDir::new();
+    let (app, mut events, mock, _) = connected_to(&dir, waha_mock::Engine::Webjs, |mock| {
+        mock.emit(SESSION, "message.any", original(mock, bare))
+            .expect("the mock stores the message");
+    })
+    .await;
+    let id = format!("false_{ENGLISH_CHAT}_{bare}");
+    mock.emit(
+        SESSION,
+        "message.reaction",
+        json!({
+            "id": format!("false_{ENGLISH_CHAT}_3EB0REACTION04"), "from": ENGLISH_CHAT,
+            "fromMe": false, "participant": ENGLISH_CHAT, "to": ME,
+            "timestamp": mock.now_ms() / 1000, "reaction": { "text": "🎉", "messageId": id },
+        }),
+    )
+    .expect("emits");
+
+    let wanted = MessageId::parse(&id).expect("an id");
+    let patched = within("the reaction", async {
+        loop {
+            let event = events.recv().await.expect("the core runs");
+            if let UiEvent::MessagePatch { message, reactions } = event
+                && message.message.id == wanted
+                && !reactions.is_empty()
+            {
+                return message;
+            }
+        }
+    })
+    .await;
+    let reactions = app
+        .store
+        .read(move |conn| reactions::list(conn, patched.pk))
+        .await
+        .expect("reads");
+    let emojis: Vec<&str> = reactions.iter().map(|r| r.emoji.as_str()).collect();
+    assert_eq!(emojis, ["🎉"]);
+    let asked: Vec<Asked> = asked_for(&mock, bare)
+        .into_iter()
+        .map(|(method, path, query)| (method, path.replace("%40", "@"), query))
+        .collect();
+    assert_eq!(
+        asked,
+        [(
+            "GET".to_owned(),
+            format!("/api/{SESSION}/chats/{ENGLISH_CHAT}/messages/{id}"),
+            vec![
+                ("downloadMedia".to_owned(), "false".to_owned()),
+                ("merge".to_owned(), "true".to_owned())
+            ],
+        )]
+    );
+}
+
 // ---- Settings -------------------------------------------------------------------
 
 /// R1: the user's settings. What the core keeps in the same table can't be
