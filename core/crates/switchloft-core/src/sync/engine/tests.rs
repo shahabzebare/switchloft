@@ -967,7 +967,11 @@ async fn a_server_without_the_all_chat_is_not_asked_for_it_again() {
         let after = h.probe.asked().split_off(before);
         assert!(!after.iter().any(Asked::is_all), "{status}: {after:?}");
         assert_eq!(
-            h.probe.asked().iter().filter(|asked| asked.is_all()).count(),
+            h.probe
+                .asked()
+                .iter()
+                .filter(|asked| asked.is_all())
+                .count(),
             1,
             "{status}: asked once"
         );
@@ -993,7 +997,10 @@ async fn a_server_without_the_all_chat_is_not_asked_for_it_again() {
         let saved = h
             .store
             .read(move |conn| {
-                switchloft_store::repo::settings::get(conn, &crate::caps::learned_settings_key(row.id))
+                switchloft_store::repo::settings::get(
+                    conn,
+                    &crate::caps::learned_settings_key(row.id),
+                )
             })
             .await
             .expect("reads");
@@ -1087,7 +1094,10 @@ async fn a_gap_without_a_last_event_starts_at_the_last_overview() {
             None => assert_eq!(after, [], "nothing to start from"),
         }
         let state = h.state().await.expect("synced");
-        assert_eq!(state.gap_fill_cursor, None, "{overview:?}: the gap is closed");
+        assert_eq!(
+            state.gap_fill_cursor, None,
+            "{overview:?}: the gap is closed"
+        );
     }
 }
 
