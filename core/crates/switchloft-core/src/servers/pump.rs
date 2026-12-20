@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use switchloft_store::StoreError;
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinSet;
 use waha_api::{ApiError, WahaClient};
 use waha_types::{Engine, ServerId, Tier, WahaEnvironment};
@@ -99,6 +99,8 @@ pub(super) struct Pump {
     out: JoinSet<Called>,
     /// Where every item goes in the end.
     outputs: mpsc::Sender<ServerOutput>,
+    /// Hears that the server's sessions were resynced.
+    resyncs: broadcast::Sender<ServerId>,
     /// How often in a row the socket dropped or didn't open.
     failures: u32,
     /// What the last event said the server runs.
@@ -133,6 +135,7 @@ impl Pump {
             to_calls,
             out: JoinSet::new(),
             outputs: inner.outputs.clone(),
+            resyncs: inner.resyncs.clone(),
             failures: 0,
             runs: None,
         }
@@ -201,6 +204,8 @@ impl Pump {
         self.finish_resync(listed).await;
     }
 
+    /// Stores the list, then says that the server's sessions were resynced
+    /// ([`Servers::resynced`](super::Servers::resynced)).
     async fn finish_resync(&mut self, listed: Listed) {
         self.sessions.finish_resync(listed).await;
         self.tell_new_count().await;

@@ -44,7 +44,7 @@ use switchloft_store::repo::sessions as stored_sessions;
 use switchloft_store::repo::settings;
 use switchloft_store::{Store, StoreError};
 use switchloft_sys::secrets::{KeyRef, KeychainErrorKind, Secret, SecretError, SecretStore};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::Instrument;
 use waha_api::{ClientConfig, ConfigError, SessionInfo, WahaClient};
@@ -180,6 +180,10 @@ impl KeyScope {
         }
     }
 }
+
+/// How many resyncs [`Servers::resynced`] keeps for a receiver that is
+/// behind. One that falls further behind hears that it lagged.
+const RESYNCS: usize = 64;
 
 /// `servers.tls_mode` for a server checked against the OS trust store, the
 /// only mode so far (R9). #142 adds a custom CA and pinning.
@@ -354,6 +358,8 @@ struct Inner {
     caps: Arc<Caps>,
     normalizer: Normalizer,
     outputs: mpsc::Sender<ServerOutput>,
+    /// Hears each server whose sessions were resynced after a connect.
+    resyncs: broadcast::Sender<ServerId>,
     /// Shared by the sleep watch and the OS's signal.
     wakes: Arc<Wakes>,
     /// Opens every socket again after a sleep (spec M1-15, R8). It starts with
@@ -490,6 +496,7 @@ impl Servers {
         backoff: Backoff,
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
         let (outputs, receiver) = mpsc::channel(waha_ws::OUTPUT_CAPACITY);
+        let (resyncs, _) = broadcast::channel(RESYNCS);
         let inner = Arc::new(Inner {
             store: changes.store.clone(),
             changes,
@@ -497,6 +504,7 @@ impl Servers {
             caps,
             normalizer,
             outputs,
+            resyncs,
             wakes: Arc::new(Wakes::new(clock)),
             sleep_watch: OnceLock::new(),
             backoff,
@@ -809,6 +817,14 @@ impl Servers {
     /// The last action started on the session in this run (spec M2-02, R9).
     pub fn started_action(&self, session: &SessionKey) -> Option<StartedAction> {
         self.inner.started.last(session)
+    }
+
+    /// Hears the id of each server whose sessions were resynced after a
+    /// connect, once the list is stored (spec M3-06, R4): also when the
+    /// request failed, and the stored sessions are as they were. Subscribe
+    /// before [`Servers::connect_all`].
+    pub(crate) fn resynced(&self) -> broadcast::Receiver<ServerId> {
+        self.inner.resyncs.subscribe()
     }
 
     /// The capability registry.
