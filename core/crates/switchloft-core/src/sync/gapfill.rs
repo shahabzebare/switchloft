@@ -17,12 +17,13 @@
 //!   downgrades the action for that server at runtime), so its next
 //!   gap-fills go chat by chat at once. A 404 counts only once the session
 //!   answers the overview: then the route was missing, not the session.
-//! - **WEBJS and WPP**: the first overview page, then each chat whose
-//!   `lastMessage` is newer than its newest stored message, newest first, 50
-//!   at a time by offset until a page is shorter, from that message (or from
-//!   the cursor, whichever is older). A chat with no stored message is
-//!   filled from the cursor, and so is one whose newest stored message is
-//!   past the cursor: the socket brought it after the gap.
+//! - **WEBJS and WPP**: the first overview page, stored with its time as
+//!   `last_overview_at`, then each chat whose `lastMessage` is newer than
+//!   its newest stored message, newest first, 50 at a time by offset until
+//!   a page is shorter, from that message (or from the cursor, whichever is
+//!   older). A chat with no stored message is filled from the cursor, and
+//!   so is one whose newest stored message is past the cursor: the socket
+//!   brought it after the gap.
 //!
 //! [`Action::GapFillAllMessages`]: crate::caps::Action::GapFillAllMessages
 
@@ -32,7 +33,7 @@ use waha_types::{ChatId, SessionKey};
 
 use crate::caps::{Action, Learned, SettingsLearnedStore};
 
-use super::engine::{ALL_PAGE, Facts, PAGE, Shared, SyncError, SyncPhase};
+use super::engine::{ALL_PAGE, Facts, PAGE, Shared, SyncError, SyncPhase, unix_s};
 use super::ingest::Origin;
 use super::remote::RemoteError;
 
@@ -169,7 +170,8 @@ impl Shared {
         self.fill_from_overview(session, facts, from, rows).await
     }
 
-    /// [`Shared::fill_by_chat`] once the first overview page is in.
+    /// [`Shared::fill_by_chat`] once the first overview page is in. The
+    /// page is stored, and so is when the chat list was paged.
     async fn fill_from_overview(
         &self,
         session: &SessionKey,
@@ -178,6 +180,13 @@ impl Shared {
         rows: Vec<ChatSummary>,
     ) -> Result<(), SyncError> {
         let heads = self.store_overview(session, rows).await?;
+        let (key, now) = (session.clone(), unix_s(&*self.clock));
+        self.changes
+            .write(move |conn| {
+                sync_state::set_last_overview_at(conn, &key, now)?;
+                Ok(((), Vec::new()))
+            })
+            .await?;
         let behind: Vec<(ChatId, i64)> = heads
             .into_iter()
             .filter_map(|head| {
