@@ -147,6 +147,10 @@ const SET_MEDIA_HASH: &str =
 const STORED_ACK: &str =
     "SELECT ack FROM messages WHERE server_id = ?1 AND session = ?2 AND msg_id = ?3";
 
+const ACK_BY_PK: &str = "SELECT ack FROM messages WHERE pk = ?1";
+
+const SET_ACK: &str = "UPDATE messages SET ack = ?2 WHERE pk = ?1";
+
 const GET: &str = concat!(
     "SELECT ",
     message_columns!(),
@@ -166,6 +170,9 @@ pub(crate) const BY_SHORT_ID: &str = concat!(
     message_columns!(),
     " FROM messages WHERE server_id = ?1 AND session = ?2 AND short_id = ?3 ORDER BY pk"
 );
+
+pub(crate) const KEYS_BY_SHORT_ID: &str = "SELECT pk, chat_id, msg_id, ack FROM messages \
+     WHERE server_id = ?1 AND session = ?2 AND short_id = ?3 ORDER BY pk";
 
 pub(crate) const PAGE_OLDER_FIRST: &str = concat!(
     "SELECT ",
@@ -387,11 +394,35 @@ pub fn find_by_short_id(
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn find_keys_by_short_id(
-    _conn: &ReadConn<'_>,
-    _session: &SessionKey,
-    _short_id: &str,
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    short_id: &str,
 ) -> Result<Vec<MessageKey>, StoreError> {
-    Ok(Vec::new())
+    let raw = conn
+        .inner
+        .prepare_cached(KEYS_BY_SHORT_ID)?
+        .query_map(
+            rusqlite::params![session.server.to_string(), session.name, short_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    raw.into_iter()
+        .map(|(pk, chat_id, msg_id, ack)| {
+            Ok(MessageKey {
+                pk: MessagePk(pk),
+                chat_id: ChatId::parse(&chat_id).map_err(|_| corrupt("messages", "chat_id"))?,
+                id: MessageId::parse(&msg_id).map_err(|_| corrupt("messages", "msg_id"))?,
+                ack: ack_from_column(ack, "messages")?,
+            })
+        })
+        .collect()
 }
 
 /// Raises the message's ack to the [`Ack::merge`] of the stored one and
@@ -403,8 +434,24 @@ pub fn find_keys_by_short_id(
 /// [`StoreError::NotFound`] when no message has `pk`,
 /// [`StoreError::Corrupt`] when the stored ack doesn't decode, or any SQLite
 /// error.
-pub fn set_ack(_conn: &WriteConn<'_>, _pk: MessagePk, _ack: Ack) -> Result<bool, StoreError> {
-    Ok(false)
+pub fn set_ack(conn: &WriteConn<'_>, pk: MessagePk, ack: Ack) -> Result<bool, StoreError> {
+    // One writer, inside one operation: nothing changes the row between
+    // this read and the write below.
+    let stored: Option<i64> = conn
+        .inner
+        .prepare_cached(ACK_BY_PK)?
+        .query_row([pk.get()], |row| row.get(0))
+        .optional()?
+        .ok_or(StoreError::NotFound)?;
+    let stored = ack_from_column(stored, "messages")?;
+    let merged = merge_ack(stored, Some(ack));
+    if merged == stored {
+        return Ok(false);
+    }
+    conn.inner
+        .prepare_cached(SET_ACK)?
+        .execute(rusqlite::params![pk.get(), merged.map(Ack::code)])?;
+    Ok(true)
 }
 
 /// One page of a chat's messages from a `(ts, pk)` cursor. [`Direction::Older`]
@@ -1217,6 +1264,12 @@ mod tests {
         for (sql, expected) in [
             (
                 BY_SHORT_ID,
+                "SEARCH messages USING INDEX messages_by_short_id \
+                 (server_id=? AND session=? AND short_id=?)"
+                    .to_owned(),
+            ),
+            (
+                KEYS_BY_SHORT_ID,
                 "SEARCH messages USING INDEX messages_by_short_id \
                  (server_id=? AND session=? AND short_id=?)"
                     .to_owned(),

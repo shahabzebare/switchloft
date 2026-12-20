@@ -51,7 +51,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use switchloft_store::repo::aliases;
-use switchloft_store::repo::messages::{self, StoredMessage};
+use switchloft_store::repo::messages::{self, MessageKey, StoredMessage};
 use switchloft_store::repo::reactions::{self, Reaction};
 use switchloft_store::repo::receipts::{self, Receipt};
 use switchloft_store::search;
@@ -253,12 +253,12 @@ pub(crate) fn apply(
     session: &SessionKey,
     patch: &Patch,
 ) -> Result<Outcome, StoreError> {
-    let Some(row) = find(conn, session, &patch.chat, &patch.bare)? else {
+    let Some(key) = find(conn, session, &patch.chat, &patch.bare)? else {
         return Ok(Outcome::Missing);
     };
-    let id = row.message.id.clone();
     let changed = match &patch.change {
-        Change::Ack(ack) => set_ack(conn, row, *ack)?,
+        // Only the ack column: an ack never reads or writes the content.
+        Change::Ack(ack) => messages::set_ack(conn, key.pk, *ack)?,
         Change::Receipt {
             participant,
             ack,
@@ -270,54 +270,54 @@ pub(crate) fn apply(
                 ack: *ack,
                 ts: Some(*ts),
             };
-            receipts::record(conn, row.pk, &receipt)?
+            receipts::record(conn, key.pk, &receipt)?
         }
-        Change::Edit { body, at } => edit(conn, row, body, *at)?,
-        Change::Revoke => revoke(conn, row)?,
+        Change::Edit { body, at } => {
+            let Some(row) = messages::get(conn, session, &key.id)? else {
+                return Ok(Outcome::Missing);
+            };
+            edit(conn, row, body, *at)?
+        }
+        Change::Revoke => {
+            let Some(row) = messages::get(conn, session, &key.id)? else {
+                return Ok(Outcome::Missing);
+            };
+            revoke(conn, row)?
+        }
         Change::Reaction { reactor, emoji, ts } => {
             let sender_id = aliases::canonical(conn, session, reactor)?;
             if emoji.is_empty() {
-                reactions::remove(conn, row.pk, &sender_id)?
+                reactions::remove(conn, key.pk, &sender_id)?
             } else {
                 let reaction = Reaction {
                     sender_id,
                     emoji: emoji.clone(),
                     ts: *ts,
                 };
-                reactions::set(conn, row.pk, &reaction)?
+                reactions::set(conn, key.pk, &reaction)?
             }
         }
     };
     Ok(if changed {
-        Outcome::Changed(id)
+        Outcome::Changed(key.id)
     } else {
         Outcome::Unchanged
     })
 }
 
-/// The session's message with this bare id in the chat, by its canonical id
-/// (R2). Bare ids aren't proven unique in a session, so the chat picks.
+/// The key of the session's message with this bare id in the chat, by its
+/// canonical id (R2). Bare ids aren't proven unique in a session, so the
+/// chat picks. Only the key and the ack are read: an edit or a revoke reads
+/// the rest of its row itself.
 fn find(
     conn: &WriteConn<'_>,
     session: &SessionKey,
     chat: &ChatId,
     bare: &str,
-) -> Result<Option<StoredMessage>, StoreError> {
+) -> Result<Option<MessageKey>, StoreError> {
     let chat = aliases::canonical(conn, session, chat)?;
-    let rows = messages::find_by_short_id(conn, session, bare)?;
-    Ok(rows.into_iter().find(|row| row.message.chat_id == chat))
-}
-
-/// R3: the higher of the stored ack and the new one. Returns whether it
-/// changed.
-fn set_ack(conn: &WriteConn<'_>, mut row: StoredMessage, ack: Ack) -> Result<bool, StoreError> {
-    let merged = row.message.ack.map_or(ack, |stored| stored.merge(ack));
-    if row.message.ack == Some(merged) {
-        return Ok(false);
-    }
-    row.message.ack = Some(merged);
-    messages::upsert(conn, &row.message)?;
-    Ok(true)
+    let keys = messages::find_keys_by_short_id(conn, session, bare)?;
+    Ok(keys.into_iter().find(|key| key.chat_id == chat))
 }
 
 /// R5: new text at `at`, unless the message is revoked or has a newer edit.
