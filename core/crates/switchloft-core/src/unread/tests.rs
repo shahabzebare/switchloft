@@ -20,7 +20,7 @@ use waha_ws::{Envelope, Event};
 
 use super::*;
 use crate::events::{SessionView, UiEvent};
-use crate::normalize::Normalizer;
+use crate::normalize::{AliasSource, Normalizer};
 use crate::sync::ingest::Ingest;
 
 /// The account of both sessions: the ids of the #64 fixtures' `me`.
@@ -94,6 +94,8 @@ struct Harness {
     engine: Engine,
     window: watch::Sender<WindowState>,
     changes: Changes,
+    /// The normalizer ingest uses, to learn pairs as a lookup would.
+    normalizer: Normalizer,
     ingest: Ingest,
     events: mpsc::Receiver<UiEvent>,
     _dir: TempDir,
@@ -138,13 +140,18 @@ impl Harness {
         let changes = Changes::new(store.clone(), sender);
         let window = watch::Sender::new(WindowState::default());
         let counters = ChatCounters::new(window.subscribe());
-        let ingest = Ingest::start(changes.clone(), normalizer, vec![Arc::new(counters)]);
+        let ingest = Ingest::start(
+            changes.clone(),
+            normalizer.clone(),
+            vec![Arc::new(counters)],
+        );
         Self {
             store,
             server,
             engine,
             window,
             changes,
+            normalizer,
             ingest,
             events,
             _dir: dir,
@@ -794,6 +801,62 @@ async fn a_sessions_view_carries_its_totals() {
         .await
         .expect("reads");
     assert_eq!(view.unread, totals(1, 2, 1));
+}
+
+/// R6: when a person's two threads, by the phone id and by the `@lid`, both
+/// had unread messages and #66 merges them, the session has one unread chat
+/// less, and the UI hears its totals after the merge. A merge that leaves
+/// the totals as they were tells none.
+#[tokio::test]
+async fn a_merge_of_two_unread_threads_tells_the_lower_totals() {
+    const OTHER_LID: &str = "100000000000033@lid";
+    let mut h = Harness::new().await;
+    h.live(DEFAULT, text(CONTACT, "J1", "by the number")).await;
+    h.live(DEFAULT, text(CONTACT_LID, "J2", "by the lid @11111111111"))
+        .await;
+    h.live(DEFAULT, text(OTHER_LID, "J3", "only by the lid"))
+        .await;
+    h.settle().await;
+    assert_eq!(h.totals(DEFAULT).await, totals(3, 3, 1));
+    let _ = h.events();
+
+    let session = h.session(DEFAULT);
+    let merged = h
+        .normalizer
+        .learn_alias(
+            &session,
+            chat_id(CONTACT_LID),
+            chat_id(CONTACT),
+            AliasSource::LidLookup,
+        )
+        .await
+        .expect("learns");
+    assert!(merged.is_some(), "the threads were merged");
+    assert_eq!(h.counts(DEFAULT, CONTACT).await, (2, 1));
+    let events = h.events();
+    assert_eq!(
+        told_totals(&events),
+        [(DEFAULT.to_owned(), totals(2, 3, 1))]
+    );
+    let last = events.last().expect("events");
+    assert!(
+        matches!(last, UiEvent::SessionUpsert { .. }),
+        "the totals come after the merge: {last:?}"
+    );
+
+    let merged = h
+        .normalizer
+        .learn_alias(
+            &session,
+            chat_id(OTHER_LID),
+            chat_id(OTHER),
+            AliasSource::LidLookup,
+        )
+        .await
+        .expect("learns");
+    assert!(merged.is_some(), "the thread moved to the phone id");
+    assert_eq!(h.counts(DEFAULT, OTHER).await, (1, 0));
+    assert_eq!(told_totals(&h.events()), [], "the same totals");
 }
 
 /// R5: the reset's `ChatsUpsert` holds the chat as stored, with only its
