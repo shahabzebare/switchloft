@@ -19,7 +19,9 @@ use switchloft_store::repo::sync_state;
 use switchloft_store::Store;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::timeout;
-use waha_api::{ApiKey, ClientConfig, RateLimit, RetryPolicy, Url, WahaClient};
+use waha_api::{
+    ApiKey, ClientConfig, MessagesQuery, RateLimit, RetryPolicy, SortOrder, Url, WahaClient,
+};
 use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, GROUP_CHAT, ME, SESSION};
 use waha_mock::{
     CLOCK_START_MS, DEFAULT_API_KEY, Engine as MockEngine, MockConfig, MockHandle, MockServer,
@@ -1039,8 +1041,10 @@ async fn a_gap_fill_stopped_midway_resumes_from_its_cursor() {
     h.drop_and_reopen().await;
     h.sync.on_resynced(h.server()).await;
     within("the second page is asked for", held).await.expect("held");
+    // The first page: the newest message of the first sync again (the
+    // bound is inclusive), and 99 of the missed ones.
     let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
-    assert_eq!(cursor, Some(START_S + 99), "the first page is stored");
+    assert_eq!(cursor, Some(START_S + 98), "the first page is stored");
 
     let mut h = h.restart().await;
     assert_eq!(h.state().await.and_then(|state| state.gap_fill_cursor), cursor);
@@ -1055,7 +1059,7 @@ async fn a_gap_fill_stopped_midway_resumes_from_its_cursor() {
     assert_eq!(
         asked.first(),
         Some(&Asked::All {
-            gte: START_S + 99,
+            gte: START_S + 98,
             limit: 100,
             offset: 0
         }),

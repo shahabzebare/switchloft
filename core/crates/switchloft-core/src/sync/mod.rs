@@ -7,11 +7,15 @@
 //! stored yet (spec M3-05).
 //!
 //! [`engine`] decides what to ask WAHA and when (spec M3-06): a session's
-//! first sync, the gap-fill after each reconnect or wake, and older pages of
-//! a chat on demand, through [`RemoteError`]'s `remote`.
+//! first sync (`initial`), the gap-fill after each reconnect or wake
+//! (`gapfill`), and a chat's older pages and newest messages on demand
+//! (`history`). `remote` is how it asks.
 
 pub mod engine;
+mod gapfill;
+mod history;
 pub mod ingest;
+mod initial;
 pub mod kinds;
 pub(crate) mod patches;
 pub(crate) mod pending;

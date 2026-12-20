@@ -209,6 +209,8 @@ impl Pump {
     async fn finish_resync(&mut self, listed: Listed) {
         self.sessions.finish_resync(listed).await;
         self.tell_new_count().await;
+        // Nobody may listen.
+        let _ = self.resyncs.send(self.server);
     }
 
     /// Stores what a lifecycle request brought back, then says how it went

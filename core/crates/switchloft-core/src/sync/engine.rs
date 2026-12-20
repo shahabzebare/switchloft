@@ -42,12 +42,12 @@ use switchloft_store::repo::chats::{self, Chat};
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::repo::sync_state::{self, SyncState};
-use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases};
+use switchloft_store::repo::aliases;
 use switchloft_store::{StoreError, WriteConn};
 use tokio::sync::broadcast;
 use tokio::task::JoinSet;
 use tracing::Instrument;
-use waha_api::{ApiError, ChatSummary, MessagesQuery, SortOrder};
+use waha_api::ChatSummary;
 use waha_types::{ChatId, Engine, ServerId, SessionKey, SessionStatus};
 use waha_ws::{Event, WsOutput, WsSignal};
 
@@ -58,14 +58,14 @@ use crate::events::{Changes, ChatRef, StoredMessage, UiEvent};
 use crate::sleep::{Clock, unix_ms};
 
 /// How many of the newest chats the first sync fetches messages for (R2).
-const INITIAL_CHATS: usize = 30;
+pub(super) const INITIAL_CHATS: usize = 30;
 
 /// How many chats an overview page has, and how many messages a page of one
 /// chat has (R2, R4, R7).
-const PAGE: u32 = 50;
+pub(super) const PAGE: u32 = 50;
 
 /// How many messages a page of every chat has (R4).
-const ALL_PAGE: u32 = 100;
+pub(super) const ALL_PAGE: u32 = 100;
 
 /// The least time between two progress events of one phase (R8).
 pub const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -163,26 +163,26 @@ pub(crate) struct SyncEngine {
     shared: Arc<Shared>,
 }
 
-struct Shared {
-    changes: Changes,
-    ingest: Ingest,
+pub(super) struct Shared {
+    pub(super) changes: Changes,
+    pub(super) ingest: Ingest,
     caps: Arc<Caps>,
-    remote: Arc<dyn Remote>,
+    pub(super) remote: Arc<dyn Remote>,
     /// For the progress throttle (R8) and `last_overview_at`.
-    clock: Arc<dyn Clock>,
+    pub(super) clock: Arc<dyn Clock>,
     /// Each session's machine. Never held across an `.await`.
     machines: Mutex<HashMap<SessionKey, Machine>>,
     /// The task of each session that has work, until it is done.
     tasks: Mutex<JoinSet<()>>,
     /// Orders opening gaps with the end of a gap-fill or a first sync, so a
     /// gap that opens meanwhile is never closed with it.
-    gaps: tokio::sync::Mutex<()>,
+    pub(super) gaps: tokio::sync::Mutex<()>,
     stopped: AtomicBool,
 }
 
 /// What can start a session's work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Trigger {
+pub(super) enum Trigger {
     /// The session went `WORKING`: a first sync if it has none.
     Working,
     /// Its server's sessions were resynced after a connect: a first sync if
@@ -192,39 +192,39 @@ enum Trigger {
 
 /// One session's machine.
 #[derive(Debug, Default)]
-struct Machine {
+pub(super) struct Machine {
     phase: SyncPhase,
     /// What the session's task does next.
-    next: Option<Trigger>,
+    pub(super) next: Option<Trigger>,
     /// Whether a task works for the session.
     running: bool,
     /// Whether a gap opened while a gap-fill ran: its cursor stays.
-    reopened: bool,
+    pub(super) reopened: bool,
     /// The session's newest message time when a gap opened during its first
     /// sync: `Some(None)` when it had none yet.
-    gap_from: Option<Option<i64>>,
+    pub(super) gap_from: Option<Option<i64>>,
     /// When progress was last told, by the engine's clock.
     told: Option<SystemTime>,
 }
 
 /// What the store says about a session, for one step.
-struct Facts {
+pub(super) struct Facts {
     status: SessionStatus,
-    engine: Engine,
+    pub(super) engine: Engine,
     state: Option<SyncState>,
-    unavailable: Option<Unavailable>,
+    pub(super) unavailable: Option<Unavailable>,
     /// Whether the gap-fill pages every chat at once (NOWEB, GOWS).
-    all_messages: bool,
+    pub(super) all_messages: bool,
 }
 
 /// An overview row, as a gap-fill compares it with the store.
-struct Head {
+pub(super) struct Head {
     /// The chat id as the server sent it.
-    chat: ChatId,
+    pub(super) chat: ChatId,
     /// `lastMessage.timestamp`, in Unix seconds.
-    last_message_ts: Option<i64>,
+    pub(super) last_message_ts: Option<i64>,
     /// The time of the newest stored message of the chat; 0 without one.
-    cached_ts: i64,
+    pub(super) cached_ts: i64,
 }
 
 impl SyncEngine {
@@ -272,13 +272,45 @@ impl SyncEngine {
     /// Every open or drop opens the gaps of the server's synced sessions; a
     /// session that went `WORKING` gets its first sync if it has none.
     pub(crate) async fn on_output(&self, server: ServerId, output: &WsOutput) {
-        let _ = (server, output);
+        match output {
+            WsOutput::Signal(
+                WsSignal::Connected { .. }
+                | WsSignal::Disconnected { .. }
+                | WsSignal::Reconnected { .. },
+            ) => self.shared.open_gaps(server).await,
+            WsOutput::Event(envelope) => {
+                if let Event::SessionStatus(body) = &envelope.payload
+                    && body.status == SessionStatus::Working
+                {
+                    let session = SessionKey {
+                        server,
+                        name: envelope.session.clone(),
+                    };
+                    self.want(session, Trigger::Working);
+                }
+            }
+        }
     }
 
     /// The server's sessions were resynced after a connect (spec M1-15): each
     /// `WORKING` one runs its first sync, or fills its gap.
     pub(crate) async fn on_resynced(&self, server: ServerId) {
-        let _ = server;
+        let listed = self
+            .shared
+            .changes
+            .store
+            .read(move |conn| sessions::list_by_server(conn, server))
+            .await;
+        match listed {
+            Ok(rows) => {
+                for row in rows {
+                    if row.status == SessionStatus::Working {
+                        self.want(row.key, Trigger::Resynced);
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%server, %error, "the sessions to sync were not read"),
+        }
     }
 
     /// Hands each resync of `resynced` to [`SyncEngine::on_resynced`], until the
@@ -320,8 +352,7 @@ impl SyncEngine {
         before_ts: Option<i64>,
         limit: u32,
     ) -> Result<HistoryPage, SyncError> {
-        let _ = (chat, before_ts, limit);
-        Ok(HistoryPage::default())
+        self.shared.history_page(chat, before_ts, limit).await
     }
 
     /// Brings the chat's newest messages: the newest page, then the next ones
@@ -332,8 +363,7 @@ impl SyncEngine {
     ///
     /// [`SyncError`]. Nothing is stored then.
     pub(crate) async fn refresh_head(&self, chat: ChatRef) -> Result<(), SyncError> {
-        let _ = chat;
-        Ok(())
+        self.shared.refresh_head(chat).await
     }
 
     /// The session's phase now.
@@ -418,7 +448,7 @@ impl Drop for Running {
 
 impl Shared {
     /// A poisoned lock is recovered: every change is a few field writes.
-    fn machines(&self) -> MutexGuard<'_, HashMap<SessionKey, Machine>> {
+    pub(super) fn machines(&self) -> MutexGuard<'_, HashMap<SessionKey, Machine>> {
         self.machines.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -426,15 +456,91 @@ impl Shared {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Does what `trigger` asks of the session, as the store has it now.
+    /// Does what `trigger` asks of the session, as the store has it now: a
+    /// session that isn't `WORKING` is left alone, one that can't serve chats
+    /// is `Unavailable`, one without a first sync gets it, and a resync of a
+    /// synced one fills its gap.
     async fn step(&self, session: &SessionKey, trigger: Trigger) -> Result<(), SyncError> {
-        let _ = (session, trigger);
-        Ok(())
+        let Some(facts) = self.facts(session).await? else {
+            return Ok(());
+        };
+        if facts.status != SessionStatus::Working {
+            return Ok(());
+        }
+        if let Some(reason) = facts.unavailable.clone() {
+            self.enter(session, SyncPhase::Unavailable(reason)).await;
+            return Ok(());
+        }
+        match (&facts.state, trigger) {
+            (None, _) => {
+                let synced = self.initial(session, &facts).await;
+                if synced.is_err() {
+                    self.enter(session, SyncPhase::Idle).await;
+                }
+                synced
+            }
+            (Some(_), Trigger::Resynced) => self.gap_fill(session, &facts).await,
+            (Some(_), Trigger::Working) => {
+                let phase = self.phase(session);
+                if matches!(phase, SyncPhase::Idle | SyncPhase::Unavailable(_)) {
+                    self.enter(session, SyncPhase::Live).await;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The session's phase now.
+    fn phase(&self, session: &SessionKey) -> SyncPhase {
+        let machines = self.machines();
+        machines
+            .get(session)
+            .map(|machine| machine.phase.clone())
+            .unwrap_or_default()
+    }
+
+    /// Opens a gap for each synced session of the server: its socket opened
+    /// or dropped (R5). A session in a gap-fill keeps its gap open after it.
+    /// A session in its first sync gets its gap once that is done, from the
+    /// newest message stored now.
+    async fn open_gaps(&self, server: ServerId) {
+        let _gaps = self.gaps.lock().await;
+        let initial: Vec<SessionKey> = self
+            .machines()
+            .iter()
+            .filter(|(key, machine)| key.server == server && machine.phase == SyncPhase::Initial)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let opened = self.changes.write(move |conn| {
+            sync_state::open_gaps(conn, server)?;
+            let mut newest = Vec::new();
+            for session in initial {
+                let ts = chats::newest_ts(conn, &session)?;
+                newest.push((session, ts));
+            }
+            Ok((newest, Vec::new()))
+        });
+        match opened.await {
+            Ok(newest) => {
+                let mut machines = self.machines();
+                for (key, machine) in machines.iter_mut() {
+                    if key.server == server && machine.phase == SyncPhase::GapFill {
+                        machine.reopened = true;
+                    }
+                }
+                for (session, ts) in newest {
+                    if let Some(machine) = machines.get_mut(&session) {
+                        machine.gap_from.get_or_insert(ts);
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%server, %error, "the gaps were not opened"),
+        }
     }
 
     /// What the store says about the session. `None` when the session or its
     /// server isn't stored.
-    async fn facts(&self, session: &SessionKey) -> Result<Option<Facts>, StoreError> {
+    pub(super) async fn facts(&self, session: &SessionKey) -> Result<Option<Facts>, StoreError> {
         let key = session.clone();
         let read = self.changes.store.read(move |conn| {
             let server = servers::get(conn, key.server)?;
@@ -447,7 +553,7 @@ impl Shared {
     }
 
     /// Enters `phase`, and tells the UI when that is a change (R8).
-    async fn enter(&self, session: &SessionKey, phase: SyncPhase) {
+    pub(super) async fn enter(&self, session: &SessionKey, phase: SyncPhase) {
         let now = self.clock.now();
         let changed = {
             let mut machines = self.machines();
@@ -473,7 +579,7 @@ impl Shared {
 
     /// Tells the UI how far the phase got, unless it did less than
     /// [`PROGRESS_EVERY`] ago (R8). `total` is 0 while it isn't known.
-    async fn progress(&self, session: &SessionKey, done: usize, total: usize) {
+    pub(super) async fn progress(&self, session: &SessionKey, done: usize, total: usize) {
         let now = self.clock.now();
         let phase = {
             let mut machines = self.machines();
@@ -502,7 +608,7 @@ impl Shared {
     /// and `lastMessage` as its `raw_json`. `lastMessage` is no message
     /// row: it is the chat's preview until a newer message is stored.
     /// Returns each row as a gap-fill compares it, in the server's order.
-    async fn store_overview(
+    pub(super) async fn store_overview(
         &self,
         session: &SessionKey,
         rows: Vec<ChatSummary>,
@@ -514,7 +620,7 @@ impl Shared {
     }
 
     /// The server's own chat id as the store keeps it.
-    async fn canonical(&self, chat: &ChatRef) -> Result<ChatId, StoreError> {
+    pub(super) async fn canonical(&self, chat: &ChatRef) -> Result<ChatId, StoreError> {
         let chat = chat.clone();
         self.changes
             .store
@@ -567,8 +673,72 @@ fn store_overview(
     session: &SessionKey,
     rows: Vec<ChatSummary>,
 ) -> Result<(Vec<Head>, Vec<UiEvent>), StoreError> {
-    let _ = (conn, session, rows);
-    Ok((Vec::new(), Vec::new()))
+    if sessions::is_deleted(conn, session)? {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut heads = Vec::with_capacity(rows.len());
+    let mut changed = Vec::new();
+    for row in rows {
+        let Ok(sent) = ChatId::parse(&row.id) else {
+            tracing::debug!(server = %session.server, "an overview row without a chat id was left out");
+            continue;
+        };
+        let chat_id = aliases::canonical(conn, session, &sent)?;
+        let last_message_ts = row
+            .last_message
+            .as_ref()
+            .and_then(|message| message.get("timestamp"))
+            .and_then(seconds);
+        let preview = ingest::sorted_json(json!({
+            "picture": row.picture,
+            "lastMessage": row.last_message,
+        }));
+        let (next, cached_ts) = match chats::get(conn, session, &chat_id)? {
+            None => {
+                let chat = Chat {
+                    name: row.name,
+                    raw_json: Some(preview),
+                    ..ingest::new_chat(session, chat_id.clone())
+                };
+                (Some(chat), 0)
+            }
+            Some(stored) => {
+                let cached_ts = if stored.chat.last_msg_pk.is_some() {
+                    stored.chat.last_ts
+                } else {
+                    0
+                };
+                let chat = Chat {
+                    name: row.name.or_else(|| stored.chat.name.clone()),
+                    raw_json: Some(preview),
+                    ..stored.chat.clone()
+                };
+                ((chat != stored.chat).then_some(chat), cached_ts)
+            }
+        };
+        if let Some(chat) = next {
+            chats::upsert(conn, &chat)?;
+            changed.push(chat_id);
+        }
+        heads.push(Head {
+            chat: sent,
+            last_message_ts,
+            cached_ts,
+        });
+    }
+    let mut stored = BTreeMap::new();
+    for chat_id in changed {
+        if let Some(row) = chats::get(conn, session, &chat_id)? {
+            stored.insert(row.pk, row);
+        }
+    }
+    let events = if stored.is_empty() {
+        Vec::new()
+    } else {
+        let chats = stored.into_values().collect();
+        vec![UiEvent::ChatsUpsert { chats }]
+    };
+    Ok((heads, events))
 }
 
 /// A message time in Unix seconds, also when it comes as a fraction.
@@ -580,6 +750,6 @@ fn seconds(value: &Value) -> Option<i64> {
 }
 
 /// The time now, in Unix seconds.
-fn unix_s(clock: &dyn Clock) -> i64 {
+pub(super) fn unix_s(clock: &dyn Clock) -> i64 {
     unix_ms(clock.now()) / 1000
 }
