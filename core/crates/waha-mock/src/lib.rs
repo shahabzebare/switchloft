@@ -226,8 +226,7 @@ impl MockHandle {
     /// [`MockError::UnknownSession`] if no session has this name, and
     /// [`MockError::InvalidMessage`] like [`MockHandle::emit`].
     pub fn store_messages(&self, session: &str, messages: Vec<Value>) -> Result<(), MockError> {
-        let _ = (session, messages);
-        Ok(())
+        self.state.store_messages(session, messages)
     }
 
     /// The engine the mock pretends to run.
