@@ -417,13 +417,15 @@ enum What {
 }
 
 /// A message that patches wait for, to ask the session's server for once
-/// the batch is committed (spec M3-05, R9).
-struct FetchRequest {
-    session: SessionKey,
+/// the batch's write is done (spec M3-05, R9).
+pub(crate) struct FetchRequest {
+    /// The session whose server is asked.
+    pub(crate) session: SessionKey,
     /// The engine of the event that asked: what the fetched message is read
     /// with.
-    engine: Engine,
-    route: Route,
+    pub(crate) engine: Engine,
+    /// How the server is asked.
+    pub(crate) route: Route,
 }
 
 /// One message, read from its payload. The ids aren't canonical yet: that
@@ -679,28 +681,30 @@ impl Worker {
             .changes
             .write(move |conn| write_batch(conn, works, &hooks, &pending))
             .await;
-        let results = match stored {
-            Ok(Written { results, fetches }) => {
+        // The fetches go either way: the patches that asked for them wait
+        // on, even when the batch's write failed.
+        let (results, fetches) = match stored {
+            Ok(results) => {
                 // What the batch applied of the waiting patches is stored.
-                self.pending.commit();
-                for request in fetches {
-                    self.fetch(request);
-                }
-                results
+                let fetches = self.pending.commit();
+                let results = results
                     .into_iter()
                     .map(|result| result.map_err(IngestError::from))
-                    .collect()
+                    .collect();
+                (results, fetches)
             }
             Err(error) => {
-                // Nothing of the batch is stored, and its fetches are never
-                // sent: the patches it applied wait again, and their bare ids
-                // can ask again.
-                self.pending.rollback();
+                // Nothing of the batch is stored: the patches it applied wait
+                // again.
+                let fetches = self.pending.rollback();
                 tracing::warn!(%error, "an ingest batch was not stored");
                 let error = IngestError::from(error);
-                vec![Err(error); replies.len()]
+                (vec![Err(error); replies.len()], fetches)
             }
         };
+        for request in fetches {
+            self.fetch(request);
+        }
         for (result, reply) in results.into_iter().zip(replies) {
             match &result {
                 Ok(signals) => {
@@ -808,13 +812,6 @@ impl Worker {
 /// What one event or page stored.
 type Stored = Result<Vec<Ingested>, StoreError>;
 
-/// What a batch stored, by event or page, and the messages to fetch once it
-/// is committed.
-struct Written {
-    results: Vec<Stored>,
-    fetches: Vec<FetchRequest>,
-}
-
 /// Stores a batch, each event or page in a savepoint of its own, and returns
 /// what each stored, with the UI's events. What the waiting patches did in
 /// a savepoint that is rolled back is undone with it. When the whole write
@@ -824,7 +821,7 @@ fn write_batch(
     works: Vec<Work>,
     hooks: &[Arc<dyn TxHook>],
     pending: &Pending,
-) -> Result<(Written, Vec<UiEvent>), StoreError> {
+) -> Result<(Vec<Stored>, Vec<UiEvent>), StoreError> {
     let mut batch = Batch::default();
     let mut results = Vec::with_capacity(works.len());
     for work in works {
@@ -839,14 +836,8 @@ fn write_batch(
         results.push(stored);
     }
     batch.touched.patched.extend(pending.take_changed());
-    // A message that came later in the batch took its patches: nothing
-    // waits for it any more.
-    let fetches = std::mem::take(&mut batch.touched.fetches)
-        .into_iter()
-        .filter(|request| pending.waits_for(&request.session, request.route.bare()))
-        .collect();
     let events = batch.touched.events(conn)?;
-    Ok((Written { results, fetches }, events))
+    Ok((results, events))
 }
 
 /// What a batch has seen so far.
@@ -859,16 +850,14 @@ struct Batch {
     touched: Touched,
 }
 
-/// The rows the UI hears about, and the messages to fetch.
-/// [`Touched::events`] reads each row once, as the batch leaves it, and
-/// lists them by pk.
+/// The rows the UI hears about. [`Touched::events`] reads each row once, as
+/// the batch leaves it, and lists them by pk.
 #[derive(Default)]
 struct Touched {
     messages: Vec<(SessionKey, MessageId)>,
     /// The messages that patches changed (spec M3-05, R10).
     patched: Vec<(SessionKey, MessageId)>,
     chats: Vec<ChatRef>,
-    fetches: Vec<FetchRequest>,
 }
 
 impl Touched {
@@ -876,7 +865,6 @@ impl Touched {
         self.messages.extend(other.messages);
         self.patched.extend(other.patched);
         self.chats.extend(other.chats);
-        self.fetches.extend(other.fetches);
     }
 
     /// The rows as they are at the end of the batch, after the hooks.
@@ -1211,16 +1199,12 @@ fn store_patch(
         Outcome::Changed(id) => touched.patched.push((session, id)),
         Outcome::Unchanged => {}
         Outcome::Missing => {
-            let route = patch.route(engine);
-            if pending.add(&session, patch, route.is_some())
-                && let Some(route) = route
-            {
-                touched.fetches.push(FetchRequest {
-                    session,
-                    engine,
-                    route,
-                });
-            }
+            let request = patch.route(engine).map(|route| FetchRequest {
+                session: session.clone(),
+                engine,
+                route,
+            });
+            pending.add(&session, patch, request);
         }
     }
     Ok(())

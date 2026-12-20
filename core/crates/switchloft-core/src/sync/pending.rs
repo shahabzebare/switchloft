@@ -12,8 +12,15 @@
 //! its [`TxHook`](super::ingest::TxHook)s, which then see the row as the
 //! patches left it. One whose chat isn't the message's waits on.
 //!
-//! Everything here runs on the store's writer thread, inside ingest's write,
-//! so the lock is never held across an `.await`.
+//! It is used on the store's writer thread, inside ingest's write, and on
+//! ingest's task once the write is done ([`Pending::commit`],
+//! [`Pending::rollback`]). The lock is never held across an `.await`.
+//!
+//! **A batch's fate.** What the write of a batch applied of the waiting
+//! patches, and the fetches it asked for, wait for the write's result. When
+//! the write fails as a whole, the patches it applied wait again. Patches
+//! that started waiting in it wait on, and the fetches for them are sent
+//! either way.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -22,6 +29,7 @@ use std::time::{Duration, SystemTime};
 use switchloft_store::{StoreError, WriteConn};
 use waha_types::{MessageId, SessionKey};
 
+use super::ingest::FetchRequest;
 use super::patches::{self, Outcome, Patch};
 use crate::events::StoredMessage;
 use crate::sleep::Clock;
@@ -49,9 +57,9 @@ struct State {
     /// the last [`Pending::commit`] or [`Pending::rollback`], as it was. It
     /// holds message text, so it goes as soon as the batch's fate is known.
     taken: Vec<(SessionKey, String, Entry)>,
-    /// The bare ids that [`Pending::add`] marked as asked for since then.
-    /// Their fetches are sent only once the batch is committed.
-    asked: Vec<(SessionKey, String)>,
+    /// The messages [`Pending::add`] asked for since then: ingest sends the
+    /// fetches once the batch's write is done, whatever its result.
+    requests: Vec<FetchRequest>,
     /// Where the write of the current event or page started in each log.
     mark: Mark,
 }
@@ -61,13 +69,12 @@ struct State {
 struct Mark {
     changed: usize,
     taken: usize,
-    asked: usize,
 }
 
 impl State {
     /// Undoes what the logs hold past `mark`: the messages changed are
-    /// forgotten, the patches taken wait again, and the bare ids marked as
-    /// asked for can ask again.
+    /// forgotten, and the patches taken wait again. Patches added since
+    /// then wait on, and so do their fetch requests.
     fn rewind(&mut self, mark: Mark) {
         self.changed.truncate(mark.changed);
         let taken = self.taken.split_off(mark.taken.min(self.taken.len()));
@@ -76,18 +83,23 @@ impl State {
             let buffer = self.sessions.entry(session).or_default();
             buffer.put_back(&bare, entry);
         }
-        // After the patches are back: a bare id that one of them asked for
-        // in this batch asks again. At worst, a message is asked for twice.
-        let asked = self.asked.split_off(mark.asked.min(self.asked.len()));
-        for (session, bare) in asked {
-            let entry = self
-                .sessions
-                .get_mut(&session)
-                .and_then(|buffer| buffer.entries.get_mut(&bare));
-            if let Some(entry) = entry {
-                entry.asked = false;
-            }
-        }
+    }
+
+    /// The batch is done: its undo log goes, and so do its fetch requests,
+    /// which are returned when patches still wait for their messages.
+    fn finish(&mut self) -> Vec<FetchRequest> {
+        self.changed.clear();
+        self.taken.clear();
+        self.mark = Mark::default();
+        let requests = std::mem::take(&mut self.requests);
+        requests
+            .into_iter()
+            .filter(|request| {
+                self.sessions
+                    .get(&request.session)
+                    .is_some_and(|buffer| buffer.entries.contains_key(request.route.bare()))
+            })
+            .collect()
     }
 }
 
@@ -200,11 +212,17 @@ impl Pending {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keeps a patch whose message isn't stored. Returns whether to ask for
-    /// the message now (R9): when it is `fetchable` and no patch for the same
-    /// bare id asked before. Ingest asks once its batch is committed; when
-    /// the batch fails, [`Pending::rollback`] lets the bare id ask again.
-    pub(crate) fn add(&self, session: &SessionKey, patch: Patch, fetchable: bool) -> bool {
+    /// Keeps a patch whose message isn't stored, with `request`, how to ask
+    /// for the message when it can be asked for (R9). Returns whether it is
+    /// asked for: when no patch for the same bare id asked before. The
+    /// request comes back from [`Pending::commit`] or [`Pending::rollback`]
+    /// once the batch's write is done, unless the message came meanwhile.
+    pub(crate) fn add(
+        &self,
+        session: &SessionKey,
+        patch: Patch,
+        request: Option<FetchRequest>,
+    ) -> bool {
         let now = self.clock.now();
         let mut state = self.state();
         let buffer = state.sessions.entry(session.clone()).or_default();
@@ -213,35 +231,34 @@ impl Pending {
         buffer.next += 1;
         let bare = patch.bare().to_owned();
         buffer.order.insert(seq, (bare.clone(), now));
-        let entry = buffer.entries.entry(bare.clone()).or_default();
+        let entry = buffer.entries.entry(bare).or_default();
         entry.waiting.push(Waiting {
             seq,
             at: now,
             patch,
         });
-        let ask = fetchable && !entry.asked;
+        let request = request.filter(|_| !entry.asked);
+        let ask = request.is_some();
         entry.asked |= ask;
         buffer.trim();
-        if ask {
-            state.asked.push((session.clone(), bare));
-        }
+        state.requests.extend(request);
         ask
     }
 
     /// A write of one event or page starts, in its own savepoint: what
-    /// changes from here on can be undone by [`Pending::undo`].
+    /// [`Pending::apply_waiting`] does from here on can be undone by
+    /// [`Pending::undo`]. Patches added from here on wait whatever comes.
     pub(crate) fn begin(&self) {
         let mut state = self.state();
         state.mark = Mark {
             changed: state.changed.len(),
             taken: state.taken.len(),
-            asked: state.asked.len(),
         };
     }
 
     /// The savepoint since [`Pending::begin`] was rolled back: the patches
-    /// applied in it wait again, the messages they changed are forgotten,
-    /// and a bare id it marked as asked for can ask again.
+    /// applied in it wait again, and the messages they changed are
+    /// forgotten.
     pub(crate) fn undo(&self) {
         let mut state = self.state();
         let mark = state.mark;
@@ -254,32 +271,25 @@ impl Pending {
         std::mem::take(&mut self.state().changed)
     }
 
-    /// The batch is committed: what it applied stays applied, and the
-    /// fetches it asked for are sent. The undo log, which holds message
-    /// text, goes.
-    pub(crate) fn commit(&self) {
-        let mut state = self.state();
-        state.changed.clear();
-        state.taken.clear();
-        state.asked.clear();
-        state.mark = Mark::default();
+    /// The batch is committed: what it applied stays applied. The undo log,
+    /// which holds message text, goes. Returns the fetches to send: those
+    /// the batch asked for whose messages patches still wait for.
+    pub(crate) fn commit(&self) -> Vec<FetchRequest> {
+        self.state().finish()
     }
 
-    /// The batch's write failed as a whole, as when its COMMIT fails: none
-    /// of it is stored. The patches it applied wait again, and the bare ids
-    /// it marked as asked for, whose fetches are never sent, can ask again.
-    pub(crate) fn rollback(&self) {
+    /// The batch's write failed as a whole, as when its COMMIT fails: the
+    /// patches it applied wait again. Patches that started waiting in it
+    /// wait on, so the fetches it asked for are returned to send, like
+    /// [`Pending::commit`]'s.
+    ///
+    /// Ingest also calls it when the write's result is lost after a commit
+    /// (the task that waited for it failed). The patches it puts back then
+    /// change nothing when they apply again, and they expire.
+    pub(crate) fn rollback(&self) -> Vec<FetchRequest> {
         let mut state = self.state();
         state.rewind(Mark::default());
-        state.mark = Mark::default();
-    }
-
-    /// Whether patches still wait for the bare id in the session.
-    pub(crate) fn waits_for(&self, session: &SessionKey, bare: &str) -> bool {
-        self.state()
-            .sessions
-            .get(session)
-            .is_some_and(|buffer| buffer.entries.contains_key(bare))
+        state.finish()
     }
 
     /// The bare ids of the session's waiting patches, oldest first, once per
