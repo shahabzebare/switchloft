@@ -1150,7 +1150,9 @@ async fn a_history_page_asks_from_the_oldest_stored_message() {
 async fn a_history_page_that_stores_nothing_in_the_chat_asks_once() {
     const OTHER: &str = "55555550099@c.us";
     let cases: [(&str, fn(i64) -> String); 2] = [
-        ("another chat's ids", |n| format!("false_{OTHER}_ELSEWHERE{n:02}")),
+        ("another chat's ids", |n| {
+            format!("false_{OTHER}_ELSEWHERE{n:02}")
+        }),
         ("no usable ids", |n| format!("NO ID {n:02}")),
     ];
     for (case, id) in cases {
