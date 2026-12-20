@@ -874,7 +874,8 @@ impl TxHook for Sees {
 async fn hooks_after_the_pending_patches_see_the_patched_row() {
     let sees = Arc::new(Sees::default());
     let h = Harness::with_hooks(vec![Arc::clone(&sees) as Arc<dyn TxHook>]).await;
-    h.live(edit("A1", Some("EDITED"), "edited words", 200)).await;
+    h.live(edit("A1", Some("EDITED"), "edited words", 200))
+        .await;
     h.live(revoke(&incoming_id("A2"), Some("REVOKED"))).await;
     h.settle().await;
     h.page(vec![

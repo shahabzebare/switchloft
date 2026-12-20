@@ -31,9 +31,10 @@
 //! the [`WINDOW`] after a batch's first item, up to [`MAX_MESSAGES`], and
 //! writes it in one operation, so in one writer transaction. Each event or
 //! page has a savepoint of its own: one that fails is rolled back alone, and
-//! a page that fails is stored not at all. The [`TxHook`]s run in that
-//! transaction after each message, the pending patches' (`sync::pending`)
-//! first. Once it is committed, the UI hears [`UiEvent::MessagesUpsert`],
+//! a page that fails is stored not at all. After each message, the patches
+//! that waited for it apply (`sync::pending`), then the [`TxHook`]s run in
+//! that transaction, with the row as the patches left it. Once it is
+//! committed, the UI hears [`UiEvent::MessagesUpsert`],
 //! one [`UiEvent::MessagePatch`] per patched message and
 //! [`UiEvent::ChatsUpsert`], with each row once, by its pk, and every new or
 //! changed row is published as an [`Ingested`].
@@ -142,11 +143,14 @@ pub struct Ingested {
 }
 
 /// Work that runs in the write transaction of a batch, after each message row
-/// (R7): unread counts (#70) and patches that waited for their message (#68).
+/// (R7), such as unread counts (#70).
 pub trait TxHook: Send + Sync {
     /// Called once for each message of a batch, in order, also for one that
-    /// changed nothing. The message's chat is stored by then. An error rolls
-    /// back the event or page the message came with.
+    /// changed nothing. `row` is the message as the transaction holds it
+    /// then: after its upsert, and after the patches that waited for it
+    /// applied (#68), so an edit's text or a revoke is already there. The
+    /// message's chat is stored by then. An error rolls back the event or
+    /// page the message came with.
     ///
     /// # Errors
     ///
@@ -190,8 +194,8 @@ impl Ingest {
     /// Starts the task. It writes through `changes`, so the UI hears about
     /// every batch once it is committed, learns the pairs payloads carry with
     /// `normalizer`, and runs `hooks` in each batch's transaction, in this
-    /// order, after the pending patches' own. It fetches nothing that patches
-    /// wait for, and they age by the computer's clock.
+    /// order, after the waiting patches applied. It fetches nothing that
+    /// patches wait for, and they age by the computer's clock.
     #[cfg(test)]
     pub(crate) fn start(
         changes: Changes,
@@ -213,12 +217,10 @@ impl Ingest {
         let (queue, items) = mpsc::channel(QUEUE_CAPACITY);
         let (signals, _) = broadcast::channel(SIGNAL_CAPACITY);
         let pending = Arc::new(Pending::new(clock));
-        let mut all: Vec<Arc<dyn TxHook>> = vec![Arc::clone(&pending) as Arc<dyn TxHook>];
-        all.extend(hooks);
         let worker = Worker {
             changes,
             normalizer,
-            hooks: all.into(),
+            hooks: hooks.into(),
             pending,
             fetch,
             queue: queue.downgrade(),
@@ -613,7 +615,7 @@ fn system_id(
 struct Worker {
     changes: Changes,
     normalizer: Normalizer,
-    /// The pending patches' hook first, then the caller's.
+    /// The caller's hooks, which run after the waiting patches applied.
     hooks: Arc<[Arc<dyn TxHook>]>,
     pending: Arc<Pending>,
     fetch: Option<Arc<dyn Fetch>>,
@@ -779,8 +781,8 @@ struct Written {
 }
 
 /// Stores a batch, each event or page in a savepoint of its own, and returns
-/// what each stored, with the UI's events. What the pending patches' hook
-/// did in a savepoint that is rolled back is undone with it.
+/// what each stored, with the UI's events. What the waiting patches did in
+/// a savepoint that is rolled back is undone with it.
 fn write_batch(
     conn: &WriteConn<'_>,
     works: Vec<Work>,
@@ -920,7 +922,8 @@ impl Batch {
                 let mut signals = Vec::new();
                 for prepared in messages {
                     let row = new_row(conn, &session, prepared)?;
-                    signals.extend(store_message(conn, row, origin, hooks, touched)?);
+                    let stored = store_message(conn, row, origin, pending, hooks, touched)?;
+                    signals.extend(stored);
                 }
                 Ok(signals)
             }
@@ -998,12 +1001,14 @@ fn new_row(
 }
 
 /// Stores a message by its `msg_id`, with its chat's last message and its
-/// text in the search index, then runs the hooks. Returns its signal when the
+/// text in the search index, applies the patches that waited for it, then
+/// runs the hooks with the row as those left it. Returns its signal when the
 /// row is new or changed. A changed row takes the payload [`merge`] gives it.
 fn store_message(
     conn: &WriteConn<'_>,
     new: Message,
     origin: Origin,
+    pending: &Pending,
     hooks: &[Arc<dyn TxHook>],
     touched: &mut Touched,
 ) -> Result<Option<Ingested>, StoreError> {
@@ -1038,6 +1043,14 @@ fn store_message(
         }
     };
     let chat_changed = bump_chat(conn, &row)?;
+    // A waiting edit or revoke changes the row: the hooks get it as it is
+    // now (spec M3-05).
+    let row = if pending.apply_waiting(conn, &row)? {
+        let patched = messages::get(conn, &row.message.session, &row.message.id)?;
+        patched.unwrap_or(row)
+    } else {
+        row
+    };
     for hook in hooks {
         hook.after_upsert(conn, &row, inserted, origin)?;
     }

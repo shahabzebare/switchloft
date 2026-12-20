@@ -1,4 +1,4 @@
-//! The pending buffer on its own (spec M3-05, R8, R9). What its hook does in
+//! The pending buffer on its own (spec M3-05, R8, R9). What it applies in
 //! ingest's write is tested with ingest, in `patches/tests.rs`. Time is a fake
 //! clock: nothing sleeps.
 

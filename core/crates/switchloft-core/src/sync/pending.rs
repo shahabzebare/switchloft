@@ -7,9 +7,10 @@
 //! [`EXPIRY`] at most, and [`MAX_WAITING`] of them at most: past that the
 //! oldest goes.
 //!
-//! [`Pending`] is also a [`TxHook`]: when ingest stores a message with a bare
-//! id that patches wait for, it applies them in the same transaction. One
-//! whose chat isn't the message's waits on.
+//! When ingest stores a message with a bare id that patches wait for, it
+//! applies them in the same transaction ([`Pending::apply_waiting`]), before
+//! its [`TxHook`](super::ingest::TxHook)s, which then see the row as the
+//! patches left it. One whose chat isn't the message's waits on.
 //!
 //! Everything here runs on the store's writer thread, inside ingest's write,
 //! so the lock is never held across an `.await`.
@@ -21,7 +22,6 @@ use std::time::{Duration, SystemTime};
 use switchloft_store::{StoreError, WriteConn};
 use waha_types::{MessageId, SessionKey};
 
-use super::ingest::{Origin, TxHook};
 use super::patches::{self, Outcome, Patch};
 use crate::events::StoredMessage;
 use crate::sleep::Clock;
@@ -42,9 +42,11 @@ pub(crate) struct Pending {
 #[derive(Default)]
 struct State {
     sessions: HashMap<SessionKey, Buffer>,
-    /// The messages the hook changed, for the batch's `MessagePatch` events.
+    /// The messages [`Pending::apply_waiting`] changed, for the batch's
+    /// `MessagePatch` events.
     changed: Vec<(SessionKey, MessageId)>,
-    /// What the hook took out since [`Pending::begin`], as it was.
+    /// What [`Pending::apply_waiting`] took out since [`Pending::begin`], as
+    /// it was.
     taken: Vec<(SessionKey, String, Entry)>,
     /// How many of `changed` were there at [`Pending::begin`].
     changed_before: usize,
@@ -176,16 +178,16 @@ impl Pending {
         ask
     }
 
-    /// A write of one event or page starts: what the hook takes from here on
-    /// can be put back by [`Pending::undo`].
+    /// A write of one event or page starts: what [`Pending::apply_waiting`]
+    /// takes from here on can be put back by [`Pending::undo`].
     pub(crate) fn begin(&self) {
         let mut state = self.state();
         state.taken.clear();
         state.changed_before = state.changed.len();
     }
 
-    /// The write since [`Pending::begin`] was rolled back: the patches the
-    /// hook applied in it wait again, and the messages it changed are
+    /// The write since [`Pending::begin`] was rolled back: the patches
+    /// applied in it wait again, and the messages they changed are
     /// forgotten.
     pub(crate) fn undo(&self) {
         let mut state = self.state();
@@ -199,9 +201,9 @@ impl Pending {
         }
     }
 
-    /// The messages the hook changed since this was last called. A batch
-    /// calls it once it has written every event and page, so the undo log,
-    /// which holds message text, goes too.
+    /// The messages [`Pending::apply_waiting`] changed since this was last
+    /// called. A batch calls it once it has written every event and page, so
+    /// the undo log, which holds message text, goes too.
     pub(crate) fn take_changed(&self) -> Vec<(SessionKey, MessageId)> {
         let mut state = self.state();
         state.taken.clear();
@@ -232,25 +234,29 @@ impl Pending {
             })
             .unwrap_or_default()
     }
-}
 
-impl TxHook for Pending {
-    /// Applies what waits for the message's bare id, in the order it came. A
-    /// patch whose chat isn't the message's waits on.
-    fn after_upsert(
+    /// Applies what waits for the message's bare id, in the order it came,
+    /// in ingest's write of the message, before its
+    /// [`TxHook`](super::ingest::TxHook)s. A patch whose chat isn't the
+    /// message's waits on. Returns whether a patch changed the message, so
+    /// the hooks get the row as it is now.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`]. The write of the message's event or page is
+    /// rolled back then, and [`Pending::undo`] puts back what this took.
+    pub(crate) fn apply_waiting(
         &self,
         conn: &WriteConn<'_>,
         row: &StoredMessage,
-        _inserted: bool,
-        _origin: Origin,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let session = &row.message.session;
         let bare = row.message.id.bare();
         let now = self.clock.now();
         let taken = {
             let mut state = self.state();
             let Some(buffer) = state.sessions.get_mut(session) else {
-                return Ok(());
+                return Ok(false);
             };
             buffer.expire(now);
             let taken = buffer.take(bare);
@@ -262,15 +268,19 @@ impl TxHook for Pending {
             taken
         };
         let Some(entry) = taken else {
-            return Ok(());
+            return Ok(false);
         };
         let mut left = Entry {
             waiting: Vec::new(),
             asked: entry.asked,
         };
+        let mut changed_row = false;
         for waiting in entry.waiting {
             match patches::apply(conn, session, &waiting.patch)? {
-                Outcome::Changed(id) => self.state().changed.push((session.clone(), id)),
+                Outcome::Changed(id) => {
+                    changed_row |= id == row.message.id;
+                    self.state().changed.push((session.clone(), id));
+                }
                 Outcome::Unchanged => {}
                 Outcome::Missing => left.waiting.push(waiting),
             }
@@ -280,7 +290,7 @@ impl TxHook for Pending {
             let buffer = state.sessions.entry(session.clone()).or_default();
             buffer.restore(bare, left);
         }
-        Ok(())
+        Ok(changed_row)
     }
 }
 
