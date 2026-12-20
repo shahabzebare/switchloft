@@ -322,12 +322,12 @@ pub fn set_unread(
 /// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
 /// error.
 pub fn add_unread(
-    _conn: &WriteConn<'_>,
-    _session: &SessionKey,
-    _chat_id: &ChatId,
-    _mention: bool,
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    mention: bool,
 ) -> Result<(), StoreError> {
-    Ok(())
+    set(conn, ADD_UNREAD, session, chat_id, &[&i64::from(mention)])
 }
 
 /// The session's unread counts, summed over its chats (spec M3-07, R6): one
@@ -337,10 +337,14 @@ pub fn add_unread(
 ///
 /// Any SQLite error.
 pub fn unread_totals(
-    _conn: &ReadConn<'_>,
-    _session: &SessionKey,
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
 ) -> Result<UnreadTotals, StoreError> {
-    Ok(UnreadTotals::default())
+    let sums = conn.inner.prepare_cached(UNREAD_TOTALS)?.query_row(
+        rusqlite::params![session.server.to_string(), session.name],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    Ok(totals(sums))
 }
 
 /// [`unread_totals`] of every stored session, by server and name (spec
@@ -352,9 +356,36 @@ pub fn unread_totals(
 ///
 /// Any SQLite error.
 pub fn unread_by_session(
-    _conn: &ReadConn<'_>,
+    conn: &ReadConn<'_>,
 ) -> Result<Vec<(SessionKey, UnreadTotals)>, StoreError> {
-    Ok(Vec::new())
+    let rows = conn
+        .inner
+        .prepare_cached(UNREAD_BY_SESSION)?
+        .query_map([], |row| {
+            let server: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            Ok((server, name, (row.get(2)?, row.get(3)?, row.get(4)?)))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(server, name, sums)| {
+            let server = server
+                .parse()
+                .map_err(|_| corrupt("sessions", "server_id"))?;
+            Ok((SessionKey { server, name }, totals(sums)))
+        })
+        .collect()
+}
+
+/// Totals from SQLite's sums, which are never negative. A sum past the
+/// range of a count stays at its end.
+fn totals((chats, messages, mentions): (i64, i64, i64)) -> UnreadTotals {
+    let count = |sum: i64| u32::try_from(sum.max(0)).unwrap_or(u32::MAX);
+    UnreadTotals {
+        chats: count(chats),
+        messages: count(messages),
+        mentions: count(mentions),
+    }
 }
 
 /// Archives or unarchives the chat in the app.

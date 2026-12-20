@@ -22,8 +22,8 @@ use crate::dto::{
     DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto,
     KeyProblemDto, KeyScopeDto, MeDto, MessageCappingDto, ProbeStateDto, ProbeStepDto,
     ReachoutTimelockDto, ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef,
-    SessionStatusDto, StatusChangeDto, StatusDataDto, SupportDto, TierDto, TimelockDto, UiEvent,
-    UnreadSummaryDto, UnsupportedReasonDto,
+    SessionStatusDto, SessionUnreadDto, StatusChangeDto, StatusDataDto, SupportDto, TierDto,
+    TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -254,7 +254,7 @@ pub(crate) fn session(view: SessionView) -> SessionDto {
         metadata_json,
         color,
         last_activity_at,
-        unread: _,
+        unread,
     } = view;
     SessionDto {
         server_id: server.to_string(),
@@ -267,19 +267,29 @@ pub(crate) fn session(view: SessionView) -> SessionDto {
         metadata: metadata_json,
         color,
         last_activity_at,
-        unread_chats: 0,
-        unread_messages: 0,
-        unread_mentions: 0,
+        unread_chats: unread.chats,
+        unread_messages: unread.messages,
+        unread_mentions: unread.mentions,
     }
 }
 
 /// Every session's unread counts, and their sums (spec M3-07, R7).
-pub(crate) fn unread_summary(_summary: UnreadSummary) -> UnreadSummaryDto {
+pub(crate) fn unread_summary(summary: UnreadSummary) -> UnreadSummaryDto {
+    let UnreadSummary { per_session, total } = summary;
+    let per_session = per_session
+        .into_iter()
+        .map(|(key, unread)| SessionUnreadDto {
+            session: session_ref(key),
+            unread_chats: unread.chats,
+            unread_messages: unread.messages,
+            unread_mentions: unread.mentions,
+        })
+        .collect();
     UnreadSummaryDto {
-        per_session: Vec::new(),
-        total_chats: 0,
-        total_messages: 0,
-        total_mentions: 0,
+        per_session,
+        total_chats: total.chats,
+        total_messages: total.messages,
+        total_mentions: total.mentions,
     }
 }
 

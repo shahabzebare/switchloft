@@ -361,8 +361,8 @@ async fn a_message_in_the_chat_in_view_does_not_count() {
 /// What one case of [`what_is_not_new_and_incoming_leaves_the_counts_alone`]
 /// feeds ingest, in order.
 enum Feed {
-    Page(Origin, WaMessage),
-    Live(Event),
+    Page(Origin, Box<WaMessage>),
+    Live(Box<Event>),
 }
 
 /// AC2 (R3): first syncs, older history, a duplicate, one's own message, a
@@ -396,52 +396,52 @@ async fn what_is_not_new_and_incoming_leaves_the_counts_alone() {
     let cases: Vec<(&str, Vec<Feed>, u32)> = vec![
         (
             "initial",
-            vec![Feed::Page(Origin::Initial, first.clone())],
+            vec![Feed::Page(Origin::Initial, Box::new(first.clone()))],
             0,
         ),
         (
             "history",
-            vec![Feed::Page(Origin::History, first.clone())],
+            vec![Feed::Page(Origin::History, Box::new(first.clone()))],
             0,
         ),
         (
             "a duplicate of a first sync's",
             vec![
-                Feed::Page(Origin::Initial, first.clone()),
-                Feed::Live(any(first.clone())),
-                Feed::Page(Origin::GapFill, first.clone()),
+                Feed::Page(Origin::Initial, Box::new(first.clone())),
+                Feed::Live(Box::new(any(first.clone()))),
+                Feed::Page(Origin::GapFill, Box::new(first.clone())),
             ],
             0,
         ),
         (
             "from me",
             vec![
-                Feed::Live(any(own(CONTACT, "M1"))),
-                Feed::Page(Origin::GapFill, own(CONTACT, "M2")),
+                Feed::Live(Box::new(any(own(CONTACT, "M1")))),
+                Feed::Page(Origin::GapFill, Box::new(own(CONTACT, "M2"))),
             ],
             0,
         ),
-        ("a system line", vec![Feed::Live(system())], 0),
+        ("a system line", vec![Feed::Live(Box::new(system()))], 0),
         (
             "a status",
             vec![
-                Feed::Live(any(status.clone())),
-                Feed::Page(Origin::GapFill, status.clone()),
+                Feed::Live(Box::new(any(status.clone()))),
+                Feed::Page(Origin::GapFill, Box::new(status.clone())),
             ],
             0,
         ),
         (
             "a gap-fill",
-            vec![Feed::Page(Origin::GapFill, first.clone())],
+            vec![Feed::Page(Origin::GapFill, Box::new(first.clone()))],
             1,
         ),
         (
             "a duplicate of a counted one",
             vec![
-                Feed::Live(any(first.clone())),
-                Feed::Live(any(first.clone())),
-                Feed::Page(Origin::GapFill, first.clone()),
-                Feed::Page(Origin::Initial, first.clone()),
+                Feed::Live(Box::new(any(first.clone()))),
+                Feed::Live(Box::new(any(first.clone()))),
+                Feed::Page(Origin::GapFill, Box::new(first.clone())),
+                Feed::Page(Origin::Initial, Box::new(first.clone())),
             ],
             1,
         ),
@@ -450,9 +450,9 @@ async fn what_is_not_new_and_incoming_leaves_the_counts_alone() {
         let h = Harness::new().await;
         for item in feed {
             match item {
-                Feed::Page(origin, message) => h.page(DEFAULT, origin, vec![message]).await,
+                Feed::Page(origin, message) => h.page(DEFAULT, origin, vec![*message]).await,
                 Feed::Live(event) => {
-                    h.event(DEFAULT, event).await;
+                    h.event(DEFAULT, *event).await;
                     h.settle().await;
                 }
             }

@@ -173,8 +173,7 @@ impl SessionView {
     ///
     /// [`StoreError`] when the totals can't be read.
     pub(crate) fn read(conn: &ReadConn<'_>, row: &Session) -> Result<Self, StoreError> {
-        let _ = (conn, chats::unread_totals);
-        Ok(Self::of(row, UnreadTotals::default()))
+        Ok(Self::of(row, chats::unread_totals(conn, &row.key)?))
     }
 
     /// What the UI may see of a stored session whose unread totals are
