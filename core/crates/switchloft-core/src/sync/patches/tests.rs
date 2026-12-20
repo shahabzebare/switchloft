@@ -16,7 +16,7 @@ use switchloft_store::repo::receipts::{self, Receipt};
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::search::{self, SearchQuery};
 use switchloft_store::{ReadConn, STORE_FILE_NAME, Store, StoreError, WriteConn};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tokio::time::timeout;
 use waha_types::{
     Ack, ChatId, Engine, MeInfo, MessageId, ServerId, SessionKey, Tier, WaMessage, WahaEnvironment,
@@ -104,6 +104,94 @@ impl Fetch for Fetches {
     }
 }
 
+/// How the fetches of [`Gated`] went so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Flights {
+    /// Fetches that started: their future was polled.
+    started: usize,
+    /// Fetches that got their answer.
+    ended: usize,
+    /// Fetches whose future is gone, answered or aborted.
+    dropped: usize,
+    /// The most that ran at once.
+    most: usize,
+}
+
+/// A server whose answers wait for the test: each fetch waits for a permit
+/// of `gate`, then finds nothing. It writes down what it is asked for, and
+/// how its fetches went.
+struct Gated {
+    gate: Arc<Semaphore>,
+    asked: Mutex<Vec<Route>>,
+    flights: Arc<watch::Sender<Flights>>,
+}
+
+impl Gated {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            gate: Arc::new(Semaphore::new(0)),
+            asked: Mutex::default(),
+            flights: Arc::new(watch::Sender::new(Flights::default())),
+        })
+    }
+
+    fn asked(&self) -> Vec<Route> {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Waits until the fetches went as `done` says.
+    async fn until(&self, what: &str, done: impl FnMut(&Flights) -> bool) -> Flights {
+        let mut flights = self.flights.subscribe();
+        within(what, async {
+            let flights = flights.wait_for(done).await.expect("the sender lives");
+            *flights
+        })
+        .await
+    }
+}
+
+/// One fetch of [`Gated`], from its first poll until its future is gone.
+struct Flight(Arc<watch::Sender<Flights>>);
+
+impl Flight {
+    fn start(flights: Arc<watch::Sender<Flights>>) -> Self {
+        flights.send_modify(|flights| {
+            flights.started += 1;
+            flights.most = flights.most.max(flights.started - flights.dropped);
+        });
+        Self(flights)
+    }
+
+    fn end(self) {
+        self.0.send_modify(|flights| flights.ended += 1);
+    }
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.0.send_modify(|flights| flights.dropped += 1);
+    }
+}
+
+impl Fetch for Gated {
+    fn message(&self, _session: SessionKey, route: Route) -> Fetched {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.push(route);
+        let (gate, flights) = (Arc::clone(&self.gate), Arc::clone(&self.flights));
+        Box::pin(async move {
+            let flight = Flight::start(flights);
+            if let Ok(permit) = gate.acquire().await {
+                permit.forget();
+            }
+            flight.end();
+            None
+        })
+    }
+}
+
 /// A store with one server, and ingest over it.
 struct Harness {
     store: Store,
@@ -122,6 +210,15 @@ impl Harness {
     }
 
     async fn with_hooks(hooks: Vec<Arc<dyn TxHook>>) -> Self {
+        Self::build(hooks, None).await
+    }
+
+    /// With `fetch` as the server, instead of [`Fetches`].
+    async fn with_fetch(fetch: Arc<dyn Fetch>) -> Self {
+        Self::build(Vec::new(), Some(fetch)).await
+    }
+
+    async fn build(hooks: Vec<Arc<dyn TxHook>>, fetch: Option<Arc<dyn Fetch>>) -> Self {
         let dir = TempDir::new();
         let store = Store::open(&dir.0).await.expect("opens");
         let server = ServerId::new();
@@ -148,11 +245,12 @@ impl Harness {
         let normalizer = Normalizer::new(store.clone(), sender.clone());
         let clock = StillClock::new();
         let fetches = Arc::new(Fetches::default());
+        let fetch = fetch.unwrap_or_else(|| Arc::clone(&fetches) as Arc<dyn Fetch>);
         let ingest = Ingest::start_with(
             Changes::new(store.clone(), sender),
             normalizer,
             hooks,
-            Some(Arc::clone(&fetches) as Arc<dyn Fetch>),
+            Some(fetch),
             Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let signals = ingest.subscribe();
@@ -1070,6 +1168,55 @@ async fn a_fetched_message_goes_in_as_history_and_takes_its_patches() {
     assert!(signal.inserted);
     assert_eq!(row.message.body.as_deref(), Some("after the edit"));
     assert_eq!(row.message.edited_at, Some(120));
+}
+
+/// R9: a server is asked for at most four messages at once. The others
+/// wait for their turn, and each bare id is still asked for once.
+#[tokio::test(start_paused = true)]
+async fn a_server_is_asked_for_four_messages_at_most_at_once() {
+    const LIMIT: usize = 4;
+    let gated = Gated::new();
+    let h = Harness::with_fetch(Arc::clone(&gated) as Arc<dyn Fetch>).await;
+    let total = LIMIT * 3;
+    let bare = |n: usize| format!("WAITS{n:02}");
+    for n in 0..total {
+        h.live(edit(&format!("A{n}"), Some(&bare(n)), "new", 10))
+            .await;
+    }
+    h.settle_unguarded().await;
+    gated
+        .until("the first fetches", |flights| flights.started >= LIMIT)
+        .await;
+    gated.gate.add_permits(total);
+    let flights = gated
+        .until("every fetch", |flights| flights.ended == total)
+        .await;
+    assert_eq!(flights.started, total);
+    assert_eq!(flights.most, LIMIT, "at most four at once");
+    let mut asked = gated.asked();
+    asked.sort_by(|a, b| a.bare().cmp(b.bare()));
+    let expected: Vec<Route> = (0..total).map(|n| Route::BareId(bare(n))).collect();
+    assert_eq!(asked, expected, "each once");
+}
+
+/// R9: once ingest stops, no fetch of its own goes on: the ones in flight
+/// are aborted with it.
+#[tokio::test(start_paused = true)]
+async fn stopping_ingest_aborts_its_fetches() {
+    let gated = Gated::new();
+    let h = Harness::with_fetch(Arc::clone(&gated) as Arc<dyn Fetch>).await;
+    h.live(edit("A1", Some("STOPS1"), "new", 10)).await;
+    h.live(edit("A2", Some("STOPS2"), "new", 10)).await;
+    h.settle_unguarded().await;
+    gated
+        .until("both fetches", |flights| flights.started == 2)
+        .await;
+    // The harness holds the only handle: ingest stops.
+    drop(h.ingest);
+    let flights = gated
+        .until("the fetches are gone", |flights| flights.dropped == 2)
+        .await;
+    assert_eq!(flights.ended, 0, "aborted, not answered");
 }
 
 // ---- Deleted sessions (spec M2-03b) ---------------------------------------------
