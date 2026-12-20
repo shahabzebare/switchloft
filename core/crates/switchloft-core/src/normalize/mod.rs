@@ -34,6 +34,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
+use switchloft_store::repo::chats;
 use switchloft_store::{Store, StoreError};
 use tokio::sync::mpsc;
 use tracing::Instrument;
@@ -41,6 +42,7 @@ use waha_api::{ApiError, WahaClient};
 use waha_types::{ChatId, SessionKey};
 
 use crate::events::UiEvent;
+use crate::unread;
 use lookups::{Lookup, LookupKey, Lookups};
 
 pub(crate) use aliases::without_device;
@@ -157,8 +159,9 @@ impl Normalizer {
     /// From then on both have the same canonical id. A thread filed under
     /// `lid` becomes the thread of `pn`, in one write transaction (R4), and
     /// once that is committed the UI gets [`UiEvent::ChatRemoved`] and
-    /// [`UiEvent::ChatsUpsert`] (R5). Returns the merge, or `None` when there
-    /// was no such thread.
+    /// [`UiEvent::ChatsUpsert`] (R5), then [`UiEvent::SessionUpsert`] when
+    /// the session's unread totals changed with it (spec M3-07, R6).
+    /// Returns the merge, or `None` when there was no such thread.
     ///
     /// It is cheap to call with a pair that is known already.
     ///
@@ -370,11 +373,23 @@ impl Normalizer {
         // A task of its own: the write commits even when the caller stops
         // waiting, so its events must be sent even then.
         let task = async move {
-            let outcomes = inner
+            let (outcomes, totals) = inner
                 .store
-                .write(move |conn| merge::learn(conn, &session, &news, source))
+                .write(move |conn| {
+                    // A merge of two threads with unread messages leaves the
+                    // session one unread chat less (spec M3-07, R6).
+                    let before = chats::unread_totals(conn, &session)?;
+                    let outcomes = merge::learn(conn, &session, &news, source)?;
+                    let totals = if outcomes.is_empty() {
+                        None
+                    } else {
+                        unread::changed_totals(conn, &session, before)?
+                    };
+                    Ok((outcomes, totals))
+                })
                 .await?;
-            for event in outcomes.iter().flat_map(MergeOutcome::events) {
+            let merges = outcomes.iter().flat_map(MergeOutcome::events);
+            for event in merges.chain(totals) {
                 // Nobody listens any more: the app is shutting down.
                 let _ = inner.events.send(event).await;
             }

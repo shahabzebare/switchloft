@@ -23,8 +23,10 @@
 //! **Totals** (R6). Once a batch counted anything, the counters sum each
 //! session it counted in with one query, and the UI hears the session with
 //! its totals ([`UiEvent::SessionUpsert`]). Every other view of a session
-//! carries them too ([`SessionView::read`]). [`summary`] has every session's
-//! for the first paint (R7), and [`reset`] sets a chat back to 0 (R5).
+//! carries them too ([`SessionView::read`]), and a merge of two threads that
+//! both had unread messages (#66) tells the lower totals as well.
+//! [`summary`] has every session's for the first paint (R7), and [`reset`]
+//! sets a chat back to 0 (R5).
 //!
 //! **Privacy:** what passes through here is message text and phone numbers.
 //! Nothing of it is logged.
@@ -234,6 +236,30 @@ fn session_upsert(
         return Ok(None);
     };
     let session = SessionView::read(conn, &row)?;
+    Ok(Some(UiEvent::SessionUpsert { session }))
+}
+
+/// The `SessionUpsert` with the session's totals after a write that changed
+/// its chats other than by counting, such as a merge of a person's two
+/// threads (#66): `before` is what they were at the write's start. `None`
+/// when they are the same, or the session has no row (R6).
+///
+/// # Errors
+///
+/// [`StoreError`] when the totals or the session can't be read.
+pub(crate) fn changed_totals(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    before: UnreadTotals,
+) -> Result<Option<UiEvent>, StoreError> {
+    let after = chats::unread_totals(conn, session)?;
+    if after == before {
+        return Ok(None);
+    }
+    let Some(row) = sessions::get(conn, session)? else {
+        return Ok(None);
+    };
+    let session = SessionView::of(&row, after);
     Ok(Some(UiEvent::SessionUpsert { session }))
 }
 
