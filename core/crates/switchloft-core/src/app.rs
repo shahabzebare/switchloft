@@ -207,14 +207,15 @@ impl App {
         tracing::debug!(forgotten, "the marks of deleted sessions are forgotten");
         let caps = Arc::new(Caps::new());
         let (sender, events) = mpsc::channel(EVENT_CAPACITY);
-        let normalizer = Normalizer::new(store.clone(), sender.clone());
-        let changes = Changes::new(store.clone(), sender.clone());
-        let (servers, outputs) = Servers::new(
-            store.clone(),
+        // One order for the events of every writer (see `Changes`): ingest
+        // and the resets, merges, and the sessions of every server.
+        let changes = Changes::new(store.clone(), sender);
+        let normalizer = Normalizer::with_changes(changes.clone());
+        let (servers, outputs) = Servers::sharing(
+            changes.clone(),
             keys.0,
             Arc::clone(&caps),
             normalizer.clone(),
-            sender,
         );
         // The counters go by what the window shows (spec M3-07). Ingest asks
         // the servers for the messages that patches wait for (spec M3-05).

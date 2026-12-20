@@ -454,25 +454,38 @@ impl Servers {
         events: mpsc::Sender<UiEvent>,
         clock: Arc<dyn Clock>,
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
+        let changes = Changes::new(store, events);
         let backoff = Backoff::default();
-        Self::build(store, secrets, caps, normalizer, events, clock, backoff)
+        Self::build(changes, secrets, caps, normalizer, clock, backoff)
     }
 
-    /// [`Servers::with_clock`] with another reconnect timing. Tests pass one
-    /// the socket client refuses, to make `Connect` fail.
-    fn build(
-        store: Store,
+    /// [`Servers::new`] that writes and tells through `changes`, so the events
+    /// of its sessions keep their place among those of the other writers that
+    /// share it (see [`Changes`]).
+    pub(crate) fn sharing(
+        changes: Changes,
         secrets: Arc<dyn SecretStore>,
         caps: Arc<Caps>,
         normalizer: Normalizer,
-        events: mpsc::Sender<UiEvent>,
+    ) -> (Self, mpsc::Receiver<ServerOutput>) {
+        let clock = Arc::new(SystemClock);
+        Self::build(changes, secrets, caps, normalizer, clock, Backoff::default())
+    }
+
+    /// [`Servers::sharing`] with another clock and reconnect timing. Tests
+    /// pass a timing the socket client refuses, to make `Connect` fail.
+    fn build(
+        changes: Changes,
+        secrets: Arc<dyn SecretStore>,
+        caps: Arc<Caps>,
+        normalizer: Normalizer,
         clock: Arc<dyn Clock>,
         backoff: Backoff,
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
         let (outputs, receiver) = mpsc::channel(waha_ws::OUTPUT_CAPACITY);
         let inner = Arc::new(Inner {
-            changes: Changes::new(store.clone(), events),
-            store,
+            store: changes.store.clone(),
+            changes,
             secrets,
             caps,
             normalizer,

@@ -243,13 +243,13 @@ impl App {
     ) -> Self {
         let caps = Arc::new(Caps::new());
         let (sender, events) = mpsc::channel(EVENTS);
-        let normalizer = Normalizer::new(store.clone(), sender.clone());
+        let changes = Changes::new(store.clone(), sender);
+        let normalizer = Normalizer::with_changes(changes.clone());
         let (servers, outputs) = Servers::build(
-            store.clone(),
+            changes,
             Arc::clone(&secrets) as Arc<dyn SecretStore>,
             Arc::clone(&caps),
             normalizer.clone(),
-            sender,
             clock,
             backoff,
         );
