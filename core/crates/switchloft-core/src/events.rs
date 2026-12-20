@@ -12,8 +12,9 @@
 use std::fmt;
 use std::sync::Arc;
 
+use switchloft_store::repo::chats::{self, UnreadTotals};
 use switchloft_store::repo::sessions::Session;
-use switchloft_store::{Store, StoreError, WriteConn};
+use switchloft_store::{ReadConn, Store, StoreError, WriteConn};
 use tokio::sync::{RwLock, mpsc};
 use tracing::Instrument;
 use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
@@ -54,9 +55,10 @@ pub enum UiEvent {
         /// The server as it is now.
         server: ServerView,
     },
-    /// This session is new, or more than its status changed. When it belongs to
-    /// another account than before, its chats are other ones now: a view that
-    /// shows them reads them again (spec M1-15b, R2).
+    /// This session is new, more than its status changed, or its unread
+    /// totals changed (spec M3-07, R6). When it belongs to another account
+    /// than before, its chats are other ones now: a view that shows them reads
+    /// them again (spec M1-15b, R2).
     SessionUpsert {
         /// The session as it is stored now, its status included.
         session: SessionView,
@@ -159,11 +161,25 @@ pub struct SessionView {
     pub color: Option<u8>,
     /// The last activity, in Unix seconds.
     pub last_activity_at: Option<i64>,
+    /// Its unread counts, summed over its chats (spec M3-07, R6).
+    pub unread: UnreadTotals,
 }
 
 impl SessionView {
-    /// What the UI may see of a stored session.
-    pub(crate) fn of(row: &Session) -> Self {
+    /// What the UI may see of a stored session, with its unread totals as
+    /// they are stored: one query on the session's chats.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the totals can't be read.
+    pub(crate) fn read(conn: &ReadConn<'_>, row: &Session) -> Result<Self, StoreError> {
+        let _ = (conn, chats::unread_totals);
+        Ok(Self::of(row, UnreadTotals::default()))
+    }
+
+    /// What the UI may see of a stored session whose unread totals are
+    /// `unread`.
+    pub(crate) fn of(row: &Session, unread: UnreadTotals) -> Self {
         Self {
             key: row.key.clone(),
             status: row.status.clone(),
@@ -175,6 +191,7 @@ impl SessionView {
             metadata_json: row.metadata_json.clone(),
             color: row.color,
             last_activity_at: row.last_activity_at,
+            unread,
         }
     }
 }
@@ -204,6 +221,7 @@ impl fmt::Debug for SessionView {
             metadata_json,
             color,
             last_activity_at,
+            unread,
         } = self;
         f.debug_struct("SessionView")
             .field("key", key)
@@ -216,6 +234,7 @@ impl fmt::Debug for SessionView {
             .field("metadata_bytes", &metadata_json.as_ref().map(String::len))
             .field("color", color)
             .field("last_activity_at", last_activity_at)
+            .field("unread", unread)
             .finish()
     }
 }

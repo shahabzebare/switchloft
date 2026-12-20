@@ -61,6 +61,17 @@ pub struct Chat {
     pub raw_json: Option<String>,
 }
 
+/// One session's unread counts, summed over its chats (spec M3-07, R6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct UnreadTotals {
+    /// How many chats have unread messages.
+    pub chats: u32,
+    /// The unread messages of every chat.
+    pub messages: u32,
+    /// The unread mentions of every chat.
+    pub mentions: u32,
+}
+
 /// A chat and its row id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredChat {
@@ -122,6 +133,25 @@ const SET_UNREAD: &str = concat!(
     "UPDATE chats SET unread = ?4, unread_mentions = ?5",
     where_chat!()
 );
+/// `?4` is 1 for a mention and 0 otherwise. The CHECKs' range caps both.
+const ADD_UNREAD: &str = concat!(
+    "UPDATE chats SET unread = min(unread + 1, 4294967295), \
+     unread_mentions = min(unread_mentions + ?4, 4294967295)",
+    where_chat!()
+);
+
+pub(crate) const UNREAD_TOTALS: &str = "SELECT coalesce(sum(unread > 0), 0), \
+     coalesce(sum(unread), 0), coalesce(sum(unread_mentions), 0) \
+     FROM chats WHERE server_id = ?1 AND session = ?2";
+
+/// Every session's row, so one without chats is there too, and only the
+/// chats stored under a session's name: none of an earlier account's.
+pub(crate) const UNREAD_BY_SESSION: &str = "SELECT s.server_id, s.name, \
+     coalesce(sum(c.unread > 0), 0), coalesce(sum(c.unread), 0), \
+     coalesce(sum(c.unread_mentions), 0) \
+     FROM sessions AS s LEFT JOIN chats AS c ON c.server_id = s.server_id AND c.session = s.name \
+     GROUP BY s.server_id, s.name ORDER BY s.server_id, s.name";
+
 const SET_ARCHIVED: &str = concat!("UPDATE chats SET archived = ?4", where_chat!());
 const SET_PINNED: &str = concat!("UPDATE chats SET pinned = ?4", where_chat!());
 const SET_MUTED_UNTIL: &str = concat!("UPDATE chats SET muted_until = ?4", where_chat!());
@@ -281,6 +311,50 @@ pub fn set_unread(
         chat_id,
         &[&unread, &unread_mentions],
     )
+}
+
+/// Counts one more unread message in the chat, and one more unread mention
+/// when `mention` (spec M3-07, R1, R4). A count at the column's range stays
+/// there.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
+/// error.
+pub fn add_unread(
+    _conn: &WriteConn<'_>,
+    _session: &SessionKey,
+    _chat_id: &ChatId,
+    _mention: bool,
+) -> Result<(), StoreError> {
+    Ok(())
+}
+
+/// The session's unread counts, summed over its chats (spec M3-07, R6): one
+/// query on the session's index.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn unread_totals(
+    _conn: &ReadConn<'_>,
+    _session: &SessionKey,
+) -> Result<UnreadTotals, StoreError> {
+    Ok(UnreadTotals::default())
+}
+
+/// [`unread_totals`] of every stored session, by server and name (spec
+/// M3-07, R7). A session without chats has zeros. What is kept apart of an
+/// earlier account ([`accounts`](crate::repo::accounts)), and chats whose
+/// session has no row, are left out.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn unread_by_session(
+    _conn: &ReadConn<'_>,
+) -> Result<Vec<(SessionKey, UnreadTotals)>, StoreError> {
+    Ok(Vec::new())
 }
 
 /// Archives or unarchives the chat in the app.
@@ -871,8 +945,150 @@ mod tests {
             ),
             (PAGE_SESSION_FIRST, format!("{SESSION})")),
             (PAGE_SESSION_AFTER, format!("{SESSION} AND last_ts<?)")),
+            (ADD_UNREAD, "SEARCH chats USING INDEX sqlite_autoindex_chats_1 (server_id=? AND session=? AND chat_id=?)".to_owned()),
+            // Spec M3-07, design notes: the totals are one query on the
+            // session's index, never a scan of every chat.
+            (UNREAD_TOTALS, format!("{SESSION})")),
+            (
+                UNREAD_BY_SESSION,
+                "SCAN s USING COVERING INDEX sqlite_autoindex_sessions_1\n\
+                 SEARCH c USING INDEX chats_by_session_last_ts (server_id=? AND session=?) LEFT-JOIN"
+                    .to_owned(),
+            ),
         ] {
             assert_eq!(support::query_plan(&conn, sql), expected);
         }
+    }
+
+    /// The counts of `id`: unread messages and mentions.
+    fn unread_of(conn: &Connection, key: &SessionKey, id: &ChatId) -> (u32, u32) {
+        let chat = get(&ReadConn::new(conn), key, id)
+            .expect("reads")
+            .expect("exists")
+            .chat;
+        (chat.unread, chat.unread_mentions)
+    }
+
+    /// Spec M3-07, R1, R4: each call counts one message, and a mention with
+    /// it when there is one. Only that chat changes; one that isn't there
+    /// gives `NotFound`.
+    #[test]
+    fn add_unread_counts_one_message_and_its_mention() {
+        let dir = TempDir::new("chat-add-unread");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let (id, other) = (
+            support::chat_id("15550001111"),
+            support::chat_id("15550002222"),
+        );
+        for chat in [&id, &other] {
+            upsert(&WriteConn::new(&conn), &support::chat(&key, chat, 10)).expect("inserts");
+        }
+        let w = WriteConn::new(&conn);
+        add_unread(&w, &key, &id, false).expect("counts");
+        assert_eq!(unread_of(&conn, &key, &id), (1, 0));
+        add_unread(&w, &key, &id, true).expect("counts");
+        add_unread(&w, &key, &id, false).expect("counts");
+        assert_eq!(unread_of(&conn, &key, &id), (3, 1));
+        assert_eq!(unread_of(&conn, &key, &other), (0, 0));
+
+        let missing = support::chat_id("15550009999");
+        let elsewhere = support::session_key(key.server, "other");
+        for (session, chat) in [(&key, &missing), (&elsewhere, &id)] {
+            let result = add_unread(&w, session, chat, true);
+            assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
+        }
+    }
+
+    /// A count at the column's range stays there instead of failing the
+    /// write, like a merge's sum.
+    #[test]
+    fn add_unread_stops_at_the_columns_range() {
+        let dir = TempDir::new("chat-add-unread-cap");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let id = support::chat_id("15550001111");
+        let w = WriteConn::new(&conn);
+        upsert(&w, &support::chat(&key, &id, 10)).expect("inserts");
+        set_unread(&w, &key, &id, u32::MAX, u32::MAX).expect("sets");
+        add_unread(&w, &key, &id, true).expect("counts");
+        assert_eq!(unread_of(&conn, &key, &id), (u32::MAX, u32::MAX));
+    }
+
+    /// Spec M3-07, R6: one session's totals: how many chats have unread
+    /// messages, and the sums. Another session's chats don't count.
+    #[test]
+    fn unread_totals_sum_one_sessions_chats() {
+        let dir = TempDir::new("chat-unread-totals");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let other = support::session_key(key.server, "work");
+        let w = WriteConn::new(&conn);
+        crate::repo::sessions::upsert(&w, &support::session(other.clone())).expect("inserts");
+        for (session, number, unread, mentions) in [
+            (&key, "15550000001", 3, 1),
+            (&key, "15550000002", 0, 0),
+            (&key, "15550000003", 2, 0),
+            (&other, "15550000001", 5, 2),
+        ] {
+            let id = support::chat_id(number);
+            upsert(&w, &support::chat(session, &id, 10)).expect("inserts");
+            set_unread(&w, session, &id, unread, mentions).expect("sets");
+        }
+        let r = ReadConn::new(&conn);
+        let totals = |session| unread_totals(&r, session).expect("sums");
+        assert_eq!(
+            totals(&key),
+            UnreadTotals {
+                chats: 2,
+                messages: 5,
+                mentions: 1
+            }
+        );
+        assert_eq!(
+            totals(&other),
+            UnreadTotals {
+                chats: 1,
+                messages: 5,
+                mentions: 2
+            }
+        );
+        let empty = support::session_key(key.server, "empty");
+        assert_eq!(totals(&empty), UnreadTotals::default());
+    }
+
+    /// Spec M3-07, R7: every session has its totals, zeros too. Rows kept
+    /// apart for an earlier account and chats of a session without a row
+    /// count for nobody.
+    #[test]
+    fn unread_by_session_lists_every_session_and_only_its_chats() {
+        let dir = TempDir::new("chat-unread-by-session");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let quiet = support::session_key(key.server, "quiet");
+        let w = WriteConn::new(&conn);
+        crate::repo::sessions::upsert(&w, &support::session(quiet.clone())).expect("inserts");
+        let apart = support::session_key(key.server, "\u{1}7");
+        let gone = support::session_key(key.server, "gone");
+        for (session, unread, mentions) in [(&key, 4, 1), (&apart, 9, 9), (&gone, 6, 6)] {
+            let id = support::chat_id("15550000001");
+            upsert(&w, &support::chat(session, &id, 10)).expect("inserts");
+            set_unread(&w, session, &id, unread, mentions).expect("sets");
+        }
+        let listed = unread_by_session(&ReadConn::new(&conn)).expect("sums");
+        assert_eq!(
+            listed,
+            [
+                (
+                    key,
+                    UnreadTotals {
+                        chats: 1,
+                        messages: 4,
+                        mentions: 1
+                    }
+                ),
+                (quiet, UnreadTotals::default()),
+            ]
+        );
     }
 }

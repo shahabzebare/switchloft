@@ -169,6 +169,20 @@ pub trait TxHook: Send + Sync {
         inserted: bool,
         origin: Origin,
     ) -> Result<(), StoreError>;
+
+    /// Called once at the end of each batch's write, after every message and
+    /// the batch's own events were read, in the same transaction: for work
+    /// that sums up the batch, such as one session's unread totals (#70).
+    /// The events it returns go to the UI after the batch's own, once the
+    /// batch is committed. It is also called for a batch whose events or
+    /// pages all failed. An error fails the whole batch. None by default.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    fn after_batch(&self, _conn: &WriteConn<'_>) -> Result<Vec<UiEvent>, StoreError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Why a page wasn't stored.

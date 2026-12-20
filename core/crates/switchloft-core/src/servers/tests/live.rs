@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::io;
 use std::sync::Once;
 
-use switchloft_store::repo::chats::{self, ChatFilter};
+use switchloft_store::repo::chats::{self, ChatFilter, UnreadTotals};
 use waha_types::{ChatId, SessionKey, WorkerInfo};
 use waha_ws::{Envelope, Event};
 
@@ -949,7 +949,7 @@ async fn an_events_account_is_known_before_the_event_is_passed_on() {
             _ => None,
         })
         .collect();
-    assert_eq!(upserts, [SessionView::of(&row)]);
+    assert_eq!(upserts, [SessionView::of(&row, UnreadTotals::default())]);
     release_list(&mock).await;
 }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use switchloft_store::repo::aliases;
-use switchloft_store::repo::chats::{self, Chat, ChatFilter};
+use switchloft_store::repo::chats::{self, Chat, ChatFilter, UnreadTotals};
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::status_history::{self, Source, StatusChange};
 use switchloft_store::{Store, StoreError};
@@ -372,6 +372,7 @@ async fn a_listed_session_is_stored_with_everything_the_server_says() {
             metadata_json: row.metadata_json.clone(),
             color: Some(0),
             last_activity_at: None,
+            unread: UnreadTotals::default(),
         }
     );
 }
@@ -554,7 +555,7 @@ async fn a_status_event_stores_the_status_its_data_and_its_time() {
     assert_eq!(
         event,
         Some(UiEvent::SessionUpsert {
-            session: SessionView::of(&row)
+            session: SessionView::of(&row, UnreadTotals::default())
         })
     );
 
@@ -745,7 +746,7 @@ async fn a_changed_me_updates_the_account_and_nothing_else() {
     assert_eq!(
         event,
         Some(UiEvent::SessionUpsert {
-            session: SessionView::of(&row)
+            session: SessionView::of(&row, UnreadTotals::default())
         })
     );
     let again = json!({ "id": ME, "lid": ME_LID, "pushName": "Me" });

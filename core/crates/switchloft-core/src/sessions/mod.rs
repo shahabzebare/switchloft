@@ -737,7 +737,7 @@ fn put(
         return Ok(None);
     }
     sessions::upsert(conn, row)?;
-    let session = SessionView::of(row);
+    let session = SessionView::read(conn, row)?;
     let is_only_the_status = stored.is_some_and(|stored| {
         let with_the_status = Session {
             status: row.status.clone(),

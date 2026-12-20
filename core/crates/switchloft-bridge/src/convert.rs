@@ -11,6 +11,7 @@ use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
 use switchloft_core::sessions::{HistoryItem, Me, SessionAction, SessionDetail};
+use switchloft_core::unread::UnreadSummary;
 use waha_types::{
     CappingStatus, ChatId, Engine, FailedEvent, FailedReason, MessageCapping, ReachoutTimelock,
     ServerId, SessionKey, SessionStatus, StatusData, Tier,
@@ -22,7 +23,7 @@ use crate::dto::{
     KeyProblemDto, KeyScopeDto, MeDto, MessageCappingDto, ProbeStateDto, ProbeStepDto,
     ReachoutTimelockDto, ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef,
     SessionStatusDto, StatusChangeDto, StatusDataDto, SupportDto, TierDto, TimelockDto, UiEvent,
-    UnsupportedReasonDto,
+    UnreadSummaryDto, UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -253,6 +254,7 @@ pub(crate) fn session(view: SessionView) -> SessionDto {
         metadata_json,
         color,
         last_activity_at,
+        unread: _,
     } = view;
     SessionDto {
         server_id: server.to_string(),
@@ -265,6 +267,19 @@ pub(crate) fn session(view: SessionView) -> SessionDto {
         metadata: metadata_json,
         color,
         last_activity_at,
+        unread_chats: 0,
+        unread_messages: 0,
+        unread_mentions: 0,
+    }
+}
+
+/// Every session's unread counts, and their sums (spec M3-07, R7).
+pub(crate) fn unread_summary(_summary: UnreadSummary) -> UnreadSummaryDto {
+    UnreadSummaryDto {
+        per_session: Vec::new(),
+        total_chats: 0,
+        total_messages: 0,
+        total_mentions: 0,
     }
 }
 

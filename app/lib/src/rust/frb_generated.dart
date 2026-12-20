@@ -75,7 +75,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 301798069;
+  int get rustContentHash => 930665465;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -146,6 +146,8 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Stream<UiEventBatch> crateApiLifecycleUiEvents();
+
+  Future<UnreadSummaryDto> crateApiSessionsUnreadSummary();
 
   Future<ServerDto> crateApiServersUpdateServer({
     required String id,
@@ -716,6 +718,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "ui_events", argNames: ["sink"]);
 
   @override
+  Future<UnreadSummaryDto> crateApiSessionsUnreadSummary() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 19,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unread_summary_dto,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiSessionsUnreadSummaryConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSessionsUnreadSummaryConstMeta =>
+      const TaskConstMeta(debugName: "unread_summary", argNames: []);
+
+  @override
   Future<ServerDto> crateApiServersUpdateServer({
     required String id,
     required ServerPatchInput patch,
@@ -729,7 +758,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 20,
             port: port_,
           );
         },
@@ -1242,6 +1271,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<SessionUnreadDto> dco_decode_list_session_unread_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_session_unread_dto).toList();
+  }
+
+  @protected
   List<SettingDto> dco_decode_list_setting_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_setting_dto).toList();
@@ -1493,8 +1528,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SessionDto dco_decode_session_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 10)
-      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return SessionDto(
       serverId: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -1506,6 +1541,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       metadata: dco_decode_opt_String(arr[7]),
       color: dco_decode_opt_box_autoadd_u_8(arr[8]),
       lastActivityAt: dco_decode_opt_box_autoadd_i_64(arr[9]),
+      unreadChats: dco_decode_u_32(arr[10]),
+      unreadMessages: dco_decode_u_32(arr[11]),
+      unreadMentions: dco_decode_u_32(arr[12]),
     );
   }
 
@@ -1553,6 +1591,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       default:
         throw Exception("unreachable");
     }
+  }
+
+  @protected
+  SessionUnreadDto dco_decode_session_unread_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return SessionUnreadDto(
+      session: dco_decode_session_ref(arr[0]),
+      unreadChats: dco_decode_u_32(arr[1]),
+      unreadMessages: dco_decode_u_32(arr[2]),
+      unreadMentions: dco_decode_u_32(arr[3]),
+    );
   }
 
   @protected
@@ -1784,6 +1836,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void dco_decode_unit(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return;
+  }
+
+  @protected
+  UnreadSummaryDto dco_decode_unread_summary_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return UnreadSummaryDto(
+      perSession: dco_decode_list_session_unread_dto(arr[0]),
+      totalChats: dco_decode_u_32(arr[1]),
+      totalMessages: dco_decode_u_32(arr[2]),
+      totalMentions: dco_decode_u_32(arr[3]),
+    );
   }
 
   @protected
@@ -2376,6 +2442,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<SessionUnreadDto> sse_decode_list_session_unread_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <SessionUnreadDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_session_unread_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<SettingDto> sse_decode_list_setting_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -2778,6 +2858,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_metadata = sse_decode_opt_String(deserializer);
     var var_color = sse_decode_opt_box_autoadd_u_8(deserializer);
     var var_lastActivityAt = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_unreadChats = sse_decode_u_32(deserializer);
+    var var_unreadMessages = sse_decode_u_32(deserializer);
+    var var_unreadMentions = sse_decode_u_32(deserializer);
     return SessionDto(
       serverId: var_serverId,
       name: var_name,
@@ -2789,6 +2872,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       metadata: var_metadata,
       color: var_color,
       lastActivityAt: var_lastActivityAt,
+      unreadChats: var_unreadChats,
+      unreadMessages: var_unreadMessages,
+      unreadMentions: var_unreadMentions,
     );
   }
 
@@ -2833,6 +2919,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       default:
         throw UnimplementedError('');
     }
+  }
+
+  @protected
+  SessionUnreadDto sse_decode_session_unread_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_session = sse_decode_session_ref(deserializer);
+    var var_unreadChats = sse_decode_u_32(deserializer);
+    var var_unreadMessages = sse_decode_u_32(deserializer);
+    var var_unreadMentions = sse_decode_u_32(deserializer);
+    return SessionUnreadDto(
+      session: var_session,
+      unreadChats: var_unreadChats,
+      unreadMessages: var_unreadMessages,
+      unreadMentions: var_unreadMentions,
+    );
   }
 
   @protected
@@ -3090,6 +3191,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_decode_unit(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+  }
+
+  @protected
+  UnreadSummaryDto sse_decode_unread_summary_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_perSession = sse_decode_list_session_unread_dto(deserializer);
+    var var_totalChats = sse_decode_u_32(deserializer);
+    var var_totalMessages = sse_decode_u_32(deserializer);
+    var var_totalMentions = sse_decode_u_32(deserializer);
+    return UnreadSummaryDto(
+      perSession: var_perSession,
+      totalChats: var_totalChats,
+      totalMessages: var_totalMessages,
+      totalMentions: var_totalMentions,
+    );
   }
 
   @protected
@@ -3670,6 +3786,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_session_unread_dto(
+    List<SessionUnreadDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_session_unread_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_setting_dto(
     List<SettingDto> self,
     SseSerializer serializer,
@@ -4021,6 +4149,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.metadata, serializer);
     sse_encode_opt_box_autoadd_u_8(self.color, serializer);
     sse_encode_opt_box_autoadd_i_64(self.lastActivityAt, serializer);
+    sse_encode_u_32(self.unreadChats, serializer);
+    sse_encode_u_32(self.unreadMessages, serializer);
+    sse_encode_u_32(self.unreadMentions, serializer);
   }
 
   @protected
@@ -4061,6 +4192,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_i_32(7, serializer);
         sse_encode_String(status, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_session_unread_dto(
+    SessionUnreadDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_session_ref(self.session, serializer);
+    sse_encode_u_32(self.unreadChats, serializer);
+    sse_encode_u_32(self.unreadMessages, serializer);
+    sse_encode_u_32(self.unreadMentions, serializer);
   }
 
   @protected
@@ -4273,6 +4416,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_encode_unit(void self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+  }
+
+  @protected
+  void sse_encode_unread_summary_dto(
+    UnreadSummaryDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_session_unread_dto(self.perSession, serializer);
+    sse_encode_u_32(self.totalChats, serializer);
+    sse_encode_u_32(self.totalMessages, serializer);
+    sse_encode_u_32(self.totalMentions, serializer);
   }
 
   @protected

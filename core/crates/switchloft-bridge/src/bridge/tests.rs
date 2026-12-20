@@ -17,7 +17,8 @@ use waha_mock::{
 use super::*;
 use crate::dto::{
     ActionDto, CapabilityDto, CappingDto, ConnectionDto, EngineDto, KeyProblemDto, ProbeStateDto,
-    ProbeStepDto, SessionStatusDto, StatusDataDto, SupportDto, TierDto, TimelockDto,
+    ProbeStepDto, SessionStatusDto, SessionUnreadDto, StatusDataDto, SupportDto, TierDto,
+    TimelockDto,
 };
 
 /// Upper bound for one wait, so a bug fails the test instead of hanging it.
@@ -632,6 +633,70 @@ async fn the_window_state_reaches_the_core() {
     assert_eq!(chat.chat_id.to_string(), "15550001111@c.us");
     core.set_window_state(true, None).expect("sets");
     assert!(core.app.window().borrow().focused_chat.is_none());
+}
+
+// ---- Unread counts (spec M3-07) ------------------------------------------------------
+
+/// AC4 (R6, R7): three chats in two sessions. `unread_summary` has each
+/// session's counts and their sums, and each listed session has its own.
+/// Chats kept apart for an earlier account count for nobody.
+#[tokio::test]
+async fn the_unread_summary_and_the_sessions_have_the_stored_counts() {
+    const SERVER: &str = "01JD2V6Q9ZKX3Y8B5N7M4P1R0T";
+    let dir = TempDir::new();
+    started(&dir, Keys::in_memory()).await;
+    dir.sql(&format!(
+        "INSERT INTO servers (id, name, base_url, engine, tier, insecure_http)
+             VALUES ('{SERVER}', 'Office', 'http://127.0.0.1:9', 'GOWS', 'CORE', 0);
+         INSERT INTO sessions (server_id, name, status) VALUES
+             ('{SERVER}', 'default', 'WORKING'), ('{SERVER}', 'work', 'STOPPED');
+         INSERT INTO chats (server_id, session, chat_id, kind, unread, unread_mentions) VALUES
+             ('{SERVER}', 'default', '15550001111@c.us', 'contact', 3, 1),
+             ('{SERVER}', 'default', '15550002222@c.us', 'contact', 2, 0),
+             ('{SERVER}', 'work', '15550001111@c.us', 'contact', 4, 2),
+             ('{SERVER}', char(1) || '9', '15550003333@c.us', 'contact', 7, 7);"
+    ));
+    let bridge = started(&dir, Keys::in_memory()).await;
+    let core = bridge.core().expect("runs");
+    let unread = |name: &str, chats, messages, mentions| SessionUnreadDto {
+        session: SessionRef {
+            server_id: SERVER.to_owned(),
+            name: name.to_owned(),
+        },
+        unread_chats: chats,
+        unread_messages: messages,
+        unread_mentions: mentions,
+    };
+    assert_eq!(
+        core.unread_summary().await,
+        Ok(UnreadSummaryDto {
+            per_session: vec![unread("default", 2, 5, 1), unread("work", 1, 4, 2)],
+            total_chats: 3,
+            total_messages: 9,
+            total_mentions: 3,
+        })
+    );
+    let filter = SessionFilter { server_id: None };
+    let sessions = core.list_sessions(filter).await.expect("lists");
+    let counts: Vec<_> = sessions
+        .iter()
+        .map(|session| {
+            let SessionDto {
+                name,
+                unread_chats,
+                unread_messages,
+                unread_mentions,
+                ..
+            } = session;
+            (
+                name.as_str(),
+                *unread_chats,
+                *unread_messages,
+                *unread_mentions,
+            )
+        })
+        .collect();
+    assert_eq!(counts, [("default", 2, 5, 1), ("work", 1, 4, 2)]);
 }
 
 // ---- The session detail (spec M2-03) -------------------------------------------------

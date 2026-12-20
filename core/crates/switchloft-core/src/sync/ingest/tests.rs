@@ -1408,6 +1408,85 @@ async fn what_a_hook_writes_is_in_the_batch() {
     assert_eq!(count, Some(json!(2)));
 }
 
+/// Spec M3-07: a hook ends each batch once, in its transaction, after every
+/// message of it, and what it tells comes after the batch's own events. A
+/// batch whose only event failed ends too.
+#[tokio::test]
+async fn a_hook_ends_each_batch_once_after_its_rows() {
+    struct Ends {
+        upserts: Arc<Mutex<usize>>,
+        ends: Arc<Mutex<Vec<usize>>>,
+    }
+    impl TxHook for Ends {
+        fn after_upsert(
+            &self,
+            _conn: &WriteConn<'_>,
+            row: &StoredMessage,
+            _inserted: bool,
+            _origin: Origin,
+        ) -> Result<(), StoreError> {
+            if row.message.id.bare() == "BAD" {
+                return Err(StoreError::NotFound);
+            }
+            *self.upserts.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            Ok(())
+        }
+
+        fn after_batch(&self, conn: &WriteConn<'_>) -> Result<Vec<UiEvent>, StoreError> {
+            let seen = *self.upserts.lock().unwrap_or_else(PoisonError::into_inner);
+            self.ends
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(seen);
+            settings::set(conn, "test.ended", &json!(seen))?;
+            let session = SessionKey {
+                server: ServerId::new(),
+                name: format!("after {seen}"),
+            };
+            Ok(vec![UiEvent::SessionRemoved { session }])
+        }
+    }
+    let (upserts, ends) = (Arc::default(), Arc::default());
+    let hook = Ends {
+        upserts: Arc::clone(&upserts),
+        ends: Arc::clone(&ends),
+    };
+    let mut h = Harness::with_hooks(vec![Arc::new(hook)]).await;
+    h.page(
+        Origin::GapFill,
+        vec![text("E1", 1, "a"), text("E2", 2, "b"), text("E3", 3, "c")],
+    )
+    .await;
+    let ended = ends.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(ended, [3], "once, after the batch's three rows");
+    let committed = h.read(|conn| settings::get(conn, "test.ended")).await;
+    assert_eq!(committed, Some(json!(3)), "in the batch's transaction");
+    let events = h.events();
+    let names: Vec<&str> = events
+        .iter()
+        .map(|event| match event {
+            UiEvent::MessagesUpsert { .. } => "messages",
+            UiEvent::ChatsUpsert { .. } => "chats",
+            UiEvent::SessionRemoved { session } if session.name == "after 3" => "the hook's",
+            _ => "something else",
+        })
+        .collect();
+    assert_eq!(names, ["messages", "chats", "the hook's"]);
+
+    let failed = h
+        .ingest
+        .page(
+            h.session(),
+            Engine::Gows,
+            Origin::GapFill,
+            vec![text("BAD", 4, "d")],
+        )
+        .await;
+    assert!(failed.is_err(), "{failed:?}");
+    let ended = ends.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(ended, [3, 3], "a batch that stored nothing ends too");
+}
+
 // ---- AC5 (R8): the batch window --------------------------------------------
 
 /// AC5: 300 `message.any` for one chat within 16 ms are one `ChatsUpsert`

@@ -3,6 +3,7 @@
 use crate::bridge::BRIDGE;
 use crate::dto::{
     BridgeError, SessionActionDto, SessionDetailDto, SessionDto, SessionFilter, SessionRef,
+    UnreadSummaryDto,
 };
 
 /// The sessions as they are stored, by server and name. A server that isn't
@@ -12,6 +13,16 @@ use crate::dto::{
 /// `Store` when the database can't be read.
 pub async fn list_sessions(filter: SessionFilter) -> Result<Vec<SessionDto>, BridgeError> {
     BRIDGE.core()?.list_sessions(filter).await
+}
+
+/// The unread counts of every session, and their sums, for the first paint
+/// (spec M3-07). Listen to `ui_events` first: later changes come with each
+/// `SessionUpsert`, which has the session's counts.
+///
+/// # Errors
+/// `Store` when the database can't be read.
+pub async fn unread_summary() -> Result<UnreadSummaryDto, BridgeError> {
+    BRIDGE.core()?.unread_summary().await
 }
 
 /// Starts, stops, restarts, logs out or deletes a session, and returns once

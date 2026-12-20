@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 use switchloft_core::events::{StoredChat, StoredMessage};
+use switchloft_core::unread::UnreadTotals;
 
 use super::*;
 use crate::dto::{AppInfo, CapsDto, SettingDto, UiEventBatch};
@@ -50,6 +51,11 @@ fn session_view(status: SessionStatus, data: Value) -> SessionView {
         metadata_json: Some(r#"{"team":"sales"}"#.to_owned()),
         color: Some(4),
         last_activity_at: Some(1_767_139_200),
+        unread: UnreadTotals {
+            chats: 2,
+            messages: 5,
+            mentions: 1,
+        },
     }
 }
 
@@ -191,6 +197,55 @@ fn a_session_has_its_status_and_its_account() {
             "metadata": r#"{"team":"sales"}"#,
             "color": 4,
             "last_activity_at": 1_767_139_200,
+            "unread_chats": 2,
+            "unread_messages": 5,
+            "unread_mentions": 1,
+        })
+    );
+}
+
+/// Spec M3-07, R7: each session's counts by its server and name, and the
+/// sums, as the core has them.
+#[test]
+fn an_unread_summary_has_each_session_and_the_sums() {
+    let work = SessionKey {
+        name: "work".to_owned(),
+        ..key()
+    };
+    let summary = UnreadSummary {
+        per_session: vec![
+            (
+                key(),
+                UnreadTotals {
+                    chats: 2,
+                    messages: 5,
+                    mentions: 1,
+                },
+            ),
+            (work, UnreadTotals::default()),
+        ],
+        total: UnreadTotals {
+            chats: 2,
+            messages: 5,
+            mentions: 1,
+        },
+    };
+    assert_eq!(
+        json_of(&unread_summary(summary)),
+        json!({
+            "per_session": [
+                {
+                    "session": { "server_id": SERVER, "name": "default" },
+                    "unread_chats": 2, "unread_messages": 5, "unread_mentions": 1,
+                },
+                {
+                    "session": { "server_id": SERVER, "name": "work" },
+                    "unread_chats": 0, "unread_messages": 0, "unread_mentions": 0,
+                },
+            ],
+            "total_chats": 2,
+            "total_messages": 5,
+            "total_mentions": 1,
         })
     );
 }

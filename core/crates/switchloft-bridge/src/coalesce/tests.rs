@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use switchloft_core::events::{Server, ServerView, SessionView};
+use switchloft_core::unread::UnreadTotals;
 use tokio::time::sleep;
 use waha_types::{Engine, ServerId, SessionKey, SessionStatus, StatusData, Tier};
 
@@ -200,6 +201,9 @@ fn session_dto(server: u64, name: &str, color: u8) -> SessionDto {
         metadata: None,
         color: Some(color),
         last_activity_at: None,
+        unread_chats: 0,
+        unread_messages: 0,
+        unread_mentions: 0,
     }
 }
 
@@ -431,6 +435,7 @@ async fn a_session_of_another_account_keeps_nothing_of_the_old_one() {
             metadata_json: None,
             color: Some(2),
             last_activity_at: None,
+            unread: UnreadTotals::default(),
         },
     };
     harness
@@ -452,6 +457,9 @@ async fn a_session_of_another_account_keeps_nothing_of_the_old_one() {
         metadata: None,
         color: Some(2),
         last_activity_at: None,
+        unread_chats: 0,
+        unread_messages: 0,
+        unread_mentions: 0,
     };
     assert_eq!(
         so_far(&mut batches),
