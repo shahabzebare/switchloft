@@ -663,7 +663,13 @@ impl Worker {
             }
             self.ingest(batch).await;
             // Forget the fetches that are done.
-            while self.fetching.try_join_next().is_some() {}
+            while let Some(done) = self.fetching.try_join_next() {
+                if let Err(error) = done
+                    && error.is_panic()
+                {
+                    tracing::warn!("a fetch of a message that patches wait for panicked");
+                }
+            }
         }
     }
 
