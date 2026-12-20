@@ -745,7 +745,6 @@ fn store_overview(
 
 /// A message time in Unix seconds, also when it comes as a fraction.
 fn seconds(value: &Value) -> Option<i64> {
-    #[allow(clippy::cast_possible_truncation)]
     value
         .as_i64()
         .or_else(|| value.as_f64().map(|seconds| seconds.floor() as i64))

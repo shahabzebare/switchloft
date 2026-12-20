@@ -1232,6 +1232,57 @@ async fn a_session_whose_server_has_no_chats_api_is_unavailable() {
     assert_eq!(h.probe.asked(), []);
 }
 
+/// R9: which config turns a session's store off. NOWEB's store is off unless
+/// it is `true`; a GOWS storage flag is on unless it is `false`.
+#[test]
+fn the_storage_flags_of_a_session_config() {
+    let off = |engine, config: Value| storage_off(engine, Some(&config.to_string()));
+    let store = |enabled: Value| json!({ "noweb": { "store": { "enabled": enabled } } });
+    assert_eq!(off(Engine::Noweb, store(json!(true))), None);
+    for enabled in [json!(false), json!(null), json!("true")] {
+        assert_eq!(
+            off(Engine::Noweb, store(enabled)),
+            Some(Unavailable::NowebStore)
+        );
+    }
+    assert_eq!(off(Engine::Noweb, json!({})), Some(Unavailable::NowebStore));
+    assert_eq!(
+        storage_off(Engine::Noweb, None),
+        Some(Unavailable::NowebStore)
+    );
+
+    let storage = |flags: Value| json!({ "gows": { "storage": flags } });
+    for flags in [
+        json!({}),
+        json!({ "chats": true, "messages": null }),
+        json!({ "contacts": false, "groups": false }),
+    ] {
+        assert_eq!(off(Engine::Gows, storage(flags.clone())), None, "{flags}");
+    }
+    for flags in [json!({ "chats": false }), json!({ "messages": false })] {
+        assert_eq!(
+            off(Engine::Gows, storage(flags.clone())),
+            Some(Unavailable::GowsStorage),
+            "{flags}"
+        );
+    }
+    assert_eq!(storage_off(Engine::Gows, None), None);
+    let both = json!({ "noweb": { "store": { "enabled": false } }, "gows": { "storage": { "chats": false } } });
+    for engine in [Engine::Webjs, Engine::Wpp, Engine::Unknown] {
+        assert_eq!(off(engine, both.clone()), None, "{engine:?}");
+    }
+}
+
+/// R4: an overview row's `lastMessage.timestamp` is seconds, and a fraction
+/// rounds down, as a message's own does.
+#[test]
+fn a_last_message_time_in_seconds() {
+    assert_eq!(seconds(&json!(1_767_225_600)), Some(1_767_225_600));
+    assert_eq!(seconds(&json!(1_767_225_600.9)), Some(1_767_225_600));
+    assert_eq!(seconds(&json!("1767225600")), None);
+    assert_eq!(seconds(&Value::Null), None);
+}
+
 // ---- AC6: no polling (R10) ----------------------------------------------------
 
 /// AC6 (R10): once live, ten minutes without events ask WAHA nothing.
