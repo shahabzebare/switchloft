@@ -9,6 +9,9 @@
 //! [`Normalizer`](crate::normalize::Normalizer) and
 //! [`Ingest`](crate::sync::ingest::Ingest), and reads the other end.
 
+#[cfg(test)]
+mod tests;
+
 use std::fmt;
 use std::sync::Arc;
 
