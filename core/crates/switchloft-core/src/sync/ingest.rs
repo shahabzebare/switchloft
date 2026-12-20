@@ -665,6 +665,8 @@ impl Worker {
             .await;
         let results = match stored {
             Ok(Written { results, fetches }) => {
+                // What the batch applied of the waiting patches is stored.
+                self.pending.commit();
                 for request in fetches {
                     self.fetch(request);
                 }
@@ -674,6 +676,10 @@ impl Worker {
                     .collect()
             }
             Err(error) => {
+                // Nothing of the batch is stored, and its fetches are never
+                // sent: the patches it applied wait again, and their bare ids
+                // can ask again.
+                self.pending.rollback();
                 tracing::warn!(%error, "an ingest batch was not stored");
                 let error = IngestError::from(error);
                 vec![Err(error); replies.len()]
@@ -782,7 +788,8 @@ struct Written {
 
 /// Stores a batch, each event or page in a savepoint of its own, and returns
 /// what each stored, with the UI's events. What the waiting patches did in
-/// a savepoint that is rolled back is undone with it.
+/// a savepoint that is rolled back is undone with it. When the whole write
+/// fails, [`Worker::ingest`] undoes what they did in all of it.
 fn write_batch(
     conn: &WriteConn<'_>,
     works: Vec<Work>,

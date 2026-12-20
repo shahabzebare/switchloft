@@ -45,11 +45,50 @@ struct State {
     /// The messages [`Pending::apply_waiting`] changed, for the batch's
     /// `MessagePatch` events.
     changed: Vec<(SessionKey, MessageId)>,
-    /// What [`Pending::apply_waiting`] took out since [`Pending::begin`], as
-    /// it was.
+    /// The batch's undo log: what [`Pending::apply_waiting`] took out since
+    /// the last [`Pending::commit`] or [`Pending::rollback`], as it was. It
+    /// holds message text, so it goes as soon as the batch's fate is known.
     taken: Vec<(SessionKey, String, Entry)>,
-    /// How many of `changed` were there at [`Pending::begin`].
-    changed_before: usize,
+    /// The bare ids that [`Pending::add`] marked as asked for since then.
+    /// Their fetches are sent only once the batch is committed.
+    asked: Vec<(SessionKey, String)>,
+    /// Where the write of the current event or page started in each log.
+    mark: Mark,
+}
+
+/// How long each log of [`State`] was at [`Pending::begin`].
+#[derive(Clone, Copy, Default)]
+struct Mark {
+    changed: usize,
+    taken: usize,
+    asked: usize,
+}
+
+impl State {
+    /// Undoes what the logs hold past `mark`: the messages changed are
+    /// forgotten, the patches taken wait again, and the bare ids marked as
+    /// asked for can ask again.
+    fn rewind(&mut self, mark: Mark) {
+        self.changed.truncate(mark.changed);
+        let taken = self.taken.split_off(mark.taken.min(self.taken.len()));
+        // The newest first, so each bare id ends as it was before.
+        for (session, bare, entry) in taken.into_iter().rev() {
+            let buffer = self.sessions.entry(session).or_default();
+            buffer.put_back(&bare, entry);
+        }
+        // After the patches are back: a bare id that one of them asked for
+        // in this batch asks again. At worst, a message is asked for twice.
+        let asked = self.asked.split_off(mark.asked.min(self.asked.len()));
+        for (session, bare) in asked {
+            let entry = self
+                .sessions
+                .get_mut(&session)
+                .and_then(|buffer| buffer.entries.get_mut(&bare));
+            if let Some(entry) = entry {
+                entry.asked = false;
+            }
+        }
+    }
 }
 
 /// One session's waiting patches.
@@ -125,18 +164,25 @@ impl Buffer {
         Some(entry)
     }
 
-    /// Puts an entry back, each patch in its place in line. Whatever is
-    /// there for the bare id goes.
-    fn restore(&mut self, bare: &str, entry: Entry) {
-        let _ = self.take(bare);
+    /// Puts back the patches of an entry that was taken out, each in its
+    /// place in line, with what waits for the bare id now. One that is still
+    /// there stays once. The bare id was asked for if either says so.
+    fn put_back(&mut self, bare: &str, entry: Entry) {
         if entry.waiting.is_empty() {
             return;
         }
-        for waiting in &entry.waiting {
-            self.order
-                .insert(waiting.seq, (bare.to_owned(), waiting.at));
+        let Self { entries, order, .. } = self;
+        let current = entries.entry(bare.to_owned()).or_default();
+        current.asked |= entry.asked;
+        for waiting in entry.waiting {
+            if current.waiting.iter().any(|known| known.seq == waiting.seq) {
+                continue;
+            }
+            order.insert(waiting.seq, (bare.to_owned(), waiting.at));
+            current.waiting.push(waiting);
         }
-        self.entries.insert(bare.to_owned(), entry);
+        current.waiting.sort_by_key(|waiting| waiting.seq);
+        self.trim();
     }
 }
 
@@ -156,7 +202,8 @@ impl Pending {
 
     /// Keeps a patch whose message isn't stored. Returns whether to ask for
     /// the message now (R9): when it is `fetchable` and no patch for the same
-    /// bare id asked before.
+    /// bare id asked before. Ingest asks once its batch is committed; when
+    /// the batch fails, [`Pending::rollback`] lets the bare id ask again.
     pub(crate) fn add(&self, session: &SessionKey, patch: Patch, fetchable: bool) -> bool {
         let now = self.clock.now();
         let mut state = self.state();
@@ -166,7 +213,7 @@ impl Pending {
         buffer.next += 1;
         let bare = patch.bare().to_owned();
         buffer.order.insert(seq, (bare.clone(), now));
-        let entry = buffer.entries.entry(bare).or_default();
+        let entry = buffer.entries.entry(bare.clone()).or_default();
         entry.waiting.push(Waiting {
             seq,
             at: now,
@@ -175,39 +222,56 @@ impl Pending {
         let ask = fetchable && !entry.asked;
         entry.asked |= ask;
         buffer.trim();
+        if ask {
+            state.asked.push((session.clone(), bare));
+        }
         ask
     }
 
-    /// A write of one event or page starts: what [`Pending::apply_waiting`]
-    /// takes from here on can be put back by [`Pending::undo`].
+    /// A write of one event or page starts, in its own savepoint: what
+    /// changes from here on can be undone by [`Pending::undo`].
     pub(crate) fn begin(&self) {
         let mut state = self.state();
-        state.taken.clear();
-        state.changed_before = state.changed.len();
+        state.mark = Mark {
+            changed: state.changed.len(),
+            taken: state.taken.len(),
+            asked: state.asked.len(),
+        };
     }
 
-    /// The write since [`Pending::begin`] was rolled back: the patches
-    /// applied in it wait again, and the messages they changed are
-    /// forgotten.
+    /// The savepoint since [`Pending::begin`] was rolled back: the patches
+    /// applied in it wait again, the messages they changed are forgotten,
+    /// and a bare id it marked as asked for can ask again.
     pub(crate) fn undo(&self) {
         let mut state = self.state();
-        let before = state.changed_before;
-        state.changed.truncate(before);
-        let taken = std::mem::take(&mut state.taken);
-        // The newest first, so each bare id ends as it was at `begin`.
-        for (session, bare, entry) in taken.into_iter().rev() {
-            let buffer = state.sessions.entry(session).or_default();
-            buffer.restore(&bare, entry);
-        }
+        let mark = state.mark;
+        state.rewind(mark);
     }
 
     /// The messages [`Pending::apply_waiting`] changed since this was last
-    /// called. A batch calls it once it has written every event and page, so
-    /// the undo log, which holds message text, goes too.
+    /// called. A batch calls it once it has written every event and page.
     pub(crate) fn take_changed(&self) -> Vec<(SessionKey, MessageId)> {
+        std::mem::take(&mut self.state().changed)
+    }
+
+    /// The batch is committed: what it applied stays applied, and the
+    /// fetches it asked for are sent. The undo log, which holds message
+    /// text, goes.
+    pub(crate) fn commit(&self) {
         let mut state = self.state();
+        state.changed.clear();
         state.taken.clear();
-        std::mem::take(&mut state.changed)
+        state.asked.clear();
+        state.mark = Mark::default();
+    }
+
+    /// The batch's write failed as a whole, as when its COMMIT fails: none
+    /// of it is stored. The patches it applied wait again, and the bare ids
+    /// it marked as asked for, whose fetches are never sent, can ask again.
+    pub(crate) fn rollback(&self) {
+        let mut state = self.state();
+        state.rewind(Mark::default());
+        state.mark = Mark::default();
     }
 
     /// Whether patches still wait for the bare id in the session.
@@ -244,7 +308,8 @@ impl Pending {
     /// # Errors
     ///
     /// Any [`StoreError`]. The write of the message's event or page is
-    /// rolled back then, and [`Pending::undo`] puts back what this took.
+    /// rolled back then, and [`Pending::undo`] puts back what this took;
+    /// [`Pending::rollback`] does when the whole batch fails.
     pub(crate) fn apply_waiting(
         &self,
         conn: &WriteConn<'_>,
@@ -288,7 +353,7 @@ impl Pending {
         if !left.waiting.is_empty() {
             let mut state = self.state();
             let buffer = state.sessions.entry(session.clone()).or_default();
-            buffer.restore(bare, left);
+            buffer.put_back(bare, left);
         }
         Ok(changed_row)
     }
