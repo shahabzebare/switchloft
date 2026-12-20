@@ -699,16 +699,29 @@ async fn upserted(
     .await;
 }
 
-/// Emits an edit of the message `bare`, which the mock has and the core
-/// never stored, then the message itself, and checks that the edit waited
-/// for it without a call for it.
-async fn edit_waits_without_a_call(
+/// Checks that the core never asks the mock for the message `bare`, which
+/// the mock has and the core never stored: first by the servers' own fetch,
+/// awaited, which is what ingest calls; then end to end, where an edit of
+/// it waits for it and applies when it comes.
+async fn never_asks_for(
+    app: &App,
     events: &mut mpsc::Receiver<UiEvent>,
     mock: &MockHandle,
+    key: SessionKey,
     bare: &str,
 ) {
     use waha_mock::seed::ENGLISH_CHAT;
     use waha_types::MessageId;
+
+    use crate::sync::patches::{Fetch, Route};
+
+    let fetched = app
+        .servers()
+        .downgrade()
+        .message(key, Route::BareId(bare.to_owned()))
+        .await;
+    assert!(fetched.is_none(), "the registry says no");
+    assert_eq!(asked_for(mock, bare), []);
 
     mock.emit(
         SESSION,
@@ -716,8 +729,9 @@ async fn edit_waits_without_a_call(
         edit_of(mock, bare, "edited on the phone"),
     )
     .expect("emits");
-    // Once another message from after the edit is stored, the edit's batch
-    // is committed and its fetch, if any, on its way.
+    // A message after the edit, then the one it edits: a fetch, if ingest
+    // made one, would most likely show by then. Only the awaited check
+    // above is sure.
     let later = original(mock, &format!("{bare}LATER"));
     let later_id = MessageId::parse(later["id"].as_str().expect("an id")).expect("an id");
     mock.emit(SESSION, "message.any", later).expect("emits");
@@ -753,7 +767,7 @@ async fn on_noweb_without_its_store_an_uncached_edit_makes_no_call() {
     };
     let (server_facts, session_facts) = app
         .servers()
-        .facts(key)
+        .facts(key.clone())
         .await
         .expect("reads")
         .expect("the session is stored");
@@ -764,7 +778,7 @@ async fn on_noweb_without_its_store_an_uncached_edit_makes_no_call() {
         Capability::No(Reason::SessionConfig),
         "the store is off"
     );
-    edit_waits_without_a_call(&mut events, &mock, bare).await;
+    never_asks_for(&app, &mut events, &mock, key, bare).await;
 }
 
 /// R9: on GOWS, once the registry learned that the server has no
@@ -788,7 +802,7 @@ async fn on_gows_without_the_bare_id_lookup_an_uncached_edit_makes_no_call() {
     };
     let (server_facts, session_facts) = app
         .servers()
-        .facts(key)
+        .facts(key.clone())
         .await
         .expect("reads")
         .expect("the session is stored");
@@ -807,7 +821,7 @@ async fn on_gows_without_the_bare_id_lookup_an_uncached_edit_makes_no_call() {
         can(Action::GapFillAllMessages),
         Capability::No(Reason::LearnedUnsupported)
     );
-    edit_waits_without_a_call(&mut events, &mock, bare).await;
+    never_asks_for(&app, &mut events, &mock, key, bare).await;
 }
 
 /// AC5 (R9): on WEBJS, a reaction to a message the core never stored makes

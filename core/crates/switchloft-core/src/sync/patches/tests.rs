@@ -71,10 +71,22 @@ impl Drop for TempDir {
 
 /// A server that writes down every message it is asked for, and has only
 /// the ones a test gives it.
-#[derive(Default)]
 struct Fetches {
     asked: Mutex<Vec<(String, Route)>>,
     has: Mutex<Vec<(Route, WaMessage)>>,
+    /// How many times it was asked. Ingest asks in tasks of its own, so a
+    /// test that expects a call waits for it.
+    count: watch::Sender<usize>,
+}
+
+impl Default for Fetches {
+    fn default() -> Self {
+        Self {
+            asked: Mutex::default(),
+            has: Mutex::default(),
+            count: watch::Sender::new(0),
+        }
+    }
 }
 
 impl Fetches {
@@ -83,6 +95,20 @@ impl Fetches {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// What it was asked for, once it was asked `n` times at least.
+    async fn asked_after(&self, n: usize) -> Vec<(String, Route)> {
+        let mut count = self.count.subscribe();
+        within("the fetches", async {
+            count
+                .wait_for(|count| *count >= n)
+                .await
+                .map(|_| ())
+                .expect("the server lives");
+        })
+        .await;
+        self.asked()
     }
 
     fn give(&self, route: Route, message: WaMessage) {
@@ -100,6 +126,7 @@ impl Fetch for Fetches {
             .map(|(_, message)| message.clone());
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         asked.push((session.name, route));
+        self.count.send_modify(|count| *count += 1);
         Box::pin(async move { found })
     }
 }
@@ -1150,8 +1177,10 @@ async fn gows_asks_once_per_bare_id_and_never_for_an_ack() {
         .await;
     h.live(revoke(&incoming_id("A2"), Some("OTHER"))).await;
     h.settle().await;
+    let mut asked = h.fetches.asked_after(2).await;
+    asked.sort_by(|a, b| a.1.bare().cmp(b.1.bare()));
     assert_eq!(
-        h.fetches.asked(),
+        asked,
         [
             ("default".to_owned(), Route::BareId("MISSING".to_owned())),
             ("default".to_owned(), Route::BareId("OTHER".to_owned())),
@@ -1177,7 +1206,7 @@ async fn webjs_and_wpp_ask_only_for_a_reactions_message_by_its_full_id() {
     .await;
     h.settle().await;
     assert_eq!(
-        h.fetches.asked(),
+        h.fetches.asked_after(1).await,
         [(
             "default".to_owned(),
             Route::FullId(message_id(&own_id("REACTED")))
