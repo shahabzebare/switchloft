@@ -934,6 +934,73 @@ async fn a_server_without_the_all_chat_fills_its_gap_chat_by_chat() {
     assert!(full_ids(&missed_now).is_subset(&stored));
 }
 
+/// R4, Plan §7: a 404 or 501 from the `all` chat downgrades the gap-fill
+/// action for that server at runtime, and it is saved. The next gap-fill
+/// goes chat by chat at once, without asking for the `all` chat again.
+#[tokio::test]
+async fn a_server_without_the_all_chat_is_not_asked_for_it_again() {
+    for (status, mock_engine) in [(404, MockEngine::Webjs), (501, MockEngine::Gows)] {
+        let config = MockConfig {
+            engine: mock_engine,
+            ..MockConfig::default()
+        };
+        let mock = MockServer::start(config).await.expect("the mock starts");
+        let mut h = Harness::with_server_engine(mock, Engine::Gows, json!({})).await;
+        h.first_sync().await;
+        if status == 501 {
+            h.mock
+                .fault(
+                    "/api/{session}/chats/{chat}/messages",
+                    waha_mock::Fault::status(501),
+                )
+                .expect("faults");
+        }
+        h.reconnect().await;
+        let missed_now = missed_messages(9, START_S);
+        h.mock
+            .store_messages(SESSION, missed_now.clone())
+            .expect("stores");
+        let before = h.probe.asked().len();
+
+        h.reconnect().await;
+
+        let after = h.probe.asked().split_off(before);
+        assert!(!after.iter().any(Asked::is_all), "{status}: {after:?}");
+        assert_eq!(
+            h.probe.asked().iter().filter(|asked| asked.is_all()).count(),
+            1,
+            "{status}: asked once"
+        );
+        let mut stored = BTreeSet::new();
+        for chat in [ENGLISH_CHAT, GROUP_CHAT, NEW_CHAT] {
+            stored.extend(h.ids(chat).await);
+        }
+        assert!(full_ids(&missed_now).is_subset(&stored), "{status}");
+        let row = {
+            let server = h.server();
+            h.store
+                .read(move |conn| servers_repo::get(conn, server))
+                .await
+                .expect("reads")
+                .expect("stored")
+        };
+        let facts = ServerFacts::of(&row);
+        assert_eq!(
+            h.caps.can(&facts, None, Action::GapFillAllMessages),
+            Capability::No(Reason::LearnedUnsupported),
+            "{status}"
+        );
+        let saved = h
+            .store
+            .read(move |conn| {
+                switchloft_store::repo::settings::get(conn, &crate::caps::learned_settings_key(row.id))
+            })
+            .await
+            .expect("reads");
+        assert!(saved.is_some(), "{status}: saved");
+    }
+}
+
 /// R4, R5: a first sync that stored no message, here because every chat's
 /// messages answered 404, starts the session's last event at the time the
 /// first sync ran. The next gap-fill asks from then, never from 0: that
