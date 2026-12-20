@@ -140,7 +140,8 @@ async fn stored_messages_reach_rest_but_no_socket() {
     let (_, overview) = get(&mock, &format!("/api/{SESSION}/chats/overview?limit=1")).await;
     assert_eq!(ids(&overview), [chat], "the newest chat");
 
-    mock.emit(SESSION, "engine.event", Value::Null).expect("emit");
+    mock.emit(SESSION, "engine.event", Value::Null)
+        .expect("emit");
     assert_eq!(
         next_event(&mut socket).await["event"],
         "engine.event",

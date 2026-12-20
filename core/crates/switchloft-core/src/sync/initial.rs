@@ -20,7 +20,11 @@ impl Shared {
     /// Runs the session's first sync. A chat the server says it doesn't
     /// have is left out; any other failure stops it, and the next trigger
     /// runs it again from the start.
-    pub(super) async fn initial(&self, session: &SessionKey, facts: &Facts) -> Result<(), SyncError> {
+    pub(super) async fn initial(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+    ) -> Result<(), SyncError> {
         self.enter(session, SyncPhase::Initial).await;
         let chats = self.page_overview(session).await?;
         let newest: Vec<ChatId> = chats

@@ -91,13 +91,15 @@ pub fn get(conn: &ReadConn<'_>, session: &SessionKey) -> Result<Option<SyncState
 /// A foreign key violation when the server doesn't exist, or any SQLite
 /// error.
 pub fn upsert(conn: &WriteConn<'_>, state: &SyncState) -> Result<(), StoreError> {
-    conn.inner.prepare_cached(UPSERT)?.execute(rusqlite::params![
-        state.session.server.to_string(),
-        state.session.name,
-        state.last_event_ts,
-        state.last_overview_at,
-        state.gap_fill_cursor,
-    ])?;
+    conn.inner
+        .prepare_cached(UPSERT)?
+        .execute(rusqlite::params![
+            state.session.server.to_string(),
+            state.session.name,
+            state.last_event_ts,
+            state.last_overview_at,
+            state.gap_fill_cursor,
+        ])?;
     Ok(())
 }
 
@@ -113,9 +115,14 @@ pub fn raise_last_event_ts(
     session: &SessionKey,
     ts: i64,
 ) -> Result<bool, StoreError> {
-    let changed = conn.inner.prepare_cached(RAISE_LAST_EVENT_TS)?.execute(
-        rusqlite::params![session.server.to_string(), session.name, ts],
-    )?;
+    let changed = conn
+        .inner
+        .prepare_cached(RAISE_LAST_EVENT_TS)?
+        .execute(rusqlite::params![
+            session.server.to_string(),
+            session.name,
+            ts
+        ])?;
     Ok(changed > 0)
 }
 
@@ -163,11 +170,13 @@ pub fn set_gap_fill_cursor(
     session: &SessionKey,
     cursor: Option<i64>,
 ) -> Result<(), StoreError> {
-    conn.inner.prepare_cached(SET_GAP_FILL_CURSOR)?.execute(rusqlite::params![
-        session.server.to_string(),
-        session.name,
-        cursor
-    ])?;
+    conn.inner
+        .prepare_cached(SET_GAP_FILL_CURSOR)?
+        .execute(rusqlite::params![
+            session.server.to_string(),
+            session.name,
+            cursor
+        ])?;
     Ok(())
 }
 
@@ -181,11 +190,13 @@ pub fn set_last_overview_at(
     session: &SessionKey,
     at: i64,
 ) -> Result<(), StoreError> {
-    conn.inner.prepare_cached(SET_LAST_OVERVIEW_AT)?.execute(rusqlite::params![
-        session.server.to_string(),
-        session.name,
-        at
-    ])?;
+    conn.inner
+        .prepare_cached(SET_LAST_OVERVIEW_AT)?
+        .execute(rusqlite::params![
+            session.server.to_string(),
+            session.name,
+            at
+        ])?;
     Ok(())
 }
 
@@ -232,7 +243,10 @@ mod tests {
         let conn = support::migrated_conn(&dir);
         let key = support::seed_session(&conn);
         let w = WriteConn::new(&conn);
-        assert!(!raise_last_event_ts(&w, &key, 100).expect("raises"), "no row");
+        assert!(
+            !raise_last_event_ts(&w, &key, 100).expect("raises"),
+            "no row"
+        );
         assert_eq!(stored(&conn, &key), None, "no row is made");
 
         upsert(&w, &state(&key, None)).expect("stores");

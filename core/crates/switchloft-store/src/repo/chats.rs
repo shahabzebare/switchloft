@@ -722,7 +722,8 @@ mod tests {
         let key = support::seed_session(&conn);
         let friend = support::chat_id("22222222222");
         let w = WriteConn::new(&conn);
-        let reached = || history_start_reached(&ReadConn::new(&conn), &key, &friend).expect("reads");
+        let reached =
+            || history_start_reached(&ReadConn::new(&conn), &key, &friend).expect("reads");
         assert!(!reached(), "no chat");
         assert!(matches!(
             set_history_start_reached(&w, &key, &friend),
@@ -764,7 +765,10 @@ mod tests {
         }
         assert_eq!(newest(), Some(400));
         let other = support::session_key(key.server, "other");
-        assert_eq!(newest_ts(&ReadConn::new(&conn), &other).expect("reads"), None);
+        assert_eq!(
+            newest_ts(&ReadConn::new(&conn), &other).expect("reads"),
+            None
+        );
     }
 
     #[test]

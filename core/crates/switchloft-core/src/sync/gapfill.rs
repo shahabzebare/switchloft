@@ -32,7 +32,11 @@ impl Shared {
     /// Fills the session's gap, then goes `Live`. The gap closes, unless the
     /// fill failed or another gap opened meanwhile: then the next gap-fill
     /// goes on from the cursor.
-    pub(super) async fn gap_fill(&self, session: &SessionKey, facts: &Facts) -> Result<(), SyncError> {
+    pub(super) async fn gap_fill(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+    ) -> Result<(), SyncError> {
         let opened = {
             let _gaps = self.gaps.lock().await;
             self.enter(session, SyncPhase::GapFill).await;
@@ -77,11 +81,20 @@ impl Shared {
     }
 
     /// Every chat at once, from `from` (NOWEB, GOWS).
-    async fn fill_all(&self, session: &SessionKey, facts: &Facts, from: i64) -> Result<(), SyncError> {
+    async fn fill_all(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+        from: i64,
+    ) -> Result<(), SyncError> {
         let mut offset = 0;
         let mut done = 0;
         loop {
-            let page = match self.remote.all_messages(session, from, ALL_PAGE, offset).await {
+            let page = match self
+                .remote
+                .all_messages(session, from, ALL_PAGE, offset)
+                .await
+            {
                 Ok(page) => page,
                 Err(RemoteError::Api(ApiError::NotFound { .. } | ApiError::Unsupported { .. }))
                     if offset == 0 =>

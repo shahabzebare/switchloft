@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Value, json};
+use switchloft_store::Store;
 use switchloft_store::repo::chats::{self as chats_repo, ChatFilter};
 use switchloft_store::repo::messages;
 use switchloft_store::repo::servers as servers_repo;
 use switchloft_store::repo::sessions as sessions_repo;
 use switchloft_store::repo::sync_state;
-use switchloft_store::Store;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::timeout;
 use waha_api::{
@@ -24,8 +24,7 @@ use waha_api::{
 };
 use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, GROUP_CHAT, ME, SESSION};
 use waha_mock::{
-    CLOCK_START_MS, DEFAULT_API_KEY, Engine as MockEngine, MockConfig, MockHandle, MockServer,
-    Seed,
+    CLOCK_START_MS, DEFAULT_API_KEY, Engine as MockEngine, MockConfig, MockHandle, MockServer, Seed,
 };
 use waha_types::{MessageId, SessionStatusBody, Tier, WaMessage, WahaVersion};
 
@@ -158,7 +157,11 @@ impl Probe {
 
     /// Holds the `nth` call that `matches`. The first receiver ends once it
     /// is held; notify the second to let it go on.
-    fn hold(&self, matches: fn(&Asked) -> bool, nth: usize) -> (oneshot::Receiver<()>, Arc<Notify>) {
+    fn hold(
+        &self,
+        matches: fn(&Asked) -> bool,
+        nth: usize,
+    ) -> (oneshot::Receiver<()>, Arc<Notify>) {
         let (reached, held) = oneshot::channel();
         let release = Arc::new(Notify::new());
         let hold = Hold {
@@ -362,7 +365,13 @@ impl Harness {
         Self::over(mock, dir, store, session, Arc::new(Caps::new()))
     }
 
-    fn over(mock: MockHandle, dir: TempDir, store: Store, session: SessionKey, caps: Arc<Caps>) -> Self {
+    fn over(
+        mock: MockHandle,
+        dir: TempDir,
+        store: Store,
+        session: SessionKey,
+        caps: Arc<Caps>,
+    ) -> Self {
         let clock = ManualClock::new();
         let probe = Probe::new(client(&mock), Arc::clone(&clock));
         let (sender, events) = mpsc::channel(EVENTS);
@@ -626,9 +635,18 @@ async fn the_first_sync_pages_the_chat_list_and_fetches_30_chats() {
     assert_eq!(
         overviews,
         [
-            &Asked::Overview { limit: 50, offset: 0 },
-            &Asked::Overview { limit: 50, offset: 50 },
-            &Asked::Overview { limit: 50, offset: 100 },
+            &Asked::Overview {
+                limit: 50,
+                offset: 0
+            },
+            &Asked::Overview {
+                limit: 50,
+                offset: 50
+            },
+            &Asked::Overview {
+                limit: 50,
+                offset: 100
+            },
         ]
     );
     let fetched: Vec<String> = asked
@@ -659,7 +677,10 @@ async fn the_first_sync_pages_the_chat_list_and_fetches_30_chats() {
     let wire = h.requests("/messages");
     assert_eq!(wire.len(), 30);
     for (path, query) in wire {
-        let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let query: Vec<(&str, &str)> = query
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         assert_eq!(
             query,
             [
@@ -691,7 +712,10 @@ async fn the_first_sync_pages_the_chat_list_and_fetches_30_chats() {
         .expect("a chat that wasn't fetched");
     let raw: Value =
         serde_json::from_str(preview.chat.raw_json.as_deref().expect("raw_json")).expect("JSON");
-    assert_eq!(raw["lastMessage"]["id"], json!(format!("false_{}_FIRST0000", chat_number(0))));
+    assert_eq!(
+        raw["lastMessage"]["id"],
+        json!(format!("false_{}_FIRST0000", chat_number(0)))
+    );
     assert!(raw.get("picture").is_some(), "{raw}");
     assert_eq!(preview.chat.last_msg_pk, None, "no message row");
     let group = chats
@@ -784,7 +808,9 @@ async fn on_webjs_a_gap_fills_chat_by_chat() {
     let mut missed_now: Vec<Value> = (0..120)
         .map(|n| missed(ENGLISH_CHAT, &format!("GAP{n:04}"), START_S + n))
         .collect();
-    missed_now.extend((0..5).map(|n| missed_in_group(GROUP_CHAT, &format!("GAPG{n}"), START_S + 200 + n)));
+    missed_now.extend(
+        (0..5).map(|n| missed_in_group(GROUP_CHAT, &format!("GAPG{n}"), START_S + 200 + n)),
+    );
     missed_now.push(missed(NEW_CHAT, "GAPNEW", START_S + 300));
     h.mock
         .store_messages(SESSION, missed_now.clone())
@@ -795,7 +821,13 @@ async fn on_webjs_a_gap_fills_chat_by_chat() {
     let after = h.probe.asked().split_off(before);
     assert!(!after.iter().any(Asked::is_all), "{after:?}");
     assert_eq!(h.requests("/chats/all").len(), 0);
-    assert_eq!(after[0], Asked::Overview { limit: 50, offset: 0 });
+    assert_eq!(
+        after[0],
+        Asked::Overview {
+            limit: 50,
+            offset: 0
+        }
+    );
     let english: Vec<&MessagesQuery> = after
         .iter()
         .filter_map(|asked| match asked {
@@ -808,7 +840,10 @@ async fn on_webjs_a_gap_fills_chat_by_chat() {
         assert_eq!(query.limit, 50);
         assert!(newest_first(query));
         assert!(query.timestamp_gte.is_some_and(|gte| gte <= english_ts + 1));
-        assert_eq!(query.offset, (page > 0).then(|| 50 * u32::try_from(page).unwrap_or(0)));
+        assert_eq!(
+            query.offset,
+            (page > 0).then(|| 50 * u32::try_from(page).unwrap_or(0))
+        );
     }
     let chats: BTreeSet<&str> = after
         .iter()
@@ -844,10 +879,16 @@ async fn a_server_without_the_all_chat_fills_its_gap_chat_by_chat() {
     let mut h = Harness::with_server_engine(mock, Engine::Gows, json!({})).await;
     h.first_sync().await;
     let missed_now = missed_messages(9, START_S);
-    h.mock.store_messages(SESSION, missed_now.clone()).expect("stores");
+    h.mock
+        .store_messages(SESSION, missed_now.clone())
+        .expect("stores");
     h.reconnect().await;
     let asked = h.probe.asked();
-    assert_eq!(asked.iter().filter(|asked| asked.is_all()).count(), 1, "tried once");
+    assert_eq!(
+        asked.iter().filter(|asked| asked.is_all()).count(),
+        1,
+        "tried once"
+    );
     let mut stored = BTreeSet::new();
     for chat in [ENGLISH_CHAT, GROUP_CHAT, NEW_CHAT] {
         stored.extend(h.ids(chat).await);
@@ -868,7 +909,9 @@ async fn a_gap_that_opens_during_a_gap_fill_stays_open() {
     h.drop_and_reopen().await;
     h.sync.on_resynced(h.server()).await;
     h.until(SyncPhase::GapFill).await;
-    within("the second page is asked for", held).await.expect("held");
+    within("the second page is asked for", held)
+        .await
+        .expect("held");
     h.drop_and_reopen().await;
     release.notify_one();
     h.until(SyncPhase::Live).await;
@@ -876,11 +919,16 @@ async fn a_gap_that_opens_during_a_gap_fill_stays_open() {
     assert!(state.gap_fill_cursor.is_some(), "{state:?}");
 
     let later = missed_messages(3, START_S + 1_000);
-    h.mock.store_messages(SESSION, later.clone()).expect("stores");
+    h.mock
+        .store_messages(SESSION, later.clone())
+        .expect("stores");
     h.sync.on_resynced(h.server()).await;
     h.until(SyncPhase::GapFill).await;
     h.until(SyncPhase::Live).await;
-    assert_eq!(h.state().await.and_then(|state| state.gap_fill_cursor), None);
+    assert_eq!(
+        h.state().await.and_then(|state| state.gap_fill_cursor),
+        None
+    );
     let mut stored = BTreeSet::new();
     for chat in [ENGLISH_CHAT, GROUP_CHAT, NEW_CHAT] {
         stored.extend(h.ids(chat).await);
@@ -895,13 +943,20 @@ async fn a_drop_during_the_first_sync_is_filled_after_it() {
     let mut h = Harness::start(MockConfig::default()).await;
     let (held, release) = h.probe.hold(Asked::is_chat, 2);
     h.sync.on_resynced(h.server()).await;
-    within("the second chat is asked for", held).await.expect("held");
+    within("the second chat is asked for", held)
+        .await
+        .expect("held");
     let missed_now = missed_messages(6, START_S);
-    h.mock.store_messages(SESSION, missed_now.clone()).expect("stores");
+    h.mock
+        .store_messages(SESSION, missed_now.clone())
+        .expect("stores");
     h.drop_and_reopen().await;
     release.notify_one();
     let seen = h.until(SyncPhase::GapFill).await;
-    assert!(seen.iter().any(|(phase, ..)| *phase == SyncPhase::Live), "{seen:?}");
+    assert!(
+        seen.iter().any(|(phase, ..)| *phase == SyncPhase::Live),
+        "{seen:?}"
+    );
     h.until(SyncPhase::Live).await;
     assert!(h.probe.asked().iter().any(Asked::is_all));
     let mut stored = BTreeSet::new();
@@ -980,7 +1035,9 @@ async fn a_history_page_asks_from_the_oldest_stored_message() {
     let older: Vec<Value> = (1..=4)
         .map(|n| missed(ARABIC_CHAT, &format!("OLD{n}"), before_all - n))
         .collect();
-    h.mock.store_messages(SESSION, older.clone()).expect("stores");
+    h.mock
+        .store_messages(SESSION, older.clone())
+        .expect("stores");
     let asked = h.probe.asked().len();
     let page = h.sync.history_page(chat, None, 40).await.expect("a page");
     let after = h.probe.asked().split_off(asked);
@@ -1005,9 +1062,14 @@ async fn opening_a_chat_fetches_until_its_pages_overlap_the_cache() {
     let newer: Vec<Value> = (0..120)
         .map(|n| missed_in_group(GROUP_CHAT, &format!("HEAD{n:04}"), START_S + n))
         .collect();
-    h.mock.store_messages(SESSION, newer.clone()).expect("stores");
+    h.mock
+        .store_messages(SESSION, newer.clone())
+        .expect("stores");
     let asked = h.probe.asked().len();
-    h.sync.refresh_head(h.chat(GROUP_CHAT)).await.expect("refreshes");
+    h.sync
+        .refresh_head(h.chat(GROUP_CHAT))
+        .await
+        .expect("refreshes");
     let after = h.probe.asked().split_off(asked);
     let offsets: Vec<Option<u32>> = after
         .iter()
@@ -1035,19 +1097,26 @@ async fn a_gap_fill_stopped_midway_resumes_from_its_cursor() {
     let mut h = Harness::start(MockConfig::default()).await;
     h.first_sync().await;
     let missed_now = missed_messages(250, START_S);
-    h.mock.store_messages(SESSION, missed_now.clone()).expect("stores");
+    h.mock
+        .store_messages(SESSION, missed_now.clone())
+        .expect("stores");
     let (held, _release) = h.probe.hold(Asked::is_all, 2);
     let started_from = h.state().await.and_then(|state| state.last_event_ts);
     h.drop_and_reopen().await;
     h.sync.on_resynced(h.server()).await;
-    within("the second page is asked for", held).await.expect("held");
+    within("the second page is asked for", held)
+        .await
+        .expect("held");
     // The first page: the newest message of the first sync again (the
     // bound is inclusive), and 99 of the missed ones.
     let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
     assert_eq!(cursor, Some(START_S + 98), "the first page is stored");
 
     let mut h = h.restart().await;
-    assert_eq!(h.state().await.and_then(|state| state.gap_fill_cursor), cursor);
+    assert_eq!(
+        h.state().await.and_then(|state| state.gap_fill_cursor),
+        cursor
+    );
     let server = h.server();
     h.sync
         .on_output(server, &WsOutput::Signal(WsSignal::Connected { server }))
@@ -1195,22 +1264,43 @@ async fn only_live_and_gap_fill_messages_move_the_last_event_time() {
         serde_json::from_value(missed(ENGLISH_CHAT, id, at)).expect("a message")
     };
     h.ingest
-        .page(h.session.clone(), Engine::Gows, Origin::GapFill, vec![message("EARLY", START_S + 50)])
+        .page(
+            h.session.clone(),
+            Engine::Gows,
+            Origin::GapFill,
+            vec![message("EARLY", START_S + 50)],
+        )
         .await
         .expect("stores");
     assert_eq!(h.state().await, None, "no row before the first sync");
     h.first_sync().await;
     let synced = h.state().await.and_then(|state| state.last_event_ts);
     assert_eq!(synced, Some(START_S + 50), "the newest stored message");
-    for (origin, at) in [(Origin::History, START_S + 500), (Origin::Initial, START_S + 600)] {
+    for (origin, at) in [
+        (Origin::History, START_S + 500),
+        (Origin::Initial, START_S + 600),
+    ] {
         h.ingest
-            .page(h.session.clone(), Engine::Gows, origin, vec![message(&format!("{origin:?}"), at)])
+            .page(
+                h.session.clone(),
+                Engine::Gows,
+                origin,
+                vec![message(&format!("{origin:?}"), at)],
+            )
             .await
             .expect("stores");
     }
-    assert_eq!(h.state().await.and_then(|state| state.last_event_ts), synced);
+    assert_eq!(
+        h.state().await.and_then(|state| state.last_event_ts),
+        synced
+    );
     h.ingest
-        .page(h.session.clone(), Engine::Gows, Origin::GapFill, vec![message("GAP", START_S + 700)])
+        .page(
+            h.session.clone(),
+            Engine::Gows,
+            Origin::GapFill,
+            vec![message("GAP", START_S + 700)],
+        )
         .await
         .expect("stores");
     assert_eq!(
@@ -1254,7 +1344,9 @@ mod app {
         let mut phases = async |until: SyncPhase| {
             within(&format!("{until:?}"), async {
                 loop {
-                    if let Some(UiEvent::SyncProgress { session: s, phase, .. }) = events.recv().await
+                    if let Some(UiEvent::SyncProgress {
+                        session: s, phase, ..
+                    }) = events.recv().await
                         && s == session
                         && phase == until
                     {
@@ -1279,7 +1371,8 @@ mod app {
         let synced = synced.expect("a last event");
 
         let missed_now = missed_messages(250, START_S);
-        mock.store_messages(SESSION, missed_now.clone()).expect("stores");
+        mock.store_messages(SESSION, missed_now.clone())
+            .expect("stores");
         let before = mock.requests().len();
         mock.drop_sockets();
         phases(SyncPhase::GapFill).await;
@@ -1305,7 +1398,11 @@ mod app {
         let mut stored = 0;
         for id in &ids {
             let count: i64 = conn
-                .query_row("SELECT count(*) FROM messages WHERE msg_id = ?1", [id], |row| row.get(0))
+                .query_row(
+                    "SELECT count(*) FROM messages WHERE msg_id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
                 .expect("counts");
             stored += count;
         }

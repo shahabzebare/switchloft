@@ -777,20 +777,32 @@ mod tests {
         let chat = support::chat_id("22222222222");
         let other = support::chat_id("33333333333");
         // Five in second 30, three in second 20, out of order by pk.
-        insert_all(&conn, &key, &chat, &[30, 20, 30, 10, 30, 20, 30, 40, 30, 20]);
+        insert_all(
+            &conn,
+            &key,
+            &chat,
+            &[30, 20, 30, 10, 30, 20, 30, 40, 30, 20],
+        );
         insert_all(&conn, &key, &other, &[35, 25]);
         let read = |before, limit| {
             older_than(&ReadConn::new(&conn), &key, &chat, before, limit).expect("reads")
         };
         let times = |page: &[StoredMessage]| page.iter().map(|m| m.message.ts).collect::<Vec<_>>();
 
-        assert_eq!(times(&read(None, 3)), [40, 30, 30, 30, 30, 30], "second 30 whole");
+        assert_eq!(
+            times(&read(None, 3)),
+            [40, 30, 30, 30, 30, 30],
+            "second 30 whole"
+        );
         assert_eq!(times(&read(Some(30), 2)), [20, 20, 20]);
         assert_eq!(times(&read(Some(20), 5)), [10]);
         assert_eq!(times(&read(Some(10), 5)), Vec::<i64>::new());
         assert_eq!(times(&read(None, 0)), Vec::<i64>::new());
         let newest_first = read(None, 100);
-        assert_eq!(times(&newest_first), [40, 30, 30, 30, 30, 30, 20, 20, 20, 10]);
+        assert_eq!(
+            times(&newest_first),
+            [40, 30, 30, 30, 30, 30, 20, 20, 20, 10]
+        );
         let in_order = newest_first
             .windows(2)
             .all(|pair| cursor_of(&pair[0]) > cursor_of(&pair[1]));

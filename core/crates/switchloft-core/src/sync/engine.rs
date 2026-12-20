@@ -38,11 +38,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
+use switchloft_store::repo::aliases;
 use switchloft_store::repo::chats::{self, Chat};
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::repo::sync_state::{self, SyncState};
-use switchloft_store::repo::aliases;
 use switchloft_store::{StoreError, WriteConn};
 use tokio::sync::broadcast;
 use tokio::task::JoinSet;
@@ -585,10 +585,12 @@ impl Shared {
             let mut machines = self.machines();
             let machine = machines.entry(session.clone()).or_default();
             // A clock that was set back counts as time enough.
-            let is_due = machine.told.is_none_or(|told| match now.duration_since(told) {
-                Ok(since) => since >= PROGRESS_EVERY,
-                Err(_) => true,
-            });
+            let is_due = machine
+                .told
+                .is_none_or(|told| match now.duration_since(told) {
+                    Ok(since) => since >= PROGRESS_EVERY,
+                    Err(_) => true,
+                });
             if !is_due {
                 return;
             }

@@ -41,7 +41,8 @@ impl Shared {
         before_ts: Option<i64>,
         limit: u32,
     ) -> Result<HistoryPage, SyncError> {
-        let limit = usize::try_from(limit).map_or(MAX_PAGE_LIMIT, |limit| limit.min(MAX_PAGE_LIMIT));
+        let limit =
+            usize::try_from(limit).map_or(MAX_PAGE_LIMIT, |limit| limit.min(MAX_PAGE_LIMIT));
         if limit == 0 {
             return Ok(HistoryPage::default());
         }
@@ -202,10 +203,12 @@ impl Shared {
         let (key, id) = (session.clone(), chat_id.clone());
         let marked = self
             .changes
-            .write(move |conn| match chats::set_history_start_reached(conn, &key, &id) {
-                Ok(()) | Err(switchloft_store::StoreError::NotFound) => Ok(((), Vec::new())),
-                Err(error) => Err(error),
-            })
+            .write(
+                move |conn| match chats::set_history_start_reached(conn, &key, &id) {
+                    Ok(()) | Err(switchloft_store::StoreError::NotFound) => Ok(((), Vec::new())),
+                    Err(error) => Err(error),
+                },
+            )
             .await;
         Ok(marked?)
     }
