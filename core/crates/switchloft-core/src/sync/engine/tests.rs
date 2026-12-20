@@ -1292,8 +1292,10 @@ async fn a_history_page_asks_from_the_oldest_stored_message() {
 /// query again and again.
 #[tokio::test]
 async fn a_history_page_that_stores_nothing_in_the_chat_asks_once() {
+    /// The id of the `n`th older message.
+    type IdOf = fn(i64) -> String;
     const OTHER: &str = "55555550099@c.us";
-    let cases: [(&str, fn(i64) -> String); 2] = [
+    let cases: [(&str, IdOf); 2] = [
         ("another chat's ids", |n| {
             format!("false_{OTHER}_ELSEWHERE{n:02}")
         }),
