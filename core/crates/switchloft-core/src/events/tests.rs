@@ -8,12 +8,16 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use switchloft_store::repo::sessions::Session;
+use switchloft_store::repo::aliases;
+use switchloft_store::repo::chats::Chat;
+use switchloft_store::repo::servers;
+use switchloft_store::repo::sessions::{self, Session};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
-use waha_types::ServerId;
+use waha_types::{Engine, ServerId, Tier};
 
 use super::*;
+use crate::normalize::{AliasSource, Normalizer};
 
 /// Upper bound for one wait, so a bug fails the test instead of hanging it.
 const WAIT: Duration = Duration::from_secs(10);
@@ -59,7 +63,14 @@ fn session_key() -> SessionKey {
 
 /// The session as a write that read it while it was `status` tells it.
 fn upsert(key: &SessionKey, status: SessionStatus) -> UiEvent {
-    let row = Session {
+    UiEvent::SessionUpsert {
+        session: SessionView::of(&session_row(key, status), UnreadTotals::default()),
+    }
+}
+
+/// The session's row, without an account.
+fn session_row(key: &SessionKey, status: SessionStatus) -> Session {
+    Session {
         key: key.clone(),
         status,
         status_data_json: None,
@@ -75,9 +86,6 @@ fn upsert(key: &SessionKey, status: SessionStatus) -> UiEvent {
         me_jid: None,
         assigned_worker: None,
         me_restrictions_json: None,
-    };
-    UiEvent::SessionUpsert {
-        session: SessionView::of(&row, UnreadTotals::default()),
     }
 }
 
@@ -201,4 +209,117 @@ async fn a_write_that_failed_does_not_hold_up_the_ones_after_it() {
     assert!(matches!(panicked, Err(StoreError::OpPanicked)), "{panicked:?}");
     after.expect("writes");
     assert_eq!(within("the event", events.recv()).await, Some(event));
+}
+
+/// A merge of a person's two threads (#66) tells in its place too: after the
+/// events of a write that ran before it, though its caller is ready first.
+#[tokio::test]
+async fn a_merge_tells_after_the_events_of_a_write_that_ran_before_it() {
+    let dir = TempDir::new();
+    let store = Store::open(&dir.0).await.expect("opens");
+    let key = session_key();
+    let lid = ChatId::parse("100000000000022@lid").expect("a chat id");
+    let pn = ChatId::parse("22222222222@c.us").expect("a chat id");
+    let server = Server {
+        id: key.server,
+        name: "Test".to_owned(),
+        base_url: "http://localhost:3000".to_owned(),
+        engine: Engine::Gows,
+        version: None,
+        tier: Tier::Core,
+        worker_id: None,
+        key_ref: None,
+        key_scope: None,
+        tls_mode: None,
+        insecure_http: false,
+        ssh_profile_id: None,
+        last_seen_at: None,
+    };
+    let session = session_row(&key, SessionStatus::Working);
+    // The person's thread under their `@lid`, which the merge moves.
+    let thread = Chat {
+        session: key.clone(),
+        chat_id: lid.clone(),
+        name: None,
+        avatar_media: None,
+        last_msg_pk: None,
+        last_ts: 1,
+        unread: 0,
+        unread_mentions: 0,
+        archived: false,
+        pinned: false,
+        muted_until: None,
+        draft: None,
+        raw_json: None,
+    };
+    store
+        .write(move |conn| {
+            servers::insert(conn, &server)?;
+            sessions::upsert(conn, &session)?;
+            chats::upsert(conn, &thread)
+        })
+        .await
+        .expect("stores the session and the thread");
+    let (sender, mut events) = mpsc::channel(1);
+    let changes = Changes::new(store.clone(), sender);
+    let normalizer = Normalizer::with_changes(changes.clone());
+
+    let earlier = vec![
+        UiEvent::MessagesUpsert {
+            messages: Vec::new(),
+        },
+        UiEvent::ChatsUpsert { chats: Vec::new() },
+        UiEvent::ChatsUpsert { chats: Vec::new() },
+        upsert(&key, SessionStatus::Working),
+    ];
+    let first = tokio::spawn({
+        let changes = changes.clone();
+        let earlier = earlier.clone();
+        async move { changes.write(move |_| Ok(((), earlier))).await }
+    });
+    let mut told = vec![within("the first event", events.recv()).await.expect("an event")];
+
+    // The merge runs once the first write is committed and telling.
+    let merge = tokio::spawn({
+        let (key, lid, pn) = (key.clone(), lid.clone(), pn.clone());
+        async move {
+            normalizer
+                .learn_alias(&key, lid, pn, AliasSource::Payload)
+                .await
+        }
+    });
+    let learned = async {
+        loop {
+            let (key, lid) = (key.clone(), lid.clone());
+            let canonical = store
+                .read(move |conn| aliases::canonical(conn, &key, &lid))
+                .await
+                .expect("reads");
+            if canonical == pn {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    within("the merge", learned).await;
+    // Its caller is woken before the caller of a write queued after it.
+    let committed = store.write(|_| Ok(()));
+    within("a later batch", committed).await.expect("commits");
+    tokio::task::yield_now().await;
+
+    while told.len() < 6 {
+        let event = within("the other events", events.recv()).await;
+        told.push(event.expect("an event"));
+    }
+    within("the first write", first)
+        .await
+        .expect("joins")
+        .expect("writes");
+    let merged = within("the merge", merge).await.expect("joins");
+    assert!(merged.expect("merges").is_some(), "the thread moved");
+    assert_eq!(told[..4], earlier, "the first write's events come first");
+    assert!(
+        matches!(&told[4], UiEvent::ChatRemoved { chat, .. } if chat.chat_id == lid),
+        "then the merge's: {told:?}"
+    );
 }
