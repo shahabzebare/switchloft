@@ -53,12 +53,18 @@ use crate::sync::kinds::{self, MessageKind};
 
 pub use switchloft_store::repo::chats::UnreadTotals;
 
+/// Reads the ids a message mentions from the `_data` of its engine.
+type MentionedIds = fn(Engine, &Value) -> Vec<ChatId>;
+
 /// Counts each chat's unread messages and mentions as ingest stores them: a
 /// [`TxHook`], so in the same transaction. See the module docs.
 pub struct ChatCounters {
     /// What the window shows. Each message reads it at once, so no lock is
     /// held over the transaction.
     window: watch::Receiver<WindowState>,
+    /// [`kinds::mentioned_ids`]. Tests put a stand-in here: no engine's
+    /// path is known yet (#210), so the real one finds none.
+    mentioned_ids: MentionedIds,
     /// The sessions whose counts changed in the batch being written. Only
     /// the store's writer thread uses it. A session stays in it when the
     /// event or page that counted is rolled back, or the whole write fails
@@ -72,7 +78,20 @@ impl ChatCounters {
     pub fn new(window: watch::Receiver<WindowState>) -> Self {
         Self {
             window,
+            mentioned_ids: kinds::mentioned_ids,
             changed: Mutex::default(),
+        }
+    }
+
+    /// The same with another reader of the mentioned ids, for tests.
+    #[cfg(test)]
+    pub(crate) fn reading(
+        window: watch::Receiver<WindowState>,
+        mentioned_ids: MentionedIds,
+    ) -> Self {
+        Self {
+            mentioned_ids,
+            ..Self::new(window)
         }
     }
 
@@ -92,6 +111,26 @@ impl ChatCounters {
         let focused = aliases::canonical(conn, &focused.session, &focused.chat_id)?;
         Ok(focused == message.chat_id)
     }
+
+    /// The ids the message's payload says it mentions, as the adapter of its
+    /// server's engine reads them. None without a payload.
+    fn mentioned_ids(
+        &self,
+        conn: &ReadConn<'_>,
+        message: &Message,
+    ) -> Result<Vec<ChatId>, StoreError> {
+        let data = message
+            .raw_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .and_then(|mut payload| payload.get_mut("_data").map(Value::take));
+        let Some(data) = data else {
+            return Ok(Vec::new());
+        };
+        let server = servers::get(conn, message.session.server)?;
+        let engine = server.map_or(Engine::Unknown, |server| server.engine);
+        Ok((self.mentioned_ids)(engine, &data))
+    }
 }
 
 impl TxHook for ChatCounters {
@@ -106,7 +145,7 @@ impl TxHook for ChatCounters {
         if !inserted || !counts(message, origin) || self.in_view(conn, message)? {
             return Ok(());
         }
-        let mentioned = mentioned_ids(conn, message)?;
+        let mentioned = self.mentioned_ids(conn, message)?;
         let mention = mentions(conn, &message.session, message.body.as_deref(), &mentioned)?;
         chats::add_unread(conn, &message.session, &message.chat_id, mention)?;
         self.changed
@@ -137,22 +176,6 @@ fn counts(message: &Message, origin: Origin) -> bool {
         && !message.id.from_me()
         && message.chat_id != ChatId::Status
         && MessageKind::from_stored(&message.kind) != MessageKind::System
-}
-
-/// The ids the message's payload says it mentions, as its engine's adapter
-/// reads them. None without a payload.
-fn mentioned_ids(conn: &ReadConn<'_>, message: &Message) -> Result<Vec<ChatId>, StoreError> {
-    let data = message
-        .raw_json
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|mut payload| payload.get_mut("_data").map(Value::take));
-    let Some(data) = data else {
-        return Ok(Vec::new());
-    };
-    let server = servers::get(conn, message.session.server)?;
-    let engine = server.map_or(Engine::Unknown, |server| server.engine);
-    Ok(kinds::mentioned_ids(engine, &data))
 }
 
 /// Whether a message with this text and these mentioned ids mentions the

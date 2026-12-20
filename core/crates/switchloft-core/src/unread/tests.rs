@@ -107,6 +107,12 @@ impl Harness {
     }
 
     async fn of(engine: Engine) -> Self {
+        Self::reading(engine, kinds::mentioned_ids).await
+    }
+
+    /// The same, with counters that read the mentioned ids with
+    /// `mentioned_ids` instead of the engines' adapters.
+    async fn reading(engine: Engine, mentioned_ids: MentionedIds) -> Self {
         let dir = TempDir::new();
         let store = Store::open(&dir.0).await.expect("opens");
         let server = ServerId::new();
@@ -139,7 +145,7 @@ impl Harness {
         let normalizer = Normalizer::new(store.clone(), sender.clone());
         let changes = Changes::new(store.clone(), sender);
         let window = watch::Sender::new(WindowState::default());
-        let counters = ChatCounters::new(window.subscribe());
+        let counters = ChatCounters::reading(window.subscribe(), mentioned_ids);
         let ingest = Ingest::start(
             changes.clone(),
             normalizer.clone(),
@@ -601,6 +607,83 @@ async fn mentioned_ids_match_the_own_ids_and_their_aliases() {
             .await
             .expect("reads");
         assert_eq!(found, mention, "{}: {ids:?}", session.name);
+    }
+}
+
+/// A stand-in for the engines' adapters, which read no mentioned ids yet
+/// (#210): the ids listed under `_data.standIn`, by the engine's name.
+fn stand_in(engine: Engine, data: &Value) -> Vec<ChatId> {
+    let listed = data["standIn"][format!("{engine:?}")].as_array();
+    let ids = listed.into_iter().flatten().filter_map(Value::as_str);
+    ids.filter_map(|id| ChatId::parse(id).ok()).collect()
+}
+
+/// AC3 (R4), the id rule: on each engine's group fixture, ingest hands the
+/// message's `_data` to the adapter of its server's engine, and the ids it
+/// reads decide the mention. The own `@c.us` id, the own `@lid` or an alias
+/// of either is a mention; another id is not, and neither is the own id
+/// where another engine would have it. The body names no one, so only the
+/// ids count.
+///
+/// The adapter here is a stand-in: no engine's `_data` path is documented,
+/// and the real ones read none yet (#210).
+#[tokio::test]
+async fn the_mentioned_ids_of_the_servers_engine_count_on_every_engines_fixture() {
+    const ALIAS: &str = "100000000000077@lid";
+    for (engine_name, engine, elsewhere) in [
+        ("webjs", Engine::Webjs, "Gows"),
+        ("noweb", Engine::Noweb, "Webjs"),
+        ("gows", Engine::Gows, "Noweb"),
+    ] {
+        let h = Harness::reading(engine, stand_in).await;
+        let session = h.session(DEFAULT);
+        h.store
+            .write(move |conn| aliases::upsert(conn, &session, &chat_id(ALIAS), &chat_id(ME)))
+            .await
+            .expect("learns the pair");
+        let (envelope, payload) = group_fixture(engine_name);
+        let name = format!("{engine:?}");
+        let cases = [
+            (
+                "the own @c.us id",
+                json!({ name.as_str(): [CONTACT, ME] }),
+                true,
+            ),
+            ("the own @lid", json!({ name.as_str(): [ME_LID] }), true),
+            (
+                "an alias of the own id",
+                json!({ name.as_str(): [ALIAS] }),
+                true,
+            ),
+            ("another id", json!({ name.as_str(): [CONTACT] }), false),
+            (
+                "another engine's",
+                json!({ elsewhere: [ME, ME_LID] }),
+                false,
+            ),
+            ("none", json!({}), false),
+        ];
+        let mut expected = (0, 0);
+        for (n, (case, listed, mention)) in cases.into_iter().enumerate() {
+            let message = WaMessage {
+                id: payload
+                    .id
+                    .replace("AAAAAAAAAAAAAAAAAAA6", &format!("IDS{n:02}")),
+                body: Some("look at this".to_owned()),
+                data: json!({ "standIn": listed }),
+                ..payload.clone()
+            };
+            let envelope = Envelope {
+                payload: Event::MessageAny(Box::new(message)),
+                ..envelope.clone()
+            };
+            h.ingest.event(h.server, envelope).await;
+            h.settle().await;
+            expected.0 += 1;
+            expected.1 += u32::from(mention);
+            let counts = h.counts(DEFAULT, GROUP).await;
+            assert_eq!(counts, expected, "{engine_name}: {case}");
+        }
     }
 }
 
