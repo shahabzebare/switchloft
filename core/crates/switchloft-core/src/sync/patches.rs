@@ -56,6 +56,7 @@ use switchloft_store::repo::reactions::{self, Reaction};
 use switchloft_store::repo::receipts::{self, Receipt};
 use switchloft_store::search;
 use switchloft_store::{StoreError, WriteConn};
+use waha_api::WahaClient;
 use waha_types::{Ack, ChatId, Engine, MessageId, SessionKey, WaMessage};
 use waha_ws::{MessageAck, MessageEdited, MessageReaction, MessageRevoked};
 
@@ -403,8 +404,8 @@ pub(crate) type Fetched = Pin<Box<dyn Future<Output = Option<WaMessage>> + Send>
 pub(crate) trait Fetch: Send + Sync {
     /// The message `route` names in `session`, without its media. `None`
     /// when it can't be had: the server has no socket, a capability says
-    /// no, or the call failed. It is called on ingest's task, and the future
-    /// runs in a task of its own.
+    /// no, or the call failed. Ingest calls it in a task of its own once the
+    /// server has a free turn, and aborts the task when it stops.
     fn message(&self, session: SessionKey, route: Route) -> Fetched;
 }
 
@@ -412,16 +413,22 @@ impl Fetch for WeakServers {
     fn message(&self, session: SessionKey, route: Route) -> Fetched {
         let servers = self.clone();
         Box::pin(async move {
-            // The app is shutting down when they are gone.
-            let servers = servers.upgrade()?;
-            fetch(&servers, &session, &route).await
+            // The servers only while they say how to ask: the call itself
+            // runs on the socket's client, so a slow server never keeps them
+            // running.
+            let client = {
+                // The app is shutting down when they are gone.
+                let servers = servers.upgrade()?;
+                client_for(&servers, &session, &route).await?
+            };
+            ask(&client, &session, &route).await
         })
     }
 }
 
-/// Asks the session's server for the message, through the client of its
-/// socket, when the capability registry allows it.
-async fn fetch(servers: &Servers, session: &SessionKey, route: &Route) -> Option<WaMessage> {
+/// The REST client of the session's server's socket, when the capability
+/// registry allows the call `route` makes.
+async fn client_for(servers: &Servers, session: &SessionKey, route: &Route) -> Option<WahaClient> {
     let server = session.server;
     let facts = match servers.facts(session.clone()).await {
         Ok(facts) => facts?,
@@ -441,18 +448,23 @@ async fn fetch(servers: &Servers, session: &SessionKey, route: &Route) -> Option
     if !allowed(Action::ChatsApi) {
         return None;
     }
-    let client = servers.client(server).await?;
+    // The bare-id lookup is the `all` chat's, like gap-fill's.
+    if matches!(route, Route::BareId(_)) && !allowed(Action::GapFillAllMessages) {
+        return None;
+    }
+    servers.client(server).await
+}
+
+/// Asks the server for the message.
+async fn ask(client: &WahaClient, session: &SessionKey, route: &Route) -> Option<WaMessage> {
     let fetched = match route {
-        // The bare-id lookup is the `all` chat's, like gap-fill's.
-        Route::BareId(bare) if allowed(Action::GapFillAllMessages) => {
-            client.message_by_bare_id(&session.name, bare).await
-        }
-        Route::BareId(_) => return None,
+        Route::BareId(bare) => client.message_by_bare_id(&session.name, bare).await,
         Route::FullId(id) => client.message(&session.name, id.chat(), id, false).await,
     };
     match fetched {
         Ok(message) => Some(message),
         Err(error) => {
+            let server = session.server;
             tracing::debug!(%server, %error, "a message that patches wait for was not fetched");
             None
         }

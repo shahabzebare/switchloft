@@ -42,7 +42,9 @@
 //! **Patches whose message isn't stored** wait for it. For an edit, a revoke
 //! or a reaction, the task also asks the session's server for the message
 //! once per bare id, and stores what comes as a page of
-//! [`Origin::History`] (spec M3-05, R9).
+//! [`Origin::History`] (spec M3-05, R9). A server is asked for
+//! [`FETCHES_PER_SERVER`] messages at most at once, and the fetches stop
+//! with the task.
 //!
 //! **Accounts.** An event names the account it came for (`me`). One that is
 //! no longer the session's is not stored (spec M1-15b): its rows would land in
@@ -77,7 +79,8 @@ use switchloft_store::repo::reactions;
 use switchloft_store::repo::sessions;
 use switchloft_store::search;
 use switchloft_store::{StoreError, WriteConn};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until};
 use tracing::Instrument;
 use waha_types::{
@@ -111,6 +114,10 @@ const QUEUE_CAPACITY: usize = 1024;
 
 /// How many [`Ingested`] signals a slow receiver may miss before it lags.
 const SIGNAL_CAPACITY: usize = 1024;
+
+/// How many messages that patches wait for ingest asks one server for at
+/// once (spec M3-05, R9). The others wait for their turn.
+pub(crate) const FETCHES_PER_SERVER: usize = 4;
 
 /// Where a message came from (R1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -223,6 +230,8 @@ impl Ingest {
             hooks: hooks.into(),
             pending,
             fetch,
+            fetching: JoinSet::new(),
+            turns: HashMap::new(),
             queue: queue.downgrade(),
             signals: signals.clone(),
         };
@@ -619,6 +628,11 @@ struct Worker {
     hooks: Arc<[Arc<dyn TxHook>]>,
     pending: Arc<Pending>,
     fetch: Option<Arc<dyn Fetch>>,
+    /// The fetches of messages that patches wait for, asking or waiting for
+    /// their turn. They are the task's own: when it stops, they are aborted.
+    fetching: JoinSet<()>,
+    /// Each server's turns to be asked: [`FETCHES_PER_SERVER`] at once.
+    turns: HashMap<ServerId, Arc<Semaphore>>,
     /// The task's own queue, for the messages it fetches. Weak, so the task
     /// still stops once every [`Ingest`] is dropped.
     queue: mpsc::WeakSender<Item>,
@@ -626,7 +640,7 @@ struct Worker {
 }
 
 impl Worker {
-    async fn run(self, mut queue: mpsc::Receiver<Item>) {
+    async fn run(mut self, mut queue: mpsc::Receiver<Item>) {
         while let Some(first) = queue.recv().await {
             let mut size = first.work.size();
             let mut batch = vec![first];
@@ -646,12 +660,14 @@ impl Worker {
                 }
             }
             self.ingest(batch).await;
+            // Forget the fetches that are done.
+            while self.fetching.try_join_next().is_some() {}
         }
     }
 
     /// Writes one batch, then publishes what it stored and answers whoever
     /// waits.
-    async fn ingest(&self, batch: Vec<Item>) {
+    async fn ingest(&mut self, batch: Vec<Item>) {
         let (works, replies): (Vec<Work>, Vec<Option<Reply>>) = batch
             .into_iter()
             .map(|item| (item.work, item.reply))
@@ -706,21 +722,34 @@ impl Worker {
     }
 
     /// Asks the session's server for a message that patches wait for, in a
-    /// task of its own, and stores what comes as a page of
-    /// [`Origin::History`], whose write applies them (spec M3-05, R9).
-    fn fetch(&self, request: FetchRequest) {
+    /// task of its own once the server has a free turn, and stores what
+    /// comes as a page of [`Origin::History`], whose write applies them
+    /// (spec M3-05, R9).
+    fn fetch(&mut self, request: FetchRequest) {
         let Some(fetch) = &self.fetch else {
             return;
         };
+        let fetch = Arc::clone(fetch);
         let FetchRequest {
             session,
             engine,
             route,
         } = request;
-        let fetched = fetch.message(session.clone(), route);
+        let turns = self
+            .turns
+            .entry(session.server)
+            .or_insert_with(|| Arc::new(Semaphore::new(FETCHES_PER_SERVER)));
+        let turns = Arc::clone(turns);
         let (queue, signals) = (self.queue.clone(), self.signals.clone());
         let task = async move {
-            let Some(message) = fetched.await else {
+            let fetched = {
+                // Never closed: the semaphore is only ever dropped.
+                let Ok(_turn) = turns.acquire().await else {
+                    return;
+                };
+                fetch.message(session.clone(), route).await
+            };
+            let Some(message) = fetched else {
                 return;
             };
             // Gone when the app is shutting down.
@@ -736,7 +765,7 @@ impl Worker {
                 tracing::warn!(%server, %error, "a fetched message was not stored");
             }
         };
-        tokio::spawn(task.in_current_span());
+        self.fetching.spawn(task.in_current_span());
     }
 
     /// Learns the pairs of ids that payloads carry (#66, R3), before the

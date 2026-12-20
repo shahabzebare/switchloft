@@ -27,7 +27,7 @@ use super::{Fetch, Fetched, Route};
 use crate::events::{Changes, StoredMessage, UiEvent};
 use crate::normalize::Normalizer;
 use crate::sleep::Clock;
-use crate::sync::ingest::{Ingest, Ingested, Origin, TxHook, WINDOW};
+use crate::sync::ingest::{FETCHES_PER_SERVER, Ingest, Ingested, Origin, TxHook, WINDOW};
 use crate::sync::pending::EXPIRY;
 use crate::sync::pending::tests::StillClock;
 
@@ -1174,7 +1174,8 @@ async fn a_fetched_message_goes_in_as_history_and_takes_its_patches() {
 /// wait for their turn, and each bare id is still asked for once.
 #[tokio::test(start_paused = true)]
 async fn a_server_is_asked_for_four_messages_at_most_at_once() {
-    const LIMIT: usize = 4;
+    const LIMIT: usize = FETCHES_PER_SERVER;
+    assert_eq!(LIMIT, 4);
     let gated = Gated::new();
     let h = Harness::with_fetch(Arc::clone(&gated) as Arc<dyn Fetch>).await;
     let total = LIMIT * 3;
