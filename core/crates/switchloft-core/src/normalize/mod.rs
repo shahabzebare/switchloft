@@ -41,7 +41,7 @@ use tracing::Instrument;
 use waha_api::{ApiError, WahaClient};
 use waha_types::{ChatId, SessionKey};
 
-use crate::events::UiEvent;
+use crate::events::{Changes, UiEvent};
 use crate::unread;
 use lookups::{Lookup, LookupKey, Lookups};
 
@@ -94,8 +94,8 @@ pub struct Normalizer {
 }
 
 struct Inner {
-    store: Store,
-    events: mpsc::Sender<UiEvent>,
+    /// The store, and the channel for the events of merges.
+    changes: Changes,
     lookups: Lookups,
     /// How many store writes learning pairs has queued: each one waits for
     /// the writer's batch window, so tests count them.
@@ -115,10 +115,16 @@ impl Normalizer {
     /// Keep reading the channel: while it is full, a call that merged two
     /// threads waits. Once it is closed, merges go on without events.
     pub fn new(store: Store, events: mpsc::Sender<UiEvent>) -> Self {
+        Self::with_changes(Changes::new(store, events))
+    }
+
+    /// A normalizer that writes and tells through `changes`, so its events
+    /// keep their place among those of the other writers that share it (see
+    /// [`Changes`]).
+    pub(crate) fn with_changes(changes: Changes) -> Self {
         Self {
             inner: Arc::new(Inner {
-                store,
-                events,
+                changes,
                 lookups: Lookups::default(),
                 #[cfg(test)]
                 writes: std::sync::atomic::AtomicUsize::new(0),
@@ -149,6 +155,7 @@ impl Normalizer {
         let (session, id) = (session.clone(), id.clone());
         let canonical = self
             .inner
+            .changes
             .store
             .read(move |conn| switchloft_store::repo::aliases::canonical(conn, &session, &id))
             .await?;
@@ -359,6 +366,7 @@ impl Normalizer {
         let reader = session.clone();
         let news = self
             .inner
+            .changes
             .store
             .read(move |conn| merge::news(conn, &reader, &pairs, source))
             .await?;
@@ -374,6 +382,7 @@ impl Normalizer {
         // waiting, so its events must be sent even then.
         let task = async move {
             let (outcomes, totals) = inner
+                .changes
                 .store
                 .write(move |conn| {
                     // A merge of two threads with unread messages leaves the
@@ -390,8 +399,7 @@ impl Normalizer {
                 .await?;
             let merges = outcomes.iter().flat_map(MergeOutcome::events);
             for event in merges.chain(totals) {
-                // Nobody listens any more: the app is shutting down.
-                let _ = inner.events.send(event).await;
+                inner.changes.tell(event).await;
             }
             Ok(outcomes)
         };
