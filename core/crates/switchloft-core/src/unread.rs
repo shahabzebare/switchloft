@@ -58,7 +58,10 @@ pub struct ChatCounters {
     /// held over the transaction.
     window: watch::Receiver<WindowState>,
     /// The sessions whose counts changed in the batch being written. Only
-    /// the store's writer thread uses it.
+    /// the store's writer thread uses it. A session stays in it when the
+    /// event or page that counted is rolled back, or the whole write fails
+    /// before its end: then the UI hears the session's totals once more,
+    /// unchanged, which is harmless.
     changed: Mutex<BTreeSet<SessionKey>>,
 }
 
