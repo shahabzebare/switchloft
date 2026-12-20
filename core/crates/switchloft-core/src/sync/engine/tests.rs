@@ -985,6 +985,45 @@ async fn a_gap_after_a_first_sync_without_messages_fills_from_the_first_sync() {
     }
 }
 
+/// R4, R5: a row without a last event, as one written before the first
+/// sync recorded its time, fills its gap from its last overview; a row
+/// without either isn't filled. Neither asks from 0.
+#[tokio::test]
+async fn a_gap_without_a_last_event_starts_at_the_last_overview() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    for overview in [Some(START_S - 10), None] {
+        let state = SyncState {
+            session: h.session.clone(),
+            last_event_ts: None,
+            last_overview_at: overview,
+            gap_fill_cursor: None,
+        };
+        h.store
+            .write(move |conn| sync_state::upsert(conn, &state))
+            .await
+            .expect("stores");
+        let before = h.probe.asked().len();
+
+        h.reconnect().await;
+
+        let after = h.probe.asked().split_off(before);
+        match overview {
+            Some(at) => assert_eq!(
+                after.first(),
+                Some(&Asked::All {
+                    gte: at,
+                    limit: 100,
+                    offset: 0
+                })
+            ),
+            None => assert_eq!(after, [], "nothing to start from"),
+        }
+        let state = h.state().await.expect("synced");
+        assert_eq!(state.gap_fill_cursor, None, "{overview:?}: the gap is closed");
+    }
+}
+
 /// R5: a gap that opens while a gap-fill runs stays open after it, and the
 /// next gap-fill fills it.
 #[tokio::test]
