@@ -7,7 +7,10 @@
 //! have more that it doesn't have, WAHA is asked for the page before the
 //! oldest stored message. That bound is inclusive, so what the store has of
 //! that second is dropped first. Once WAHA sends fewer than asked for, the
-//! chat's history has reached its start, and WAHA isn't asked again.
+//! chat's history has reached its start, and WAHA isn't asked again. A page
+//! from WAHA that adds no row to the chat, such as one whose messages name
+//! another chat or have no id, ends the call with what the store has: asking
+//! again would send the same query (R10). So does a fourth page in one call.
 //!
 //! **The head** of a chat that opens comes newest first, by offset, until a
 //! page reaches the newest stored message.
@@ -22,6 +25,12 @@ use waha_types::{ChatId, SessionKey, WaMessage};
 use super::engine::{HistoryPage, PAGE, Shared, SyncError};
 use super::ingest::{Origin, full_id};
 use crate::events::{ChatRef, StoredMessage};
+
+/// The most pages one history call asks WAHA for. Two are usual: the page
+/// the store lacks, then the one before it, so the page doesn't end at the
+/// oldest stored message. Only a backstop: a page that adds nothing to the
+/// chat ends the call first.
+const MAX_FETCHES: usize = 4;
 
 /// What the store has of a chat, for one page.
 struct Cached {
@@ -52,6 +61,7 @@ impl Shared {
             .ok_or(SyncError::UnknownSession)?;
         let session = chat.session.clone();
         let chat_id = self.canonical(&chat).await?;
+        let mut fetches = 0;
         loop {
             let cached = self.cached(&session, &chat_id, before_ts, limit).await?;
             let page_oldest = cached.rows.last().map(|row| row.message.ts);
@@ -71,6 +81,11 @@ impl Shared {
             if facts.unavailable.is_some() {
                 return Ok(incomplete);
             }
+            if fetches == MAX_FETCHES {
+                tracing::debug!(server = %session.server, "a history page stopped after its last fetch");
+                return Ok(incomplete);
+            }
+            fetches += 1;
             let bound = match (cached.oldest, before_ts) {
                 (Some(oldest), Some(before)) => Some(oldest.min(before)),
                 (oldest, before) => oldest.or(before),
@@ -89,18 +104,26 @@ impl Shared {
             };
             let is_last = fetched.len() < limit;
             let fresh = self.without_stored(&session, bound, fetched).await?;
-            let is_new = !fresh.is_empty();
-            if is_new {
-                self.ingest
+            // Progress is what the store gained in this chat: a message that
+            // names another chat, or has no id, adds nothing here.
+            let landed = if fresh.is_empty() {
+                0
+            } else {
+                let ingested = self
+                    .ingest
                     .page(session.clone(), facts.engine, Origin::History, fresh)
                     .await?;
-            }
+                ingested
+                    .iter()
+                    .filter(|row| row.inserted && row.chat.chat_id == chat_id)
+                    .count()
+            };
             if is_last {
                 self.mark_start(&session, &chat_id).await?;
-            } else if !is_new {
-                // A whole page of one second the store has: paging by time
-                // can't get past it.
-                tracing::debug!(server = %session.server, "a page of history brought nothing new");
+            } else if landed == 0 {
+                // A whole page of one second the store has, or of messages
+                // filed elsewhere: the same query would bring the same page.
+                tracing::debug!(server = %session.server, "a page of history added nothing to the chat");
                 return Ok(incomplete);
             }
         }

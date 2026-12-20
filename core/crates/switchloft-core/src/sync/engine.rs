@@ -109,9 +109,10 @@ pub struct HistoryPage {
     pub messages: Vec<StoredMessage>,
     /// Whether the page ends with the chat's first message: nothing is older.
     pub at_start: bool,
-    /// Whether WAHA would have been asked for older messages, but couldn't
-    /// be: the call failed, or the session can't serve chats. The page has
-    /// what the store has.
+    /// Whether older messages may exist that the page doesn't have: the call
+    /// to WAHA failed, the session can't serve chats, a page from WAHA added
+    /// nothing to the chat, or four pages didn't fill it. The page has what
+    /// the store has.
     pub incomplete: bool,
 }
 
