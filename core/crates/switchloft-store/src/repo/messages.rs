@@ -520,6 +520,42 @@ pub fn page(
     }))
 }
 
+/// The chat's messages sent before `before_ts`, or all of them with `None`,
+/// newest first (spec M3-06, R6): the newest `limit` of them, and then the
+/// others sent in the same second as the oldest of those. So a page never
+/// ends in the middle of a second, and the next one starts before it. 0 gives
+/// an empty page.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn older_than(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    before_ts: Option<i64>,
+    limit: usize,
+) -> Result<Vec<StoredMessage>, StoreError> {
+    let _ = (conn, session, chat_id, before_ts, limit);
+    Ok(Vec::new())
+}
+
+/// The times of the chat's oldest and newest stored messages, in Unix
+/// seconds. `None` when it has none.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn ts_bounds(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+) -> Result<Option<(i64, i64)>, StoreError> {
+    let _ = (conn, session, chat_id);
+    Ok(None)
+}
+
 /// Runs a message query and decodes its rows.
 fn query(
     conn: &ReadConn<'_>,
@@ -691,6 +727,64 @@ mod tests {
             upsert(&WriteConn::new(conn), &message).expect("inserts");
         }
         conn.execute_batch("COMMIT").expect("commits");
+    }
+
+    /// Spec M3-06, R6: a history page has the newest `limit` messages before
+    /// its time, then the rest of the oldest one's second. Walking back from
+    /// page to page by the oldest time finds every message once, also when
+    /// many share a second.
+    #[test]
+    fn older_than_never_ends_a_page_in_the_middle_of_a_second() {
+        let dir = TempDir::new("msg-older-than");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("22222222222");
+        let other = support::chat_id("33333333333");
+        // Five in second 30, three in second 20, out of order by pk.
+        insert_all(&conn, &key, &chat, &[30, 20, 30, 10, 30, 20, 30, 40, 30, 20]);
+        insert_all(&conn, &key, &other, &[35, 25]);
+        let read = |before, limit| {
+            older_than(&ReadConn::new(&conn), &key, &chat, before, limit).expect("reads")
+        };
+        let times = |page: &[StoredMessage]| page.iter().map(|m| m.message.ts).collect::<Vec<_>>();
+
+        assert_eq!(times(&read(None, 3)), [40, 30, 30, 30, 30, 30], "second 30 whole");
+        assert_eq!(times(&read(Some(30), 2)), [20, 20, 20]);
+        assert_eq!(times(&read(Some(20), 5)), [10]);
+        assert_eq!(times(&read(Some(10), 5)), Vec::<i64>::new());
+        assert_eq!(times(&read(None, 0)), Vec::<i64>::new());
+        let newest_first = read(None, 100);
+        assert_eq!(times(&newest_first), [40, 30, 30, 30, 30, 30, 20, 20, 20, 10]);
+        let in_order = newest_first
+            .windows(2)
+            .all(|pair| cursor_of(&pair[0]) > cursor_of(&pair[1]));
+        assert!(in_order, "newest first by (ts, pk)");
+
+        let mut walked = Vec::new();
+        let mut before = None;
+        loop {
+            let page = read(before, 2);
+            let Some(last) = page.last() else { break };
+            before = Some(last.message.ts);
+            walked.extend(page);
+        }
+        assert_walk(&walked, 10, Direction::Older);
+    }
+
+    /// The oldest and newest stored times of one chat.
+    #[test]
+    fn ts_bounds_are_the_oldest_and_newest_times_of_a_chat() {
+        let dir = TempDir::new("msg-ts-bounds");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("22222222222");
+        let other = support::chat_id("33333333333");
+        let bounds = |chat| ts_bounds(&ReadConn::new(&conn), &key, chat).expect("reads");
+        assert_eq!(bounds(&chat), None);
+        insert_all(&conn, &key, &chat, &[30, 10, 20]);
+        insert_all(&conn, &key, &other, &[5, 50]);
+        assert_eq!(bounds(&chat), Some((10, 30)));
+        assert_eq!(bounds(&other), Some((5, 50)));
     }
 
     fn full_message(key: &SessionKey) -> Message {

@@ -448,6 +448,49 @@ pub fn set_draft(
     set(conn, SET_DRAFT, session, chat_id, &[&draft])
 }
 
+/// Whether paging back through the chat reached its first message (spec
+/// M3-06, R6). `false` for a chat that isn't stored.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn history_start_reached(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+) -> Result<bool, StoreError> {
+    let _ = (conn, session, chat_id);
+    Ok(false)
+}
+
+/// Marks that paging back through the chat reached its first message: WAHA
+/// sent fewer older messages than were asked for (spec M3-06, R6).
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
+/// error.
+pub fn set_history_start_reached(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+) -> Result<(), StoreError> {
+    let _ = (conn, session, chat_id);
+    Ok(())
+}
+
+/// The time of the newest message of the session's chats, in Unix seconds:
+/// the highest `last_ts` of a chat that has a last message. `None` when no
+/// chat has one.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn newest_ts(conn: &ReadConn<'_>, session: &SessionKey) -> Result<Option<i64>, StoreError> {
+    let _ = (conn, session);
+    Ok(None)
+}
+
 /// Runs a setter: `?1` to `?3` are the chat's key, then `values` from `?4`.
 fn set(
     conn: &WriteConn<'_>,
@@ -649,6 +692,60 @@ mod tests {
                 None => return out,
             }
         }
+    }
+
+    /// Spec M3-06, R6: a chat reaches the start of its history once, and an
+    /// upsert of its synced columns keeps the mark.
+    #[test]
+    fn a_chat_keeps_the_mark_that_its_history_started() {
+        let dir = TempDir::new("chat-history-start");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let friend = support::chat_id("22222222222");
+        let w = WriteConn::new(&conn);
+        let reached = || history_start_reached(&ReadConn::new(&conn), &key, &friend).expect("reads");
+        assert!(!reached(), "no chat");
+        assert!(matches!(
+            set_history_start_reached(&w, &key, &friend),
+            Err(StoreError::NotFound)
+        ));
+        upsert(&w, &support::chat(&key, &friend, 10)).expect("stores");
+        assert!(!reached(), "a new chat");
+        set_history_start_reached(&w, &key, &friend).expect("marks");
+        assert!(reached());
+        let renamed = Chat {
+            name: Some("Friend".to_owned()),
+            ..support::chat(&key, &friend, 20)
+        };
+        upsert(&w, &renamed).expect("stores");
+        assert!(reached(), "an upsert keeps it");
+    }
+
+    /// Spec M3-06, R5: the newest message time of a session is the highest
+    /// `last_ts` of its chats that have a last message.
+    #[test]
+    fn the_newest_message_time_of_a_session() {
+        let dir = TempDir::new("chat-newest-ts");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let w = WriteConn::new(&conn);
+        let newest = || newest_ts(&ReadConn::new(&conn), &key).expect("reads");
+        assert_eq!(newest(), None);
+        upsert(&w, &support::chat(&key, &support::chat_id("2"), 0)).expect("stores");
+        assert_eq!(newest(), None, "a chat without a message");
+        for (n, ts) in [("3", 300), ("4", 400)] {
+            let friend = support::chat_id(n);
+            let message = support::message(&key, &friend, "AAAA", ts);
+            let pk = crate::repo::messages::upsert(&w, &message).expect("stores");
+            let chat = Chat {
+                last_msg_pk: Some(pk),
+                ..support::chat(&key, &friend, ts)
+            };
+            upsert(&w, &chat).expect("stores");
+        }
+        assert_eq!(newest(), Some(400));
+        let other = support::session_key(key.server, "other");
+        assert_eq!(newest_ts(&ReadConn::new(&conn), &other).expect("reads"), None);
     }
 
     #[test]
