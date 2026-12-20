@@ -676,6 +676,38 @@ async fn a_revoke_without_revoked_message_id_falls_back_to_after_id() {
     assert!(h.stored(&incoming_id("OLDFORM")).await.message.revoked);
 }
 
+/// AC3 (R6): a revoke also clears the location and vCard data and the
+/// quoted text, which hold names and phone numbers too: the columns ingest
+/// never gives a revoked message back. The kind, the media flag and the
+/// quote's id stay.
+#[tokio::test]
+async fn a_revoke_clears_the_location_vcard_and_quoted_text_too() {
+    let h = Harness::new().await;
+    h.page(vec![wa_message(json!({
+        "id": incoming_id("CARD"), "timestamp": 100, "body": "Jane's card",
+        "location": { "latitude": "1.5", "longitude": "2.5", "name": "Jane's home" },
+        "vCards": ["BEGIN:VCARD\nFN:Jane Doe\nTEL;waid=33333333333:+33 333\nEND:VCARD"],
+        "replyTo": { "id": "QUOTED", "body": "the quoted words" },
+    }))])
+    .await;
+    let before = h.stored(&incoming_id("CARD")).await;
+    assert!(before.message.extra_json.is_some(), "stored with the card");
+    assert!(before.message.quoted_body.is_some(), "and the quote");
+    assert_eq!(h.found("Jane").await, [before.pk]);
+    h.live(revoke(&incoming_id("REVOKECARD"), Some("CARD")))
+        .await;
+    h.settle().await;
+    let row = h.stored(&incoming_id("CARD")).await.message;
+    assert!(row.revoked);
+    assert_eq!(row.body, None);
+    assert_eq!(row.raw_json, None);
+    assert_eq!(row.extra_json, None, "the location and the vCard");
+    assert_eq!(row.quoted_body, None, "the quoted text");
+    assert_eq!(row.kind, before.message.kind);
+    assert_eq!(row.quoted_msg_id.as_deref(), Some("QUOTED"));
+    assert_eq!(h.found("Jane").await, []);
+}
+
 /// AC3 (R7): the reaction fixtures add and remove the contact's reaction.
 /// Each reactor (`participant`, else `from`) has one; a new emoji replaces
 /// theirs, and removing one leaves the others. The time is in seconds.
