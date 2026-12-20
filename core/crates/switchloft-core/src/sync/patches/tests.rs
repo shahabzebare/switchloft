@@ -920,6 +920,78 @@ async fn patches_taken_by_a_rolled_back_write_wait_again() {
     );
 }
 
+/// Breaks the whole write of the batch that stores one message. It panics,
+/// and the store's writer fails the whole operation then, as it does when
+/// the batch's COMMIT fails: ingest's own savepoints never see it.
+struct Breaks(&'static str);
+
+impl TxHook for Breaks {
+    fn after_upsert(
+        &self,
+        _conn: &WriteConn<'_>,
+        row: &StoredMessage,
+        _inserted: bool,
+        _origin: Origin,
+    ) -> Result<(), StoreError> {
+        if row.message.id.bare() == self.0 {
+            panic!("the batch's write breaks here (a test hook)");
+        }
+        Ok(())
+    }
+}
+
+/// R8: when a whole batch fails after waiting patches applied in it, they
+/// wait again, and apply when their message comes in a later batch.
+#[tokio::test]
+async fn patches_taken_by_a_batch_that_fails_wait_again() {
+    let h = Harness::with_hooks(vec![Arc::new(Breaks("BREAKS"))]).await;
+    h.live(ack(&own_id("WAITS"), json!(3))).await;
+    h.settle().await;
+    let failed = h
+        .ingest
+        .page(
+            h.session(),
+            Engine::Gows,
+            Origin::History,
+            vec![own("WAITS", 10), own("BREAKS", 11)],
+        )
+        .await;
+    assert!(failed.is_err(), "the batch fails");
+    assert_eq!(h.message(&own_id("WAITS")).await, None);
+    h.page(vec![own("WAITS", 10)]).await;
+    assert_eq!(
+        h.stored(&own_id("WAITS")).await.message.ack,
+        Some(Ack::Read)
+    );
+}
+
+/// R9: a batch that fails never sends the fetches it would have, so the
+/// next patch for the same message asks for it.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_that_a_failed_batch_never_sent_is_asked_for_later() {
+    let h = Harness::with_hooks(vec![Arc::new(Breaks("BREAKS"))]).await;
+    // One batch: the edit asks, then the page breaks the write.
+    h.live(edit("A1", Some("MISSING"), "new", 10)).await;
+    let failed = h
+        .ingest
+        .page(
+            h.session(),
+            Engine::Gows,
+            Origin::History,
+            vec![own("BREAKS", 11)],
+        )
+        .await;
+    assert!(failed.is_err(), "the batch fails");
+    assert_eq!(h.fetches.asked(), [], "nothing was sent");
+    h.live(reaction(&incoming_id("MISSING"), None, CONTACT, "👍", 11.0))
+        .await;
+    h.settle_unguarded().await;
+    assert_eq!(
+        h.fetches.asked(),
+        [("default".to_owned(), Route::BareId("MISSING".to_owned()))]
+    );
+}
+
 // ---- R9: asking for what patches wait for ------------------------------------------
 
 /// R9: an edit, a revoke and a reaction on GOWS ask for their message by
