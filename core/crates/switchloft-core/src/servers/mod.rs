@@ -37,7 +37,7 @@ mod url;
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions as stored_sessions;
@@ -333,6 +333,19 @@ pub struct Servers {
     inner: Arc<Inner>,
 }
 
+/// The servers, without keeping them running: for what they themselves keep
+/// running, such as ingest's fetches (spec M3-05, R9). A strong reference
+/// there would keep every socket open after the app is gone.
+#[derive(Clone)]
+pub(crate) struct WeakServers(Weak<Inner>);
+
+impl WeakServers {
+    /// The servers, while they still run.
+    pub(crate) fn upgrade(&self) -> Option<Servers> {
+        self.0.upgrade().map(|inner| Servers { inner })
+    }
+}
+
 struct Inner {
     store: Store,
     /// The same store, and the UI.
@@ -381,6 +394,9 @@ struct Link {
     /// Where that task takes the lifecycle requests for the server's sessions
     /// (spec M2-02).
     calls: mpsc::Sender<CallRequest>,
+    /// The REST client for the socket's URL and key, which that task uses
+    /// too.
+    client: WahaClient,
 }
 
 impl Link {
@@ -778,6 +794,18 @@ impl Servers {
     /// The capability registry.
     pub(crate) fn caps(&self) -> &Caps {
         &self.inner.caps
+    }
+
+    /// The servers, without keeping them running.
+    pub(crate) fn downgrade(&self) -> WeakServers {
+        WeakServers(Arc::downgrade(&self.inner))
+    }
+
+    /// The REST client of the server's socket, with its URL and key. `None`
+    /// when the server has no socket.
+    pub(crate) async fn client(&self, server: ServerId) -> Option<WahaClient> {
+        let links = self.inner.links.lock().await;
+        links.get(&server).map(|link| link.client.clone())
     }
 
     /// What the session's server runs, and what the session's config says,
@@ -1200,7 +1228,7 @@ impl Inner {
         // R6). The old socket's task has stopped, so it can't add to it.
         self.caps.clear_forbidden(id);
         self.states.set(id, ServerState::Connecting);
-        let pump = Pump::new(self, &row, scope, client);
+        let pump = Pump::new(self, &row, scope, client.clone());
         let calls = pump.calls();
         let mut pump_task = JoinSet::new();
         pump_task.spawn(pump.run(outputs, news));
@@ -1210,6 +1238,7 @@ impl Inner {
                 socket,
                 pump: pump_task,
                 calls,
+                client,
             },
         );
         self.sleep_watch.get_or_init(|| self.watch_sleep());

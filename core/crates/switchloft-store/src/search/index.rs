@@ -24,6 +24,10 @@ const UPSERT: &str = "INSERT INTO message_search (pk, sender_name, body_norm, se
      OR message_search.body_norm IS NOT excluded.body_norm \
      OR message_search.sender_norm IS NOT excluded.sender_norm";
 
+/// Removes a message's row; the delete trigger takes its words out of
+/// `messages_fts`.
+const REMOVE: &str = "DELETE FROM message_search WHERE pk = ?1";
+
 /// The sender name indexed for a message.
 const SENDER: &str = "SELECT sender_name FROM message_search WHERE pk = ?1";
 
@@ -54,8 +58,9 @@ const REMOVE_MARKER: &str = "DELETE FROM settings WHERE key = ?1";
 /// any other text would change what is found after the next rebuild.
 /// Messages stored without being indexed are only found after a rebuild.
 ///
-/// A revoke needs nothing here: [`search`](crate::search::search) leaves
-/// out messages whose `revoked` flag is set, whatever their row holds.
+/// [`search`](crate::search::search) leaves out messages whose `revoked`
+/// flag is set, whatever their row holds. A revoke also takes the row out
+/// with [`remove_message`].
 ///
 /// # Errors
 ///
@@ -93,6 +98,18 @@ pub fn index_body(
         body,
         sender.flatten().as_deref(),
     )
+}
+
+/// Takes a message out of the search index: its row in `message_search`,
+/// and with it the words `messages_fts` holds for it. For a message deleted
+/// for everyone (spec M3-05, R6), whose text is gone.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn remove_message(conn: &WriteConn<'_>, pk: MessagePk) -> Result<(), StoreError> {
+    conn.inner.prepare_cached(REMOVE)?.execute([pk.get()])?;
+    Ok(())
 }
 
 /// Indexes the message `kept` again after it absorbed `dropped`, a second
@@ -431,6 +448,36 @@ mod tests {
             search_row(&conn, other),
             Some((None, "fresh words".to_owned(), String::new()))
         );
+        support::fts_integrity_check(&conn);
+    }
+
+    /// Spec M3-05, R6: removing a message takes its row and its words out of
+    /// the index; other messages stay found.
+    #[test]
+    fn remove_message_takes_its_row_and_words_out() {
+        let dir = TempDir::new("remove-message");
+        let (conn, key) = seeded(&dir);
+        let gone = store(
+            &conn,
+            &support::message_with_body(&key, &chat(), "A", 1, "secret words"),
+            Some("Sara"),
+        );
+        let kept = store(
+            &conn,
+            &support::message_with_body(&key, &chat(), "B", 2, "other words"),
+            Some("Sara"),
+        );
+        remove_message(&WriteConn::new(&conn), gone).expect("removes");
+        assert_eq!(search_row(&conn, gone), None);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'secret'"
+            ),
+            0
+        );
+        let read = ReadConn::new(&conn);
+        assert_eq!(support::search_pks(&read, "words"), [kept]);
         support::fts_integrity_check(&conn);
     }
 

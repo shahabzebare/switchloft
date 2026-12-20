@@ -3,7 +3,8 @@
 //!
 //! [`App::start`] opens the database and puts the parts together: the
 //! capability registry, the normalizer, ingest and the servers with their
-//! sockets, whose events ingest stores (spec M3-04). It returns the one
+//! sockets, whose events ingest stores (spec M3-04), and whom ingest asks for
+//! the messages that patches wait for (spec M3-05). It returns the one
 //! channel that says what changed ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
@@ -33,7 +34,9 @@ use crate::servers::{ServerOutput, Servers};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
 };
+use crate::sleep::SystemClock;
 use crate::sync::ingest::Ingest;
+use crate::sync::patches::Fetch;
 
 /// How many events may wait for the UI's side of the channel.
 const EVENT_CAPACITY: usize = 1024;
@@ -201,12 +204,24 @@ impl App {
         let caps = Arc::new(Caps::new());
         let (sender, events) = mpsc::channel(EVENT_CAPACITY);
         let normalizer = Normalizer::new(store.clone(), sender.clone());
-        // No hook yet: unread counts (#70) and waiting patches (#68) add
-        // theirs.
         let changes = Changes::new(store.clone(), sender.clone());
-        let ingest = Ingest::start(changes, normalizer.clone(), Vec::new());
-        let (servers, outputs) =
-            Servers::new(store.clone(), keys.0, Arc::clone(&caps), normalizer, sender);
+        let (servers, outputs) = Servers::new(
+            store.clone(),
+            keys.0,
+            Arc::clone(&caps),
+            normalizer.clone(),
+            sender,
+        );
+        // No hook of its own yet: unread counts (#70) add theirs. Ingest asks
+        // the servers for the messages that patches wait for (spec M3-05).
+        let fetch: Arc<dyn Fetch> = Arc::new(servers.downgrade());
+        let ingest = Ingest::start_with(
+            changes,
+            normalizer,
+            Vec::new(),
+            Some(fetch),
+            Arc::new(SystemClock),
+        );
         tokio::spawn(feed(outputs, ingest).in_current_span());
         servers.load_caps().await;
         let app = Self {

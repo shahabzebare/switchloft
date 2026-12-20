@@ -91,10 +91,12 @@ pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
         // Their variants come with the inbox (#71), and no function returns a
         // chat before that. Until then nothing is lost: the chats are stored.
         // Dart gets chats and messages with the inbox (#71) and the thread
-        // views, which bring their DTOs.
+        // views, which bring their DTOs. A message's patches (spec M3-05) wait
+        // for the same views.
         core::UiEvent::ChatsUpsert { .. }
         | core::UiEvent::ChatRemoved { .. }
-        | core::UiEvent::MessagesUpsert { .. } => return None,
+        | core::UiEvent::MessagesUpsert { .. }
+        | core::UiEvent::MessagePatch { .. } => return None,
     })
 }
 

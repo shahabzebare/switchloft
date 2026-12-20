@@ -755,8 +755,9 @@ async fn the_chat_points_at_its_newest_message_and_the_text_is_found() {
     assert_eq!(h.found("hour").await.len(), 3);
 }
 
-/// R1: only the four events go in; others, and a payload that didn't decode,
-/// change nothing.
+/// R1: only the four events add messages and chats. Others, a payload that
+/// didn't decode, and an edit of a message that isn't stored (it waits for
+/// the message, spec M3-05) add none.
 #[tokio::test]
 async fn other_events_are_ignored() {
     let h = Harness::new().await;
