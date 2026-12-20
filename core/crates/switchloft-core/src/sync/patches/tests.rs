@@ -839,6 +839,61 @@ impl TxHook for Refuses {
     }
 }
 
+/// Writes down each row it is called with.
+#[derive(Default)]
+struct Sees(Mutex<Vec<StoredMessage>>);
+
+impl Sees {
+    fn row(&self, bare: &str) -> StoredMessage {
+        let rows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        rows.iter()
+            .find(|row| row.message.id.bare() == bare)
+            .cloned()
+            .expect("the hook saw the message")
+    }
+}
+
+impl TxHook for Sees {
+    fn after_upsert(
+        &self,
+        _conn: &WriteConn<'_>,
+        row: &StoredMessage,
+        _inserted: bool,
+        _origin: Origin,
+    ) -> Result<(), StoreError> {
+        let mut rows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        rows.push(row.clone());
+        Ok(())
+    }
+}
+
+/// R8: a hook after the pending patches' sees the message as they left it,
+/// as the transaction holds it: a waiting edit's text, a waiting revoke's
+/// lack of one. Unread counts (#70) must never count a deleted message.
+#[tokio::test]
+async fn hooks_after_the_pending_patches_see_the_patched_row() {
+    let sees = Arc::new(Sees::default());
+    let h = Harness::with_hooks(vec![Arc::clone(&sees) as Arc<dyn TxHook>]).await;
+    h.live(edit("A1", Some("EDITED"), "edited words", 200)).await;
+    h.live(revoke(&incoming_id("A2"), Some("REVOKED"))).await;
+    h.settle().await;
+    h.page(vec![
+        incoming("EDITED", 100, "first words"),
+        incoming("REVOKED", 101, "gone words"),
+    ])
+    .await;
+    let edited = sees.row("EDITED");
+    assert_eq!(
+        (edited.message.body.as_deref(), edited.message.edited_at),
+        (Some("edited words"), Some(200))
+    );
+    assert_eq!(edited, h.stored(&incoming_id("EDITED")).await);
+    let revoked = sees.row("REVOKED");
+    assert!(revoked.message.revoked, "the hook sees the revoke");
+    assert_eq!(revoked.message.body, None);
+    assert_eq!(revoked, h.stored(&incoming_id("REVOKED")).await);
+}
+
 /// R8: when the write that stored a message is rolled back, the patches that
 /// waited for it wait again, and apply when it comes for good.
 #[tokio::test]
