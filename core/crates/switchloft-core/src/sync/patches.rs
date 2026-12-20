@@ -308,8 +308,8 @@ pub(crate) fn apply(
 
 /// The key of the session's message with this bare id in the chat, by its
 /// canonical id (R2). Bare ids aren't proven unique in a session, so the
-/// chat picks. Only the key and the ack are read: an edit or a revoke reads
-/// the rest of its row itself.
+/// chat picks. Only the key is read: an edit or a revoke reads the rest of
+/// its row itself.
 fn find(
     conn: &WriteConn<'_>,
     session: &SessionKey,

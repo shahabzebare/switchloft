@@ -82,8 +82,8 @@ pub struct StoredMessage {
     pub message: Message,
 }
 
-/// A message's key and ack, without its content: what a patch needs to find
-/// a message by its bare id and change its ack (spec M3-05).
+/// A message's key, without its content: what a patch needs to find a
+/// message by its bare id (spec M3-05).
 ///
 /// **Privacy:** the ids hold phone numbers. Never log this type's `Debug`
 /// output at `info` or above.
@@ -95,8 +95,6 @@ pub struct MessageKey {
     pub chat_id: ChatId,
     /// The full message id.
     pub id: MessageId,
-    /// The ack.
-    pub ack: Option<Ack>,
 }
 
 /// Where a message page continues: just past this `(ts, pk)`.
@@ -171,7 +169,7 @@ pub(crate) const BY_SHORT_ID: &str = concat!(
     " FROM messages WHERE server_id = ?1 AND session = ?2 AND short_id = ?3 ORDER BY pk"
 );
 
-pub(crate) const KEYS_BY_SHORT_ID: &str = "SELECT pk, chat_id, msg_id, ack FROM messages \
+pub(crate) const KEYS_BY_SHORT_ID: &str = "SELECT pk, chat_id, msg_id FROM messages \
      WHERE server_id = ?1 AND session = ?2 AND short_id = ?3 ORDER BY pk";
 
 pub(crate) const PAGE_OLDER_FIRST: &str = concat!(
@@ -386,8 +384,8 @@ pub fn find_by_short_id(
 }
 
 /// Every message in the session with this bare id, oldest row first, as
-/// [`find_by_short_id`] finds them, but with only their key and ack: no
-/// text or payload is read.
+/// [`find_by_short_id`] finds them, but with only their key: no text or
+/// payload is read.
 ///
 /// # Errors
 ///
@@ -408,18 +406,16 @@ pub fn find_keys_by_short_id(
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
                 ))
             },
         )?
         .collect::<Result<Vec<_>, _>>()?;
     raw.into_iter()
-        .map(|(pk, chat_id, msg_id, ack)| {
+        .map(|(pk, chat_id, msg_id)| {
             Ok(MessageKey {
                 pk: MessagePk(pk),
                 chat_id: ChatId::parse(&chat_id).map_err(|_| corrupt("messages", "chat_id"))?,
                 id: MessageId::parse(&msg_id).map_err(|_| corrupt("messages", "msg_id"))?,
-                ack: ack_from_column(ack, "messages")?,
             })
         })
         .collect()
@@ -1035,7 +1031,7 @@ mod tests {
     /// Spec M3-05: an ack finds its message by bare id without its content,
     /// in its own session only, with the same rows as `find_by_short_id`.
     #[test]
-    fn message_keys_by_short_id_hold_the_key_and_the_ack() {
+    fn message_keys_by_short_id_hold_the_key() {
         let dir = TempDir::new("message-keys");
         let conn = support::migrated_conn(&dir);
         let key = support::seed_session(&conn);
@@ -1062,13 +1058,11 @@ mod tests {
                     pk: pk_a,
                     chat_id: a.clone(),
                     id: in_a.id.clone(),
-                    ack: Some(Ack::Read),
                 },
                 MessageKey {
                     pk: pk_b,
                     chat_id: b,
                     id: in_b.id.clone(),
-                    ack: in_b.ack,
                 },
             ]
         );
