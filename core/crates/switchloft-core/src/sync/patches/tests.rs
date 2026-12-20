@@ -1090,6 +1090,68 @@ async fn patches_taken_by_a_batch_that_fails_wait_again() {
     );
 }
 
+/// R8: a batch that fails puts back what an earlier event or page of it
+/// took, though that one's own savepoint was released: the batch's undo log
+/// spans all of it.
+// One thread: ingest's task takes everything queued here as one batch once
+// this test first waits.
+#[tokio::test(flavor = "current_thread")]
+async fn patches_taken_by_an_earlier_event_of_a_failed_batch_wait_again() {
+    let h = Harness::with_hooks(vec![Arc::new(Breaks("BREAKS"))]).await;
+    h.live(ack(&own_id("WAITS"), json!(3))).await;
+    h.settle().await;
+    // One batch: the message takes its ack in an event of its own, then the
+    // page breaks the write.
+    h.live(any(own("WAITS", 10))).await;
+    let failed = h
+        .ingest
+        .page(
+            h.session(),
+            Engine::Gows,
+            Origin::History,
+            vec![own("BREAKS", 11)],
+        )
+        .await;
+    assert!(failed.is_err(), "the batch fails");
+    assert_eq!(h.message(&own_id("WAITS")).await, None);
+    h.page(vec![own("WAITS", 10)]).await;
+    assert_eq!(
+        h.stored(&own_id("WAITS")).await.message.ack,
+        Some(Ack::Read)
+    );
+}
+
+/// R8: when one event or page of a batch is rolled back alone, only what it
+/// took waits again. A reaction that an earlier event of the batch took,
+/// applied and saw removed stays gone when its message comes again.
+// One thread: ingest's task takes everything queued here as one batch once
+// this test first waits.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_part_of_a_batch_puts_back_only_what_it_took() {
+    let h = Harness::with_hooks(vec![Arc::new(Refuses("BAD"))]).await;
+    let target = incoming_id("UNDONE");
+    h.live(reaction(&target, None, CONTACT, "👍", 10.0)).await;
+    h.settle().await;
+    // One batch: the message takes the reaction and applies it, a removal
+    // applies to it at once, then only the page's savepoint fails.
+    h.live(any(incoming("UNDONE", 5, "the target"))).await;
+    h.live(reaction(&target, None, CONTACT, "", 11.0)).await;
+    let failed = h
+        .ingest
+        .page(
+            h.session(),
+            Engine::Gows,
+            Origin::History,
+            vec![own("BAD", 12)],
+        )
+        .await;
+    assert!(failed.is_err(), "the page fails alone");
+    let pk = h.stored(&target).await.pk;
+    assert_eq!(h.reactions(pk).await, [], "removed in the batch");
+    h.page(vec![incoming("UNDONE", 5, "the target")]).await;
+    assert_eq!(h.reactions(pk).await, [], "nothing came back");
+}
+
 /// R9: a batch that fails still sends the fetches it asked for: its
 /// patches wait on, so their messages are still wanted. One edit alone in
 /// the batch is enough, and its message is asked for once.
