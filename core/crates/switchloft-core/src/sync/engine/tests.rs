@@ -934,6 +934,57 @@ async fn a_server_without_the_all_chat_fills_its_gap_chat_by_chat() {
     assert!(full_ids(&missed_now).is_subset(&stored));
 }
 
+/// R4, R5: a first sync that stored no message, here because every chat's
+/// messages answered 404, starts the session's last event at the time the
+/// first sync ran. The next gap-fill asks from then, never from 0: that
+/// would be every message the server has.
+#[tokio::test]
+async fn a_gap_after_a_first_sync_without_messages_fills_from_the_first_sync() {
+    for engine in [MockEngine::Gows, MockEngine::Webjs] {
+        let config = MockConfig {
+            engine,
+            ..MockConfig::default()
+        };
+        let mut h = Harness::start(config).await;
+        let overview = client(&h.mock)
+            .chats_overview(SESSION, 50, 0, &[])
+            .await
+            .expect("the overview");
+        let chats = overview
+            .iter()
+            .filter(|row| row.id.ends_with("@c.us") || row.id.ends_with("@g.us"))
+            .count();
+        let fault = waha_mock::Fault::status(404).times(u32::try_from(chats).expect("a few"));
+        h.mock
+            .fault("/api/{session}/chats/{chat}/messages", fault)
+            .expect("faults");
+        h.first_sync().await;
+        assert_eq!(h.message_count(), 0, "{engine:?}: nothing stored");
+        let synced = h.state().await.expect("synced");
+        let before = h.probe.asked().len();
+
+        h.reconnect().await;
+
+        let after = h.probe.asked().split_off(before);
+        for asked in &after {
+            match asked {
+                Asked::All { gte, .. } => assert_eq!(*gte, START_S, "{engine:?}"),
+                Asked::Chat { query, .. } => {
+                    assert!(
+                        query.timestamp_gte.is_some_and(|gte| gte >= START_S),
+                        "{engine:?}: {query:?}"
+                    );
+                }
+                Asked::Overview { .. } => {}
+            }
+        }
+        if engine == MockEngine::Gows {
+            assert!(after.iter().any(Asked::is_all), "{after:?}");
+        }
+        assert_eq!(synced.last_event_ts, Some(START_S), "{engine:?}");
+    }
+}
+
 /// R5: a gap that opens while a gap-fill runs stays open after it, and the
 /// next gap-fill fills it.
 #[tokio::test]
