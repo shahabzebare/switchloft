@@ -906,6 +906,34 @@ async fn on_webjs_a_gap_fills_chat_by_chat() {
     assert_eq!(state.gap_fill_cursor, None, "the gap is closed");
 }
 
+/// R4: `last_overview_at` says when the chat list was last paged: the
+/// WEBJS gap-fill's overview page moves it, a gap-fill through the `all`
+/// chat, which pages no overview, doesn't.
+#[tokio::test]
+async fn a_gap_fill_that_pages_the_overview_records_when() {
+    for (engine, pages_overview) in [(MockEngine::Webjs, true), (MockEngine::Gows, false)] {
+        let config = MockConfig {
+            engine,
+            ..MockConfig::default()
+        };
+        let mut h = Harness::start(config).await;
+        h.first_sync().await;
+        let synced = h.state().await.and_then(|state| state.last_overview_at);
+        assert_eq!(synced, Some(START_S), "{engine:?}");
+        h.probe.clock.advance(Duration::from_secs(600));
+
+        h.reconnect().await;
+
+        let expected = if pages_overview {
+            Some(START_S + 600)
+        } else {
+            synced
+        };
+        let state = h.state().await.expect("synced");
+        assert_eq!(state.last_overview_at, expected, "{engine:?}");
+    }
+}
+
 /// R4: a server whose `all` chat is missing (404) fills its gap chat by chat.
 #[tokio::test]
 async fn a_server_without_the_all_chat_fills_its_gap_chat_by_chat() {
