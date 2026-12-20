@@ -283,9 +283,15 @@ impl Pending {
     /// wait on, so the fetches it asked for are returned to send, like
     /// [`Pending::commit`]'s.
     ///
-    /// Ingest also calls it when the write's result is lost after a commit
-    /// (the task that waited for it failed). The patches it puts back then
-    /// change nothing when they apply again, and they expire.
+    /// Ingest also calls it when the write's result is lost
+    /// (`StoreError::TaskFailed`), though the write may have committed. The
+    /// patches it puts back are then stored already, and apply again if
+    /// their message is stored again before they expire. Acks, receipts,
+    /// edits and revokes change nothing then: an ack never goes down, an
+    /// older edit is ignored, a revoke stays. A reaction can:
+    /// `reactions::set` has no time check, so a reaction put back can
+    /// replace a later one from the same person, or bring back one removed
+    /// since. This is rare, and left as it is.
     pub(crate) fn rollback(&self) -> Vec<FetchRequest> {
         let mut state = self.state();
         state.rewind(Mark::default());
