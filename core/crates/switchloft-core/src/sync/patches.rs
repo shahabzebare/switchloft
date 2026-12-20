@@ -25,7 +25,8 @@
 //!   older than the stored edit, or on a revoked message, changes nothing
 //!   (R5, R6).
 //! - A revoke sets `revoked`, clears the text and the payload, which holds
-//!   the text too, and takes the message out of the search index (R6).
+//!   the text too, the location, vCard or poll data and the quoted text,
+//!   and takes the message out of the search index (R6).
 //! - A reaction keeps one emoji per reactor (`participant`, else `from`); an
 //!   empty one removes it (R7).
 //!
@@ -345,16 +346,30 @@ fn edit(
     Ok(true)
 }
 
-/// R6: deleted for everyone. The text goes, with the payload that holds it
-/// too, and so does the message's search row. Returns whether it changed.
+/// R6: deleted for everyone. The content goes: the text, the payload that
+/// holds it too, the location, vCard or poll data and the quoted text, which
+/// hold names and phone numbers (the columns ingest's `merge` never gives a
+/// revoked message back). So does the message's search row. Returns whether
+/// it changed.
 fn revoke(conn: &WriteConn<'_>, mut row: StoredMessage) -> Result<bool, StoreError> {
     let message = &mut row.message;
-    if message.revoked && message.body.is_none() && message.raw_json.is_none() {
+    let content = [
+        &message.body,
+        &message.raw_json,
+        &message.extra_json,
+        &message.quoted_body,
+    ];
+    if message.revoked && content.iter().all(|column| column.is_none()) {
         return Ok(false);
     }
     message.revoked = true;
     message.body = None;
     message.raw_json = None;
+    message.extra_json = None;
+    message.quoted_body = None;
+    // The kind and the quote's id stay, so the UI can show a deleted bubble
+    // in its place. So do `has_media` and `media_hash`: the media cache, and
+    // what it keeps of a revoked message, is #75's.
     messages::upsert(conn, message)?;
     search::remove_message(conn, row.pk)?;
     Ok(true)
