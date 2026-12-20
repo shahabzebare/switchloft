@@ -9,8 +9,8 @@ use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, GROUP_CHAT, LID_CHAT, SESSION};
 use waha_mock::{CLOCK_START_MS, Engine, MockConfig, MockHandle};
 
 use crate::common::{
-    ENGINES, KEY, encoded, get, incoming_text, keys, post_json, post_raw, start, start_engine,
-    start_with, timestamps,
+    ENGINES, KEY, encoded, get, incoming_text, keys, next_event, post_json, post_raw, start,
+    start_engine, start_with, timestamps, ws,
 };
 
 /// AC1 runs every chats endpoint in both of these modes.
@@ -119,6 +119,37 @@ async fn overview_returns_20_chats_by_default() {
     }
     let (_, chats) = get(&mock, &format!("/api/{SESSION}/chats/overview")).await;
     assert_eq!(chats.as_array().expect("a list").len(), 20);
+}
+
+/// Spec M3-06, AC2: messages that came while no socket was open. REST has
+/// them, and no socket ever hears of them.
+#[tokio::test]
+async fn stored_messages_reach_rest_but_no_socket() {
+    let mock = start().await;
+    let query = format!("x-api-key={KEY}&session=*&events=message.any&events=engine.event");
+    let mut socket = ws(&mock, &query).await;
+    let start_s = CLOCK_START_MS / 1000;
+    let chat = "55555550001@c.us";
+    let messages = (0..3_i64)
+        .map(|n| incoming_text(chat, &format!("MISSED{n}"), start_s + n, "missed"))
+        .collect();
+    mock.store_messages(SESSION, messages).expect("stores");
+
+    let (_, stored) = get(&mock, &messages_path(chat, "limit=10&sortOrder=asc")).await;
+    assert_eq!(timestamps(&stored), [start_s, start_s + 1, start_s + 2]);
+    let (_, overview) = get(&mock, &format!("/api/{SESSION}/chats/overview?limit=1")).await;
+    assert_eq!(ids(&overview), [chat], "the newest chat");
+
+    mock.emit(SESSION, "engine.event", Value::Null).expect("emit");
+    assert_eq!(
+        next_event(&mut socket).await["event"],
+        "engine.event",
+        "nothing was sent before it"
+    );
+    let unknown = mock.store_messages("nobody", Vec::new());
+    assert!(unknown.is_err(), "{unknown:?}");
+    let invalid = mock.store_messages(SESSION, vec![json!({ "id": "x" })]);
+    assert!(invalid.is_err(), "{invalid:?}");
 }
 
 #[tokio::test]
