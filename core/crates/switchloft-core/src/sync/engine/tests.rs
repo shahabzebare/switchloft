@@ -1050,6 +1050,48 @@ async fn a_history_page_asks_from_the_oldest_stored_message() {
     assert!(full_ids(&older).is_subset(&h.ids(ARABIC_CHAT).await.into_iter().collect()));
 }
 
+/// R6, R10: a page of history whose messages land in no row of the chat, as
+/// when they name another chat (merged `@lid` history before the pair is
+/// known) or have no id that names them, is no progress. WAHA is asked
+/// once, and the page says it is incomplete, instead of asking the same
+/// query again and again.
+#[tokio::test]
+async fn a_history_page_that_stores_nothing_in_the_chat_asks_once() {
+    const OTHER: &str = "55555550099@c.us";
+    let cases: [(&str, fn(i64) -> String); 2] = [
+        ("another chat's ids", |n| format!("false_{OTHER}_ELSEWHERE{n:02}")),
+        ("no usable ids", |n| format!("NO ID {n:02}")),
+    ];
+    for (case, id) in cases {
+        let mut h = Harness::start(MockConfig::default()).await;
+        h.first_sync().await;
+        let chat = h.chat(ARABIC_CHAT);
+        let stored = h.ids(ARABIC_CHAT).await;
+        let before_all = START_S - 40 * 180;
+        // A whole page of them, so WAHA doesn't look done.
+        let older: Vec<Value> = (1..=40)
+            .map(|n| {
+                let mut message = missed(ARABIC_CHAT, "UNUSED", before_all - n);
+                message["id"] = json!(id(n));
+                message
+            })
+            .collect();
+        h.mock.store_messages(SESSION, older).expect("stores");
+        let asked = h.probe.asked().len();
+
+        let page = within(case, h.sync.history_page(chat, None, 40))
+            .await
+            .expect("a page");
+
+        let after = h.probe.asked().split_off(asked);
+        assert_eq!(after.len(), 1, "{case}: {after:?}");
+        assert!(page.incomplete, "{case}");
+        assert!(!page.at_start, "{case}");
+        assert_eq!(page.messages.len(), stored.len(), "{case}");
+        assert_eq!(h.ids(ARABIC_CHAT).await, stored, "{case}");
+    }
+}
+
 /// AC3 (R7): a chat whose newest 120 messages are missing fetches pages
 /// until one reaches the newest stored message.
 #[tokio::test]
