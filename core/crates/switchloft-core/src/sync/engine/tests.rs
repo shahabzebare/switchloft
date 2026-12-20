@@ -296,7 +296,6 @@ struct Harness {
     sync: SyncEngine,
     events: mpsc::Receiver<UiEvent>,
     probe: Arc<Probe>,
-    clock: Arc<ManualClock>,
     dir: TempDir,
 }
 
@@ -401,7 +400,6 @@ impl Harness {
             sync,
             events,
             probe,
-            clock,
             dir,
         }
     }
