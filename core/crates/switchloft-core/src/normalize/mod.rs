@@ -180,8 +180,8 @@ impl Normalizer {
     ///
     /// # Errors
     ///
-    /// [`NormalizeError::Store`] when nothing was learned or merged, or
-    /// [`NormalizeError::TaskFailed`].
+    /// [`NormalizeError::Store`] when nothing was learned or merged, also
+    /// when the write's task stopped early ([`StoreError::TaskFailed`]).
     pub async fn learn_alias(
         &self,
         session: &SessionKey,
@@ -295,8 +295,7 @@ impl Normalizer {
     /// # Errors
     ///
     /// [`NormalizeError::Api`] when a page fails. The pages before it stay
-    /// learned. [`NormalizeError::Store`] or [`NormalizeError::TaskFailed`]
-    /// otherwise.
+    /// learned. [`NormalizeError::Store`] otherwise.
     pub async fn sync_lids(
         &self,
         client: &WahaClient,
@@ -377,35 +376,28 @@ impl Normalizer {
         self.inner
             .writes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (inner, session) = (Arc::clone(&self.inner), session.clone());
-        // A task of its own: the write commits even when the caller stops
-        // waiting, so its events must be sent even then.
-        let task = async move {
-            let (outcomes, totals) = inner
-                .changes
-                .store
-                .write(move |conn| {
-                    // A merge of two threads with unread messages leaves the
-                    // session one unread chat less (spec M3-07, R6).
-                    let before = chats::unread_totals(conn, &session)?;
-                    let outcomes = merge::learn(conn, &session, &news, source)?;
-                    let totals = if outcomes.is_empty() {
-                        None
-                    } else {
-                        unread::changed_totals(conn, &session, before)?
-                    };
-                    Ok((outcomes, totals))
-                })
-                .await?;
-            let merges = outcomes.iter().flat_map(MergeOutcome::events);
-            for event in merges.chain(totals) {
-                inner.changes.tell(event).await;
-            }
-            Ok(outcomes)
-        };
-        tokio::spawn(task.in_current_span())
-            .await
-            .unwrap_or(Err(NormalizeError::TaskFailed))
+        let session = session.clone();
+        // Changes::write sends the events even when the caller stops waiting,
+        // after those of every write that ran before this one.
+        let outcomes = self
+            .inner
+            .changes
+            .write(move |conn| {
+                // A merge of two threads with unread messages leaves the
+                // session one unread chat less (spec M3-07, R6).
+                let before = chats::unread_totals(conn, &session)?;
+                let outcomes = merge::learn(conn, &session, &news, source)?;
+                let totals = if outcomes.is_empty() {
+                    None
+                } else {
+                    unread::changed_totals(conn, &session, before)?
+                };
+                let merges = outcomes.iter().flat_map(MergeOutcome::events);
+                let events = merges.chain(totals).collect();
+                Ok((outcomes, events))
+            })
+            .await?;
+        Ok(outcomes)
     }
 }
 
