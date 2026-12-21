@@ -287,18 +287,25 @@ async fn mock() -> MockHandle {
 
 // ---- The window ---------------------------------------------------------------
 
-/// R2: the minute starts again with each focus, blur and input, and ends
-/// whichever came last.
+/// R2: the minute starts again with each focus, and each input while
+/// focused, and ends a minute after whichever came last. A blur doesn't
+/// move it: the app is not in use once the window has been blurred, or has
+/// had no input, for a minute, whichever comes first.
 #[tokio::test(start_paused = true)]
-async fn the_minute_counts_from_the_last_focus_blur_or_input() {
+async fn the_minute_counts_from_the_last_focus_or_input_and_a_blur_does_not_move_it() {
     let start = Instant::now();
+    let later = |seconds| start + Duration::from_secs(seconds);
+    // Focused at 0 s, no input, blurred at 50 s: idle at 60 s.
+    let mut window = Window::new(start);
+    window.focus(false, later(50));
+    assert_eq!(window.idle_at(), later(60), "the blur doesn't move it");
+
     let mut window = Window::new(start);
     assert_eq!(window.idle_at(), start + IDLE);
-    let later = |seconds| start + Duration::from_secs(seconds);
     assert!(window.input(later(50)));
     assert_eq!(window.idle_at(), later(110));
     window.focus(false, later(70));
-    assert_eq!(window.idle_at(), later(130));
+    assert_eq!(window.idle_at(), later(110), "the blur doesn't move it");
     window.focus(true, later(80));
     assert_eq!(window.idle_at(), later(140));
 }
@@ -336,6 +343,24 @@ async fn a_blurred_window_sends_offline_once_after_a_minute() {
     advance(&harness.app, Duration::from_secs(30 * 60)).await;
     assert_eq!(calls(first), [offline(SESSION)]);
     assert_eq!(calls(second), [offline(SESSION)]);
+}
+
+/// R2: focused at the start with no input, then blurred at 50 s: the window
+/// has had no input for a minute at 60 s, so each WORKING session gets its
+/// offline then, not a minute after the blur.
+#[tokio::test(start_paused = true)]
+async fn a_blur_does_not_put_off_the_offline_of_a_window_without_input() {
+    let harness = Harness::new().await;
+    let [first, second] = &harness.mocks;
+    advance(&harness.app, Duration::from_secs(50)).await;
+    harness.app.set_window_focus(false);
+    advance(&harness.app, Duration::from_secs(9)).await;
+    assert_eq!(calls(first), []);
+    assert_eq!(calls(second), []);
+
+    advance(&harness.app, Duration::from_secs(1)).await;
+    assert_eq!(calls(first), [offline(SESSION)], "at 60 s");
+    assert_eq!(calls(second), [offline(SESSION)], "at 60 s");
 }
 
 /// AC2 (R2): input at 50 s starts the minute again, so nothing goes at
