@@ -681,8 +681,8 @@ async fn spin_until(what: &str, mut done: impl FnMut() -> bool) {
 /// Spec M3-19, R1: what Dart says about the window's focus and the user's
 /// input reaches the presence policy. The blur does: input from a blurred
 /// window doesn't start the minute again, so the offline goes a minute after
-/// the blur. The focus and the input do: after idle, with
-/// `privacy.online_on_focus` on, each of them sends online.
+/// the start, when the window was blurred. The focus and the input do: after
+/// idle, with `privacy.online_on_focus` on, each of them sends online.
 ///
 /// The clock is paused from the start, and the test never lets the runtime
 /// park, so only `advance` moves it.

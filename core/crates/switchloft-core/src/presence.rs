@@ -7,8 +7,10 @@
 //! all presence you send"). So:
 //!
 //! - Once the window has been blurred, or has had no input, for [`IDLE`],
-//!   the app is not in use, and each WORKING session is told `offline`, once
-//!   (R2).
+//!   whichever comes first, the app is not in use, and each WORKING session
+//!   is told `offline`, once (R2). So the minute counts from the last focus,
+//!   or input while focused: a blur doesn't start it again, it only makes
+//!   later input count for nothing.
 //! - While the app is not in use, a request for a session that reaches
 //!   WhatsApp is followed by `offline` for that session, and a session that
 //!   turns WORKING gets one too (R3). `waha-api` marks those requests, and
@@ -56,8 +58,8 @@ use waha_types::{ServerId, SessionKey, SessionStatus};
 use crate::events::{UiEvent, Watcher};
 use crate::servers::WeakServers;
 
-/// How long the window may be blurred, or go without input, before the app
-/// is not in use (R2).
+/// How long after the last focus, or input while focused, the app is not in
+/// use any more, blurred or not (R2).
 pub(crate) const IDLE: Duration = Duration::from_secs(60);
 
 /// How long a failed presence call waits for its one retry (R6).
@@ -81,8 +83,6 @@ struct Window {
     /// How many of those there were. The app is back in use once there is
     /// one more than when it went idle: two of them can come at one instant.
     uses: u64,
-    /// The last blur.
-    blurred: Option<Instant>,
 }
 
 impl Window {
@@ -93,7 +93,6 @@ impl Window {
             focused: true,
             used: now,
             uses: 0,
-            blurred: None,
         }
     }
 
@@ -103,20 +102,18 @@ impl Window {
         self.uses += 1;
     }
 
-    /// The window got or lost the focus at `now`. Either starts the minute
-    /// again.
+    /// The window got or lost the focus at `now`. A focus starts the minute
+    /// again; a blur doesn't move it (R2).
     fn focus(&mut self, focused: bool, now: Instant) {
         self.focused = focused;
         if focused {
             self.use_at(now);
-        } else {
-            self.blurred = Some(now);
         }
     }
 
-    /// Input at `now`. It counts only while the window is focused: a window
-    /// that has been blurred for a minute is not in use, whatever the
-    /// pointer does over it (R2). Returns whether it counted.
+    /// Input at `now`. It counts only while the window is focused: a blurred
+    /// window is not in use, whatever the pointer does over it (R2). Returns
+    /// whether it counted.
     fn input(&mut self, now: Instant) -> bool {
         if self.focused {
             self.use_at(now);
@@ -124,12 +121,9 @@ impl Window {
         self.focused
     }
 
-    /// When the app stops being in use, unless something happens first.
+    /// When the app stops being in use, unless a focus or input comes first.
     fn idle_at(&self) -> Instant {
-        let last = self
-            .blurred
-            .map_or(self.used, |blurred| blurred.max(self.used));
-        last + IDLE
+        self.used + IDLE
     }
 }
 
