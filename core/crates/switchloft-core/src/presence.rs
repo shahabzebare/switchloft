@@ -20,7 +20,10 @@
 //! Nothing runs on a timer. While the app is in use, one deadline waits for
 //! the minute to end; while it isn't, none (R5). The policy's own calls go
 //! through a client without the tap, so they never set it off again. A call
-//! that fails is tried once more after [`RETRY_AFTER`], then logged (R6).
+//! that fails with a network or server error is tried once more after
+//! [`RETRY_AFTER`], then logged (R6). One that the server turns down (4xx,
+//! such as WhatsApp's 463 and 475) is only logged: it would be turned down
+//! again.
 //!
 //! Only a WORKING session is ever told (R2): a request heard for a session
 //! that isn't WORKING is followed by nothing, and a session that stopped
@@ -47,7 +50,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tracing::Instrument;
-use waha_api::{Presence, WahaClient, WhatsAppTap};
+use waha_api::{ApiError, Presence, WahaClient, WhatsAppTap};
 use waha_types::{ServerId, SessionKey, SessionStatus};
 
 use crate::events::{UiEvent, Watcher};
@@ -499,10 +502,10 @@ impl Task {
 }
 
 /// Tells one session `shown`, and once more after [`RETRY_AFTER`] if that
-/// fails (R6), unless the store says by then that the session isn't WORKING
-/// (R2). The client has no tap: the policy's own calls must never set it off
-/// again (R5). It is busy while it decides or a request is on its way, not
-/// while it waits for the retry.
+/// fails in a way that can pass by then (R6), unless the store says by then
+/// that the session isn't WORKING (R2). The client has no tap: the policy's
+/// own calls must never set it off again (R5). It is busy while it decides
+/// or a request is on its way, not while it waits for the retry.
 async fn send(busy: Busy, store: Store, servers: WeakServers, session: SessionKey, shown: Shown) {
     let server = session.server;
     let Some(client) = client(&servers, server).await else {
@@ -513,7 +516,17 @@ async fn send(busy: Busy, store: Store, servers: WeakServers, session: SessionKe
     let Err(error) = client.set_presence(&session.name, &presence).await else {
         return;
     };
-    tracing::debug!(%server, ?shown, %error, "the presence was not set, it is tried again in 5 s");
+    if !is_worth_a_retry(&error) {
+        tracing::warn!(%server, ?shown, %error, "the presence was not set");
+        return;
+    }
+    tracing::debug!(
+        %server,
+        ?shown,
+        %error,
+        "the presence was not set, it is tried again in {} s",
+        RETRY_AFTER.as_secs()
+    );
     let signals = Arc::clone(&busy.0);
     drop(busy);
     tokio::time::sleep(RETRY_AFTER).await;
@@ -525,6 +538,16 @@ async fn send(busy: Busy, store: Store, servers: WeakServers, session: SessionKe
     if let Err(error) = client.set_presence(&session.name, &presence).await {
         tracing::warn!(%server, ?shown, %error, "the presence was not set");
     }
+}
+
+/// Whether a call that failed with `error` may go well [`RETRY_AFTER`]
+/// later (R6): a network error or timeout, or a server error (5xx). A client
+/// error (4xx) would get the same answer, and WhatsApp's reach-out timelock
+/// (463) and message capping (475) are never retried automatically, whatever
+/// their status (CLAUDE.md, WAHA pitfalls). Nor is a 501: the server doesn't
+/// do this.
+fn is_worth_a_retry(error: &ApiError) -> bool {
+    matches!(error, ApiError::Network { .. } | ApiError::Server { .. })
 }
 
 /// Whether the store has `session`, WORKING, now. Not when the store can't
