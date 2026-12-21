@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
+import 'package:switchloft/core/bridge/core_providers.dart';
 import 'package:switchloft/core/bridge/fake_core_api.dart';
 import 'package:switchloft/core/l10n/l10n.dart';
 import 'package:switchloft/core/routing/router.dart';
@@ -26,6 +27,23 @@ final _online = _switch(SettingKeys.onlineOnFocus);
 
 bool _isOn(WidgetTester tester, Finder finder) =>
     tester.widget<SwitchListTile>(finder).value;
+
+const _diskFull = BridgeError(code: ErrorCode.store, message: 'disk full');
+
+/// A core whose writes go as a test says: each write fails with the next
+/// of [failures], or is stored when that is null.
+class _FlakyCore extends FakeCoreApi {
+  _FlakyCore(this.failures);
+
+  final List<BridgeError?> failures;
+
+  @override
+  Future<void> setSetting(String key, String valueJson) async {
+    final failure = failures.isEmpty ? null : failures.removeAt(0);
+    if (failure != null) throw failure;
+    await super.setSetting(key, valueJson);
+  }
+}
 
 /// Opens Settings › Privacy on [core], with [privacy] as stored.
 Future<ProviderContainer> _open(
@@ -187,5 +205,49 @@ void main() {
     expect(_isOn(tester, _keep), isTrue, reason: 'the core goes by the store');
     expect(core.settings, isEmpty);
     expect(find.text(_en.settingsPrivacySaveFailed), findsOneWidget);
+  });
+
+  group('two quick turns of a switch, while a write fails, leave it showing '
+      'what is stored', () {
+    // "Keep phone notifications" is on, as never stored. The second turn
+    // comes before the first write ends. When it gives the same value, the
+    // switch had not been drawn again in between.
+    final cases = [
+      (turns: [false, false], failures: [_diskFull, null], stored: false),
+      (turns: [false, false], failures: [null, _diskFull], stored: false),
+      (turns: [false, true], failures: [_diskFull, null], stored: true),
+      (turns: [false, true], failures: [_diskFull, _diskFull], stored: true),
+      (turns: [false, true], failures: [null, _diskFull], stored: false),
+    ];
+    for (final (:turns, :failures, :stored) in cases) {
+      final writes = [for (final f in failures) f == null ? 'ok' : 'fails'];
+      final name =
+          'turned to ${turns.join(' then ')}, the writes '
+          '${writes.join(' and ')}: it shows $stored';
+      test(name, () async {
+        final core = _FlakyCore([...failures]);
+        final container = ProviderContainer(
+          overrides: [coreApiProvider.overrideWithValue(core)],
+        );
+        addTearDown(container.dispose);
+        final notifier = container.read(privacySettingsProvider.notifier);
+        final written = [
+          for (final turn in turns)
+            notifier
+                .setKeepPhoneNotifications(turn)
+                .then((_) => true, onError: (Object _) => false),
+        ];
+        expect(await Future.wait(written), [
+          for (final f in failures) f == null,
+        ]);
+        final json = core.settings[SettingKeys.keepPhoneNotifications];
+        expect(json ?? 'true', '$stored', reason: 'the store');
+        expect(
+          container.read(privacySettingsProvider).keepPhoneNotifications,
+          stored,
+          reason: 'the switch',
+        );
+      });
+    }
   });
 }
