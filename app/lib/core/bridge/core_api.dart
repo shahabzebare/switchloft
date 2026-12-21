@@ -9,6 +9,7 @@ import '../../src/rust/api/lifecycle.dart' as rust;
 import '../../src/rust/api/servers.dart' as rust;
 import '../../src/rust/api/sessions.dart' as rust;
 import '../../src/rust/api/settings.dart' as rust;
+import '../../src/rust/api/window.dart' as rust;
 import '../../src/rust/dto.dart';
 import '../../src/rust/frb_generated.dart';
 
@@ -36,6 +37,14 @@ abstract class CoreApi {
   /// Says whether the window is on screen, and which chat the user looks at.
   /// A hidden window gets fewer batches.
   Future<void> setWindowState({required bool visible, ChatRef? focusedChat});
+
+  /// Says that the window got ([focused] true) or lost the keyboard focus,
+  /// for the presence policy (spec M3-19, R1).
+  Future<void> setWindowFocus(bool focused);
+
+  /// Says that the user typed, clicked or scrolled in the window, for the
+  /// presence policy (spec M3-19, R1). Call it at most once every 5 s.
+  Future<void> noteUserInput();
 
   /// Adds a server. Its steps come as [UiEvent_ProbeProgress].
   Future<ServerDto> addServer(AddServerInput input);
@@ -81,6 +90,12 @@ class RustCoreApi implements CoreApi {
   @override
   Future<void> setWindowState({required bool visible, ChatRef? focusedChat}) =>
       rust.setWindowState(visible: visible, focusedChat: focusedChat);
+
+  @override
+  Future<void> setWindowFocus(bool focused) async {}
+
+  @override
+  Future<void> noteUserInput() async {}
 
   @override
   Future<ServerDto> addServer(AddServerInput input) =>

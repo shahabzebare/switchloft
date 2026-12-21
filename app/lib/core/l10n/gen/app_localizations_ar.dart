@@ -117,6 +117,21 @@ class AppLocalizationsAr extends AppLocalizations {
       'Switchloft مشروع مستقل ومفتوح المصدر، وهو غير تابع لـ WhatsApp أو Meta أو devlike.pro، ولا تؤيده أو ترعاه أيٌّ منها. WhatsApp علامة تجارية لشركة Meta Platforms, Inc.‎';
 
   @override
+  String get settingsPrivacyKeepPhoneNotifications => 'إبقاء إشعارات الهاتف';
+
+  @override
+  String get settingsPrivacyOnlineOnFocus =>
+      'إظهاري متصلًا ما دامت نافذة Switchloft نشطة';
+
+  @override
+  String get settingsPrivacyOnlineNote =>
+      'قد يُظهر أي طلب إلى WhatsApp حسابك متصلًا لمدة 90 ثانية، ولا تصل إلى هاتفك أي إشعارات ما دام متصلًا.';
+
+  @override
+  String get settingsPrivacySaveFailed =>
+      'تعذّر حفظ هذا الإعداد. حاول مرة أخرى.';
+
+  @override
   String get spikesEntry => 'التجارب الأولية';
 
   @override

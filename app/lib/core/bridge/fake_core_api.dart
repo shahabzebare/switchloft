@@ -43,6 +43,12 @@ class FakeCoreApi implements CoreApi {
   /// What [setWindowState] was told, in order.
   final List<({bool visible, ChatRef? focusedChat})> windowStates = [];
 
+  /// What [setWindowFocus] was told, in order.
+  final List<bool> windowFocus = [];
+
+  /// How many times [noteUserInput] was called.
+  int userInputs = 0;
+
   /// Replaces what [addServer] does, for example to push its steps first.
   Future<ServerDto> Function(AddServerInput input)? onAddServer;
 
@@ -85,6 +91,12 @@ class FakeCoreApi implements CoreApi {
     _failOnce();
     windowStates.add((visible: visible, focusedChat: focusedChat));
   }
+
+  @override
+  Future<void> setWindowFocus(bool focused) async {}
+
+  @override
+  Future<void> noteUserInput() async {}
 
   @override
   Future<ServerDto> addServer(AddServerInput input) async {

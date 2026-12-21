@@ -71,6 +71,11 @@ void main() {
     const chat = ChatRef(serverId: 'a', session: 'b', chatId: 'c@c.us');
     await core.setWindowState(visible: false, focusedChat: chat);
     expect(core.windowStates, [(visible: false, focusedChat: chat)]);
+    await core.setWindowFocus(false);
+    await core.setWindowFocus(true);
+    expect(core.windowFocus, [false, true]);
+    await core.noteUserInput();
+    expect(core.userInputs, 1);
   });
 
   test('throws the next error once', () async {
@@ -79,6 +84,8 @@ void main() {
     final calls = <Future<Object?> Function()>[
       () => core.init(config),
       () => core.setWindowState(visible: true),
+      () => core.setWindowFocus(true),
+      core.noteUserInput,
       () => core.addServer(add()),
       () => core.updateServer('a', const ServerPatchInput()),
       () => core.removeServer('a'),
@@ -93,6 +100,8 @@ void main() {
       await expectLater(call(), throwsA(error));
     }
     expect(core.settings, isEmpty);
+    expect(core.windowFocus, isEmpty);
+    expect(core.userInputs, 0);
     expect(await core.listServers(), isEmpty);
     await expectLater(
       core.updateServer('gone', const ServerPatchInput(name: 'x')),

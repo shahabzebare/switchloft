@@ -14,6 +14,7 @@ import 'package:switchloft/core/theme/tokens.dart';
 import 'package:switchloft/core/window.dart';
 import 'package:switchloft/features/settings/data/licenses.dart';
 import 'package:switchloft/features/settings/state/locale.dart';
+import 'package:switchloft/features/settings/state/privacy.dart';
 import 'package:switchloft/features/settings/state/startup_settings.dart';
 import 'package:switchloft/features/settings/state/theme_mode.dart';
 import 'package:switchloft/main.dart';
@@ -105,6 +106,23 @@ void main() {
         expect(AppLanguage.fromStored(value), AppLanguage.system);
       });
     }
+
+    test('fromStored reads the privacy switches too, defaults when missing '
+        '(M3-19, R7)', () {
+      expect(
+        StartupSettings.fromStored({
+          'privacy.keep_phone_notifications': 'false',
+          'privacy.online_on_focus': 'true',
+        }),
+        const StartupSettings(
+          privacy: PrivacySettings(
+            keepPhoneNotifications: false,
+            onlineOnFocus: true,
+          ),
+        ),
+      );
+      expect(StartupSettings.fromStored({}).privacy, const PrivacySettings());
+    });
 
     test('fromStored reads both from JSON text', () {
       expect(

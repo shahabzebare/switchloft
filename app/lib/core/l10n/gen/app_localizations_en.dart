@@ -119,6 +119,22 @@ class AppLocalizationsEn extends AppLocalizations {
       'Switchloft is an independent open-source project. It is not affiliated with, endorsed by or sponsored by WhatsApp, Meta or devlike.pro. WhatsApp is a trademark of Meta Platforms, Inc.';
 
   @override
+  String get settingsPrivacyKeepPhoneNotifications =>
+      'Keep phone notifications';
+
+  @override
+  String get settingsPrivacyOnlineOnFocus =>
+      'Show me online while Switchloft is focused';
+
+  @override
+  String get settingsPrivacyOnlineNote =>
+      'Any request to WhatsApp can show your account online for 90 seconds, and your phone gets no notifications while it\'s online.';
+
+  @override
+  String get settingsPrivacySaveFailed =>
+      'Couldn\'t save this setting. Try again.';
+
+  @override
   String get spikesEntry => 'Spikes';
 
   @override

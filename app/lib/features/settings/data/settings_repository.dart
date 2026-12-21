@@ -14,6 +14,17 @@ abstract final class SettingKeys {
 
   /// The app's language: `"en"`, `"ar"` or `"system"` (R3).
   static const String language = 'language';
+
+  /// Whether the core tells WhatsApp that the account is offline while the
+  /// app isn't used, so the phone keeps notifying: a bool, `true` when it
+  /// was never stored (spec M3-19, R2). The core reads it too.
+  static const String keepPhoneNotifications =
+      'privacy.keep_phone_notifications';
+
+  /// Whether the core tells WhatsApp that the account is online when the
+  /// window is used again: a bool, `false` when it was never stored (spec
+  /// M3-19, R4). The core reads it too.
+  static const String onlineOnFocus = 'privacy.online_on_focus';
 }
 
 /// The user's settings in the core's `settings` table, through `get_settings`
