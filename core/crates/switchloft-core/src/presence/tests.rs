@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use switchloft_store::STORE_FILE_NAME;
 use tokio::sync::mpsc;
 use tracing_subscriber::fmt::MakeWriter;
+use waha_api::NetworkKind;
 use waha_mock::seed::{ENGLISH_CHAT, SESSION, STOPPED_SESSION};
 use waha_mock::{DEFAULT_API_KEY, Fault, MockConfig, MockHandle, MockServer, Scenario};
 use waha_types::{ChatId, ServerId, StatusData};
@@ -606,10 +607,16 @@ async fn a_failed_presence_call_is_tried_again_once_after_five_seconds() {
 /// R6: a presence call that the server turns down with `status`, once,
 /// then would answer 201, gets no retry: exactly one request.
 async fn a_call_turned_down_with(status: u16) {
+    a_call_answered(Fault::status(status), status).await;
+}
+
+/// R6: a presence call that `fault` answers with `status`, once, then would
+/// answer 201, gets no retry: exactly one request.
+async fn a_call_answered(fault: Fault, status: u16) {
     let harness = Harness::new().await;
     let [first, second] = &harness.mocks;
     first
-        .fault("/api/{session}/presence", Fault::status(status))
+        .fault("/api/{session}/presence", fault)
         .expect("a fault");
     harness.app.set_window_focus(false);
     advance(&harness.app, IDLE).await;
@@ -682,6 +689,127 @@ async fn a_retry_that_waits_when_the_user_comes_back_is_dropped() {
         .collect();
     assert_eq!(statuses, [Some(500)], "no retry once the user is back");
     assert_eq!(calls(second), [offline(SESSION)]);
+}
+
+/// WAHA's error body for `status`, with WhatsApp's own error in its
+/// message.
+fn whatsapp_error(status: u16, whatsapp: u16) -> Value {
+    json!({
+        "statusCode": status,
+        "message": format!("Error: server returned error {whatsapp}"),
+        "error": "Internal Server Error",
+    })
+}
+
+/// R6: the reach-out timelock is never retried automatically, also when
+/// WAHA reports it with a server error.
+#[tokio::test(start_paused = true)]
+async fn a_timelock_answered_as_a_server_error_is_not_tried_again() {
+    let fault = Fault::status(500).body(whatsapp_error(500, 463));
+    a_call_answered(fault, 500).await;
+}
+
+/// R6: message capping is never retried automatically, also when WAHA
+/// reports it with a server error.
+#[tokio::test(start_paused = true)]
+async fn message_capping_answered_as_a_server_error_is_not_tried_again() {
+    let fault = Fault::status(503).body(whatsapp_error(503, 475));
+    a_call_answered(fault, 503).await;
+}
+
+/// R6: of every kind of error, only a network error (a timeout too) and a
+/// server error can pass within 5 s, and get the retry. WhatsApp's 463 and
+/// 475 never do, whatever their status, and a 501 means the server doesn't
+/// do this.
+#[test]
+fn only_network_and_server_errors_are_worth_a_retry() {
+    let network = |kind| ApiError::Network {
+        kind,
+        trace_id: None,
+    };
+    let server = |status| ApiError::Server {
+        status,
+        message: None,
+        trace_id: None,
+    };
+    let timelock = |status| ApiError::ReachoutTimelock {
+        status,
+        message: None,
+        trace_id: None,
+    };
+    let capped = |status| ApiError::MessageCapped {
+        status,
+        message: None,
+        trace_id: None,
+    };
+    let cases = [
+        (network(NetworkKind::Timeout), true),
+        (network(NetworkKind::Connect), true),
+        (network(NetworkKind::Dns), true),
+        (network(NetworkKind::Tls), true),
+        (network(NetworkKind::Other), true),
+        (server(500), true),
+        (server(503), true),
+        (timelock(463), false),
+        (timelock(500), false),
+        (capped(475), false),
+        (capped(503), false),
+        (
+            ApiError::Unauthorized {
+                message: None,
+                trace_id: None,
+            },
+            false,
+        ),
+        (
+            ApiError::Forbidden {
+                message: None,
+                trace_id: None,
+            },
+            false,
+        ),
+        (
+            ApiError::NotFound {
+                message: None,
+                trace_id: None,
+            },
+            false,
+        ),
+        (
+            ApiError::Unsupported {
+                message: None,
+                trace_id: None,
+            },
+            false,
+        ),
+        (
+            ApiError::RateLimited {
+                message: None,
+                trace_id: None,
+            },
+            false,
+        ),
+        (
+            ApiError::Rejected {
+                status: 422,
+                message: None,
+                trace_id: None,
+            },
+            false,
+        ),
+        (
+            ApiError::Decode {
+                status: 201,
+                message: None,
+                trace_id: None,
+            },
+            false,
+        ),
+        (ApiError::InvalidRequest { reason: "a test" }, false),
+    ];
+    for (error, is_worth) in cases {
+        assert_eq!(is_worth_a_retry(&error), is_worth, "{error:?}");
+    }
 }
 
 /// R2, R6: a session that stops while its offline waits for the retry is
