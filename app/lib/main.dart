@@ -26,7 +26,8 @@ Future<void> runSwitchloft({
     activity: activity,
   );
   initWindow();
-  // The window's focus, for the core's presence policy (spec M3-19, R1).
+  // The window's focus, for the core's presence policy (spec M3-19, R1),
+  // for as long as the app runs: nothing stops it.
   watchWindowFocus(activity);
   runApp(app);
 }

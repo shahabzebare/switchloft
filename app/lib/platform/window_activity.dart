@@ -133,13 +133,12 @@ VoidCallback watchWindowFocus(WindowActivity activity, {Window? window}) {
   final watched = window ?? WindowManager.instance.getCurrent();
   if (watched == null) return () {};
   activity.focusChanged(watched.isFocused);
-  watched.addListener((event) {
+  final listener = watched.addListener((event) {
     if (event is WindowFocusedEvent) {
       activity.focusChanged(true);
     } else if (event is WindowBlurredEvent) {
       activity.focusChanged(false);
     }
   });
-  // A stub until the listener is removed.
-  return () {};
+  return () => watched.removeListener(listener);
 }
