@@ -635,6 +635,68 @@ async fn the_window_state_reaches_the_core() {
     assert!(core.app.window().borrow().focused_chat.is_none());
 }
 
+/// The presence calls the mock got, as `(session, presence)`, oldest first.
+fn presence_calls(mock: &MockHandle) -> Vec<(String, String)> {
+    mock.requests()
+        .into_iter()
+        .filter(|request| request.method == "POST")
+        .filter_map(|request| {
+            let session = request
+                .path
+                .strip_prefix("/api/")?
+                .strip_suffix("/presence")?;
+            let presence = request.body?.get("presence")?.as_str()?.to_owned();
+            Some((session.to_owned(), presence))
+        })
+        .collect()
+}
+
+/// Keeps the runtime busy until `done` holds, so that a paused clock never
+/// moves by itself while a request is on its way.
+async fn spin_until(what: &str, mut done: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(started.elapsed() < WAIT, "timed out: {what}");
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Spec M3-19, R1: what Dart says about the window's focus and the user's
+/// input reaches the presence policy. The blur does: input from a blurred
+/// window doesn't start the minute again, so the offline goes a minute after
+/// the blur. The focus and the input do: after idle, with
+/// `privacy.online_on_focus` on, each of them sends online.
+#[tokio::test]
+async fn the_window_focus_and_input_reach_the_presence_policy() {
+    let dir = TempDir::new();
+    let mock = mock().await;
+    let (bridge, _stream, _session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let on = core.set_setting("privacy.online_on_focus".to_owned(), "true".to_owned());
+    within("the setting", on).await.expect("stores");
+    tokio::time::pause();
+    let offline = (SESSION.to_owned(), "offline".to_owned());
+    let online = (SESSION.to_owned(), "online".to_owned());
+
+    core.set_window_focus(false);
+    tokio::time::advance(Duration::from_secs(59)).await;
+    core.note_user_input();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    spin_until("the offline", || presence_calls(&mock).len() == 1).await;
+
+    core.set_window_focus(true);
+    spin_until("the online", || presence_calls(&mock).len() == 2).await;
+
+    tokio::time::advance(Duration::from_secs(60)).await;
+    spin_until("the offline", || presence_calls(&mock).len() == 3).await;
+    core.note_user_input();
+    spin_until("the online", || presence_calls(&mock).len() == 4).await;
+    assert_eq!(
+        presence_calls(&mock),
+        [offline.clone(), online.clone(), offline, online]
+    );
+}
+
 // ---- Unread counts (spec M3-07) ------------------------------------------------------
 
 /// AC4 (R6, R7): three chats in two sessions. `unread_summary` has each

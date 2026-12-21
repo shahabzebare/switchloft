@@ -12,6 +12,7 @@ use tracing::Instrument;
 use waha_types::WahaVersion;
 use waha_types::redact::REDACTED;
 
+use crate::EndpointSpec;
 use crate::error::{self, ApiError, ConfigError};
 use crate::path;
 use crate::ratelimit::{Limiters, RateLimit};
@@ -94,6 +95,32 @@ pub struct ClientConfig {
     pub session_rate: RateLimit,
     /// The rate limit for server-wide requests.
     pub server_rate: RateLimit,
+    /// Hears each request that reaches WhatsApp, if set.
+    pub whatsapp_tap: Option<WhatsAppTap>,
+}
+
+/// Hears each request that may have reached WhatsApp (see
+/// [`ReachesWhatsApp`](crate::ReachesWhatsApp)), with its session's name and
+/// its endpoint, once the request is over: answered, failed, or dropped by its
+/// caller after it was sent. The presence policy acts on it, so callers need
+/// not know about presence (spec M3-19, R3 and design notes).
+///
+/// It runs on the task that sent the request, also while that task is
+/// dropped: it must return at once and never panic.
+#[derive(Clone)]
+pub struct WhatsAppTap(Arc<dyn Fn(&str, &'static EndpointSpec) + Send + Sync>);
+
+impl WhatsAppTap {
+    /// A tap that calls `hear` with the session's name and the endpoint.
+    pub fn new(hear: impl Fn(&str, &'static EndpointSpec) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(hear))
+    }
+}
+
+impl fmt::Debug for WhatsAppTap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WhatsAppTap")
+    }
 }
 
 impl ClientConfig {
@@ -106,6 +133,7 @@ impl ClientConfig {
             retry: RetryPolicy::default(),
             session_rate: RateLimit::default(),
             server_rate: RateLimit::default(),
+            whatsapp_tap: None,
         }
     }
 }
@@ -123,6 +151,7 @@ impl fmt::Debug for ClientConfig {
             .field("retry", &self.retry)
             .field("session_rate", &self.session_rate)
             .field("server_rate", &self.server_rate)
+            .field("whatsapp_tap", &self.whatsapp_tap)
             .finish()
     }
 }
@@ -254,6 +283,14 @@ impl WahaClient {
                 server_version: RwLock::new(None),
             }),
         })
+    }
+
+    /// A client for the same server, sharing everything, whose requests the
+    /// [`WhatsAppTap`] doesn't hear: for the presence policy's own calls,
+    /// which must not set it off again (spec M3-19, R5).
+    #[must_use]
+    pub fn without_tap(&self) -> Self {
+        self.clone()
     }
 
     /// Records the server's version, for the version rules in endpoint

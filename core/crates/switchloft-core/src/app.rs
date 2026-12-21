@@ -31,6 +31,7 @@ use waha_ws::WsOutput;
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
 use crate::events::{Changes, ChatRef, SessionView, UiEvent};
 use crate::normalize::Normalizer;
+use crate::presence::PresencePolicy;
 use crate::servers::{ServerOutput, Servers};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
@@ -183,6 +184,7 @@ pub struct App {
     servers: Servers,
     caps: Arc<Caps>,
     window: watch::Sender<WindowState>,
+    presence: PresencePolicy,
 }
 
 impl App {
@@ -231,12 +233,14 @@ impl App {
         );
         tokio::spawn(feed(outputs, ingest).in_current_span());
         servers.load_caps().await;
+        let presence = PresencePolicy::start();
         let app = Self {
             store,
             changes,
             servers,
             caps,
             window,
+            presence,
         };
         Ok((app, events))
     }
@@ -381,6 +385,25 @@ impl App {
     /// What the window shows, now and after each change.
     pub fn window(&self) -> watch::Receiver<WindowState> {
         self.window.subscribe()
+    }
+
+    /// Says that the window got (`true`) or lost the keyboard focus, for the
+    /// presence policy (spec M3-19, R1).
+    pub fn set_window_focus(&self, focused: bool) {
+        self.presence.focus(focused);
+    }
+
+    /// Says that the user typed, clicked or scrolled in the window, for the
+    /// presence policy (spec M3-19, R1). The app calls it at most once every
+    /// 5 s.
+    pub fn note_user_input(&self) {
+        self.presence.input();
+    }
+
+    /// The presence policy.
+    #[cfg(test)]
+    pub(crate) fn presence(&self) -> &PresencePolicy {
+        &self.presence
     }
 }
 

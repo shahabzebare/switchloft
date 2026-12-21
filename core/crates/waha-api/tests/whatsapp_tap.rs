@@ -1,0 +1,116 @@
+//! The tap that hears requests that reach WhatsApp (spec M3-19, R3 and R5):
+//! when it hears one, and which client it doesn't hear.
+
+mod session_support;
+
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use session_support::{received, reply, server_with, tapped_client};
+use waha_api::{Presence, SeenMessages};
+use waha_types::ChatId;
+use wiremock::MockServer;
+
+const SESSION: &str = "default";
+
+/// Upper bound for one wait, so a bug fails the test instead of hanging it.
+const WAIT: Duration = Duration::from_secs(10);
+
+fn chat(id: &str) -> ChatId {
+    ChatId::parse(id).expect("chat id parses")
+}
+
+async fn created() -> MockServer {
+    server_with(reply(201, &json!({}))).await
+}
+
+/// A picture is asked of WhatsApp only when the user refreshes it: the 24 h
+/// cache answers the rest (research contacts §7, item 3).
+#[tokio::test]
+async fn a_picture_reaches_whatsapp_only_when_it_is_refreshed() {
+    let server = server_with(reply(200, &json!({ "url": null }))).await;
+    let (client, heard) = tapped_client(&server);
+    let (contact, group) = (chat("111@c.us"), chat("333@g.us"));
+    let _ = client.chat_picture(SESSION, &contact, false).await;
+    let _ = client.contact_picture(SESSION, &contact, false).await;
+    let _ = client.group_picture(SESSION, &group, false).await;
+    assert_eq!(heard.take(), [], "from the cache");
+
+    let _ = client.chat_picture(SESSION, &contact, true).await;
+    let _ = client.contact_picture(SESSION, &contact, true).await;
+    let _ = client.group_picture(SESSION, &group, true).await;
+    let endpoints: Vec<String> = heard.take().into_iter().map(|(_, name)| name).collect();
+    assert_eq!(
+        endpoints,
+        [
+            "GET /api/{session}/chats/{chatId}/picture",
+            "GET /api/contacts/profile-picture",
+            "GET /api/{session}/groups/{id}/picture",
+        ]
+    );
+}
+
+/// R5: the presence policy sends its own calls through a client without the
+/// tap, so they never set it off again. The client it came from still has
+/// it.
+#[tokio::test]
+async fn a_client_without_the_tap_is_not_heard() {
+    let server = created().await;
+    let (client, heard) = tapped_client(&server);
+    let quiet = client.without_tap();
+    quiet
+        .set_presence(SESSION, &Presence::Offline)
+        .await
+        .expect("sent");
+    quiet
+        .send_seen(SESSION, &chat("111@c.us"), SeenMessages::AllUnread, None)
+        .await
+        .expect("sent");
+    assert_eq!(received(&server).await.len(), 2, "both were sent");
+    assert_eq!(heard.take(), []);
+
+    client
+        .set_presence(SESSION, &Presence::Offline)
+        .await
+        .expect("sent");
+    let heard = heard.take();
+    assert_eq!(
+        heard,
+        [(
+            SESSION.to_owned(),
+            "POST /api/{session}/presence".to_owned()
+        )]
+    );
+}
+
+/// R3: the tap hears a request once it is over, so whatever the policy sends
+/// then comes after it. A request whose caller stops waiting may have reached
+/// WhatsApp all the same, so it is heard when it is dropped.
+#[tokio::test]
+async fn a_request_is_heard_when_it_is_over_also_when_its_caller_gives_up() {
+    let server = MockServer::start().await;
+    let held = reply(201, &json!({})).set_delay(Duration::from_secs(3600));
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(held)
+        .mount(&server)
+        .await;
+    let (client, heard) = tapped_client(&server);
+    let call = tokio::spawn(async move {
+        client
+            .send_seen(SESSION, &chat("111@c.us"), SeenMessages::AllUnread, None)
+            .await
+    });
+    let started = Instant::now();
+    while received(&server).await.is_empty() {
+        assert!(started.elapsed() < WAIT, "timed out: the request");
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(heard.all(), [], "it has no answer yet");
+
+    call.abort();
+    let _ = call.await;
+    assert_eq!(
+        heard.take(),
+        [(SESSION.to_owned(), "POST /api/sendSeen".to_owned())]
+    );
+}

@@ -33,8 +33,8 @@ mod server;
 mod sessions;
 
 pub use chats::merge_param;
-pub use client::endpoint::{ENDPOINTS, EndpointSpec};
-pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
+pub use client::endpoint::{ENDPOINTS, EndpointSpec, ReachesWhatsApp};
+pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient, WhatsAppTap};
 pub use error::{ApiError, ConfigError, NetworkKind};
 pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};
 pub use models::people::{ContactPicture, ContactsSortBy, LidPair, NumberStatus, Picture};

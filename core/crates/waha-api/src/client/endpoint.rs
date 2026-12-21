@@ -39,10 +39,37 @@ pub struct EndpointSpec {
     /// The model of a successful answer. `None` when this crate keeps the
     /// answer untyped or doesn't read it.
     pub response: Option<fn() -> Shape>,
+    /// Whether a request makes WAHA talk to WhatsApp.
+    pub reaches_whatsapp: ReachesWhatsApp,
+}
+
+/// Whether a request makes WAHA talk to WhatsApp. Each one that does shows
+/// the account online for 90 s by default, and while it is online, WhatsApp
+/// sends the user's phone no notifications (research receiving §5.3,
+/// gotcha 19). A [`WhatsAppTap`](crate::WhatsAppTap) hears about each of
+/// them (spec M3-19, R3).
+///
+/// A read that WAHA answers from what it has stored doesn't count (spec
+/// M3-19, open question).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReachesWhatsApp {
+    /// No request does.
+    Never,
+    /// Every request does.
+    Always,
+    /// Only a request whose query sets `param` to `value`, such as a picture
+    /// with `refresh=true`.
+    WithQuery {
+        /// The query param.
+        param: &'static str,
+        /// Its value.
+        value: &'static str,
+    },
 }
 
 impl EndpointSpec {
-    /// An endpoint without query params, request body or response model.
+    /// An endpoint without query params, request body or response model,
+    /// whose requests don't reach WhatsApp.
     pub(crate) const fn new(method: Method, path_template: &'static str) -> Self {
         Self {
             method,
@@ -50,7 +77,25 @@ impl EndpointSpec {
             query: &[],
             request: None,
             response: None,
+            reaches_whatsapp: ReachesWhatsApp::Never,
         }
+    }
+
+    /// Every request makes WAHA talk to WhatsApp.
+    pub(crate) const fn reaches_whatsapp(mut self) -> Self {
+        self.reaches_whatsapp = ReachesWhatsApp::Always;
+        self
+    }
+
+    /// A request makes WAHA talk to WhatsApp when its query sets `param` to
+    /// `value`.
+    pub(crate) const fn reaches_whatsapp_with(
+        mut self,
+        param: &'static str,
+        value: &'static str,
+    ) -> Self {
+        self.reaches_whatsapp = ReachesWhatsApp::WithQuery { param, value };
+        self
     }
 
     /// The query params that a request can have.

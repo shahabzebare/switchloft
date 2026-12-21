@@ -9,6 +9,7 @@ import 'api/servers.dart';
 import 'api/sessions.dart';
 import 'api/settings.dart';
 import 'api/spike.dart';
+import 'api/window.dart';
 
 import 'dart:async';
 import 'dart:convert';
