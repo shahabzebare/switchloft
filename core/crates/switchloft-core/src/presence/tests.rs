@@ -403,6 +403,53 @@ async fn a_request_heard_with_the_stop_of_its_session_is_followed_by_nothing() {
     assert_eq!(calls(second), [offline(SESSION)]);
 }
 
+/// The store's event that `session` has `status` now.
+fn status_event(session: SessionKey, status: SessionStatus) -> UiEvent {
+    UiEvent::SessionStatus {
+        session,
+        status,
+        data: StatusData::None,
+        status_at: None,
+    }
+}
+
+/// R3: a session that fails and turns WORKING again before the policy
+/// looks still turned WORKING while the app was not in use: it gets one
+/// offline.
+#[tokio::test(start_paused = true)]
+async fn a_session_that_fails_and_works_again_before_the_policy_looks_gets_one_offline() {
+    let harness = Harness::new().await;
+    let [first, second] = &harness.mocks;
+    harness.go_idle().await;
+    // Both before the policy runs.
+    let watcher = harness.app.presence().signals.watcher();
+    let session = harness.key(0, SESSION);
+    watcher(&status_event(session.clone(), SessionStatus::Failed));
+    watcher(&status_event(session, SessionStatus::Working));
+
+    settle(&harness.app).await;
+    assert_eq!(calls(first), [offline(SESSION), offline(SESSION)]);
+    assert_eq!(calls(second), [offline(SESSION)]);
+}
+
+/// R2, R3: a session that turns WORKING and stops again before the policy
+/// looks is not WORKING: it gets nothing.
+#[tokio::test(start_paused = true)]
+async fn a_session_that_works_and_stops_again_before_the_policy_looks_gets_nothing() {
+    let harness = Harness::new().await;
+    let [first, second] = &harness.mocks;
+    harness.go_idle().await;
+    // Both before the policy runs.
+    let watcher = harness.app.presence().signals.watcher();
+    let session = harness.key(0, STOPPED_SESSION);
+    watcher(&status_event(session.clone(), SessionStatus::Working));
+    watcher(&status_event(session, SessionStatus::Stopped));
+
+    settle(&harness.app).await;
+    assert_eq!(calls(first), [offline(SESSION)], "not to {STOPPED_SESSION}");
+    assert_eq!(calls(second), [offline(SESSION)]);
+}
+
 /// AC3 (R3, R5): a session that turns WORKING while the app is not in use
 /// gets one offline. WAHA says WORKING again when a restriction changes:
 /// that is not a new trigger.
