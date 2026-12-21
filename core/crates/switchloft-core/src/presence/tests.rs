@@ -27,6 +27,7 @@ use super::*;
 use crate::app::{App, Keys};
 use crate::events::UiEvent;
 use crate::servers::{AddServer, ServerState};
+use crate::sessions::SessionAction;
 
 /// Upper bound, in real time, for one wait, so a bug fails the test instead
 /// of hanging it.
@@ -236,11 +237,26 @@ impl Harness {
     /// Marks a chat of `default` read through the core's client for the
     /// server at `index`, as a caller that knows nothing of presence would.
     async fn read(&self, index: usize) {
+        self.read_in(index, SESSION).await;
+    }
+
+    /// Marks a chat of `session` read through the core's client for the
+    /// server at `index`. The tap hears it as the read ends, and the policy
+    /// doesn't run before this returns: nothing here waits after that.
+    async fn read_in(&self, index: usize, session: &str) {
         let client = self.app.servers().client(self.servers[index]);
         let client = spin("the client", client).await.expect("a client");
         let chat = chat(ENGLISH_CHAT);
-        let read = client.read_chat(SESSION, &chat, None, None);
+        let read = client.read_chat(session, &chat, None, None);
         spin("the read", read).await.expect("read");
+    }
+
+    /// The session `name` of the server at `index`.
+    fn key(&self, index: usize, name: &str) -> SessionKey {
+        SessionKey {
+            server: self.servers[index],
+            name: name.to_owned(),
+        }
     }
 
     async fn set(&self, key: &str, value: bool) {
@@ -348,6 +364,43 @@ async fn while_idle_a_read_is_followed_by_one_offline_for_its_session_only() {
     settle(&harness.app).await;
     assert_eq!(calls(first), [offline(SESSION), offline(SESSION)]);
     assert_eq!(calls(second), [offline(SESSION)], "the other server");
+}
+
+/// R2, R3: only a WORKING session is ever told. While the app is not in use,
+/// a request for a STOPPED session, which WAHA turns down, is followed by
+/// nothing.
+#[tokio::test(start_paused = true)]
+async fn while_idle_a_request_for_a_session_that_is_not_working_is_followed_by_nothing() {
+    let harness = Harness::new().await;
+    let [first, second] = &harness.mocks;
+    harness.go_idle().await;
+    harness.read_in(0, STOPPED_SESSION).await;
+
+    settle(&harness.app).await;
+    assert_eq!(calls(first), [offline(SESSION)], "not to {STOPPED_SESSION}");
+    assert_eq!(calls(second), [offline(SESSION)]);
+}
+
+/// R2, R3: a request for a session, and the news that it stopped, heard
+/// before the policy looks: the session is not WORKING, so it gets nothing.
+#[tokio::test(start_paused = true)]
+async fn a_request_heard_with_the_stop_of_its_session_is_followed_by_nothing() {
+    let harness = Harness::new().await;
+    let [first, second] = &harness.mocks;
+    harness.go_idle().await;
+    harness.read(0).await;
+    // Before the policy runs: the store's event that `default` stopped.
+    let stopped = UiEvent::SessionStatus {
+        session: harness.key(0, SESSION),
+        status: SessionStatus::Stopped,
+        data: StatusData::None,
+        status_at: None,
+    };
+    (harness.app.presence().signals.watcher())(&stopped);
+
+    settle(&harness.app).await;
+    assert_eq!(calls(first), [offline(SESSION)], "nothing after the read");
+    assert_eq!(calls(second), [offline(SESSION)]);
 }
 
 /// AC3 (R3, R5): a session that turns WORKING while the app is not in use
@@ -476,6 +529,36 @@ async fn a_failed_presence_call_is_tried_again_once_after_five_seconds() {
         .map(|(_, _, status)| status)
         .collect();
     assert_eq!(statuses, [Some(500), Some(201)]);
+    assert_eq!(calls(second), [offline(SESSION)]);
+}
+
+/// R2, R6: a session that stops while its offline waits for the retry is
+/// not called again: only a WORKING session is ever told.
+#[tokio::test(start_paused = true)]
+async fn a_failed_presence_call_is_not_tried_again_once_its_session_stopped() {
+    let harness = Harness::new().await;
+    let [first, second] = &harness.mocks;
+    first
+        .fault("/api/{session}/presence", Fault::status(500))
+        .expect("a fault");
+    harness.app.set_window_focus(false);
+    advance(&harness.app, IDLE).await;
+    until("the first calls", || {
+        calls(first).len() == 1 && calls(second).len() == 1
+    })
+    .await;
+    let session = harness.key(0, SESSION);
+    let stop = harness.app.session_action(&session, SessionAction::Stop);
+    spin("the stop", stop).await.expect("stopped");
+    settle(&harness.app).await;
+
+    advance(&harness.app, RETRY_AFTER).await;
+    advance(&harness.app, Duration::from_secs(30 * 60)).await;
+    let statuses: Vec<_> = calls(first)
+        .into_iter()
+        .map(|(_, _, status)| status)
+        .collect();
+    assert_eq!(statuses, [Some(500)], "no retry for a STOPPED session");
     assert_eq!(calls(second), [offline(SESSION)]);
 }
 
