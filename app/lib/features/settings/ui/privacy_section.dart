@@ -23,10 +23,22 @@ class PrivacySection extends ConsumerWidget {
       await store();
     } on BridgeError {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(context.l10n.settingsPrivacySaveFailed)),
+      _sayNotStored(context);
+    } on Object catch (error) {
+      // Not the core's error, so a bug. Its type only: its text could say
+      // anything.
+      debugPrint(
+        'Switchloft: a privacy switch was not stored: ${error.runtimeType}',
       );
+      if (!context.mounted) return;
+      _sayNotStored(context);
     }
+  }
+
+  void _sayNotStored(BuildContext context) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(context.l10n.settingsPrivacySaveFailed)),
+    );
   }
 
   @override
