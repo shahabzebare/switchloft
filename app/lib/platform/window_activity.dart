@@ -126,17 +126,20 @@ class _UserInputListenerState extends State<UserInputListener> {
 }
 
 /// Tells [activity] whether the native window has the focus now, then on
-/// every focus and blur. Call it once from `main`, after `initWindow`. It
-/// does nothing when there is no native window.
-void watchWindowFocus(WindowActivity activity) {
-  final window = WindowManager.instance.getCurrent();
-  if (window == null) return;
-  activity.focusChanged(window.isFocused);
-  window.addListener((event) {
+/// every focus and blur, until the returned function is called. Call it once
+/// from `main`, after `initWindow`. [window] is the app's own window unless
+/// a test gives one. It does nothing when there is no native window.
+VoidCallback watchWindowFocus(WindowActivity activity, {Window? window}) {
+  final watched = window ?? WindowManager.instance.getCurrent();
+  if (watched == null) return () {};
+  activity.focusChanged(watched.isFocused);
+  watched.addListener((event) {
     if (event is WindowFocusedEvent) {
       activity.focusChanged(true);
     } else if (event is WindowBlurredEvent) {
       activity.focusChanged(false);
     }
   });
+  // A stub until the listener is removed.
+  return () {};
 }

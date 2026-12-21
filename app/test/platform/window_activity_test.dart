@@ -1,6 +1,8 @@
 // The window's focus and the user's input reach the core, for its presence
 // policy (spec M3-19, R1): every focus and blur, and input at most once
 // every 5 s while the user types, clicks or scrolls.
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
 import 'package:switchloft/core/bridge/fake_core_api.dart';
 import 'package:switchloft/platform/window_activity.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../support/switchloft_app.dart';
 
@@ -16,6 +19,40 @@ class _Clock {
   Duration now = Duration.zero;
 
   Duration call() => now;
+}
+
+/// A native window for a test: it says whether it has the focus, and keeps
+/// its listeners so a test can send them events.
+class _FakeWindow implements Window {
+  _FakeWindow({required this.isFocused});
+
+  @override
+  final bool isFocused;
+
+  /// The listeners, by their ids.
+  final Map<ListenerId, FutureOr<void> Function(WindowEvent)> listeners = {};
+
+  ListenerId _lastId = 0;
+
+  @override
+  ListenerId addListener(FutureOr<void> Function(WindowEvent) callback) {
+    listeners[++_lastId] = callback;
+    return _lastId;
+  }
+
+  @override
+  bool removeListener(ListenerId listenerId) =>
+      listeners.remove(listenerId) != null;
+
+  /// Sends [event] to every listener.
+  void emit(WindowEvent event) {
+    for (final listener in [...listeners.values]) {
+      unawaited(Future.sync(() => listener(event)));
+    }
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -74,6 +111,24 @@ void main() {
     await pumpEventQueue();
     expect(core.windowFocus, isEmpty);
     expect(core.userInputs, 0);
+  });
+
+  test('watchWindowFocus tells the focus now, then each focus and blur, '
+      'until it is stopped; then its listener is gone', () async {
+    final core = FakeCoreApi();
+    final window = _FakeWindow(isFocused: false);
+    final stop = watchWindowFocus(WindowActivity(core), window: window);
+    window
+      ..emit(const WindowFocusedEvent(windowId: 1))
+      ..emit(const WindowBlurredEvent(windowId: 1));
+    await pumpEventQueue();
+    expect(core.windowFocus, [false, true, false]);
+
+    stop();
+    expect(window.listeners, isEmpty);
+    window.emit(const WindowFocusedEvent(windowId: 1));
+    await pumpEventQueue();
+    expect(core.windowFocus, [false, true, false]);
   });
 
   group('UserInputListener', () {
