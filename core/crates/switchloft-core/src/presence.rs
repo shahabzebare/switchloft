@@ -21,9 +21,9 @@
 //! the minute to end; while it isn't, none (R5). The policy's own calls go
 //! through a client without the tap, so they never set it off again. A call
 //! that fails with a network or server error is tried once more after
-//! [`RETRY_AFTER`], then logged (R6). One that the server turns down (4xx,
-//! such as WhatsApp's 463 and 475) is only logged: it would be turned down
-//! again.
+//! [`RETRY_AFTER`], then logged (R6). Any other failure is only logged: a
+//! 4xx or a 501 would get the same answer again, and WhatsApp's 463 and 475
+//! are never retried automatically, whatever status WAHA gives them.
 //!
 //! Only a WORKING session is ever told (R2): a request heard for a session
 //! that isn't WORKING is followed by nothing, and a session that stopped
