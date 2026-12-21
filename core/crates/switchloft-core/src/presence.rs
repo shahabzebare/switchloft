@@ -22,6 +22,10 @@
 //! through a client without the tap, so they never set it off again. A call
 //! that fails is tried once more after [`RETRY_AFTER`], then logged (R6).
 //!
+//! Only a WORKING session is ever told (R2): a request heard for a session
+//! that isn't WORKING is followed by nothing, and a session that stopped
+//! while its call waited for the retry isn't called again.
+//!
 //! [`KEEP_PHONE_NOTIFICATIONS`] and [`ONLINE_ON_FOCUS`] are read from the
 //! store each time the policy decides, so a change counts at once.
 //!
@@ -435,6 +439,10 @@ impl Task {
                 offline.insert(session);
             }
         }
+        // Only a WORKING session is told (R2). The tap hears a request
+        // whatever its answer: also one for a session that isn't WORKING,
+        // or that stopped since, as `changed` says.
+        offline.retain(|session| working.contains(session));
         if offline.is_empty() || !self.setting(KEEP_PHONE_NOTIFICATIONS, true).await {
             return;
         }
@@ -446,7 +454,13 @@ impl Task {
     /// Tells the session, in a task of its own.
     fn set(&mut self, session: SessionKey, shown: Shown) {
         let busy = Busy::new(&self.signals);
-        let send = send(busy, self.servers.clone(), session, shown);
+        let send = send(
+            busy,
+            self.store.clone(),
+            self.servers.clone(),
+            session,
+            shown,
+        );
         self.sends.spawn(send.in_current_span());
     }
 
@@ -485,10 +499,11 @@ impl Task {
 }
 
 /// Tells one session `shown`, and once more after [`RETRY_AFTER`] if that
-/// fails (R6). The client has no tap: the policy's own calls must never set
-/// it off again (R5). It is busy while it decides or a request is on its
-/// way, not while it waits for the retry.
-async fn send(busy: Busy, servers: WeakServers, session: SessionKey, shown: Shown) {
+/// fails (R6), unless the store says by then that the session isn't WORKING
+/// (R2). The client has no tap: the policy's own calls must never set it off
+/// again (R5). It is busy while it decides or a request is on its way, not
+/// while it waits for the retry.
+async fn send(busy: Busy, store: Store, servers: WeakServers, session: SessionKey, shown: Shown) {
     let server = session.server;
     let Some(client) = client(&servers, server).await else {
         tracing::debug!(%server, "the server has no connection to tell the presence through");
@@ -503,8 +518,25 @@ async fn send(busy: Busy, servers: WeakServers, session: SessionKey, shown: Show
     drop(busy);
     tokio::time::sleep(RETRY_AFTER).await;
     let _busy = Busy::new(&signals);
+    if !is_working(&store, &session).await {
+        tracing::debug!(%server, ?shown, "the session is not WORKING any more: no retry");
+        return;
+    }
     if let Err(error) = client.set_presence(&session.name, &presence).await {
         tracing::warn!(%server, ?shown, %error, "the presence was not set");
+    }
+}
+
+/// Whether the store has `session`, WORKING, now. Not when the store can't
+/// be read, like [`Task::working`].
+async fn is_working(store: &Store, session: &SessionKey) -> bool {
+    let key = session.clone();
+    match store.read(move |conn| sessions::get(conn, &key)).await {
+        Ok(found) => found.is_some_and(|session| session.status == SessionStatus::Working),
+        Err(error) => {
+            tracing::warn!(%error, "the session was not read");
+            false
+        }
     }
 }
 
