@@ -151,12 +151,23 @@ pub(crate) struct Signals {
 struct Heard {
     /// The sessions whose requests reached WhatsApp (R3).
     reached: HashSet<SessionKey>,
-    /// The sessions whose status changed: whether they are WORKING now.
-    changed: HashMap<SessionKey, bool>,
+    /// How the sessions came to WORKING and left it.
+    turns: Turns,
     /// Whether each session was WORKING as the events last said, so only a
     /// change wakes the policy. WAHA says WORKING again whenever a
     /// restriction changes.
     known: HashMap<SessionKey, bool>,
+}
+
+/// How sessions turned WORKING and left it since the policy last looked.
+/// Every change counts, not only the last status: a session that fails and
+/// works again in between turned WORKING again, and gets its offline (R3).
+#[derive(Default)]
+struct Turns {
+    /// The sessions that left WORKING, at least once.
+    left: HashSet<SessionKey>,
+    /// The sessions whose last change was to WORKING.
+    turned: HashSet<SessionKey>,
 }
 
 impl Signals {
@@ -198,7 +209,13 @@ impl Signals {
         if heard.known.insert(session.clone(), is_working) == Some(is_working) {
             return;
         }
-        heard.changed.insert(session.clone(), is_working);
+        let turns = &mut heard.turns;
+        if is_working {
+            turns.turned.insert(session.clone());
+        } else {
+            turns.turned.remove(session);
+            turns.left.insert(session.clone());
+        }
         drop(heard);
         self.notify.notify_one();
     }
@@ -237,11 +254,11 @@ impl Signals {
     }
 
     /// Takes what was heard: the sessions whose requests reached WhatsApp,
-    /// and the changed statuses.
-    fn take(&self) -> (HashSet<SessionKey>, HashMap<SessionKey, bool>) {
+    /// and how sessions turned WORKING and left it.
+    fn take(&self) -> (HashSet<SessionKey>, Turns) {
         let mut heard = self.heard();
         let reached = std::mem::take(&mut heard.reached);
-        (reached, std::mem::take(&mut heard.changed))
+        (reached, std::mem::take(&mut heard.turns))
     }
 }
 
@@ -430,21 +447,24 @@ impl Task {
     /// WhatsApp, and for a session that turned WORKING (R3). In use, what
     /// was heard doesn't matter.
     async fn on_heard(&mut self) {
-        let (reached, changed) = self.signals.take();
+        let (reached, turns) = self.signals.take();
         let Mode::Idle { working, .. } = &mut self.mode else {
             return;
         };
         let mut offline = reached;
-        for (session, is_working) in changed {
-            if !is_working {
-                working.remove(&session);
-            } else if working.insert(session.clone()) {
+        // Left first, then turned: one that left and came back is WORKING
+        // anew.
+        for session in &turns.left {
+            working.remove(session);
+        }
+        for session in turns.turned {
+            if working.insert(session.clone()) {
                 offline.insert(session);
             }
         }
         // Only a WORKING session is told (R2). The tap hears a request
         // whatever its answer: also one for a session that isn't WORKING,
-        // or that stopped since, as `changed` says.
+        // or that stopped since, as `turns` says.
         offline.retain(|session| working.contains(session));
         if offline.is_empty() || !self.setting(KEEP_PHONE_NOTIFICATIONS, true).await {
             return;
