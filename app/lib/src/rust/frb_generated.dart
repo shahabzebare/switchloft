@@ -104,7 +104,7 @@ abstract class RustLibApi extends BaseApi {
     required SessionFilter filter,
   });
 
-  Future<void> crateApiWindowNoteUserInput();
+  void crateApiWindowNoteUserInput();
 
   Future<void> crateApiServersRemoveServer({required String id});
 
@@ -122,7 +122,7 @@ abstract class RustLibApi extends BaseApi {
     required String valueJson,
   });
 
-  Future<void> crateApiWindowSetWindowFocus({required bool focused});
+  void crateApiWindowSetWindowFocus({required bool focused});
 
   Future<void> crateApiLifecycleSetWindowState({
     required bool visible,
@@ -364,17 +364,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "list_sessions", argNames: ["filter"]);
 
   @override
-  Future<void> crateApiWindowNoteUserInput() {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
+  void crateApiWindowNoteUserInput() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 8,
-            port: port_,
-          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -518,18 +513,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<void> crateApiWindowSetWindowFocus({required bool focused}) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
+  void crateApiWindowSetWindowFocus({required bool focused}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_bool(focused, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 13,
-            port: port_,
-          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,

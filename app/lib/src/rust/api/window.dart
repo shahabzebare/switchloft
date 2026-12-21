@@ -14,7 +14,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 ///
 /// # Errors
 /// `NotInitialized` before `init` has finished.
-Future<void> setWindowFocus({required bool focused}) =>
+void setWindowFocus({required bool focused}) =>
     RustLib.instance.api.crateApiWindowSetWindowFocus(focused: focused);
 
 /// Says that the user typed, clicked or scrolled in the window. Call it at
@@ -22,5 +22,4 @@ Future<void> setWindowFocus({required bool focused}) =>
 ///
 /// # Errors
 /// `NotInitialized` before `init` has finished.
-Future<void> noteUserInput() =>
-    RustLib.instance.api.crateApiWindowNoteUserInput();
+void noteUserInput() => RustLib.instance.api.crateApiWindowNoteUserInput();

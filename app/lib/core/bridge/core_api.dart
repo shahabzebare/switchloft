@@ -91,12 +91,19 @@ class RustCoreApi implements CoreApi {
   Future<void> setWindowState({required bool visible, ChatRef? focusedChat}) =>
       rust.setWindowState(visible: visible, focusedChat: focusedChat);
 
+  // These two are synchronous in the core, so they reach it in the order
+  // they are made: a blur and the focus right after it never swap (spec
+  // M3-19, R1). The call is made before this returns; an error comes as
+  // the returned future's.
   @override
-  Future<void> setWindowFocus(bool focused) =>
-      rust.setWindowFocus(focused: focused);
+  Future<void> setWindowFocus(bool focused) async {
+    rust.setWindowFocus(focused: focused);
+  }
 
   @override
-  Future<void> noteUserInput() => rust.noteUserInput();
+  Future<void> noteUserInput() async {
+    rust.noteUserInput();
+  }
 
   @override
   Future<ServerDto> addServer(AddServerInput input) =>

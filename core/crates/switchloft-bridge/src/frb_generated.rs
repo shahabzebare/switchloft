@@ -296,16 +296,15 @@ fn wire__crate__api__sessions__list_sessions_impl(
     )
 }
 fn wire__crate__api__window__note_user_input_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
             debug_name: "note_user_input",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
         },
         move || {
             let message = unsafe {
@@ -318,15 +317,10 @@ fn wire__crate__api__window__note_user_input_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             deserializer.end();
-            move |context| async move {
-                transform_result_sse::<_, crate::dto::BridgeError>(
-                    (move || async move {
-                        let output_ok = crate::api::window::note_user_input().await?;
-                        std::result::Result::Ok(output_ok)
-                    })()
-                    .await,
-                )
-            }
+            transform_result_sse::<_, crate::dto::BridgeError>((move || {
+                let output_ok = crate::api::window::note_user_input()?;
+                std::result::Result::Ok(output_ok)
+            })())
         },
     )
 }
@@ -479,16 +473,15 @@ fn wire__crate__api__settings__set_setting_impl(
     )
 }
 fn wire__crate__api__window__set_window_focus_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
             debug_name: "set_window_focus",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
         },
         move || {
             let message = unsafe {
@@ -502,15 +495,10 @@ fn wire__crate__api__window__set_window_focus_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_focused = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
-            move |context| async move {
-                transform_result_sse::<_, crate::dto::BridgeError>(
-                    (move || async move {
-                        let output_ok = crate::api::window::set_window_focus(api_focused).await?;
-                        std::result::Result::Ok(output_ok)
-                    })()
-                    .await,
-                )
-            }
+            transform_result_sse::<_, crate::dto::BridgeError>((move || {
+                let output_ok = crate::api::window::set_window_focus(api_focused)?;
+                std::result::Result::Ok(output_ok)
+            })())
         },
     )
 }
@@ -2247,12 +2235,10 @@ fn pde_ffi_dispatcher_primary_impl(
         5 => wire__crate__api__lifecycle__init_app_impl(port, ptr, rust_vec_len, data_len),
         6 => wire__crate__api__servers__list_servers_impl(port, ptr, rust_vec_len, data_len),
         7 => wire__crate__api__sessions__list_sessions_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__window__note_user_input_impl(port, ptr, rust_vec_len, data_len),
         9 => wire__crate__api__servers__remove_server_impl(port, ptr, rust_vec_len, data_len),
         10 => wire__crate__api__sessions__session_action_impl(port, ptr, rust_vec_len, data_len),
         11 => wire__crate__api__sessions__session_detail_impl(port, ptr, rust_vec_len, data_len),
         12 => wire__crate__api__settings__set_setting_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__window__set_window_focus_impl(port, ptr, rust_vec_len, data_len),
         14 => wire__crate__api__lifecycle__set_window_state_impl(port, ptr, rust_vec_len, data_len),
         15 => wire__crate__api__spike__spike_first_pk_on_or_after_impl(
             port,
@@ -2281,6 +2267,8 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
+        8 => wire__crate__api__window__note_user_input_impl(ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__window__set_window_focus_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
