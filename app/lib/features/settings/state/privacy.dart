@@ -69,13 +69,22 @@ class PrivacySettingsNotifier extends _$PrivacySettingsNotifier {
   @override
   PrivacySettings build() => ref.watch(startupSettingsProvider).privacy;
 
+  /// For each switch's key, the value it had before its first turn here,
+  /// then the value of each write that went through: what the store holds.
+  final Map<String, bool> _stored = {};
+
+  /// For each switch's key, how many turns there were.
+  final Map<String, int> _turns = {};
+
   /// The user turned "Keep phone notifications" on or off: the switch moves
   /// at once, and the value is stored. Throws the core's `BridgeError` when
-  /// it can't be stored; the switch goes back then, because the core goes by
-  /// the stored value.
+  /// it can't be stored; the switch goes back to the stored value then,
+  /// because the core goes by it, unless a later turn of the switch is on
+  /// its way: the store gets that one next.
   Future<void> setKeepPhoneNotifications(bool keep) => _store(
     SettingKeys.keepPhoneNotifications,
     keep,
+    (settings) => settings.keepPhoneNotifications,
     (settings, value) => settings.copyWith(keepPhoneNotifications: value),
   );
 
@@ -84,19 +93,28 @@ class PrivacySettingsNotifier extends _$PrivacySettingsNotifier {
   Future<void> setOnlineOnFocus(bool online) => _store(
     SettingKeys.onlineOnFocus,
     online,
+    (settings) => settings.onlineOnFocus,
     (settings, value) => settings.copyWith(onlineOnFocus: value),
   );
 
+  /// Writes run one at a time, in order (see `SettingsRepository.write`), so
+  /// when a write ends, every earlier one has ended too, and [_stored] holds
+  /// the value from before this write.
   Future<void> _store(
     String key,
     bool value,
+    bool Function(PrivacySettings settings) read,
     PrivacySettings Function(PrivacySettings settings, bool value) apply,
   ) async {
+    final before = _stored.putIfAbsent(key, () => read(state));
+    final turn = (_turns[key] ?? 0) + 1;
+    _turns[key] = turn;
     state = apply(state, value);
     try {
       await ref.read(settingsRepositoryProvider).write(key, value);
+      _stored[key] = value;
     } on Object {
-      state = apply(state, !value);
+      if (_turns[key] == turn) state = apply(state, _stored[key] ?? before);
       rethrow;
     }
   }
