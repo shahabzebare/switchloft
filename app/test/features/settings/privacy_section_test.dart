@@ -35,7 +35,7 @@ const _diskFull = BridgeError(code: ErrorCode.store, message: 'disk full');
 class _FlakyCore extends FakeCoreApi {
   _FlakyCore(this.failures);
 
-  final List<BridgeError?> failures;
+  final List<Object?> failures;
 
   @override
   Future<void> setSetting(String key, String valueJson) async {
@@ -205,6 +205,24 @@ void main() {
     expect(_isOn(tester, _keep), isTrue, reason: 'the core goes by the store');
     expect(core.settings, isEmpty);
     expect(find.text(_en.settingsPrivacySaveFailed), findsOneWidget);
+  });
+
+  testWidgets('a write that fails with something other than the core\'s '
+      'error goes back too, and the message says so', (tester) async {
+    final logged = <String>[];
+    final print = debugPrint;
+    debugPrint = (message, {wrapWidth}) => logged.add('$message');
+    addTearDown(() => debugPrint = print);
+    final core = _FlakyCore([StateError('what the error says')]);
+    await _open(tester, core);
+    await tester.tap(_keep);
+    await tester.pumpAndSettle();
+    expect(_isOn(tester, _keep), isTrue, reason: 'the core goes by the store');
+    expect(core.settings, isEmpty);
+    expect(find.text(_en.settingsPrivacySaveFailed), findsOneWidget);
+    expect(logged, hasLength(1));
+    expect(logged.single, contains('StateError'));
+    expect(logged.single, isNot(contains('what the error says')));
   });
 
   group('two quick turns of a switch, while a write fails, leave it showing '
