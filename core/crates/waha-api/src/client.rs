@@ -108,12 +108,20 @@ pub struct ClientConfig {
 /// It runs on the task that sent the request, also while that task is
 /// dropped: it must return at once and never panic.
 #[derive(Clone)]
-pub struct WhatsAppTap(Arc<dyn Fn(&str, &'static EndpointSpec) + Send + Sync>);
+pub struct WhatsAppTap(Arc<Hear>);
+
+/// What a [`WhatsAppTap`] calls: the session's name, and the endpoint.
+type Hear = dyn Fn(&str, &'static EndpointSpec) + Send + Sync;
 
 impl WhatsAppTap {
     /// A tap that calls `hear` with the session's name and the endpoint.
     pub fn new(hear: impl Fn(&str, &'static EndpointSpec) + Send + Sync + 'static) -> Self {
         Self(Arc::new(hear))
+    }
+
+    /// Tells the tap about a request.
+    pub(crate) fn hear(&self, session: &str, endpoint: &'static EndpointSpec) {
+        (self.0)(session, endpoint);
     }
 }
 
@@ -217,6 +225,8 @@ pub(crate) enum ResponseRule {
 #[derive(Clone)]
 pub struct WahaClient {
     inner: Arc<Inner>,
+    /// Whether the tap hears this client's requests ([`WahaClient::without_tap`]).
+    tapped: bool,
 }
 
 struct Inner {
@@ -228,6 +238,7 @@ struct Inner {
     retry: RetryPolicy,
     limiters: Limiters,
     server_version: RwLock<Option<WahaVersion>>,
+    tap: Option<WhatsAppTap>,
 }
 
 impl fmt::Debug for WahaClient {
@@ -281,7 +292,9 @@ impl WahaClient {
                 retry: config.retry,
                 limiters: Limiters::new(config.server_rate, config.session_rate),
                 server_version: RwLock::new(None),
+                tap: config.whatsapp_tap,
             }),
+            tapped: true,
         })
     }
 
@@ -290,7 +303,15 @@ impl WahaClient {
     /// which must not set it off again (spec M3-19, R5).
     #[must_use]
     pub fn without_tap(&self) -> Self {
-        self.clone()
+        Self {
+            inner: Arc::clone(&self.inner),
+            tapped: false,
+        }
+    }
+
+    /// The tap, when it hears this client's requests.
+    pub(crate) fn tap(&self) -> Option<&WhatsAppTap> {
+        self.inner.tap.as_ref().filter(|_| self.tapped)
     }
 
     /// Records the server's version, for the version rules in endpoint

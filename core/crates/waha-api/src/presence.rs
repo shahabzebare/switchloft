@@ -10,9 +10,14 @@ use crate::models::send::chat_id;
 use crate::sessions::session_scope;
 use crate::{ApiError, EndpointSpec, WahaClient};
 
+// Both reach WhatsApp (spec M3-19, R3). The presence policy sends its own
+// online and offline through a client without the tap.
 endpoints! {
-    SET = EndpointSpec::new(Method::POST, "/api/{session}/presence").request::<Presence>();
-    SUBSCRIBE = EndpointSpec::new(Method::POST, "/api/{session}/presence/{chatId}/subscribe");
+    SET = EndpointSpec::new(Method::POST, "/api/{session}/presence")
+        .request::<Presence>()
+        .reaches_whatsapp();
+    SUBSCRIBE = EndpointSpec::new(Method::POST, "/api/{session}/presence/{chatId}/subscribe")
+        .reaches_whatsapp();
 }
 
 /// What the session shows to others. Online and offline are for the whole

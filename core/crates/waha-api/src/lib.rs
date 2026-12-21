@@ -13,6 +13,11 @@
 //! [`EndpointSpec`], and build every request from it. [`ENDPOINTS`] lists them
 //! all, and the contract test compares the list with WAHA's OpenAPI document.
 //! Every dynamic path segment is escaped, so that `@` becomes `%40`.
+//!
+//! Each entry says whether its requests make WAHA talk to WhatsApp
+//! ([`ReachesWhatsApp`]), which shows the account online for 90 s. A
+//! [`WhatsAppTap`] hears each such request, so the core's presence policy can
+//! act on it without the callers knowing (spec M3-19).
 
 #![warn(missing_docs)]
 
