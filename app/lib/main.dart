@@ -36,9 +36,10 @@ Future<void> runSwitchloft({
 ///
 /// The stored theme and language are read after `init` and before the first
 /// frame, so the app never shows the wrong theme or direction first (spec
-/// M1-19, R4). The privacy switches are read with them (spec M3-19, R7). If the core didn't start, both are as the system is, and the
-/// app shows why it didn't. The app tells [activity] about the user's input;
-/// without one it makes its own.
+/// M1-19, R4). The privacy switches are read with them (spec M3-19, R7). If
+/// the core didn't start, theme and language are as the system is, the
+/// privacy switches are their defaults, and the app shows why it didn't. The
+/// app tells [activity] about the user's input; without one it makes its own.
 Future<Widget> startSwitchloft(
   CoreApi core,
   InitConfig config, {
