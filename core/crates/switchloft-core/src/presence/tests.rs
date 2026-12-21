@@ -1,10 +1,12 @@
 //! The presence policy against two `waha-mock` servers, a real `store.db` and
 //! keys in memory (spec M3-19, AC1 to AC5).
 //!
-//! The clock is tokio's. It is paused once the servers are added, and from
-//! then on only `advance` moves it. While a request is on its way the test
-//! keeps the runtime busy ([`spin`]), so that the paused clock never jumps
-//! to the next timer by itself. Nothing sleeps.
+//! The clock is tokio's, paused from the start: only `advance` moves it.
+//! Whenever the test waits, also while it sets up, it keeps the runtime busy
+//! ([`spin`]), so the paused clock never jumps to the next timer by itself
+//! while a request is on its way. Paused from the start, every instant falls
+//! on tokio's 1 ms timer tick, so a deadline 60 s away fires after exactly
+//! 60 s of `advance`. Nothing sleeps.
 
 use std::future::{Future, poll_fn};
 use std::io;
@@ -142,13 +144,14 @@ struct Harness {
 }
 
 impl Harness {
-    /// The core and its servers, connected, with the clock paused.
+    /// The core and its servers, connected. The test's clock must be paused
+    /// from its start.
     async fn new() -> Self {
         let dir = TempDir::new();
-        let started = tokio::time::timeout(WAIT, App::start(&dir.0, Keys::in_memory()));
-        let (app, events) = started.await.expect("in time").expect("starts");
+        let started = spin("the core starts", App::start(&dir.0, Keys::in_memory())).await;
+        let (app, events) = started.expect("starts");
         drain(events);
-        let mocks = [mock().await, mock().await];
+        let mocks = [spin("a mock", mock()).await, spin("a mock", mock()).await];
         let mut servers = Vec::new();
         for mock in &mocks {
             let add = AddServer::new(
@@ -166,7 +169,6 @@ impl Harness {
             let connected = || app.servers().state(server) == Some(ServerState::Connected);
             until("the socket", connected).await;
         }
-        tokio::time::pause();
         // The minute starts now.
         app.set_window_focus(true);
         let harness = Self {
@@ -190,6 +192,44 @@ impl Harness {
             calls(first).len() > before[0] && calls(second).len() > before[1]
         })
         .await;
+        settle(&self.app).await;
+    }
+
+    /// Waits until the socket of the server at `index` is open again, and
+    /// the server has answered the resync that follows, after a jump of the
+    /// paused clock longer than the socket's idle timeout (20 s): the socket
+    /// heard nothing for that long, so it drops, and opens again after a
+    /// pause. The clock moves on in steps of 100 ms meanwhile. Only call it
+    /// while the app is idle, when the policy has no deadline.
+    async fn reconnect(&self, index: usize) {
+        let (server, mock) = (self.servers[index], &self.mocks[index]);
+        let sockets = || mock.requests().iter().filter(|r| r.path == "/ws").count();
+        let before = sockets();
+        // The list after the new socket's upgrade has its answer.
+        let resynced = || {
+            let requests = mock.requests();
+            let upgrades = requests.iter().filter(|r| r.path == "/ws").count();
+            let last = requests.iter().rposition(|r| r.path == "/ws");
+            let after = last.map_or(&requests[..0], |last| &requests[last..]);
+            upgrades > before
+                && after
+                    .iter()
+                    .any(|r| r.path == "/api/sessions" && r.status.is_some())
+        };
+        let connected = || self.app.servers().state(server) == Some(ServerState::Connected);
+        until("the socket drops", || !connected()).await;
+        spin("the socket opens again", async {
+            while !connected() {
+                for _ in 0..64 {
+                    tokio::task::yield_now().await;
+                }
+                if !connected() {
+                    tokio::time::advance(Duration::from_millis(100)).await;
+                }
+            }
+        })
+        .await;
+        until("the resync", resynced).await;
         settle(&self.app).await;
     }
 
@@ -254,7 +294,7 @@ async fn input_while_blurred_does_not_keep_the_app_in_use() {
 /// AC1 (R1, R2, R5): blurred for 59 s, nothing; at 60 s one offline for each
 /// WORKING session; then nothing for half an hour. The policy's own calls
 /// don't set it off again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_blurred_window_sends_offline_once_after_a_minute() {
     let harness = Harness::new().await;
     let [first, second] = &harness.mocks;
@@ -275,7 +315,7 @@ async fn a_blurred_window_sends_offline_once_after_a_minute() {
 
 /// AC2 (R2): input at 50 s starts the minute again, so nothing goes at
 /// 60 s, and the offline goes at 110 s. A STOPPED session gets none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn input_starts_the_minute_again_and_a_stopped_session_gets_nothing() {
     let harness = Harness::new().await;
     let [first, second] = &harness.mocks;
@@ -297,7 +337,7 @@ async fn input_starts_the_minute_again_and_a_stopped_session_gets_nothing() {
 
 /// AC3 (R3): while the app is not in use, a read for a session of the first
 /// server is followed by one offline for that session only.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn while_idle_a_read_is_followed_by_one_offline_for_its_session_only() {
     let harness = Harness::new().await;
     let [first, second] = &harness.mocks;
@@ -313,11 +353,12 @@ async fn while_idle_a_read_is_followed_by_one_offline_for_its_session_only() {
 /// AC3 (R3, R5): a session that turns WORKING while the app is not in use
 /// gets one offline. WAHA says WORKING again when a restriction changes:
 /// that is not a new trigger.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_session_that_turns_working_while_idle_gets_one_offline() {
     let harness = Harness::new().await;
     let [first, second] = &harness.mocks;
     harness.go_idle().await;
+    harness.reconnect(1).await;
     second
         .start_scenario(STOPPED_SESSION, Scenario::Restricted)
         .expect("starts");
@@ -357,7 +398,7 @@ async fn a_session_that_turns_working_while_idle_gets_one_offline() {
 
 /// AC4 (R4): back from idle, the window's focus sends online only once the
 /// setting is on. Input after idle does the same.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn focus_sends_online_only_when_the_setting_is_on() {
     let harness = Harness::new().await;
     let [first, second] = &harness.mocks;
@@ -390,7 +431,7 @@ async fn focus_sends_online_only_when_the_setting_is_on() {
 
 /// R2, R3: with the setting off nothing is sent, also after a read. The
 /// stored value counts at once, without a restart.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn nothing_is_sent_while_phone_notifications_are_not_kept() {
     let harness = Harness::new().await;
     let [first, second] = &harness.mocks;
@@ -411,7 +452,7 @@ async fn nothing_is_sent_while_phone_notifications_are_not_kept() {
 
 /// AC5 (R6): a mock that answers 500, then 201, gets exactly two requests,
 /// the second 5 s after the first.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_presence_call_is_tried_again_once_after_five_seconds() {
     let harness = Harness::new().await;
     let [first, second] = &harness.mocks;
@@ -440,7 +481,7 @@ async fn a_failed_presence_call_is_tried_again_once_after_five_seconds() {
 
 /// R6: after the retry fails too, the policy gives up and says so in the
 /// log, once, with the server.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_presence_call_that_fails_twice_is_given_up_and_logged() {
     let log = Log::default();
     let _logging = tracing::subscriber::set_default(

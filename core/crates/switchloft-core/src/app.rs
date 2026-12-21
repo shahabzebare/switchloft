@@ -5,8 +5,10 @@
 //! capability registry, the normalizer, ingest and the servers with their
 //! sockets, whose events ingest stores (spec M3-04), and whom ingest asks for
 //! the messages that patches wait for (spec M3-05). Ingest counts unread
-//! messages as it stores them, by what the window shows (spec M3-07). It
-//! returns the one channel that says what changed ([`UiEvent`]).
+//! messages as it stores them, by what the window shows (spec M3-07). The
+//! presence policy keeps the user's phone notifying while the app isn't
+//! used (spec M3-19). It returns the one channel that says what changed
+//! ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
 //! gives one back. A session's stored config, which can hold a proxy password,
@@ -31,8 +33,8 @@ use waha_ws::WsOutput;
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
 use crate::events::{Changes, ChatRef, SessionView, UiEvent};
 use crate::normalize::Normalizer;
-use crate::presence::PresencePolicy;
-use crate::servers::{ServerOutput, Servers};
+use crate::presence::{PresencePolicy, Signals};
+use crate::servers::{ServerOutput, Servers, Taps};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
 };
@@ -209,15 +211,24 @@ impl App {
         tracing::debug!(forgotten, "the marks of deleted sessions are forgotten");
         let caps = Arc::new(Caps::new());
         let (sender, events) = mpsc::channel(EVENT_CAPACITY);
+        // The presence policy hears which sessions are WORKING from the
+        // events, and each request that reaches WhatsApp from the clients'
+        // taps (spec M3-19).
+        let signals = Signals::new();
         // One order for the events of every writer (see `Changes`): ingest
         // and the resets, merges, and the sessions of every server.
-        let changes = Changes::new(store.clone(), sender);
+        let changes = Changes::watched(store.clone(), sender, signals.watcher());
         let normalizer = Normalizer::with_changes(changes.clone());
+        let taps: Taps = {
+            let signals = Arc::clone(&signals);
+            Arc::new(move |server| signals.tap(server))
+        };
         let (servers, outputs) = Servers::sharing(
             changes.clone(),
             keys.0,
             Arc::clone(&caps),
             normalizer.clone(),
+            taps,
         );
         // The counters go by what the window shows (spec M3-07). Ingest asks
         // the servers for the messages that patches wait for (spec M3-05).
@@ -233,7 +244,7 @@ impl App {
         );
         tokio::spawn(feed(outputs, ingest).in_current_span());
         servers.load_caps().await;
-        let presence = PresencePolicy::start();
+        let presence = PresencePolicy::start(signals, store.clone(), servers.downgrade());
         let app = Self {
             store,
             changes,

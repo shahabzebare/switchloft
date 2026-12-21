@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use serde_json::json;
@@ -651,14 +652,30 @@ fn presence_calls(mock: &MockHandle) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Keeps the runtime busy until `done` holds, so that a paused clock never
-/// moves by itself while a request is on its way.
-async fn spin_until(what: &str, mut done: impl FnMut() -> bool) {
+/// Drives `future` to its end while the runtime never parks, so that a
+/// paused clock stays where it is: tokio moves a paused clock to the next
+/// timer whenever the runtime has nothing to run, also while a socket waits.
+async fn spin<T>(what: &str, future: impl Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
     let started = std::time::Instant::now();
-    while !done() {
+    loop {
+        let polled = std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await;
+        if let Poll::Ready(value) = polled {
+            return value;
+        }
         assert!(started.elapsed() < WAIT, "timed out: {what}");
         tokio::task::yield_now().await;
     }
+}
+
+/// [`spin`] until `done` holds.
+async fn spin_until(what: &str, mut done: impl FnMut() -> bool) {
+    spin(what, async {
+        while !done() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
 }
 
 /// Spec M3-19, R1: what Dart says about the window's focus and the user's
@@ -666,15 +683,22 @@ async fn spin_until(what: &str, mut done: impl FnMut() -> bool) {
 /// window doesn't start the minute again, so the offline goes a minute after
 /// the blur. The focus and the input do: after idle, with
 /// `privacy.online_on_focus` on, each of them sends online.
-#[tokio::test]
+///
+/// The clock is paused from the start, and the test never lets the runtime
+/// park, so only `advance` moves it.
+#[tokio::test(start_paused = true)]
 async fn the_window_focus_and_input_reach_the_presence_policy() {
     let dir = TempDir::new();
-    let mock = mock().await;
-    let (bridge, _stream, _session) = with_mock(&dir, &mock).await;
+    let mock = spin("the mock", mock()).await;
+    let bridge = Bridge::new();
+    let init = bridge.init(dir.config(), Keys::in_memory(), no_logs);
+    spin("init", init).await.expect("starts");
     let core = bridge.core().expect("runs");
+    spin("the add", core.add_server(add(&mock)))
+        .await
+        .expect("adds");
     let on = core.set_setting("privacy.online_on_focus".to_owned(), "true".to_owned());
-    within("the setting", on).await.expect("stores");
-    tokio::time::pause();
+    spin("the setting", on).await.expect("stores");
     let offline = (SESSION.to_owned(), "offline".to_owned());
     let online = (SESSION.to_owned(), "online".to_owned());
 
