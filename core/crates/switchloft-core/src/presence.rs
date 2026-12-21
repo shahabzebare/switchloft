@@ -577,7 +577,7 @@ async fn is_working(store: &Store, session: &SessionKey) -> bool {
     match store.read(move |conn| sessions::get(conn, &key)).await {
         Ok(found) => found.is_some_and(|session| session.status == SessionStatus::Working),
         Err(error) => {
-            tracing::warn!(%error, "the session was not read");
+            tracing::warn!(server = %session.server, %error, "the session was not read");
             false
         }
     }
