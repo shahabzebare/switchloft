@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 
 use serde_json::{Value, json};
+use switchloft_store::STORE_FILE_NAME;
 use tokio::sync::mpsc;
 use tracing_subscriber::fmt::MakeWriter;
 use waha_mock::seed::{ENGLISH_CHAT, SESSION, STOPPED_SESSION};
@@ -262,6 +263,13 @@ impl Harness {
     async fn set(&self, key: &str, value: bool) {
         let stored = self.app.set_setting(key.to_owned(), json!(value));
         spin("the setting", stored).await.expect("stored");
+    }
+
+    /// A second connection to the core's `store.db`.
+    fn sql(&self) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open(self._dir.0.join(STORE_FILE_NAME)).expect("opens");
+        conn.busy_timeout(WAIT).expect("sets the timeout");
+        conn
     }
 }
 
@@ -743,6 +751,49 @@ async fn a_presence_call_that_fails_twice_is_given_up_and_logged() {
     assert!(given_up[0].contains("WARN"), "{text}");
     assert!(
         given_up[0].contains(&harness.servers[0].to_string()),
+        "{text}"
+    );
+}
+
+/// R2, R6: when the store can't say whether the session is still WORKING,
+/// the retry doesn't go, and the log says so, with the server.
+#[tokio::test(start_paused = true)]
+async fn a_retry_whose_session_cannot_be_read_is_dropped_and_logged_with_the_server() {
+    let log = Log::default();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(log.clone())
+            .finish(),
+    );
+    let harness = Harness::new().await;
+    let [first, _] = &harness.mocks;
+    first
+        .fault("/api/{session}/presence", Fault::status(500))
+        .expect("a fault");
+    harness.app.set_window_focus(false);
+    advance(&harness.app, IDLE).await;
+    until("the first call", || calls(first).len() == 1).await;
+    // The store can't read the sessions any more.
+    harness
+        .sql()
+        .execute_batch("ALTER TABLE sessions RENAME TO sessions_away")
+        .expect("renames");
+    advance(&harness.app, RETRY_AFTER).await;
+    let statuses: Vec<_> = calls(first)
+        .into_iter()
+        .map(|(_, _, status)| status)
+        .collect();
+    assert_eq!(statuses, [Some(500)], "no retry");
+
+    let text = log.text();
+    let unread: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("the session was not read"))
+        .collect();
+    assert_eq!(unread.len(), 1, "{text}");
+    assert!(
+        unread[0].contains(&harness.servers[0].to_string()),
         "{text}"
     );
 }
