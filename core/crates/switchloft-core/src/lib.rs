@@ -21,7 +21,7 @@ pub mod app;
 pub mod caps;
 pub mod events;
 pub mod normalize;
-pub mod presence;
+pub(crate) mod presence;
 pub mod servers;
 pub mod sessions;
 pub mod sleep;

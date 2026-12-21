@@ -58,18 +58,18 @@ use crate::servers::WeakServers;
 
 /// How long the window may be blurred, or go without input, before the app
 /// is not in use (R2).
-pub const IDLE: Duration = Duration::from_secs(60);
+pub(crate) const IDLE: Duration = Duration::from_secs(60);
 
 /// How long a failed presence call waits for its one retry (R6).
-pub const RETRY_AFTER: Duration = Duration::from_secs(5);
+pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// The setting that keeps the phone notifying: a JSON bool, `true` when it
 /// was never stored (R2).
-pub const KEEP_PHONE_NOTIFICATIONS: &str = "privacy.keep_phone_notifications";
+pub(crate) const KEEP_PHONE_NOTIFICATIONS: &str = "privacy.keep_phone_notifications";
 
 /// The setting that shows the account online while the window is used: a
 /// JSON bool, `false` when it was never stored (R4).
-pub const ONLINE_ON_FOCUS: &str = "privacy.online_on_focus";
+pub(crate) const ONLINE_ON_FOCUS: &str = "privacy.online_on_focus";
 
 /// What the window has done, as the policy sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
