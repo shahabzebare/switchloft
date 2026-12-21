@@ -37,8 +37,13 @@ class FakeCoreApi implements CoreApi {
   /// What [init] returns.
   final AppInfo appInfo;
 
-  /// What the next call throws, once.
+  /// What the next call throws, once, but for [setWindowFocus] and
+  /// [noteUserInput]: the app makes those on every click, which would use it
+  /// up before the call a test is about.
   BridgeError? nextError;
+
+  /// What the next [setWindowFocus] or [noteUserInput] throws, once.
+  BridgeError? nextWindowError;
 
   /// What [setWindowState] was told, in order.
   final List<({bool visible, ChatRef? focusedChat})> windowStates = [];
@@ -92,11 +97,23 @@ class FakeCoreApi implements CoreApi {
     windowStates.add((visible: visible, focusedChat: focusedChat));
   }
 
-  @override
-  Future<void> setWindowFocus(bool focused) async {}
+  void _failWindowOnce() {
+    final error = nextWindowError;
+    nextWindowError = null;
+    if (error != null) throw error;
+  }
 
   @override
-  Future<void> noteUserInput() async {}
+  Future<void> setWindowFocus(bool focused) async {
+    _failWindowOnce();
+    windowFocus.add(focused);
+  }
+
+  @override
+  Future<void> noteUserInput() async {
+    _failWindowOnce();
+    userInputs++;
+  }
 
   @override
   Future<ServerDto> addServer(AddServerInput input) async {

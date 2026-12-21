@@ -8,6 +8,7 @@ import 'core/bridge/core_providers.dart';
 import 'core/window.dart';
 import 'features/settings/data/licenses.dart';
 import 'features/settings/state/startup_settings.dart';
+import 'platform/window_activity.dart';
 
 Future<void> main() => runSwitchloft();
 
@@ -18,8 +19,15 @@ Future<void> runSwitchloft({
   InitConfig? config,
 }) async {
   WidgetsFlutterBinding.ensureInitialized();
-  final app = await startSwitchloft(core, config ?? initConfigOfThisComputer());
+  final activity = WindowActivity(core);
+  final app = await startSwitchloft(
+    core,
+    config ?? initConfigOfThisComputer(),
+    activity: activity,
+  );
   initWindow();
+  // The window's focus, for the core's presence policy (spec M3-19, R1).
+  watchWindowFocus(activity);
   runApp(app);
 }
 
@@ -28,9 +36,14 @@ Future<void> runSwitchloft({
 ///
 /// The stored theme and language are read after `init` and before the first
 /// frame, so the app never shows the wrong theme or direction first (spec
-/// M1-19, R4). If the core didn't start, both are as the system is, and the
-/// app shows why it didn't.
-Future<Widget> startSwitchloft(CoreApi core, InitConfig config) async {
+/// M1-19, R4). The privacy switches are read with them (spec M3-19, R7). If the core didn't start, both are as the system is, and the
+/// app shows why it didn't. The app tells [activity] about the user's input;
+/// without one it makes its own.
+Future<Widget> startSwitchloft(
+  CoreApi core,
+  InitConfig config, {
+  WindowActivity? activity,
+}) async {
   registerAppLicenses();
   AppInfo? info;
   BridgeError? startError;
@@ -49,6 +62,7 @@ Future<Widget> startSwitchloft(CoreApi core, InitConfig config) async {
       coreStartErrorProvider.overrideWithValue(startError),
       appInfoProvider.overrideWithValue(info),
       startupSettingsProvider.overrideWithValue(startup),
+      if (activity != null) windowActivityProvider.overrideWithValue(activity),
     ],
     child: const SwitchloftApp(),
   );

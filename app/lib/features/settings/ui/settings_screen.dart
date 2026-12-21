@@ -6,6 +6,7 @@ import '../../../core/theme/theme.dart';
 import '../../../core/widgets/empty_state.dart';
 import 'about_section.dart';
 import 'choice_sections.dart';
+import 'privacy_section.dart';
 import 'settings_section.dart';
 
 /// The Settings screen (spec M1-19, R1): the list of sections, and the open
@@ -193,9 +194,9 @@ class _SectionContent extends StatelessWidget {
     final body = switch (section) {
       SettingsSection.appearance => const AppearanceSection(),
       SettingsSection.language => const LanguageSection(),
+      SettingsSection.privacy => const PrivacySection(),
       SettingsSection.about => const AboutSection(),
       SettingsSection.notifications ||
-      SettingsSection.privacy ||
       SettingsSection.storage ||
       SettingsSection.shortcuts => null,
     };

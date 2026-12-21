@@ -92,10 +92,11 @@ class RustCoreApi implements CoreApi {
       rust.setWindowState(visible: visible, focusedChat: focusedChat);
 
   @override
-  Future<void> setWindowFocus(bool focused) async {}
+  Future<void> setWindowFocus(bool focused) =>
+      rust.setWindowFocus(focused: focused);
 
   @override
-  Future<void> noteUserInput() async {}
+  Future<void> noteUserInput() => rust.noteUserInput();
 
   @override
   Future<ServerDto> addServer(AddServerInput input) =>

@@ -60,13 +60,13 @@ void main() {
   test('a core that fails is not an error of the app', () async {
     final core = FakeCoreApi();
     final activity = WindowActivity(core);
-    core.nextError = const BridgeError(
+    core.nextWindowError = const BridgeError(
       code: ErrorCode.notInitialized,
       message: 'init has not finished yet',
     );
     activity.focusChanged(false);
     await pumpEventQueue();
-    core.nextError = const BridgeError(
+    core.nextWindowError = const BridgeError(
       code: ErrorCode.notInitialized,
       message: 'init has not finished yet',
     );

@@ -14,7 +14,8 @@ enum SettingsSection {
   /// A placeholder until #83.
   notifications(Icons.notifications_outlined),
 
-  /// A placeholder until #81 and #82.
+  /// Keep phone notifications, and online on focus (#82). #81 adds read
+  /// receipts.
   privacy(Icons.lock_outline),
 
   /// A placeholder until #75.
@@ -47,8 +48,8 @@ enum SettingsSection {
 
   /// Whether it only says that it comes in a later version (R5).
   bool get isPlaceholder => switch (this) {
-    notifications || privacy || storage || shortcuts => true,
-    appearance || language || about => false,
+    notifications || storage || shortcuts => true,
+    appearance || language || privacy || about => false,
   };
 
   /// The section named [name] in a route, if there is one.

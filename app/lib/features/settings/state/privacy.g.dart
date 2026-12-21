@@ -45,7 +45,7 @@ final class PrivacySettingsNotifierProvider
 }
 
 String _$privacySettingsNotifierHash() =>
-    r'50a274543e54dee9a417578cce669a34d0045f9e';
+    r'60e23fa41a386a6e60983d7b6dfd0825dfae6189';
 
 /// The privacy switches: `privacySettingsProvider`. They start as stored.
 

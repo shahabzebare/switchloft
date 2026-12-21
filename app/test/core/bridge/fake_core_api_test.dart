@@ -78,14 +78,34 @@ void main() {
     expect(core.userInputs, 1);
   });
 
+  test('the window calls have their own next error, so input from a click '
+      "doesn't use up the one a test is about", () async {
+    final core = FakeCoreApi();
+    const error = BridgeError(code: ErrorCode.store, message: 'disk full');
+    core.nextError = error;
+    await core.noteUserInput();
+    await core.setWindowFocus(true);
+    expect(core.userInputs, 1);
+    expect(core.windowFocus, [true]);
+    await expectLater(core.getSettings(), throwsA(error));
+
+    for (final call in <Future<void> Function()>[
+      () => core.setWindowFocus(false),
+      core.noteUserInput,
+    ]) {
+      core.nextWindowError = error;
+      await expectLater(call(), throwsA(error));
+    }
+    expect(core.userInputs, 1);
+    expect(core.windowFocus, [true]);
+  });
+
   test('throws the next error once', () async {
     final core = FakeCoreApi();
     const error = BridgeError(code: ErrorCode.store, message: 'disk full');
     final calls = <Future<Object?> Function()>[
       () => core.init(config),
       () => core.setWindowState(visible: true),
-      () => core.setWindowFocus(true),
-      core.noteUserInput,
       () => core.addServer(add()),
       () => core.updateServer('a', const ServerPatchInput()),
       () => core.removeServer('a'),
@@ -100,8 +120,6 @@ void main() {
       await expectLater(call(), throwsA(error));
     }
     expect(core.settings, isEmpty);
-    expect(core.windowFocus, isEmpty);
-    expect(core.userInputs, 0);
     expect(await core.listServers(), isEmpty);
     await expectLater(
       core.updateServer('gone', const ServerPatchInput(name: 'x')),

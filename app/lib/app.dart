@@ -7,9 +7,12 @@ import 'core/theme/theme.dart';
 import 'core/window.dart';
 import 'features/settings/state/locale.dart';
 import 'features/settings/state/theme_mode.dart';
+import 'platform/window_activity.dart';
 
 /// The Switchloft application widget: the shell's routes in the Switchloft
-/// theme (spec M1-17), in English or Arabic (spec M1-18).
+/// theme (spec M1-17), in English or Arabic (spec M1-18). Every click,
+/// scroll and key press in it is input for the core's presence policy (spec
+/// M3-19, R1).
 ///
 /// It needs a `ProviderScope` above it that sets the core: see
 /// `runSwitchloft`.
@@ -19,6 +22,13 @@ class SwitchloftApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    return UserInputListener(
+      onInput: () => ref.read(windowActivityProvider).userInput(),
+      child: _app(ref),
+    );
+  }
+
+  Widget _app(WidgetRef ref) {
     return MaterialApp.router(
       title: kWindowTitle,
       debugShowCheckedModeBanner: false,
