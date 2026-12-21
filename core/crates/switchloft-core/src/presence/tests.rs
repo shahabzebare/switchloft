@@ -366,6 +366,22 @@ async fn while_idle_a_read_is_followed_by_one_offline_for_its_session_only() {
     assert_eq!(calls(second), [offline(SESSION)], "the other server");
 }
 
+/// R3, R5: while the app is in use (focused, with recent input), a request
+/// that reaches WhatsApp is followed by nothing: the user is there.
+#[tokio::test(start_paused = true)]
+async fn while_in_use_a_read_is_followed_by_nothing() {
+    let harness = Harness::new().await;
+    let [first, second] = &harness.mocks;
+    advance(&harness.app, Duration::from_secs(30)).await;
+    harness.app.note_user_input();
+    harness.read(0).await;
+
+    settle(&harness.app).await;
+    advance(&harness.app, Duration::from_secs(30)).await;
+    assert_eq!(calls(first), [], "the minute started again at 30 s");
+    assert_eq!(calls(second), []);
+}
+
 /// R2, R3: only a WORKING session is ever told. While the app is not in use,
 /// a request for a STOPPED session, which WAHA turns down, is followed by
 /// nothing.
@@ -628,6 +644,36 @@ async fn a_presence_call_answered_463_is_not_tried_again() {
 #[tokio::test(start_paused = true)]
 async fn a_presence_call_answered_475_is_not_tried_again() {
     a_call_turned_down_with(475).await;
+}
+
+/// R4, R6: an offline that waits for its retry has no point once the user
+/// is back: it is dropped. With online on focus off, the focus sends
+/// nothing either.
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_waits_when_the_user_comes_back_is_dropped() {
+    let harness = Harness::new().await;
+    let [first, second] = &harness.mocks;
+    first
+        .fault("/api/{session}/presence", Fault::status(500))
+        .expect("a fault");
+    harness.app.set_window_focus(false);
+    advance(&harness.app, IDLE).await;
+    until("the first calls", || {
+        calls(first).len() == 1 && calls(second).len() == 1
+    })
+    .await;
+    advance(&harness.app, Duration::from_secs(2)).await;
+    harness.app.set_window_focus(true);
+    settle(&harness.app).await;
+
+    // Past the retry's 5 s, and short of the next minute.
+    advance(&harness.app, RETRY_AFTER).await;
+    let statuses: Vec<_> = calls(first)
+        .into_iter()
+        .map(|(_, _, status)| status)
+        .collect();
+    assert_eq!(statuses, [Some(500)], "no retry once the user is back");
+    assert_eq!(calls(second), [offline(SESSION)]);
 }
 
 /// R2, R6: a session that stops while its offline waits for the retry is
