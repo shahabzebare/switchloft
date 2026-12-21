@@ -532,6 +532,57 @@ async fn a_failed_presence_call_is_tried_again_once_after_five_seconds() {
     assert_eq!(calls(second), [offline(SESSION)]);
 }
 
+/// R6: a presence call that the server turns down with `status`, once,
+/// then would answer 201, gets no retry: exactly one request.
+async fn a_call_turned_down_with(status: u16) {
+    let harness = Harness::new().await;
+    let [first, second] = &harness.mocks;
+    first
+        .fault("/api/{session}/presence", Fault::status(status))
+        .expect("a fault");
+    harness.app.set_window_focus(false);
+    advance(&harness.app, IDLE).await;
+    until("the first calls", || {
+        calls(first).len() == 1 && calls(second).len() == 1
+    })
+    .await;
+    advance(&harness.app, RETRY_AFTER).await;
+    advance(&harness.app, Duration::from_secs(30 * 60)).await;
+    let statuses: Vec<_> = calls(first)
+        .into_iter()
+        .map(|(_, _, status)| status)
+        .collect();
+    assert_eq!(statuses, [Some(status)], "no retry after {status}");
+    assert_eq!(calls(second), [offline(SESSION)]);
+}
+
+/// R6: only a failure that can pass within 5 s is tried again. A client
+/// error, such as 422, gets the same answer again: no retry.
+#[tokio::test(start_paused = true)]
+async fn a_presence_call_answered_422_is_not_tried_again() {
+    a_call_turned_down_with(422).await;
+}
+
+/// R6: 429 is a client error too: no retry.
+#[tokio::test(start_paused = true)]
+async fn a_presence_call_answered_429_is_not_tried_again() {
+    a_call_turned_down_with(429).await;
+}
+
+/// R6: WhatsApp's reach-out timelock is never retried automatically
+/// (CLAUDE.md, WAHA pitfalls).
+#[tokio::test(start_paused = true)]
+async fn a_presence_call_answered_463_is_not_tried_again() {
+    a_call_turned_down_with(463).await;
+}
+
+/// R6: WhatsApp's message capping is never retried automatically
+/// (CLAUDE.md, WAHA pitfalls).
+#[tokio::test(start_paused = true)]
+async fn a_presence_call_answered_475_is_not_tried_again() {
+    a_call_turned_down_with(475).await;
+}
+
 /// R2, R6: a session that stops while its offline waits for the retry is
 /// not called again: only a WORKING session is ever told.
 #[tokio::test(start_paused = true)]
