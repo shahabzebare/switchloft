@@ -11,6 +11,7 @@ use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
 use switchloft_core::sessions::{HistoryItem, Me, SessionAction, SessionDetail};
+use switchloft_core::unread::UnreadSummary;
 use waha_types::{
     CappingStatus, ChatId, Engine, FailedEvent, FailedReason, MessageCapping, ReachoutTimelock,
     ServerId, SessionKey, SessionStatus, StatusData, Tier,
@@ -21,8 +22,8 @@ use crate::dto::{
     DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto,
     KeyProblemDto, KeyScopeDto, MeDto, MessageCappingDto, ProbeStateDto, ProbeStepDto,
     ReachoutTimelockDto, ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef,
-    SessionStatusDto, StatusChangeDto, StatusDataDto, SupportDto, TierDto, TimelockDto, UiEvent,
-    UnsupportedReasonDto,
+    SessionStatusDto, SessionUnreadDto, StatusChangeDto, StatusDataDto, SupportDto, TierDto,
+    TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -253,6 +254,7 @@ pub(crate) fn session(view: SessionView) -> SessionDto {
         metadata_json,
         color,
         last_activity_at,
+        unread,
     } = view;
     SessionDto {
         server_id: server.to_string(),
@@ -265,6 +267,29 @@ pub(crate) fn session(view: SessionView) -> SessionDto {
         metadata: metadata_json,
         color,
         last_activity_at,
+        unread_chats: unread.chats,
+        unread_messages: unread.messages,
+        unread_mentions: unread.mentions,
+    }
+}
+
+/// Every session's unread counts, and their sums (spec M3-07, R7).
+pub(crate) fn unread_summary(summary: UnreadSummary) -> UnreadSummaryDto {
+    let UnreadSummary { per_session, total } = summary;
+    let per_session = per_session
+        .into_iter()
+        .map(|(key, unread)| SessionUnreadDto {
+            session: session_ref(key),
+            unread_chats: unread.chats,
+            unread_messages: unread.messages,
+            unread_mentions: unread.mentions,
+        })
+        .collect();
+    UnreadSummaryDto {
+        per_session,
+        total_chats: total.chats,
+        total_messages: total.messages,
+        total_mentions: total.mentions,
     }
 }
 

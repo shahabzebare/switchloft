@@ -4,8 +4,9 @@
 //! [`App::start`] opens the database and puts the parts together: the
 //! capability registry, the normalizer, ingest and the servers with their
 //! sockets, whose events ingest stores (spec M3-04), and whom ingest asks for
-//! the messages that patches wait for (spec M3-05). It returns the one
-//! channel that says what changed ([`UiEvent`]).
+//! the messages that patches wait for (spec M3-05). Ingest counts unread
+//! messages as it stores them, by what the window shows (spec M3-07). It
+//! returns the one channel that says what changed ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
 //! gives one back. A session's stored config, which can hold a proxy password,
@@ -35,8 +36,9 @@ use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
 };
 use crate::sleep::SystemClock;
-use crate::sync::ingest::Ingest;
+use crate::sync::ingest::{Ingest, TxHook};
 use crate::sync::patches::Fetch;
+use crate::unread::{self, ChatCounters, UnreadSummary};
 
 /// How many events may wait for the UI's side of the channel.
 const EVENT_CAPACITY: usize = 1024;
@@ -176,6 +178,8 @@ pub enum SettingError {
 /// The running core. When it is dropped, every socket stops.
 pub struct App {
     store: Store,
+    /// The store, for changes the UI hears about.
+    changes: Changes,
     servers: Servers,
     caps: Arc<Caps>,
     window: watch::Sender<WindowState>,
@@ -203,22 +207,25 @@ impl App {
         tracing::debug!(forgotten, "the marks of deleted sessions are forgotten");
         let caps = Arc::new(Caps::new());
         let (sender, events) = mpsc::channel(EVENT_CAPACITY);
-        let normalizer = Normalizer::new(store.clone(), sender.clone());
-        let changes = Changes::new(store.clone(), sender.clone());
-        let (servers, outputs) = Servers::new(
-            store.clone(),
+        // One order for the events of every writer (see `Changes`): ingest
+        // and the resets, merges, and the sessions of every server.
+        let changes = Changes::new(store.clone(), sender);
+        let normalizer = Normalizer::with_changes(changes.clone());
+        let (servers, outputs) = Servers::sharing(
+            changes.clone(),
             keys.0,
             Arc::clone(&caps),
             normalizer.clone(),
-            sender,
         );
-        // No hook of its own yet: unread counts (#70) add theirs. Ingest asks
+        // The counters go by what the window shows (spec M3-07). Ingest asks
         // the servers for the messages that patches wait for (spec M3-05).
+        let window = watch::Sender::default();
+        let counters: Arc<dyn TxHook> = Arc::new(ChatCounters::new(window.subscribe()));
         let fetch: Arc<dyn Fetch> = Arc::new(servers.downgrade());
         let ingest = Ingest::start_with(
-            changes,
+            changes.clone(),
             normalizer,
-            Vec::new(),
+            vec![counters],
             Some(fetch),
             Arc::new(SystemClock),
         );
@@ -226,9 +233,10 @@ impl App {
         servers.load_caps().await;
         let app = Self {
             store,
+            changes,
             servers,
             caps,
-            window: watch::Sender::default(),
+            window,
         };
         Ok((app, events))
     }
@@ -252,8 +260,9 @@ impl App {
                 };
                 let mut views = Vec::new();
                 for server in servers {
-                    let rows = sessions::list_by_server(conn, server)?;
-                    views.extend(rows.iter().map(SessionView::of));
+                    for row in sessions::list_by_server(conn, server)? {
+                        views.push(SessionView::read(conn, &row)?);
+                    }
                 }
                 Ok(views)
             })
@@ -340,6 +349,28 @@ impl App {
             .write(move |conn| settings::set(conn, &key, &value))
             .await?;
         Ok(())
+    }
+
+    /// Every session's unread counts, and their sums, as they are stored
+    /// (spec M3-07, R7). Later changes come with each
+    /// [`UiEvent::SessionUpsert`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub async fn unread_summary(&self) -> Result<UnreadSummary, StoreError> {
+        self.store.read(unread::summary).await
+    }
+
+    /// Sets the chat's unread messages and mentions to 0 (spec M3-07, R5).
+    /// The UI hears about the chat and its session's totals. Returns whether
+    /// they changed.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`]. Nothing has changed then.
+    pub async fn reset_unread(&self, chat: ChatRef) -> Result<bool, StoreError> {
+        unread::reset(&self.changes, chat).await
     }
 
     /// Says what the window shows now.

@@ -890,6 +890,145 @@ async fn on_webjs_an_uncached_reaction_fetches_its_message_by_full_id() {
     );
 }
 
+// ---- Unread counts (spec M3-07) ---------------------------------------------------
+
+/// Test plan (R1, R2, R4, R6, R7, R5): messages from the mock's socket while
+/// the chat in view changes. One counts with nothing in view, one in the chat
+/// in view doesn't, one in another chat does with its mention of the
+/// account, and one in that chat counts again once the window is hidden. Each
+/// change comes as the session's totals; the listed sessions and the summary
+/// say the same, and a reset lowers them.
+#[tokio::test]
+async fn unread_counts_follow_the_chat_in_view() {
+    use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, ME};
+    use waha_types::MessageId;
+
+    use crate::unread::UnreadTotals;
+
+    let dir = TempDir::new();
+    let (app, mut events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |_| {}).await;
+    let key = SessionKey {
+        server,
+        name: SESSION.to_owned(),
+    };
+    let chat = |id: &str| ChatRef {
+        session: key.clone(),
+        chat_id: id.parse().expect("a chat id"),
+    };
+    let (english, arabic) = (chat(ENGLISH_CHAT), chat(ARABIC_CHAT));
+    let mut emit = async |bare: &str, from: &str, body: &str| -> MessageId {
+        let id = format!("false_{from}_{bare}");
+        mock.emit(
+            SESSION,
+            "message.any",
+            json!({
+                "id": id, "timestamp": mock.now_ms() / 1000, "from": from, "fromMe": false,
+                "to": ME, "body": body, "hasMedia": false, "_data": {},
+            }),
+        )
+        .expect("emits");
+        let id = MessageId::parse(&id).expect("an id");
+        let mut seen = Vec::new();
+        upserted(&mut events, &mut seen, &id).await;
+        id
+    };
+    let totals = |chats, messages, mentions| UnreadTotals {
+        chats,
+        messages,
+        mentions,
+    };
+    let counts = async |chat: &ChatRef| {
+        let chat = chat.clone();
+        let row = app
+            .store
+            .read(move |conn| {
+                switchloft_store::repo::chats::get(conn, &chat.session, &chat.chat_id)
+            })
+            .await
+            .expect("reads")
+            .expect("stored");
+        (row.chat.unread, row.chat.unread_mentions)
+    };
+
+    emit("3EB0UNREAD01", ENGLISH_CHAT, "nothing in view").await;
+    assert_eq!(counts(&english).await, (1, 0), "nothing was in view");
+
+    app.set_window(WindowState {
+        visible: true,
+        focused_chat: Some(english.clone()),
+    });
+    emit("3EB0UNREAD02", ENGLISH_CHAT, "in view").await;
+    assert_eq!(counts(&english).await, (1, 0), "it was in view");
+
+    emit("3EB0UNREAD03", ARABIC_CHAT, "@11111111111 look").await;
+    assert_eq!(counts(&arabic).await, (1, 1), "another chat, and a mention");
+
+    app.set_window(WindowState {
+        visible: false,
+        focused_chat: Some(english.clone()),
+    });
+    emit("3EB0UNREAD04", ENGLISH_CHAT, "hidden").await;
+    assert_eq!(counts(&english).await, (2, 0), "the window was hidden");
+
+    let expected = totals(2, 3, 1);
+    let listed = app.sessions(Some(server)).await.expect("lists");
+    let listed: Vec<_> = listed
+        .into_iter()
+        .map(|session| (session.key.name, session.unread))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (SESSION.to_owned(), expected),
+            (STOPPED_SESSION.to_owned(), UnreadTotals::default())
+        ]
+    );
+    let summary = app.unread_summary().await.expect("reads");
+    assert_eq!(
+        summary.per_session,
+        [
+            (key.clone(), expected),
+            (
+                SessionKey {
+                    server,
+                    name: STOPPED_SESSION.to_owned()
+                },
+                UnreadTotals::default()
+            )
+        ]
+    );
+    assert_eq!(summary.total, expected);
+
+    assert!(app.reset_unread(english).await.expect("resets"));
+    let lower = totals(1, 1, 1);
+    within("the lower totals", async {
+        loop {
+            if let UiEvent::SessionUpsert { session } = events.recv().await.expect("the core runs")
+                && session.key == key
+                && session.unread == lower
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    assert_eq!(app.unread_summary().await.expect("reads").total, lower);
+}
+
+/// Every writer of the running core tells in one order (see `Changes`):
+/// ingest and the resets, the sessions of every server, and merges. So a
+/// snapshot of a session that one of them read never reaches the UI after a
+/// newer one that another stored.
+#[tokio::test]
+async fn every_writer_tells_in_one_order() {
+    let dir = TempDir::new();
+    let (app, _events) = start(&dir).await;
+    let servers = app.servers.changes();
+    assert!(servers.shares_order_with(&app.changes), "the sessions'");
+    let merges = app.servers.normalizer().changes();
+    assert!(merges.shares_order_with(&app.changes), "the merges'");
+}
+
 // ---- Settings -------------------------------------------------------------------
 
 /// R1: the user's settings. What the core keeps in the same table can't be

@@ -17,7 +17,7 @@ use crate::convert;
 use crate::dto::{
     AddServerInput, AppInfo, BridgeError, CapsDto, ChatRef, ErrorCode, InitConfig, ServerDto,
     ServerPatchInput, SessionActionDto, SessionDetailDto, SessionDto, SessionFilter, SessionRef,
-    SettingDto, UiEvent, UiEventBatch,
+    SettingDto, UiEvent, UiEventBatch, UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -186,6 +186,11 @@ impl Core {
         let server = server_id.as_deref().map(convert::server_id).transpose()?;
         let sessions = self.app.sessions(server).await?;
         Ok(sessions.into_iter().map(convert::session).collect())
+    }
+
+    pub(crate) async fn unread_summary(&self) -> Result<UnreadSummaryDto, BridgeError> {
+        let summary = self.app.unread_summary().await?;
+        Ok(convert::unread_summary(summary))
     }
 
     pub(crate) async fn session_action(

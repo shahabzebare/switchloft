@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'dto.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`
 
 /// What a session may be able to do. `switchloft_core::caps::Action` says
 /// what each one needs.
@@ -1152,6 +1152,15 @@ class SessionDto {
   /// The last activity.
   final PlatformInt64? lastActivityAt;
 
+  /// How many of its chats have unread messages (spec M3-07, R6).
+  final int unreadChats;
+
+  /// The unread messages of its chats.
+  final int unreadMessages;
+
+  /// The unread mentions of the account in its chats.
+  final int unreadMentions;
+
   const SessionDto({
     required this.serverId,
     required this.name,
@@ -1163,6 +1172,9 @@ class SessionDto {
     this.metadata,
     this.color,
     this.lastActivityAt,
+    required this.unreadChats,
+    required this.unreadMessages,
+    required this.unreadMentions,
   });
 
   @override
@@ -1176,7 +1188,10 @@ class SessionDto {
       mePushname.hashCode ^
       metadata.hashCode ^
       color.hashCode ^
-      lastActivityAt.hashCode;
+      lastActivityAt.hashCode ^
+      unreadChats.hashCode ^
+      unreadMessages.hashCode ^
+      unreadMentions.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1192,7 +1207,10 @@ class SessionDto {
           mePushname == other.mePushname &&
           metadata == other.metadata &&
           color == other.color &&
-          lastActivityAt == other.lastActivityAt;
+          lastActivityAt == other.lastActivityAt &&
+          unreadChats == other.unreadChats &&
+          unreadMessages == other.unreadMessages &&
+          unreadMentions == other.unreadMentions;
 }
 
 /// Which sessions to list.
@@ -1267,6 +1285,45 @@ sealed class SessionStatusDto with _$SessionStatusDto {
     /// As WAHA sent it.
     required String status,
   }) = SessionStatusDto_Unknown;
+}
+
+/// One session's unread counts: like the ones in its [`SessionDto`].
+class SessionUnreadDto {
+  /// The session.
+  final SessionRef session;
+
+  /// How many of its chats have unread messages.
+  final int unreadChats;
+
+  /// The unread messages of its chats.
+  final int unreadMessages;
+
+  /// The unread mentions of the account in its chats.
+  final int unreadMentions;
+
+  const SessionUnreadDto({
+    required this.session,
+    required this.unreadChats,
+    required this.unreadMessages,
+    required this.unreadMentions,
+  });
+
+  @override
+  int get hashCode =>
+      session.hashCode ^
+      unreadChats.hashCode ^
+      unreadMessages.hashCode ^
+      unreadMentions.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SessionUnreadDto &&
+          runtimeType == other.runtimeType &&
+          session == other.session &&
+          unreadChats == other.unreadChats &&
+          unreadMessages == other.unreadMessages &&
+          unreadMentions == other.unreadMentions;
 }
 
 /// A setting of the user.
@@ -1422,9 +1479,10 @@ sealed class UiEvent with _$UiEvent {
   /// removed has no event: `remove_server` says when it is gone.
   const factory UiEvent.serverChanged(ServerDto field0) = UiEvent_ServerChanged;
 
-  /// This session is new, or more than its status changed. When its
-  /// `me_id` is another account than before, its chats are other ones now: a
-  /// view that shows them reads them again (spec M1-15b, R2).
+  /// This session is new, more than its status changed, or its unread
+  /// counts changed (spec M3-07, R6). When its `me_id` is another account
+  /// than before, its chats are other ones now: a view that shows them reads
+  /// them again (spec M1-15b, R2).
   const factory UiEvent.sessionUpsert(SessionDto field0) =
       UiEvent_SessionUpsert;
 
@@ -1485,6 +1543,47 @@ class UiEventBatch {
       other is UiEventBatch &&
           runtimeType == other.runtimeType &&
           events == other.events;
+}
+
+/// The unread counts of every session, and their sums, for the first paint
+/// (spec M3-07, R7). Later changes come with each `SessionUpsert`.
+class UnreadSummaryDto {
+  /// Each stored session's counts, by server and name: also the ones with
+  /// none.
+  final List<SessionUnreadDto> perSession;
+
+  /// How many chats have unread messages, in every session.
+  final int totalChats;
+
+  /// The unread messages of every session.
+  final int totalMessages;
+
+  /// The unread mentions of every session.
+  final int totalMentions;
+
+  const UnreadSummaryDto({
+    required this.perSession,
+    required this.totalChats,
+    required this.totalMessages,
+    required this.totalMentions,
+  });
+
+  @override
+  int get hashCode =>
+      perSession.hashCode ^
+      totalChats.hashCode ^
+      totalMessages.hashCode ^
+      totalMentions.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UnreadSummaryDto &&
+          runtimeType == other.runtimeType &&
+          perSession == other.perSession &&
+          totalChats == other.totalChats &&
+          totalMessages == other.totalMessages &&
+          totalMentions == other.totalMentions;
 }
 
 @freezed

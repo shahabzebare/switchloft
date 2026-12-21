@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use switchloft_store::repo::aliases;
-use switchloft_store::repo::chats::{self, Chat, ChatFilter};
+use switchloft_store::repo::chats::{self, Chat, ChatFilter, UnreadTotals};
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::status_history::{self, Source, StatusChange};
 use switchloft_store::{Store, StoreError};
@@ -372,6 +372,7 @@ async fn a_listed_session_is_stored_with_everything_the_server_says() {
             metadata_json: row.metadata_json.clone(),
             color: Some(0),
             last_activity_at: None,
+            unread: UnreadTotals::default(),
         }
     );
 }
@@ -554,7 +555,7 @@ async fn a_status_event_stores_the_status_its_data_and_its_time() {
     assert_eq!(
         event,
         Some(UiEvent::SessionUpsert {
-            session: SessionView::of(&row)
+            session: SessionView::of(&row, UnreadTotals::default())
         })
     );
 
@@ -745,7 +746,7 @@ async fn a_changed_me_updates_the_account_and_nothing_else() {
     assert_eq!(
         event,
         Some(UiEvent::SessionUpsert {
-            session: SessionView::of(&row)
+            session: SessionView::of(&row, UnreadTotals::default())
         })
     );
     let again = json!({ "id": ME, "lid": ME_LID, "pushName": "Me" });
@@ -2271,4 +2272,94 @@ async fn the_detail_has_the_newest_20_changes() {
     assert_eq!(DETAIL_HISTORY, 20);
     let times: Vec<i64> = history.iter().map(|item| item.ts_ms).collect();
     assert_eq!(times, (AT + 10..AT + 30).rev().collect::<Vec<_>>());
+}
+
+// ---- Unread totals (spec M3-07, R6) -------------------------------------------------
+
+impl Db {
+    /// Stores two chats of `default` with unread messages: 2 and 3 of them,
+    /// and 1 mention. So its totals are 2 chats, 5 messages and 1 mention.
+    async fn add_unread_chats(&self) -> UnreadTotals {
+        let session = self.key("default");
+        let first = Chat {
+            unread: 2,
+            unread_mentions: 1,
+            ..chat_named(session.clone(), "first")
+        };
+        let second = Chat {
+            chat_id: ChatId::parse(OTHER).expect("a chat id"),
+            unread: 3,
+            ..chat_named(session, "second")
+        };
+        self.write(move |conn| {
+            chats::upsert(conn, &first)?;
+            chats::upsert(conn, &second)
+        })
+        .await;
+        UnreadTotals {
+            chats: 2,
+            messages: 5,
+            mentions: 1,
+        }
+    }
+}
+
+/// The unread totals of each `SessionUpsert` in `events`.
+fn upserted_totals(events: &[UiEvent]) -> Vec<UnreadTotals> {
+    let upserts = events.iter().filter_map(|event| match event {
+        UiEvent::SessionUpsert { session } => Some(session.unread),
+        _ => None,
+    });
+    upserts.collect()
+}
+
+/// Spec M3-07, R6: the `SessionUpsert` of a list, a `session.status` event
+/// or an event that names the account anew carries the session's unread
+/// totals as they are stored, so a badge never drops to 0 when the session
+/// changes.
+#[tokio::test]
+async fn a_session_event_carries_the_stored_unread_totals() {
+    let db = Db::new().await;
+    let (mut live, mut events) = db.live();
+    let me = |name: &str| json!({ "id": ME, "lid": ME_LID, "pushName": name });
+    db.list(listed(json!({ "status": "WORKING", "me": me("Me") })))
+        .await;
+    let totals = db.add_unread_chats().await;
+
+    let events_now = db
+        .list(listed(
+            json!({ "status": "WORKING", "me": me("Me"), "config": { "metadata": { "team": "x" } } }),
+        ))
+        .await;
+    assert_eq!(upserted_totals(&events_now), [totals], "a list");
+
+    let paused = json!({ "status": "STOPPED", "data": { "reachoutTimelock": timelock(true) } });
+    let event = db.status_with_me(AT, paused, Some(me("Me 2"))).await;
+    let Some(UiEvent::SessionUpsert { session }) = event else {
+        panic!("an upsert: {event:?}");
+    };
+    assert_eq!(session.unread, totals, "a status event");
+
+    told(&mut events);
+    live.on_event(&event_of(me("Me 3"))).await;
+    let told_now = told(&mut events);
+    assert_eq!(upserted_totals(&told_now), [totals], "{told_now:?}");
+}
+
+/// Spec M3-07, R6: the `SessionUpsert` of a lifecycle answer (spec M2-02,
+/// R7) carries the session's unread totals as they are stored.
+#[tokio::test]
+async fn a_lifecycle_answer_carries_the_stored_unread_totals() {
+    let db = Db::new().await;
+    let (mut live, mut events) = db.live();
+    db.list(listed(json!({ "status": "WORKING" }))).await;
+    let totals = db.add_unread_chats().await;
+    told(&mut events);
+
+    let heard = live.heard("default");
+    let answer = session_dto("STOPPED", json!({ "debug": false }));
+    let result = db.answer(&mut live, Call::Stop, heard, Ok(answer)).await;
+    assert!(result.is_ok(), "{result:?}");
+    let told_now = told(&mut events);
+    assert_eq!(upserted_totals(&told_now), [totals], "{told_now:?}");
 }

@@ -33,11 +33,12 @@
 //! page has a savepoint of its own: one that fails is rolled back alone, and
 //! a page that fails is stored not at all. After each message, the patches
 //! that waited for it apply (`sync::pending`), then the [`TxHook`]s run in
-//! that transaction, with the row as the patches left it. Once it is
-//! committed, the UI hears [`UiEvent::MessagesUpsert`],
-//! one [`UiEvent::MessagePatch`] per patched message and
-//! [`UiEvent::ChatsUpsert`], with each row once, by its pk, and every new or
-//! changed row is published as an [`Ingested`].
+//! that transaction, with the row as the patches left it, and once more at
+//! the end of the batch. Once it is committed, the UI hears
+//! [`UiEvent::MessagesUpsert`], one [`UiEvent::MessagePatch`] per patched
+//! message and [`UiEvent::ChatsUpsert`], with each row once, by its pk, then
+//! what the hooks tell, and every new or changed row is published as an
+//! [`Ingested`].
 //!
 //! **Patches whose message isn't stored** wait for it. For an edit, a revoke
 //! or a reaction, the task also asks the session's server for the message
@@ -169,6 +170,20 @@ pub trait TxHook: Send + Sync {
         inserted: bool,
         origin: Origin,
     ) -> Result<(), StoreError>;
+
+    /// Called once at the end of each batch's write, after every message and
+    /// the batch's own events were read, in the same transaction: for work
+    /// that sums up the batch, such as one session's unread totals (#70).
+    /// The events it returns go to the UI after the batch's own, once the
+    /// batch is committed. It is also called for a batch whose events or
+    /// pages all failed. An error fails the whole batch. None by default.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    fn after_batch(&self, _conn: &WriteConn<'_>) -> Result<Vec<UiEvent>, StoreError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Why a page wasn't stored.
@@ -819,9 +834,10 @@ impl Worker {
 type Stored = Result<Vec<Ingested>, StoreError>;
 
 /// Stores a batch, each event or page in a savepoint of its own, and returns
-/// what each stored, with the UI's events. What the waiting patches did in
-/// a savepoint that is rolled back is undone with it. When the whole write
-/// fails, [`Worker::ingest`] undoes what they did in all of it.
+/// what each stored, with the UI's events: the batch's own, then the hooks'
+/// ([`TxHook::after_batch`]). What the waiting patches did in a savepoint
+/// that is rolled back is undone with it. When the whole write fails,
+/// [`Worker::ingest`] undoes what they did in all of it.
 fn write_batch(
     conn: &WriteConn<'_>,
     works: Vec<Work>,
@@ -842,7 +858,10 @@ fn write_batch(
         results.push(stored);
     }
     batch.touched.patched.extend(pending.take_changed());
-    let events = batch.touched.events(conn)?;
+    let mut events = batch.touched.events(conn)?;
+    for hook in hooks {
+        events.extend(hook.after_batch(conn)?);
+    }
     Ok((results, events))
 }
 

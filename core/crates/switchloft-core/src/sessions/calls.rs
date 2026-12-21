@@ -312,6 +312,6 @@ fn answered(
     if let Some(now_ms) = now_ms.filter(|_| is_new_status) {
         history::record_local(conn, &key, &row.status, None, now_ms)?;
     }
-    let session = SessionView::of(&row);
+    let session = SessionView::read(conn, &row)?;
     Ok(UiEvent::SessionUpsert { session })
 }

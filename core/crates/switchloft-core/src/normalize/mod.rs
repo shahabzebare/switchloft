@@ -34,13 +34,15 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
+use switchloft_store::repo::chats;
 use switchloft_store::{Store, StoreError};
 use tokio::sync::mpsc;
 use tracing::Instrument;
 use waha_api::{ApiError, WahaClient};
 use waha_types::{ChatId, SessionKey};
 
-use crate::events::UiEvent;
+use crate::events::{Changes, UiEvent};
+use crate::unread;
 use lookups::{Lookup, LookupKey, Lookups};
 
 pub(crate) use aliases::without_device;
@@ -92,8 +94,8 @@ pub struct Normalizer {
 }
 
 struct Inner {
-    store: Store,
-    events: mpsc::Sender<UiEvent>,
+    /// The store, and the channel for the events of merges.
+    changes: Changes,
     lookups: Lookups,
     /// How many store writes learning pairs has queued: each one waits for
     /// the writer's batch window, so tests count them.
@@ -113,10 +115,16 @@ impl Normalizer {
     /// Keep reading the channel: while it is full, a call that merged two
     /// threads waits. Once it is closed, merges go on without events.
     pub fn new(store: Store, events: mpsc::Sender<UiEvent>) -> Self {
+        Self::with_changes(Changes::new(store, events))
+    }
+
+    /// A normalizer that writes and tells through `changes`, so its events
+    /// keep their place among those of the other writers that share it (see
+    /// [`Changes`]).
+    pub(crate) fn with_changes(changes: Changes) -> Self {
         Self {
             inner: Arc::new(Inner {
-                store,
-                events,
+                changes,
                 lookups: Lookups::default(),
                 #[cfg(test)]
                 writes: std::sync::atomic::AtomicUsize::new(0),
@@ -147,6 +155,7 @@ impl Normalizer {
         let (session, id) = (session.clone(), id.clone());
         let canonical = self
             .inner
+            .changes
             .store
             .read(move |conn| switchloft_store::repo::aliases::canonical(conn, &session, &id))
             .await?;
@@ -157,8 +166,9 @@ impl Normalizer {
     /// From then on both have the same canonical id. A thread filed under
     /// `lid` becomes the thread of `pn`, in one write transaction (R4), and
     /// once that is committed the UI gets [`UiEvent::ChatRemoved`] and
-    /// [`UiEvent::ChatsUpsert`] (R5). Returns the merge, or `None` when there
-    /// was no such thread.
+    /// [`UiEvent::ChatsUpsert`] (R5), then [`UiEvent::SessionUpsert`] when
+    /// the session's unread totals changed with it (spec M3-07, R6).
+    /// Returns the merge, or `None` when there was no such thread.
     ///
     /// It is cheap to call with a pair that is known already.
     ///
@@ -170,8 +180,8 @@ impl Normalizer {
     ///
     /// # Errors
     ///
-    /// [`NormalizeError::Store`] when nothing was learned or merged, or
-    /// [`NormalizeError::TaskFailed`].
+    /// [`NormalizeError::Store`] when nothing was learned or merged, also
+    /// when the write's task stopped early ([`StoreError::TaskFailed`]).
     pub async fn learn_alias(
         &self,
         session: &SessionKey,
@@ -285,8 +295,7 @@ impl Normalizer {
     /// # Errors
     ///
     /// [`NormalizeError::Api`] when a page fails. The pages before it stay
-    /// learned. [`NormalizeError::Store`] or [`NormalizeError::TaskFailed`]
-    /// otherwise.
+    /// learned. [`NormalizeError::Store`] otherwise.
     pub async fn sync_lids(
         &self,
         client: &WahaClient,
@@ -356,6 +365,7 @@ impl Normalizer {
         let reader = session.clone();
         let news = self
             .inner
+            .changes
             .store
             .read(move |conn| merge::news(conn, &reader, &pairs, source))
             .await?;
@@ -366,23 +376,28 @@ impl Normalizer {
         self.inner
             .writes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (inner, session) = (Arc::clone(&self.inner), session.clone());
-        // A task of its own: the write commits even when the caller stops
-        // waiting, so its events must be sent even then.
-        let task = async move {
-            let outcomes = inner
-                .store
-                .write(move |conn| merge::learn(conn, &session, &news, source))
-                .await?;
-            for event in outcomes.iter().flat_map(MergeOutcome::events) {
-                // Nobody listens any more: the app is shutting down.
-                let _ = inner.events.send(event).await;
-            }
-            Ok(outcomes)
-        };
-        tokio::spawn(task.in_current_span())
-            .await
-            .unwrap_or(Err(NormalizeError::TaskFailed))
+        let session = session.clone();
+        // Changes::write sends the events even when the caller stops waiting,
+        // after those of every write that ran before this one.
+        let outcomes = self
+            .inner
+            .changes
+            .write(move |conn| {
+                // A merge of two threads with unread messages leaves the
+                // session one unread chat less (spec M3-07, R6).
+                let before = chats::unread_totals(conn, &session)?;
+                let outcomes = merge::learn(conn, &session, &news, source)?;
+                let totals = if outcomes.is_empty() {
+                    None
+                } else {
+                    unread::changed_totals(conn, &session, before)?
+                };
+                let merges = outcomes.iter().flat_map(MergeOutcome::events);
+                let events = merges.chain(totals).collect();
+                Ok((outcomes, events))
+            })
+            .await?;
+        Ok(outcomes)
     }
 }
 
@@ -391,6 +406,11 @@ impl Normalizer {
     /// How many store writes learning pairs has queued so far.
     pub(crate) fn writes(&self) -> usize {
         self.inner.writes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What it writes and tells through.
+    pub(crate) fn changes(&self) -> &Changes {
+        &self.inner.changes
     }
 }
 

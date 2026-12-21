@@ -376,6 +376,42 @@ pub struct SessionDto {
     pub color: Option<u8>,
     /// The last activity.
     pub last_activity_at: Option<i64>,
+    /// How many of its chats have unread messages (spec M3-07, R6).
+    pub unread_chats: u32,
+    /// The unread messages of its chats.
+    pub unread_messages: u32,
+    /// The unread mentions of the account in its chats.
+    pub unread_mentions: u32,
+}
+
+/// The unread counts of every session, and their sums, for the first paint
+/// (spec M3-07, R7). Later changes come with each `SessionUpsert`.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct UnreadSummaryDto {
+    /// Each stored session's counts, by server and name: also the ones with
+    /// none.
+    pub per_session: Vec<SessionUnreadDto>,
+    /// How many chats have unread messages, in every session.
+    pub total_chats: u32,
+    /// The unread messages of every session.
+    pub total_messages: u32,
+    /// The unread mentions of every session.
+    pub total_mentions: u32,
+}
+
+/// One session's unread counts: like the ones in its [`SessionDto`].
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct SessionUnreadDto {
+    /// The session.
+    pub session: SessionRef,
+    /// How many of its chats have unread messages.
+    pub unread_chats: u32,
+    /// The unread messages of its chats.
+    pub unread_messages: u32,
+    /// The unread mentions of the account in its chats.
+    pub unread_mentions: u32,
 }
 
 /// Everything the detail panel shows of a session (spec M2-03). Nothing in it
@@ -809,9 +845,10 @@ pub enum UiEvent {
     /// This server is new, or something about it changed. A server that was
     /// removed has no event: `remove_server` says when it is gone.
     ServerChanged(ServerDto),
-    /// This session is new, or more than its status changed. When its
-    /// `me_id` is another account than before, its chats are other ones now: a
-    /// view that shows them reads them again (spec M1-15b, R2).
+    /// This session is new, more than its status changed, or its unread
+    /// counts changed (spec M3-07, R6). When its `me_id` is another account
+    /// than before, its chats are other ones now: a view that shows them reads
+    /// them again (spec M1-15b, R2).
     SessionUpsert(SessionDto),
     /// Only this session's status changed, or what comes with it.
     SessionStatus {

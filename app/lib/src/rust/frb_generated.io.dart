@@ -197,6 +197,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SessionDto> dco_decode_list_session_dto(dynamic raw);
 
   @protected
+  List<SessionUnreadDto> dco_decode_list_session_unread_dto(dynamic raw);
+
+  @protected
   List<SettingDto> dco_decode_list_setting_dto(dynamic raw);
 
   @protected
@@ -294,6 +297,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SessionStatusDto dco_decode_session_status_dto(dynamic raw);
 
   @protected
+  SessionUnreadDto dco_decode_session_unread_dto(dynamic raw);
+
+  @protected
   SettingDto dco_decode_setting_dto(dynamic raw);
 
   @protected
@@ -346,6 +352,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  UnreadSummaryDto dco_decode_unread_summary_dto(dynamic raw);
 
   @protected
   UnsupportedReasonDto dco_decode_unsupported_reason_dto(dynamic raw);
@@ -548,6 +557,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SessionDto> sse_decode_list_session_dto(SseDeserializer deserializer);
 
   @protected
+  List<SessionUnreadDto> sse_decode_list_session_unread_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<SettingDto> sse_decode_list_setting_dto(SseDeserializer deserializer);
 
   @protected
@@ -665,6 +679,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SessionStatusDto sse_decode_session_status_dto(SseDeserializer deserializer);
 
   @protected
+  SessionUnreadDto sse_decode_session_unread_dto(SseDeserializer deserializer);
+
+  @protected
   SettingDto sse_decode_setting_dto(SseDeserializer deserializer);
 
   @protected
@@ -717,6 +734,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  UnreadSummaryDto sse_decode_unread_summary_dto(SseDeserializer deserializer);
 
   @protected
   UnsupportedReasonDto sse_decode_unsupported_reason_dto(
@@ -988,6 +1008,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_session_unread_dto(
+    List<SessionUnreadDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_setting_dto(
     List<SettingDto> self,
     SseSerializer serializer,
@@ -1138,6 +1164,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_session_unread_dto(
+    SessionUnreadDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_setting_dto(SettingDto self, SseSerializer serializer);
 
   @protected
@@ -1199,6 +1231,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_unread_summary_dto(
+    UnreadSummaryDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_unsupported_reason_dto(
