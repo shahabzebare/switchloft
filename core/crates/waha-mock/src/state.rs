@@ -670,6 +670,22 @@ impl State {
         self.files.create(&name, mimetype, self.now_ms());
     }
 
+    /// Stores messages without sending an event, in order, until one that
+    /// can't be stored.
+    pub(crate) fn store_messages(
+        &self,
+        session: &str,
+        messages: Vec<Value>,
+    ) -> Result<(), MockError> {
+        if !self.read_sessions().iter().any(|s| s.name == session) {
+            return Err(MockError::UnknownSession(session.to_owned()));
+        }
+        for message in messages {
+            self.store_message(session, message)?;
+        }
+        Ok(())
+    }
+
     /// Files a `WAMessage` under its chat: `to` for own messages, `from` otherwise.
     /// A chat that doesn't exist yet is created.
     fn store_message(&self, session: &str, message: Value) -> Result<(), MockError> {

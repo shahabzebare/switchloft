@@ -376,6 +376,9 @@ async fn message_with_media_but_no_media_url_decodes() {
 
 // ---- R4: every chat at once ---------------------------------------------------
 
+/// Oldest first (spec M3-06, R4): with a fixed `filter.timestamp.gte`, what
+/// arrives meanwhile comes at the end, so the offsets of a gap-fill's pages
+/// stay where they are (research receiving §7.2).
 #[tokio::test]
 async fn all_messages_gets_every_chats_messages_since_a_time() {
     let message = message_json(Value::Null);
@@ -389,7 +392,7 @@ async fn all_messages_gets_every_chats_messages_since_a_time() {
         request(
             "GET",
             "/api/default/chats/all/messages",
-            "filter.timestamp.gte=1666000000&limit=100&offset=200&downloadMedia=false"
+            "filter.timestamp.gte=1666000000&limit=100&offset=200&sortOrder=asc&downloadMedia=false"
         )
     );
     assert_eq!(messages, [decoded(message)]);

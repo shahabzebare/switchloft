@@ -1,0 +1,126 @@
+//! A session's first sync (spec M3-06, R2, R3; research receiving §7.1).
+//!
+//! The chat list comes in overview pages of 50 until one is shorter, and
+//! each row is stored as a chat (R3). Then the 30 newest direct and group
+//! chats get their 50 newest messages: channels, statuses and broadcasts
+//! wait until the user opens them. Last, the session's `sync_state` row says
+//! that it is synced, with the newest stored message as its last event, or
+//! the time the first sync started when it stored none: a gap-fill never
+//! starts from nothing, which would be every message the server has.
+
+use switchloft_store::repo::chats;
+use switchloft_store::repo::sessions;
+use switchloft_store::repo::sync_state::{self, SyncState};
+use waha_api::{ApiError, MessagesQuery, SortOrder};
+use waha_types::{ChatId, SessionKey};
+
+use super::engine::{Facts, INITIAL_CHATS, PAGE, Shared, SyncError, SyncPhase, Trigger, unix_s};
+use super::ingest::Origin;
+use super::remote::RemoteError;
+
+impl Shared {
+    /// Runs the session's first sync. A chat the server says it doesn't
+    /// have is left out; any other failure stops it, and the next trigger
+    /// runs it again from the start.
+    pub(super) async fn initial(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+    ) -> Result<(), SyncError> {
+        let started = unix_s(&*self.clock);
+        self.enter(session, SyncPhase::Initial).await;
+        let chats = self.page_overview(session).await?;
+        let newest: Vec<ChatId> = chats
+            .into_iter()
+            .filter(|chat| matches!(chat, ChatId::Contact(_) | ChatId::Lid(_) | ChatId::Group(_)))
+            .take(INITIAL_CHATS)
+            .collect();
+        let total = newest.len();
+        self.progress(session, 0, total).await;
+        for (done, chat) in newest.iter().enumerate() {
+            let query = MessagesQuery {
+                sort_order: Some(SortOrder::Desc),
+                ..MessagesQuery::new(PAGE)
+            };
+            match self.remote.chat_messages(session, chat, query).await {
+                Ok(messages) => {
+                    self.ingest
+                        .page(session.clone(), facts.engine, Origin::Initial, messages)
+                        .await?;
+                }
+                Err(RemoteError::Api(ApiError::NotFound { .. })) => {
+                    tracing::debug!(server = %session.server, "a chat of the overview has no messages to give");
+                }
+                Err(error) => return Err(error.into()),
+            }
+            self.progress(session, done + 1, total).await;
+        }
+        self.finish_initial(session, started).await
+    }
+
+    /// Every overview page, stored as it comes (R3), until one has fewer
+    /// than [`PAGE`] rows. Returns the chats' ids as the server sent them,
+    /// newest first.
+    async fn page_overview(&self, session: &SessionKey) -> Result<Vec<ChatId>, SyncError> {
+        let mut chats = Vec::new();
+        let mut offset = 0;
+        loop {
+            let rows = self.remote.overview(session, PAGE, offset).await?;
+            let count = rows.len();
+            let heads = self.store_overview(session, rows).await?;
+            chats.extend(heads.into_iter().map(|head| head.chat));
+            if count < PAGE as usize {
+                return Ok(chats);
+            }
+            offset += PAGE;
+        }
+    }
+
+    /// Stores the session's `sync_state` row, then goes `Live`. Its last
+    /// event is the newest stored message, or `started`, the time the first
+    /// sync started, in Unix seconds, when there is none. When its socket
+    /// dropped during the first sync, the row has a gap open from the newest
+    /// message stored before the drop, and a gap-fill follows. Otherwise a
+    /// resync that came meanwhile has nothing more to bring.
+    async fn finish_initial(&self, session: &SessionKey, started: i64) -> Result<(), SyncError> {
+        let _gaps = self.gaps.lock().await;
+        let gap = self
+            .machines()
+            .get_mut(session)
+            .and_then(|machine| machine.gap_from.take());
+        // A drop before any message was stored left nothing to start from:
+        // what the first sync fetched after it is newer than the drop.
+        let cursor = gap.flatten();
+        let key = session.clone();
+        let now = unix_s(&*self.clock);
+        let stored = self
+            .changes
+            .write(move |conn| {
+                if sessions::is_deleted(conn, &key)? {
+                    return Ok((false, Vec::new()));
+                }
+                let state = SyncState {
+                    last_event_ts: chats::newest_ts(conn, &key)?.or(Some(started)),
+                    last_overview_at: Some(now),
+                    gap_fill_cursor: cursor,
+                    session: key,
+                };
+                sync_state::upsert(conn, &state)?;
+                Ok((true, Vec::new()))
+            })
+            .await?;
+        if !stored {
+            self.enter(session, SyncPhase::Idle).await;
+            return Ok(());
+        }
+        if let Some(machine) = self.machines().get_mut(session) {
+            machine.next = match (cursor, machine.next) {
+                (Some(_), next) => next.max(Some(Trigger::Resynced)),
+                (None, Some(Trigger::Resynced)) => None,
+                (None, next) => next,
+            };
+        }
+        self.enter(session, SyncPhase::Live).await;
+        Ok(())
+    }
+}

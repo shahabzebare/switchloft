@@ -13,6 +13,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/005_session_accounts.sql")),
     M::up(include_str!("migrations/006_session_status_history.sql")),
     M::up(include_str!("migrations/007_deleted_sessions.sql")),
+    M::up(include_str!("migrations/008_history_start.sql")),
 ];
 
 /// The migration set.
@@ -20,7 +21,7 @@ pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRAT
 
 /// The schema version of every open store: `user_version` after every
 /// migration.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 #[cfg(test)]
 mod tests {
@@ -259,7 +260,7 @@ mod tests {
     /// AC1, R1, R3: an empty file migrates to the latest version and gets
     /// every table: v1's, v2's search tables (spec M1-11), v5's accounts
     /// (spec M1-15b), v6's status history (spec M2-03) and v7's marks of
-    /// deleted sessions (spec M2-03b).
+    /// deleted sessions (spec M2-03b). v8 adds a column only (spec M3-06).
     #[test]
     fn empty_file_migrates_to_the_latest_version() {
         let dir = TempDir::new("empty-file");
@@ -271,7 +272,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 7);
+        assert_eq!(MIGRATION_LIST.len(), 8);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -1139,6 +1140,53 @@ mod tests {
         let dir = TempDir::new("snapshot-v7");
         let conn = migrated(&dir, 7);
         insta::assert_snapshot!("schema_v7", schema_text(&conn));
+    }
+
+    /// Spec M3-06, R6: schema v8 adds `chats.history_start_reached`, a 0-or-1
+    /// flag. A chat stored before it hasn't reached the start of its history.
+    #[test]
+    fn migration_8_adds_whether_a_chat_reached_the_start_of_its_history() {
+        let dir = TempDir::new("v8-history-start");
+        let mut conn = migrated(&dir, 7);
+        insert_message(&conn, "A");
+        conn.execute(
+            "INSERT INTO chats (server_id, session, chat_id, kind) \
+             SELECT id, 'default', '22222222222@c.us', 'contact' FROM servers",
+            [],
+        )
+        .expect("inserts a chat");
+        MIGRATIONS.to_version(&mut conn, 8).expect("migrates");
+        assert_eq!(
+            columns(&conn, "chats").last().map(String::as_str),
+            Some("history_start_reached")
+        );
+        let flag = || {
+            conn.query_row("SELECT history_start_reached FROM chats", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        };
+        assert_eq!(flag().expect("reads"), 0, "the chat from schema v7");
+
+        let set = |value: Option<i64>| {
+            conn.execute("UPDATE chats SET history_start_reached = ?1", [value])
+        };
+        assert_eq!(set(Some(1)).expect("in range"), 1);
+        for value in [Some(2), Some(-1), None] {
+            let error = set(value).expect_err("not a flag");
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation),
+                "{value:?}: {error}"
+            );
+        }
+    }
+
+    /// Schema v8 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v8_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v8");
+        let conn = migrated(&dir, 8);
+        insta::assert_snapshot!("schema_v8", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

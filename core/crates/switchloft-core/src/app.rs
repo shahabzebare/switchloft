@@ -5,8 +5,10 @@
 //! capability registry, the normalizer, ingest and the servers with their
 //! sockets, whose events ingest stores (spec M3-04), and whom ingest asks for
 //! the messages that patches wait for (spec M3-05). Ingest counts unread
-//! messages as it stores them, by what the window shows (spec M3-07). It
-//! returns the one channel that says what changed ([`UiEvent`]).
+//! messages as it stores them, by what the window shows (spec M3-07). The
+//! sync engine hears every socket's signals and each resync, and fills each
+//! session's history through ingest (spec M3-06). It returns the one channel
+//! that says what changed ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
 //! gives one back. A session's stored config, which can hold a proxy password,
@@ -36,8 +38,11 @@ use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
 };
 use crate::sleep::SystemClock;
+use crate::sync::engine::{LastEventTs, SyncEngine};
 use crate::sync::ingest::{Ingest, TxHook};
 use crate::sync::patches::Fetch;
+use crate::sync::remote::{Remote, ServersRemote};
+use crate::sync::{HistoryPage, SyncError};
 use crate::unread::{self, ChatCounters, UnreadSummary};
 
 /// How many events may wait for the UI's side of the channel.
@@ -175,7 +180,8 @@ pub enum SettingError {
     Store(#[from] StoreError),
 }
 
-/// The running core. When it is dropped, every socket stops.
+/// The running core. When it is dropped, every socket and the sync of every
+/// session stop.
 pub struct App {
     store: Store,
     /// The store, for changes the UI hears about.
@@ -183,6 +189,13 @@ pub struct App {
     servers: Servers,
     caps: Arc<Caps>,
     window: watch::Sender<WindowState>,
+    sync: SyncEngine,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.sync.stop();
+    }
 }
 
 impl App {
@@ -221,15 +234,27 @@ impl App {
         // the servers for the messages that patches wait for (spec M3-05).
         let window = watch::Sender::default();
         let counters: Arc<dyn TxHook> = Arc::new(ChatCounters::new(window.subscribe()));
+        // Sync keeps each session's last event time with what it stores
+        // (spec M3-06, R5).
+        let last_event: Arc<dyn TxHook> = Arc::new(LastEventTs);
         let fetch: Arc<dyn Fetch> = Arc::new(servers.downgrade());
         let ingest = Ingest::start_with(
             changes.clone(),
             normalizer,
-            vec![counters],
+            vec![counters, last_event],
             Some(fetch),
             Arc::new(SystemClock),
         );
-        tokio::spawn(feed(outputs, ingest).in_current_span());
+        let remote: Arc<dyn Remote> = Arc::new(ServersRemote::new(servers.downgrade()));
+        let sync = SyncEngine::start(
+            changes.clone(),
+            ingest.clone(),
+            Arc::clone(&caps),
+            remote,
+            Arc::new(SystemClock),
+        );
+        tokio::spawn(sync.clone().listen(servers.resynced()).in_current_span());
+        tokio::spawn(feed(outputs, ingest, sync.clone()).in_current_span());
         servers.load_caps().await;
         let app = Self {
             store,
@@ -237,6 +262,7 @@ impl App {
             servers,
             caps,
             window,
+            sync,
         };
         Ok((app, events))
     }
@@ -373,6 +399,35 @@ impl App {
         unread::reset(&self.changes, chat).await
     }
 
+    /// One page of the chat's history, newest first: what was sent before
+    /// `before_ts` (Unix seconds), or the newest with `None` (spec M3-06,
+    /// R6). The store answers first; WAHA is asked only for what it doesn't
+    /// have, and what comes is stored. To page back, pass the time of the
+    /// oldest message of the last page. `limit` is capped at 500.
+    ///
+    /// # Errors
+    ///
+    /// [`SyncError`]. A call to WAHA that fails is no error: the page has
+    /// what the store has, and says so ([`HistoryPage::incomplete`]).
+    pub async fn history_page(
+        &self,
+        chat: ChatRef,
+        before_ts: Option<i64>,
+        limit: u32,
+    ) -> Result<HistoryPage, SyncError> {
+        self.sync.history_page(chat, before_ts, limit).await
+    }
+
+    /// Brings the newest messages of a chat that opens (spec M3-06, R7). The
+    /// UI hears about them as they are stored.
+    ///
+    /// # Errors
+    ///
+    /// [`SyncError`]. Nothing is stored then.
+    pub async fn refresh_head(&self, chat: ChatRef) -> Result<(), SyncError> {
+        self.sync.refresh_head(chat).await
+    }
+
     /// Says what the window shows now.
     pub fn set_window(&self, state: WindowState) {
         self.window.send_replace(state);
@@ -384,11 +439,13 @@ impl App {
     }
 }
 
-/// Hands what every socket sends to ingest, in order (spec M3-04, R1).
-/// Ingest takes the events it stores and ignores the rest: nothing else uses
-/// them yet. It ends with the sockets.
-async fn feed(mut outputs: mpsc::Receiver<ServerOutput>, ingest: Ingest) {
+/// Hands what every socket sends to sync, then its events to ingest, in
+/// order (spec M3-04, R1). Sync opens the gaps of a socket that opened or
+/// dropped before the next event is queued (spec M3-06, R5). Ingest takes
+/// the events it stores and ignores the rest. It ends with the sockets.
+async fn feed(mut outputs: mpsc::Receiver<ServerOutput>, ingest: Ingest, sync: SyncEngine) {
     while let Some(ServerOutput { server, output }) = outputs.recv().await {
+        sync.on_output(server, &output).await;
         if let WsOutput::Event(envelope) = output {
             ingest.event(server, *envelope).await;
         }
