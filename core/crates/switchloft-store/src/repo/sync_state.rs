@@ -46,9 +46,12 @@ const UPSERT: &str = "INSERT INTO sync_state \
 const RAISE_LAST_EVENT_TS: &str = "UPDATE sync_state SET last_event_ts = ?3 \
      WHERE server_id = ?1 AND session = ?2 AND (last_event_ts IS NULL OR last_event_ts < ?3)";
 
-const OPEN_GAP: &str = "UPDATE sync_state \
-     SET gap_fill_cursor = coalesce(gap_fill_cursor, last_event_ts) \
-     WHERE server_id = ?1 AND session = ?2 RETURNING gap_fill_cursor";
+const OPEN_GAP: &str = concat!(
+    "UPDATE sync_state SET gap_fill_cursor = coalesce(gap_fill_cursor, last_event_ts) \
+     WHERE server_id = ?1 AND session = ?2 AND ",
+    of_a_current_account!("session"),
+    " RETURNING gap_fill_cursor"
+);
 
 const OPEN_GAPS: &str = concat!(
     "UPDATE sync_state SET gap_fill_cursor = coalesce(gap_fill_cursor, last_event_ts) \
@@ -130,7 +133,8 @@ pub fn raise_last_event_ts(
 
 /// Opens a gap for the session, unless one is open: the cursor becomes
 /// `last_event_ts`. Returns the cursor: `Some(None)` when the session has no
-/// message time yet, and `None` when it has no row.
+/// message time yet, and `None` when it has no row. Like [`open_gaps`], it
+/// leaves the row of an earlier account alone (spec M3-06b, R5).
 ///
 /// # Errors
 ///
@@ -303,6 +307,22 @@ mod tests {
         assert_eq!(cursor(&key), Some(100));
         assert_eq!(cursor(&other), None);
         assert_eq!(cursor(&earlier), None);
+    }
+
+    /// Spec M3-06b, R5: a gap opens only for the account a session has now,
+    /// as with [`open_gaps`]. The row of an earlier account, kept apart, is
+    /// left alone.
+    #[test]
+    fn an_earlier_accounts_row_opens_no_gap() {
+        let dir = TempDir::new("sync-state-gap-earlier");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let w = WriteConn::new(&conn);
+        let earlier = support::session_key(key.server, "\u{1}7");
+        upsert(&w, &state(&earlier, Some(300))).expect("stores");
+        assert_eq!(open_gap(&w, &earlier).expect("opens"), None);
+        let cursor = stored(&conn, &earlier).and_then(|row| row.gap_fill_cursor);
+        assert_eq!(cursor, None);
     }
 
     /// When the chat list was paged is stored on its own.

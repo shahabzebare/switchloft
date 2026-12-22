@@ -4,7 +4,9 @@ expression: "lines.join(\"\\n\")"
 ---
 Initial 0/0
 Initial 2/3
+Initial 3/3
 Live 0/0
 GapFill 0/0
 GapFill 251/0
+GapFill 251/251
 Live 0/0

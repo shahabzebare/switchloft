@@ -5,10 +5,11 @@
 //! are at the end.
 
 use std::collections::{BTreeSet, HashSet};
+use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::{Value, json};
 use switchloft_store::Store;
@@ -22,6 +23,7 @@ use tokio::time::timeout;
 use waha_api::{
     ApiKey, ClientConfig, MessagesQuery, RateLimit, RetryPolicy, SortOrder, Url, WahaClient,
 };
+use waha_mock::Fault;
 use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, GROUP_CHAT, ME, SESSION};
 use waha_mock::{
     CLOCK_START_MS, DEFAULT_API_KEY, Engine as MockEngine, MockConfig, MockHandle, MockServer, Seed,
@@ -292,9 +294,13 @@ struct Harness {
     store: Store,
     session: SessionKey,
     caps: Arc<Caps>,
+    changes: Changes,
     ingest: Ingest,
     sync: SyncEngine,
     events: mpsc::Receiver<UiEvent>,
+    /// The size of each [`UiEvent::MessagesUpsert`] the session's events
+    /// brought so far: one per batch of ingest.
+    batches: Vec<usize>,
     probe: Arc<Probe>,
     dir: TempDir,
 }
@@ -374,7 +380,9 @@ impl Harness {
         let clock = ManualClock::new();
         let probe = Probe::new(client(&mock), Arc::clone(&clock));
         let (sender, events) = mpsc::channel(EVENTS);
-        let changes = Changes::new(store.clone(), sender);
+        // As in the app: what the UI hears was removed stops its sync.
+        let engine = Arc::new(OnceLock::new());
+        let changes = Changes::watched(store.clone(), sender, forget_removed(Arc::clone(&engine)));
         let normalizer = Normalizer::with_changes(changes.clone());
         let hooks: Vec<Arc<dyn TxHook>> = vec![Arc::new(LastEventTs)];
         let ingest = Ingest::start_with(
@@ -385,20 +393,23 @@ impl Harness {
             Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let sync = SyncEngine::start(
-            changes,
+            changes.clone(),
             ingest.clone(),
             Arc::clone(&caps),
             Arc::clone(&probe) as Arc<dyn Remote>,
             Arc::clone(&clock) as Arc<dyn Clock>,
         );
+        let _ = engine.set(sync.downgrade());
         Self {
             mock,
             store,
             session,
             caps,
+            changes,
             ingest,
             sync,
             events,
+            batches: Vec::new(),
             probe,
             dir,
         }
@@ -438,6 +449,7 @@ impl Harness {
         within(&format!("the session enters {phase:?}"), async {
             loop {
                 let event = self.events.recv().await.expect("the channel is open");
+                self.note(&event);
                 if let UiEvent::SyncProgress {
                     session,
                     phase: now,
@@ -456,6 +468,38 @@ impl Harness {
         })
         .await;
         seen
+    }
+
+    /// Notes the size of a batch of the session's messages.
+    fn note(&mut self, event: &UiEvent) {
+        if let UiEvent::MessagesUpsert { messages } = event
+            && messages
+                .iter()
+                .any(|row| row.message.session == self.session)
+        {
+            self.batches.push(messages.len());
+        }
+    }
+
+    /// Every event told so far, without waiting: the sizes of the batches
+    /// noted since the last call, and every progress event as `(phase,
+    /// done, total)`.
+    fn drain(&mut self) -> (Vec<usize>, Vec<(SyncPhase, u32, u32)>) {
+        let mut progress = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            self.note(&event);
+            if let UiEvent::SyncProgress {
+                session,
+                phase,
+                done,
+                total,
+            } = event
+                && session == self.session
+            {
+                progress.push((phase, done, total));
+            }
+        }
+        (std::mem::take(&mut self.batches), progress)
     }
 
     /// The first sync, as after the first connect, until the session is
@@ -500,16 +544,22 @@ impl Harness {
             .expect("reads")
     }
 
-    /// The stored full ids of the chat's messages.
+    /// The stored full ids of the chat's messages, newest first.
     async fn ids(&self, chat: &str) -> Vec<String> {
         let chat = self.chat(chat);
         self.store
             .read(move |conn| {
-                let rows = messages::older_than(conn, &chat.session, &chat.chat_id, None, 100_000)?;
-                Ok(rows
-                    .into_iter()
-                    .map(|row| row.message.id.canonical_string())
-                    .collect())
+                let mut ids = Vec::new();
+                let mut before = None;
+                loop {
+                    let rows =
+                        messages::older_than(conn, &chat.session, &chat.chat_id, before, 500)?;
+                    let Some(last) = rows.last() else {
+                        return Ok(ids);
+                    };
+                    before = Some(cursor_of(last));
+                    ids.extend(rows.iter().map(|row| row.message.id.canonical_string()));
+                }
             })
             .await
             .expect("reads")
@@ -590,6 +640,32 @@ fn full_ids(messages: &[Value]) -> BTreeSet<String> {
 
 fn newest_first(query: &MessagesQuery) -> bool {
     query.sort_order == Some(SortOrder::Desc)
+}
+
+/// Where the page after the one that ends with `row` starts.
+fn cursor_of(row: &StoredMessage) -> MessageCursor {
+    MessageCursor {
+        ts: row.message.ts,
+        pk: row.pk,
+    }
+}
+
+/// A `session.status` event that says the session is `WORKING`.
+fn working() -> WsOutput {
+    let body: SessionStatusBody =
+        serde_json::from_value(json!({ "status": "WORKING" })).expect("a status");
+    let envelope = waha_ws::Envelope {
+        id: "evt_01kdvdpqwrhfh8nqntnn13rf99".to_owned(),
+        timestamp: CLOCK_START_MS,
+        event: "session.status".to_owned(),
+        session: SESSION.to_owned(),
+        metadata: None,
+        me: None,
+        engine: Some(Engine::Gows),
+        environment: None,
+        payload: Event::SessionStatus(Box::new(body)),
+    };
+    WsOutput::Event(Box::new(envelope))
 }
 
 // ---- AC1: the first sync (R2, R3) ---------------------------------------------
@@ -1222,7 +1298,7 @@ async fn paging_the_10k_chat_to_its_start_returns_every_message_once() {
         let Some(oldest) = page.messages.last() else {
             break page;
         };
-        before = Some(oldest.message.ts);
+        before = Some(cursor_of(oldest));
         seen.extend(
             page.messages
                 .iter()
@@ -1472,6 +1548,14 @@ async fn the_progress_of_one_run() {
         .map(|(phase, done, total)| format!("{phase:?} {done}/{total}"))
         .collect();
     insta::assert_snapshot!("progress_of_one_run", lines.join("\n"));
+    // AC3 (spec M3-06b, R3): each phase's last event says it is done, also
+    // inside the 250 ms after the one before.
+    for run in seen.chunk_by(|a, b| a.0 == b.0) {
+        let (phase, done, total) = run.last().expect("a run has events");
+        if *phase != SyncPhase::Live {
+            assert_eq!(done, total, "{phase:?}: {run:?}");
+        }
+    }
 }
 
 /// AC5 (R9): a session that can't serve chats is `Unavailable`, and sync
@@ -1669,6 +1753,959 @@ async fn only_live_and_gap_fill_messages_move_the_last_event_time() {
     );
 }
 
+// ---- M3-06b: page caps (R1) ----------------------------------------------------
+
+/// `count` messages in the group, one a second from `from`, newest last.
+fn in_group(count: i64, from: i64, tag: &str) -> Vec<Value> {
+    (0..count)
+        .map(|n| missed_in_group(GROUP_CHAT, &format!("{tag}{n:04}"), from + n))
+        .collect()
+}
+
+/// The offsets of the chat's pages asked for, each of 50, newest first.
+fn chat_offsets(asked: &[Asked], of: &str) -> Vec<Option<u32>> {
+    asked
+        .iter()
+        .filter_map(|asked| match asked {
+            Asked::Chat { chat, query } if chat == of => {
+                assert_eq!(query.limit, 50, "{query:?}");
+                assert!(newest_first(query), "{query:?}");
+                Some(query.offset)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The offsets of `pages` pages of 50 from `first`.
+fn offsets_from(first: u32, pages: u32) -> Vec<Option<u32>> {
+    (0..pages)
+        .map(|page| {
+            let offset = first + page * 50;
+            (offset > 0).then_some(offset)
+        })
+        .collect()
+}
+
+/// AC1 (R1): a chat 620 messages behind is 13 pages. One `refresh_head`
+/// asks for 10 of them, stores each in a batch of its own, and says there
+/// is more; the next call goes on at the 11th page and reaches the stored
+/// messages.
+#[tokio::test]
+async fn refresh_head_stops_at_its_page_cap_and_the_next_call_goes_on() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let stored = h.ids(GROUP_CHAT).await.len();
+    let newer = in_group(620, START_S, "HEAD");
+    h.mock
+        .store_messages(SESSION, newer.clone())
+        .expect("stores");
+    h.drain();
+
+    let asked = h.probe.asked().len();
+    let more = h
+        .sync
+        .refresh_head(h.chat(GROUP_CHAT))
+        .await
+        .expect("refreshes");
+    assert!(more, "it stopped at the cap");
+    let first = h.probe.asked().split_off(asked);
+    assert_eq!(first.len(), 10, "{first:?}");
+    assert_eq!(chat_offsets(&first, GROUP_CHAT), offsets_from(0, 10));
+    let (batches, _) = h.drain();
+    assert_eq!(batches, [50; 10], "each page its own batch");
+    assert_eq!(h.ids(GROUP_CHAT).await.len(), stored + 500);
+
+    let asked = h.probe.asked().len();
+    let more = h
+        .sync
+        .refresh_head(h.chat(GROUP_CHAT))
+        .await
+        .expect("refreshes");
+    assert!(!more, "it reached the stored messages");
+    let second = h.probe.asked().split_off(asked);
+    assert_eq!(chat_offsets(&second, GROUP_CHAT), offsets_from(500, 3));
+    let (batches, _) = h.drain();
+    assert!(batches.iter().all(|size| *size <= 50), "{batches:?}");
+    let ids = h.ids(GROUP_CHAT).await;
+    assert_eq!(ids.len(), stored + 620);
+    assert!(full_ids(&newer).is_subset(&ids.into_iter().collect()));
+
+    // Done: the next call starts from the newest page again.
+    let asked = h.probe.asked().len();
+    let more = h
+        .sync
+        .refresh_head(h.chat(GROUP_CHAT))
+        .await
+        .expect("refreshes");
+    assert!(!more);
+    let third = h.probe.asked().split_off(asked);
+    assert_eq!(chat_offsets(&third, GROUP_CHAT), [None]);
+}
+
+/// A head refresh of the group, on a task of its own.
+fn refresh_group(h: &Harness) -> tokio::task::JoinHandle<Result<bool, SyncError>> {
+    let (sync, chat) = (h.sync.clone(), h.chat(GROUP_CHAT));
+    tokio::spawn(async move { sync.refresh_head(chat).await })
+}
+
+/// R1: a head refresh that is cancelled while it waits for its third page
+/// leaves where it stopped. The next call goes on at that page and reaches
+/// the stored messages: no hole is left between the two pages it stored
+/// and the older ones.
+#[tokio::test]
+async fn a_cancelled_head_refresh_goes_on_where_it_stopped() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let stored = h.ids(GROUP_CHAT).await.len();
+    let newer = in_group(170, START_S, "HEAD");
+    h.mock
+        .store_messages(SESSION, newer.clone())
+        .expect("stores");
+    let (held, _release) = h.probe.hold(Asked::is_chat, 3);
+    let call = refresh_group(&h);
+    within("the third page is asked for", held)
+        .await
+        .expect("held");
+    call.abort();
+    let ended = within("the call ends", call).await;
+    assert!(ended.is_err_and(|error| error.is_cancelled()));
+    assert_eq!(h.ids(GROUP_CHAT).await.len(), stored + 100, "two pages");
+
+    let asked = h.probe.asked().len();
+    let more = within("the next call", h.sync.refresh_head(h.chat(GROUP_CHAT)))
+        .await
+        .expect("refreshes");
+
+    assert!(!more, "it reached the stored messages");
+    let after = h.probe.asked().split_off(asked);
+    assert_eq!(chat_offsets(&after, GROUP_CHAT), offsets_from(100, 2));
+    let ids = h.ids(GROUP_CHAT).await;
+    assert_eq!(ids.len(), stored + 170);
+    assert!(full_ids(&newer).is_subset(&ids.into_iter().collect()));
+}
+
+/// R1: where a head refresh stopped outlives the app. The first call fails
+/// on its second page, and the app starts again: the next call goes on at
+/// that page and stops at its cap. After another start, the call after it
+/// goes on from there and reaches the stored messages.
+#[tokio::test]
+async fn a_head_refresh_cut_short_goes_on_after_a_restart() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let stored = h.ids(GROUP_CHAT).await.len();
+    let newer = in_group(620, START_S, "HEAD");
+    h.mock
+        .store_messages(SESSION, newer.clone())
+        .expect("stores");
+    let (held, release) = h.probe.hold(Asked::is_chat, 2);
+    let call = refresh_group(&h);
+    within("the second page is asked for", held)
+        .await
+        .expect("held");
+    h.mock
+        .fault(
+            "/api/{session}/chats/{chat}/messages",
+            Fault::status(500).times(1),
+        )
+        .expect("faults");
+    release.notify_one();
+    let failed = within("the call ends", call).await.expect("joins");
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(h.ids(GROUP_CHAT).await.len(), stored + 50, "one page");
+
+    let h = h.restart().await;
+    let more = within("a call", h.sync.refresh_head(h.chat(GROUP_CHAT)))
+        .await
+        .expect("refreshes");
+    assert!(more, "it stopped at the cap");
+    let asked = h.probe.asked();
+    assert_eq!(chat_offsets(&asked, GROUP_CHAT), offsets_from(50, 10));
+
+    let h = h.restart().await;
+    let more = within("a call", h.sync.refresh_head(h.chat(GROUP_CHAT)))
+        .await
+        .expect("refreshes");
+    assert!(!more, "it reached the stored messages");
+    let asked = h.probe.asked();
+    assert_eq!(chat_offsets(&asked, GROUP_CHAT), offsets_from(550, 2));
+    let ids = h.ids(GROUP_CHAT).await;
+    assert_eq!(ids.len(), stored + 620);
+    assert!(full_ids(&newer).is_subset(&ids.into_iter().collect()));
+}
+
+/// AC1 (R1): a gap-fill's `newest_since` stops after 10 pages of a chat,
+/// each stored in a batch of its own, and the next call goes on at the
+/// offset where it stopped, until a page is short.
+#[tokio::test]
+async fn newest_since_stops_at_its_page_cap_and_the_next_call_goes_on() {
+    let config = MockConfig {
+        engine: MockEngine::Webjs,
+        ..MockConfig::default()
+    };
+    let mut h = Harness::start(config).await;
+    h.first_sync().await;
+    let missed_now: Vec<Value> = (0..620)
+        .map(|n| missed(ENGLISH_CHAT, &format!("GAP{n:04}"), START_S + n))
+        .collect();
+    h.mock
+        .store_messages(SESSION, missed_now.clone())
+        .expect("stores");
+    h.drain();
+    let shared = Arc::clone(&h.sync.shared);
+    let chat = h.chat(ENGLISH_CHAT).chat_id;
+
+    let asked = h.probe.asked().len();
+    let first = shared
+        .newest_since(&h.session, Engine::Webjs, &chat, START_S, 0)
+        .await
+        .expect("pages");
+    assert_eq!(first, Paged::More(500));
+    let pages = h.probe.asked().split_off(asked);
+    assert_eq!(chat_offsets(&pages, ENGLISH_CHAT), offsets_from(0, 10));
+    for page in &pages {
+        let Asked::Chat { query, .. } = page else {
+            panic!("{page:?}");
+        };
+        assert_eq!(query.timestamp_gte, Some(START_S));
+    }
+    let (batches, _) = h.drain();
+    assert_eq!(batches, [50; 10], "each page its own batch");
+
+    let asked = h.probe.asked().len();
+    let second = shared
+        .newest_since(&h.session, Engine::Webjs, &chat, START_S, 500)
+        .await
+        .expect("pages");
+    assert_eq!(second, Paged::Done);
+    let pages = h.probe.asked().split_off(asked);
+    assert_eq!(chat_offsets(&pages, ENGLISH_CHAT), offsets_from(500, 3));
+    let (batches, _) = h.drain();
+    assert_eq!(batches, [50, 50, 20]);
+    let ids: BTreeSet<String> = h.ids(ENGLISH_CHAT).await.into_iter().collect();
+    assert!(full_ids(&missed_now).is_subset(&ids));
+}
+
+/// AC1 (R1) on WEBJS: a gap of 620 messages in one chat fills in two calls
+/// of `newest_since`, page after page with no page skipped or asked twice,
+/// each page in a batch of its own. The gap closes.
+#[tokio::test]
+async fn on_webjs_a_long_gap_fills_page_by_page() {
+    let config = MockConfig {
+        engine: MockEngine::Webjs,
+        ..MockConfig::default()
+    };
+    let mut h = Harness::start(config).await;
+    h.first_sync().await;
+    let missed_now: Vec<Value> = (0..620)
+        .map(|n| missed(ENGLISH_CHAT, &format!("GAP{n:04}"), START_S + n))
+        .collect();
+    h.mock
+        .store_messages(SESSION, missed_now.clone())
+        .expect("stores");
+    h.drain();
+    let before = h.probe.asked().len();
+
+    h.reconnect().await;
+
+    let after = h.probe.asked().split_off(before);
+    assert_eq!(chat_offsets(&after, ENGLISH_CHAT), offsets_from(0, 13));
+    let (batches, _) = h.drain();
+    assert!(!batches.is_empty());
+    assert!(batches.iter().all(|size| *size <= 50), "{batches:?}");
+    let ids: BTreeSet<String> = h.ids(ENGLISH_CHAT).await.into_iter().collect();
+    assert!(full_ids(&missed_now).is_subset(&ids));
+    let state = h.state().await.expect("synced");
+    assert_eq!(state.gap_fill_cursor, None, "the gap is closed");
+}
+
+/// AC1 (R1): `fill_all` stops after 10 pages of 100, with the gap cursor at
+/// the newest message it stored; the next call goes on from that cursor.
+#[tokio::test]
+async fn fill_all_stops_at_its_page_cap_and_the_next_call_goes_on_from_its_cursor() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let missed_now = missed_messages(1_150, START_S);
+    h.mock
+        .store_messages(SESSION, missed_now.clone())
+        .expect("stores");
+    h.drain();
+    let shared = Arc::clone(&h.sync.shared);
+    let facts = shared
+        .facts(&h.session)
+        .await
+        .expect("reads")
+        .expect("stored");
+    let from = h
+        .state()
+        .await
+        .and_then(|state| state.last_event_ts)
+        .expect("synced");
+
+    let asked = h.probe.asked().len();
+    let mut done = 0;
+    let first = shared
+        .fill_all(&h.session, &facts, from, &mut done, true)
+        .await
+        .expect("fills");
+    // The newest message of the first sync again (the bound is
+    // inclusive), then 999 of the missed ones.
+    assert_eq!(first, Paged::More(START_S + 998));
+    assert_eq!(done, 1_000);
+    let pages = h.probe.asked().split_off(asked);
+    let expected: Vec<Asked> = (0..10)
+        .map(|page| Asked::All {
+            gte: from,
+            limit: 100,
+            offset: page * 100,
+        })
+        .collect();
+    assert_eq!(pages, expected);
+    let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
+    assert_eq!(cursor, Some(START_S + 998));
+    let (batches, _) = h.drain();
+    assert_eq!(batches.len(), 10, "each page its own batch: {batches:?}");
+
+    let asked = h.probe.asked().len();
+    let second = shared
+        .fill_all(&h.session, &facts, START_S + 998, &mut done, false)
+        .await
+        .expect("fills");
+    assert_eq!(second, Paged::Done);
+    let pages = h.probe.asked().split_off(asked);
+    assert_eq!(
+        pages.first(),
+        Some(&Asked::All {
+            gte: START_S + 998,
+            limit: 100,
+            offset: 0
+        })
+    );
+    let mut stored = BTreeSet::new();
+    for chat in [ENGLISH_CHAT, GROUP_CHAT, NEW_CHAT] {
+        stored.extend(h.ids(chat).await);
+    }
+    assert!(full_ids(&missed_now).is_subset(&stored));
+}
+
+/// AC1 (R1) on GOWS: a gap of 1,150 messages fills in calls of 10 pages:
+/// each call after the first asks from the cursor the last one left. The
+/// gap closes, and every message is stored once.
+#[tokio::test]
+async fn on_gows_a_long_gap_fills_in_calls_of_ten_pages() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let from = h
+        .state()
+        .await
+        .and_then(|state| state.last_event_ts)
+        .expect("synced");
+    let missed_now = missed_messages(1_150, START_S);
+    h.mock
+        .store_messages(SESSION, missed_now.clone())
+        .expect("stores");
+    let (before, count) = (h.probe.asked().len(), h.message_count());
+
+    h.reconnect().await;
+
+    let after = h.probe.asked().split_off(before);
+    let mut expected: Vec<Asked> = (0..10)
+        .map(|page| Asked::All {
+            gte: from,
+            limit: 100,
+            offset: page * 100,
+        })
+        .collect();
+    expected.extend((0..3).map(|page| Asked::All {
+        gte: START_S + 998,
+        limit: 100,
+        offset: page * 100,
+    }));
+    assert_eq!(after, expected);
+    assert_eq!(h.message_count(), count + 1_150, "each once");
+    let state = h.state().await.expect("synced");
+    assert_eq!(state.gap_fill_cursor, None, "the gap is closed");
+    assert_eq!(state.last_event_ts, Some(START_S + 1_149));
+}
+
+/// R1, Plan §7: a 404 on the first page of a gap-fill's second call of
+/// every chat, as when a GOWS session restarts in the middle of a long
+/// gap-fill, says nothing about the `all` chat: it just served ten pages.
+/// The gap-fill fails and keeps its gap, without the overview's fallback,
+/// and the server isn't downgraded. The next gap-fill asks the `all` chat
+/// again, from the cursor.
+#[tokio::test]
+async fn a_404_on_a_later_call_of_every_chat_downgrades_nothing() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let missed_now = missed_messages(1_150, START_S);
+    h.mock
+        .store_messages(SESSION, missed_now.clone())
+        .expect("stores");
+    h.drain();
+    let before = h.probe.asked().len();
+    let (held, release) = h.probe.hold(Asked::is_all, 11);
+    h.drop_and_reopen().await;
+    h.sync.on_resynced(h.server()).await;
+    within("the second call's first page is asked for", held)
+        .await
+        .expect("held");
+    h.mock
+        .fault(
+            "/api/{session}/chats/all/messages",
+            Fault::status(404).times(1),
+        )
+        .expect("faults");
+    release.notify_one();
+    within("the gap-fill ends", h.sync.settle()).await;
+
+    let after = h.probe.asked().split_off(before);
+    let overviews = after
+        .iter()
+        .filter(|asked| matches!(asked, Asked::Overview { .. }))
+        .count();
+    assert_eq!(overviews, 0, "no fallback: {after:?}");
+    let (_, progress) = h.drain();
+    assert!(
+        !progress.iter().any(|(phase, ..)| *phase == SyncPhase::Live),
+        "{progress:?}"
+    );
+    assert_eq!(h.sync.phase(&h.session), SyncPhase::Idle);
+    let row = {
+        let server = h.server();
+        h.store
+            .read(move |conn| servers_repo::get(conn, server))
+            .await
+            .expect("reads")
+            .expect("stored")
+    };
+    let facts = ServerFacts::of(&row);
+    assert_eq!(
+        h.caps.can(&facts, None, Action::GapFillAllMessages),
+        Capability::Yes,
+        "not downgraded"
+    );
+    let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
+    assert_eq!(cursor, Some(START_S + 998), "the gap stays open");
+
+    let before = h.probe.asked().len();
+    h.reconnect().await;
+    let after = h.probe.asked().split_off(before);
+    assert_eq!(
+        after.first(),
+        Some(&Asked::All {
+            gte: START_S + 998,
+            limit: 100,
+            offset: 0
+        })
+    );
+    let mut stored = BTreeSet::new();
+    for chat in [ENGLISH_CHAT, GROUP_CHAT, NEW_CHAT] {
+        stored.extend(h.ids(chat).await);
+    }
+    assert!(full_ids(&missed_now).is_subset(&stored));
+}
+
+// ---- M3-06b: history past a crowded second (R2) ---------------------------------
+
+/// A chat that only the tests of a crowded second use.
+const CROWDED: &str = "55555550003@c.us";
+
+/// Stores `messages` as earlier history pages would have.
+async fn store_as_history(h: &Harness, messages: &[Value]) {
+    let messages: Vec<WaMessage> = messages
+        .iter()
+        .map(|message| serde_json::from_value(message.clone()).expect("a message"))
+        .collect();
+    for page in messages.chunks(250) {
+        h.ingest
+            .page(
+                h.session.clone(),
+                Engine::Gows,
+                Origin::History,
+                page.to_vec(),
+            )
+            .await
+            .expect("stores");
+    }
+}
+
+/// Pages the chat back from its newest message, at most `calls` times or
+/// until a page reaches the start of its history. Returns every message
+/// seen as `(ts, id)`, each page's size, and whether the start was reached.
+async fn page_back(
+    h: &Harness,
+    chat: &str,
+    limit: u32,
+    calls: usize,
+) -> (Vec<(i64, String)>, Vec<usize>, bool) {
+    let (mut seen, mut sizes) = (Vec::new(), Vec::new());
+    let mut before = None;
+    for _ in 0..calls {
+        let page = within("a page", h.sync.history_page(h.chat(chat), before, limit))
+            .await
+            .expect("a page");
+        sizes.push(page.messages.len());
+        seen.extend(
+            page.messages
+                .iter()
+                .map(|row| (row.message.ts, row.message.id.canonical_string())),
+        );
+        if page.at_start {
+            return (seen, sizes, true);
+        }
+        if let Some(last) = page.messages.last() {
+            before = Some(cursor_of(last));
+        }
+    }
+    (seen, sizes, false)
+}
+
+/// Asserts that `seen` has `count` messages, each once, newest first.
+fn assert_each_once(seen: &[(i64, String)], count: usize) {
+    assert_eq!(seen.len(), count);
+    let unique: HashSet<&String> = seen.iter().map(|(_, id)| id).collect();
+    assert_eq!(unique.len(), count, "every message once");
+    assert!(
+        seen.windows(2).all(|pair| pair[0].0 >= pair[1].0),
+        "newest first"
+    );
+}
+
+/// AC2 (R2): 30 stored messages share the chat's oldest stored second, more
+/// than a page of 10. WAHA's first pages of that second bring nothing new;
+/// the call pages on through the second by offset, within the same filter,
+/// to the messages before it. Paging back reaches the start, with every
+/// message once.
+#[tokio::test]
+async fn a_second_with_more_stored_messages_than_a_page_pages_back_to_the_start() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    let crowded: Vec<Value> = (0..30)
+        .map(|n| missed(CROWDED, &format!("SAME{n:02}"), at))
+        .collect();
+    let older: Vec<Value> = (1..=40)
+        .map(|n| missed(CROWDED, &format!("OLDER{n:02}"), at - n))
+        .collect();
+    let all: Vec<Value> = crowded.iter().chain(&older).cloned().collect();
+    h.mock.store_messages(SESSION, all).expect("stores");
+    store_as_history(&h, &crowded).await;
+    let asked = h.probe.asked().len();
+
+    let (seen, sizes, at_start) = page_back(&h, CROWDED, 10, 20).await;
+
+    assert!(at_start, "{sizes:?}");
+    assert_each_once(&seen, 70);
+    let after = h.probe.asked().split_off(asked);
+    let in_second: Vec<Option<u32>> = after
+        .iter()
+        .filter_map(|asked| match asked {
+            Asked::Chat { query, .. } if query.timestamp_lte == Some(at) => Some(query.offset),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(in_second, [None, Some(10), Some(20), Some(30)]);
+}
+
+/// AC2 (R2): 600 stored messages share one second. No page holds more than
+/// 500 rows: the first ends inside the second, and the next goes on there
+/// from its last row. Paging back reaches the start, every message once.
+#[tokio::test]
+async fn no_history_page_holds_more_than_500_rows() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    let crowded: Vec<Value> = (0..600)
+        .map(|n| missed(CROWDED, &format!("SAME{n:03}"), at))
+        .collect();
+    let older: Vec<Value> = (1..=20)
+        .map(|n| missed(CROWDED, &format!("OLDER{n:02}"), at - n))
+        .collect();
+    let all: Vec<Value> = crowded.iter().chain(&older).cloned().collect();
+    h.mock.store_messages(SESSION, all).expect("stores");
+    store_as_history(&h, &crowded).await;
+
+    let (seen, sizes, at_start) = page_back(&h, CROWDED, 100, 20).await;
+
+    assert!(sizes.iter().all(|size| *size <= 500), "{sizes:?}");
+    assert_eq!(sizes.first(), Some(&500), "{sizes:?}");
+    assert!(at_start, "{sizes:?}");
+    assert_each_once(&seen, 620);
+}
+
+/// AC2 (R2): 600 stored messages share the chat's first second, and nothing
+/// is older. The first page ends inside that second at 500 rows, so it
+/// doesn't reach the start of the chat's history, even once WAHA says the
+/// chat has nothing older: only the page with the second's last 100 rows
+/// does. Paging back sees every message once.
+#[tokio::test]
+async fn a_first_second_of_more_than_500_messages_reaches_the_start_on_its_last_page() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    let crowded: Vec<Value> = (0..600)
+        .map(|n| missed(CROWDED, &format!("SAME{n:03}"), at))
+        .collect();
+    h.mock
+        .store_messages(SESSION, crowded.clone())
+        .expect("stores");
+    store_as_history(&h, &crowded).await;
+
+    let (seen, sizes, at_start) = page_back(&h, CROWDED, 100, 20).await;
+
+    assert_eq!(sizes, [500, 100], "only the last page says at_start");
+    assert!(at_start, "{sizes:?}");
+    assert_each_once(&seen, 600);
+}
+
+/// AC2 (R2): the store has the chat's 499 newest messages, each in its own
+/// second, and three of the five sent in the second before them, as a WAHA
+/// page that ends inside that second leaves it. WAHA has 20 older ones too.
+/// A page of 500 ends inside that second, the chat's oldest stored one, so
+/// WAHA is asked for the rest of it before the page is cut: the two the
+/// store lacked land above the cut, not below the next page's cursor.
+/// Paging back sees every message once.
+#[tokio::test]
+async fn a_page_cut_inside_a_partly_stored_oldest_second_misses_none_of_it() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    let newer: Vec<Value> = (1..=499)
+        .map(|n| missed(CROWDED, &format!("NEWER{n:03}"), at + n))
+        .collect();
+    let second: Vec<Value> = (0..5)
+        .map(|n| missed(CROWDED, &format!("SAME{n}"), at))
+        .collect();
+    let older: Vec<Value> = (1..=20)
+        .map(|n| missed(CROWDED, &format!("OLDER{n:02}"), at - n))
+        .collect();
+    let all: Vec<Value> = older.iter().chain(&second).chain(&newer).cloned().collect();
+    h.mock.store_messages(SESSION, all).expect("stores");
+    // Newest first, WAHA's page brings the second's last three.
+    let stored: Vec<Value> = newer.iter().chain(&second[2..]).cloned().collect();
+    store_as_history(&h, &stored).await;
+
+    let (seen, sizes, at_start) = page_back(&h, CROWDED, 500, 10).await;
+
+    assert_eq!(sizes.first(), Some(&500), "{sizes:?}");
+    assert!(at_start, "{sizes:?}");
+    assert_each_once(&seen, 524);
+}
+
+// ---- M3-06b: stopping (R4) -----------------------------------------------------
+
+/// AC4 (R4): a session that is removed in the middle of its gap-fill stops:
+/// the page it waited for is never asked of the mock, nothing more is, and
+/// its machine is gone.
+#[tokio::test]
+async fn removing_a_session_mid_gap_fill_stops_its_requests_and_drops_its_machine() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    h.mock
+        .store_messages(SESSION, missed_messages(250, START_S))
+        .expect("stores");
+    let (held, release) = h.probe.hold(Asked::is_all, 2);
+    h.drop_and_reopen().await;
+    h.sync.on_resynced(h.server()).await;
+    within("the second page is asked for", held)
+        .await
+        .expect("held");
+    assert!(h.sync.has_machine(&h.session));
+    let (all, requests) = (h.requests("/chats/all").len(), h.mock.requests().len());
+    assert_eq!(all, 1, "the first page");
+
+    // Its server deleted it, as `sessions` stores that.
+    let key = h.session.clone();
+    h.changes
+        .write(move |conn| {
+            let removed = crate::sessions::forget_session(conn, key, CLOCK_START_MS)?;
+            Ok(((), removed.into_iter().collect()))
+        })
+        .await
+        .expect("deletes");
+
+    within("the session's task ends", h.sync.settle()).await;
+    assert!(!h.sync.has_machine(&h.session));
+    let asked = h.probe.asked().len();
+    release.notify_one();
+    tokio::task::yield_now().await;
+    assert_eq!(h.probe.asked().len(), asked);
+    assert_eq!(h.mock.requests().len(), requests, "no more calls");
+}
+
+/// R4: a session removed while a head refresh of one of its chats waits
+/// for a page gets no machine back from that call, and the call stops after
+/// the page: nothing more is asked.
+#[tokio::test]
+async fn removing_a_session_during_a_head_refresh_leaves_no_machine() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    h.mock
+        .store_messages(SESSION, in_group(620, START_S, "HEAD"))
+        .expect("stores");
+    let asked = h.probe.asked().len();
+    let (held, release) = h.probe.hold(Asked::is_chat, 2);
+    let call = refresh_group(&h);
+    within("the second page is asked for", held)
+        .await
+        .expect("held");
+    let key = h.session.clone();
+    h.changes
+        .write(move |conn| {
+            let removed = crate::sessions::forget_session(conn, key, CLOCK_START_MS)?;
+            Ok(((), removed.into_iter().collect()))
+        })
+        .await
+        .expect("deletes");
+    within("the session's task ends", h.sync.settle()).await;
+    assert!(!h.sync.has_machine(&h.session));
+
+    release.notify_one();
+    let ended = within("the call ends", call).await.expect("joins");
+
+    assert!(!h.sync.has_machine(&h.session), "{ended:?}");
+    assert!(matches!(ended, Err(SyncError::UnknownSession)), "{ended:?}");
+    let after = h.probe.asked().split_off(asked);
+    assert_eq!(chat_offsets(&after, GROUP_CHAT), offsets_from(0, 2));
+}
+
+/// R4: a trigger that comes as the engine stops starts nothing. Here the
+/// stop lands after the trigger was handed in, before it starts a task.
+#[tokio::test]
+async fn a_trigger_that_races_stop_starts_nothing() {
+    let h = Harness::start(MockConfig::default()).await;
+    let engine = h.sync.clone();
+    h.sync.on_next_start(move || engine.stop());
+
+    h.sync.on_resynced(h.server()).await;
+
+    assert_eq!(h.sync.task_count(), 0);
+    within("nothing runs", h.sync.settle()).await;
+    assert_eq!(h.probe.asked(), []);
+}
+
+/// AC4 (R4): a trigger after `stop` starts no task.
+#[tokio::test]
+async fn a_trigger_after_stop_starts_no_task() {
+    let h = Harness::start(MockConfig::default()).await;
+    h.sync.stop();
+
+    h.sync.on_resynced(h.server()).await;
+    h.sync.on_output(h.server(), &working()).await;
+
+    assert_eq!(h.sync.task_count(), 0);
+    assert!(!h.sync.has_machine(&h.session));
+    assert_eq!(h.probe.asked(), []);
+}
+
+/// R4: a gap-fill that fails leaves its gap open, and the session `Idle`,
+/// not `Live`. A `WORKING` status after it doesn't make it `Live` either.
+/// The next reconnect fills the gap.
+#[tokio::test]
+async fn a_gap_fill_that_fails_is_not_live() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let missed_now = missed_messages(9, START_S);
+    h.mock
+        .store_messages(SESSION, missed_now.clone())
+        .expect("stores");
+    h.mock
+        .fault("/api/{session}/chats/all/messages", Fault::status(500))
+        .expect("faults");
+    h.drop_and_reopen().await;
+    h.sync.on_resynced(h.server()).await;
+    h.until(SyncPhase::GapFill).await;
+
+    let seen = h.until(SyncPhase::Idle).await;
+
+    assert!(
+        !seen.iter().any(|(phase, ..)| *phase == SyncPhase::Live),
+        "{seen:?}"
+    );
+    let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
+    assert!(cursor.is_some(), "the gap stays open");
+    h.sync.on_output(h.server(), &working()).await;
+    within("the step ends", h.sync.settle()).await;
+    let (_, progress) = h.drain();
+    assert_eq!(progress, []);
+    assert_eq!(h.sync.phase(&h.session), SyncPhase::Idle);
+
+    h.reconnect().await;
+    let mut stored = BTreeSet::new();
+    for chat in [ENGLISH_CHAT, GROUP_CHAT, NEW_CHAT] {
+        stored.extend(h.ids(chat).await);
+    }
+    assert!(full_ids(&missed_now).is_subset(&stored));
+    assert_eq!(
+        h.state().await.and_then(|state| state.gap_fill_cursor),
+        None
+    );
+}
+
+/// R4: only a gap-fill that failed holds a session `Idle` when it goes
+/// `WORKING`. A synced session whose gap is open only because its socket
+/// opened, here after the app started again and before the session works
+/// again, goes `Live` on `WORKING`, as before spec M3-06b. Whether it should
+/// get a gap-fill then is the spec's open question 3: nothing is asked.
+#[tokio::test]
+async fn a_session_that_goes_working_with_a_gap_no_fill_failed_on_is_live() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let h = h.restart().await;
+    let server = h.server();
+    let connected = WsOutput::Signal(WsSignal::Connected { server });
+    h.sync.on_output(server, &connected).await;
+    let gap = h.state().await.and_then(|state| state.gap_fill_cursor);
+    assert!(gap.is_some(), "the gap is open");
+
+    h.sync.on_output(server, &working()).await;
+    within("the step ends", h.sync.settle()).await;
+
+    assert_eq!(h.sync.phase(&h.session), SyncPhase::Live);
+    assert_eq!(h.probe.asked(), [], "nothing is asked");
+}
+
+// ---- M3-06b: the tests #220's review asked for (AC5) ----------------------------
+
+/// AC5: a first sync that fails part-way, on the second chat's messages
+/// with a 500 (not a 404), returns to `Idle` without a `sync_state` row.
+/// The next resync runs it again from the start.
+#[tokio::test]
+async fn a_first_sync_that_fails_partway_runs_again_from_the_start() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    let (held, release) = h.probe.hold(Asked::is_chat, 2);
+    h.sync.on_resynced(h.server()).await;
+    within("the second chat is asked for", held)
+        .await
+        .expect("held");
+    h.mock
+        .fault("/api/{session}/chats/{chat}/messages", Fault::status(500))
+        .expect("faults");
+    release.notify_one();
+
+    let seen = h.until(SyncPhase::Idle).await;
+
+    assert!(
+        !seen.iter().any(|(phase, ..)| *phase == SyncPhase::Live),
+        "{seen:?}"
+    );
+    assert_eq!(h.state().await, None, "not synced");
+    let first_run = h.probe.asked().len();
+
+    h.sync.on_resynced(h.server()).await;
+    h.until(SyncPhase::Initial).await;
+    h.until(SyncPhase::Live).await;
+
+    let again = h.probe.asked().split_off(first_run);
+    assert_eq!(
+        again.first(),
+        Some(&Asked::Overview {
+            limit: 50,
+            offset: 0
+        })
+    );
+    let chats: BTreeSet<String> = again
+        .iter()
+        .filter_map(|asked| match asked {
+            Asked::Chat { chat, .. } => Some(chat.clone()),
+            _ => None,
+        })
+        .collect();
+    let expected: BTreeSet<String> = [ARABIC_CHAT, ENGLISH_CHAT, GROUP_CHAT]
+        .map(str::to_owned)
+        .into();
+    assert_eq!(chats, expected, "every chat again");
+    assert!(h.state().await.is_some(), "synced");
+    assert_eq!(h.ids(ARABIC_CHAT).await.len(), 10);
+}
+
+// ---- M3-06b: logging (R6) --------------------------------------------------------
+
+/// What a test's subscriber writes.
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// R6: history runs outside the session's span, so each of its debug lines
+/// names the session as well as the server: a failed call to WAHA, a page
+/// that adds nothing to the chat, and a call that stops after its last
+/// fetch.
+#[tokio::test]
+async fn the_debug_lines_of_history_name_the_session() {
+    const SPARSE: &str = "55555550002@c.us";
+    const EMPTY: &str = "55555550004@c.us";
+    const OTHER: &str = "55555550099@c.us";
+    let log = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer({
+            let log = log.clone();
+            move || log.clone()
+        })
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let before_all = START_S - 10 * 180;
+    // One in five is the sparse chat's, the rest another chat's.
+    let sparse: Vec<Value> = (0..100)
+        .map(|n| {
+            let mut message = missed(SPARSE, "UNUSED", before_all - n);
+            let chat = if n % 5 == 0 { SPARSE } else { OTHER };
+            message["id"] = json!(format!("false_{chat}_SPARSE{n:03}"));
+            message
+        })
+        .collect();
+    // A whole page of another chat's.
+    let elsewhere: Vec<Value> = (1..=40)
+        .map(|n| {
+            let mut message = missed(EMPTY, "UNUSED", before_all - n);
+            message["id"] = json!(format!("false_{OTHER}_ELSEWHERE{n:02}"));
+            message
+        })
+        .collect();
+    h.mock.store_messages(SESSION, sparse).expect("stores");
+    h.mock.store_messages(SESSION, elsewhere).expect("stores");
+    h.mock
+        .fault("/api/{session}/chats/{chat}/messages", Fault::status(500))
+        .expect("faults");
+    for (chat, limit) in [(ARABIC_CHAT, 40), (SPARSE, 10), (EMPTY, 40)] {
+        let page = within(chat, h.sync.history_page(h.chat(chat), None, limit))
+            .await
+            .expect("a page");
+        assert!(page.incomplete, "{chat}");
+    }
+
+    let log = String::from_utf8(log.0.lock().unwrap_or_else(PoisonError::into_inner).clone())
+        .expect("UTF-8");
+    for message in [
+        "older messages were not fetched",
+        "a history page stopped after its last fetch",
+        "a page of history added nothing to the chat",
+    ] {
+        let line = log
+            .lines()
+            .find(|line| line.contains(message))
+            .unwrap_or_else(|| panic!("{message}: {log}"));
+        assert!(line.contains("session=default"), "{line}");
+        assert!(line.contains("server="), "{line}");
+    }
+}
+
 // ---- The whole core -----------------------------------------------------------
 
 mod app {
@@ -1782,6 +2819,62 @@ mod app {
         })
         .await;
         assert_eq!(state(&dir), (Some(START_S + 400), None));
+        drop(app);
+    }
+
+    /// AC4 (R4) in the running core: removing a server stops the sync of
+    /// its sessions and drops their machines.
+    #[tokio::test]
+    async fn removing_a_server_drops_the_sync_of_its_sessions() {
+        let mock = MockServer::start(MockConfig::default())
+            .await
+            .expect("the mock starts");
+        let dir = TempDir::new();
+        let (app, mut events) = App::start(&dir.0, Keys::in_memory()).await.expect("starts");
+        let add = AddServer::new(
+            "req-1".to_owned(),
+            None,
+            mock.base_url().to_owned(),
+            DEFAULT_API_KEY.to_owned(),
+            None,
+        );
+        let server = within("the add", app.servers().add(add, |_, _| {}))
+            .await
+            .expect("adds");
+        let session = SessionKey {
+            server: server.id,
+            name: SESSION.to_owned(),
+        };
+        within("the first sync", async {
+            loop {
+                if let Some(UiEvent::SyncProgress {
+                    session: s, phase, ..
+                }) = events.recv().await
+                    && s == session
+                    && phase == SyncPhase::Live
+                {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(app.sync().has_machine(&session));
+
+        within("the remove", app.servers().remove(server.id))
+            .await
+            .expect("removes");
+        within("the session is removed", async {
+            loop {
+                if let Some(UiEvent::SessionRemoved { session: s }) = events.recv().await
+                    && s == session
+                {
+                    return;
+                }
+            }
+        })
+        .await;
+
+        assert!(!app.sync().has_machine(&session));
         drop(app);
     }
 }

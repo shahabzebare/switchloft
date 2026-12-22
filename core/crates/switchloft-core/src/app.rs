@@ -32,7 +32,7 @@ use waha_types::{ServerId, SessionKey};
 use waha_ws::WsOutput;
 
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
-use crate::events::{Changes, ChatRef, SessionView, UiEvent};
+use crate::events::{Changes, ChatRef, SessionView, UiEvent, Watcher};
 use crate::normalize::Normalizer;
 use crate::presence::{PresencePolicy, Signals};
 use crate::servers::{ServerOutput, Servers, Taps};
@@ -40,11 +40,11 @@ use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
 };
 use crate::sleep::SystemClock;
-use crate::sync::engine::{LastEventTs, SyncEngine};
+use crate::sync::engine::{LastEventTs, SyncEngine, forget_removed};
 use crate::sync::ingest::{Ingest, TxHook};
 use crate::sync::patches::Fetch;
 use crate::sync::remote::{Remote, ServersRemote};
-use crate::sync::{HistoryPage, SyncError};
+use crate::sync::{HistoryPage, MessageCursor, SyncError};
 use crate::unread::{self, ChatCounters, UnreadSummary};
 
 /// How many events may wait for the UI's side of the channel.
@@ -227,9 +227,17 @@ impl App {
         // events, and each request that reaches WhatsApp from the clients'
         // taps (spec M3-19).
         let signals = Signals::new();
+        // Sync stops the work of each session the UI hears was removed (spec
+        // M3-06b, R4). It starts below, after the `Changes` that tell.
+        let sync_slot = Arc::new(OnceLock::new());
         // One order for the events of every writer (see `Changes`): ingest
-        // and the resets, merges, and the sessions of every server.
-        let changes = Changes::watched(store.clone(), sender, signals.watcher());
+        // and the resets, merges, and the sessions of every server. Each
+        // event goes to the presence policy, then to sync, before the UI.
+        let changes = Changes::watched(
+            store.clone(),
+            sender,
+            both(signals.watcher(), forget_removed(Arc::clone(&sync_slot))),
+        );
         let normalizer = Normalizer::with_changes(changes.clone());
         let taps: Taps = {
             let signals = Arc::clone(&signals);
@@ -265,6 +273,8 @@ impl App {
             remote,
             Arc::new(SystemClock),
         );
+        // Set once: nothing else sets it.
+        let _ = sync_slot.set(sync.downgrade());
         tokio::spawn(sync.clone().listen(servers.resynced()).in_current_span());
         tokio::spawn(feed(outputs, ingest, sync.clone()).in_current_span());
         servers.load_caps().await;
@@ -413,11 +423,12 @@ impl App {
         unread::reset(&self.changes, chat).await
     }
 
-    /// One page of the chat's history, newest first: what was sent before
-    /// `before_ts` (Unix seconds), or the newest with `None` (spec M3-06,
-    /// R6). The store answers first; WAHA is asked only for what it doesn't
-    /// have, and what comes is stored. To page back, pass the time of the
-    /// oldest message of the last page. `limit` is capped at 500.
+    /// One page of the chat's history, newest first: what comes before
+    /// `before`, a message's time and row id, or the newest with `None`
+    /// (spec M3-06, R6). The store answers first; WAHA is asked only for
+    /// what it doesn't have, and what comes is stored. To page back, pass
+    /// the oldest message of the last page. `limit` is capped at 500, and so
+    /// is the page (spec M3-06b, R2).
     ///
     /// # Errors
     ///
@@ -426,19 +437,22 @@ impl App {
     pub async fn history_page(
         &self,
         chat: ChatRef,
-        before_ts: Option<i64>,
+        before: Option<MessageCursor>,
         limit: u32,
     ) -> Result<HistoryPage, SyncError> {
-        self.sync.history_page(chat, before_ts, limit).await
+        self.sync.history_page(chat, before, limit).await
     }
 
     /// Brings the newest messages of a chat that opens (spec M3-06, R7). The
-    /// UI hears about them as they are stored.
+    /// UI hears about them as they are stored. One call brings at most 500
+    /// (spec M3-06b, R1): it returns whether it stopped before it reached
+    /// the stored messages, and the next call goes on from there.
     ///
     /// # Errors
     ///
-    /// [`SyncError`]. Nothing is stored then.
-    pub async fn refresh_head(&self, chat: ChatRef) -> Result<(), SyncError> {
+    /// [`SyncError`]. The pages before the error are stored, and the next
+    /// call goes on after them.
+    pub async fn refresh_head(&self, chat: ChatRef) -> Result<bool, SyncError> {
         self.sync.refresh_head(chat).await
     }
 
@@ -470,6 +484,12 @@ impl App {
     pub(crate) fn presence(&self) -> &PresencePolicy {
         &self.presence
     }
+
+    /// The sync engine.
+    #[cfg(test)]
+    pub(crate) fn sync(&self) -> &SyncEngine {
+        &self.sync
+    }
 }
 
 /// Hands what every socket sends to sync, then its events to ingest, in
@@ -483,6 +503,16 @@ async fn feed(mut outputs: mpsc::Receiver<ServerOutput>, ingest: Ingest, sync: S
             ingest.event(server, *envelope).await;
         }
     }
+}
+
+/// One watcher that hands each event to `first`, then to `second`.
+/// [`Changes`] has room for one, and both the presence policy (spec M3-19,
+/// R3) and sync (spec M3-06b, R4) watch it.
+fn both(first: Watcher, second: Watcher) -> Watcher {
+    Arc::new(move |event| {
+        first(event);
+        second(event);
+    })
 }
 
 /// Whether the core keeps a value of its own under `key`.

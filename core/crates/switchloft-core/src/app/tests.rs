@@ -1118,3 +1118,32 @@ async fn whoever_watches_the_window_sees_each_change() {
     let now = window.borrow_and_update().clone();
     assert_eq!((now.visible, now.focused_chat), (false, Some(chat)));
 }
+
+/// The presence policy and sync both watch the one `Changes`: each event
+/// goes to both, presence first (spec M3-19, R3; M3-06b, R4).
+#[test]
+fn both_watchers_hear_each_event_in_order() {
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let watcher = |name: &'static str| -> Watcher {
+        let heard = Arc::clone(&heard);
+        Arc::new(move |_| {
+            heard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(name);
+        })
+    };
+    let watch = both(watcher("presence"), watcher("sync"));
+    let event = UiEvent::SessionRemoved {
+        session: SessionKey {
+            server: ServerId::new(),
+            name: SESSION.to_owned(),
+        },
+    };
+    watch(&event);
+    watch(&event);
+    assert_eq!(
+        *heard.lock().unwrap_or_else(PoisonError::into_inner),
+        ["presence", "sync", "presence", "sync"]
+    );
+}
