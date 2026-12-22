@@ -517,11 +517,37 @@ impl SyncEngine {
     /// session's phase, which this doesn't change.
     pub(crate) async fn history_progress(
         &self,
-        _chat: &ChatRef,
-        _done: usize,
-        _total: usize,
-        _told: &mut Option<SystemTime>,
+        chat: &ChatRef,
+        done: usize,
+        total: usize,
+        told: &mut Option<SystemTime>,
     ) {
+        let now = self.shared.clock.now();
+        let is_last = total > 0 && done >= total;
+        // A clock that was set back counts as time enough.
+        let is_due = told.is_none_or(|told| match now.duration_since(told) {
+            Ok(since) => since >= PROGRESS_EVERY,
+            Err(_) => true,
+        });
+        if !is_due && !is_last {
+            return;
+        }
+        *told = Some(now);
+        let phase = {
+            let machines = self.shared.machines();
+            machines
+                .get(&chat.session)
+                .map(|machine| machine.phase.clone())
+                .unwrap_or_default()
+        };
+        let event = UiEvent::SyncProgress {
+            session: chat.session.clone(),
+            chat: Some(chat.chat_id.clone()),
+            phase,
+            done: u32::try_from(done).unwrap_or(u32::MAX),
+            total: u32::try_from(total).unwrap_or(u32::MAX),
+        };
+        self.shared.changes.tell(event).await;
     }
 
     /// The session's phase now.

@@ -393,7 +393,7 @@ pub fn get(
 /// # Errors
 ///
 /// [`StoreError::NotFound`] when there is none.
-pub(crate) fn get_by_pk(conn: &ReadConn<'_>, pk: MessagePk) -> Result<StoredMessage, StoreError> {
+pub fn get_by_pk(conn: &ReadConn<'_>, pk: MessagePk) -> Result<StoredMessage, StoreError> {
     conn.inner
         .prepare_cached(GET_BY_PK)?
         .query_row([pk.get()], RawMessage::from_row)

@@ -3,6 +3,37 @@
 //! Everything here reads SQLite first: the store is the source of truth, and
 //! WAHA is asked only for what it lacks (Plan §2).
 //!
+//! **The inbox** ([`InboxQuery`], R2) pages the stored chats newest first by
+//! `(last_ts, pk)`, without status updates and channels. Each row (R6) has
+//! the chat's name, its session's color, the last stored message as its
+//! preview, or the overview's `lastMessage` while none is stored, and the
+//! local unread counts.
+//!
+//! **A thread** (R3) pages a chat's messages by `(ts, pk)`, oldest first on
+//! every page. Older pages go through [`SyncEngine::history_page`], which
+//! asks WAHA for what the store lacks. The newest page starts the chat's
+//! head refresh in the background, which calls
+//! [`SyncEngine::refresh_head`] until it reaches the stored messages (the
+//! note on #71 from M3-06b). Until then the store can have a hole under the
+//! newest pages, so an older page from above that hole waits for the
+//! refresh first.
+//!
+//! **Jumps.** [`Inbox::messages_around`] reads around a stored message
+//! (R4). [`Inbox::message_at_or_after`] finds the first message from a time
+//! (R5), and pages history back to it when the store doesn't reach that far:
+//! history stays contiguous, so each chat needs one pair of cursors. A newer
+//! jump in the same chat cancels the older one.
+//!
+//! **Mark read** (R8) resets the chat's counts, and sends read receipts
+//! when the user's [`SEND_READ_RECEIPTS`] setting and the session allow it.
+//!
+//! **Names** (R6, R7) are a chat's stored name, then the phone number, then
+//! the LID's number: see [`display_name`].
+//!
+//! **Nothing secret** (R9): no key, no server URL and no media URL is in
+//! anything here. A message's payload is read for its media's type and name
+//! and its quote's sender only.
+//!
 //! **Privacy:** what passes through here is message text, names and phone
 //! numbers. Nothing of it is logged.
 
@@ -10,20 +41,30 @@
 mod tests;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use switchloft_store::StoreError;
+use serde_json::Value;
+use switchloft_store::repo::chats::{self, Chat, InboxFilter, StoredChat};
+use switchloft_store::repo::messages::{self, Message, StoredMessage};
+use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases, reactions, servers, sessions, settings};
+use switchloft_store::{ReadConn, StoreError};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
-use waha_types::{Ack, ChatId, MessageId, SessionKey};
+use tracing::Instrument;
+use waha_types::{
+    Ack, ChatId, Engine, MessageId, ServerId, SessionKey, SessionStatus, WaMedia, WaMessage,
+    WaReplyTo,
+};
 
-use crate::caps::Caps;
+use crate::caps::{Action, Capability, Caps, ServerFacts, SessionFacts};
 use crate::events::{Changes, ChatRef};
-use crate::sleep::Clock;
+use crate::normalize::without_device;
+use crate::sleep::{Clock, unix_ms};
 use crate::sync::SyncError;
 use crate::sync::engine::SyncEngine;
-use crate::sync::kinds::MessageKind;
+use crate::sync::kinds::{self, MessageKind};
 use crate::sync::remote::{Remote, RemoteError};
+use crate::unread;
 
 pub use switchloft_store::repo::Direction;
 pub use switchloft_store::repo::chats::ChatCursor;
@@ -296,13 +337,58 @@ pub enum InboxError {
 /// user part of any other id, which is the short form of a LID.
 ///
 /// Research contacts §8.1's order is saved name, `~pushname`, formatted
-/// phone, short LID. No contact is stored yet: the name is the chat's, or
-/// the account's own for itself.
-pub fn display_name(_id: &ChatId, _name: Option<&str>) -> String {
-    String::new()
+/// phone, short LID. No contact is stored yet: the name is a chat's, which
+/// is a group's subject or WAHA's name for a person, or the account's own
+/// for itself.
+pub fn display_name(id: &ChatId, name: Option<&str>) -> String {
+    if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
+        return name.to_owned();
+    }
+    match id {
+        ChatId::Contact(user) if is_number(user.as_str()) => format!("+{}", user.as_str()),
+        ChatId::Contact(user)
+        | ChatId::Lid(user)
+        | ChatId::Group(user)
+        | ChatId::Newsletter(user)
+        | ChatId::Broadcast(user) => user.as_str().to_owned(),
+        ChatId::Status => id.to_string(),
+    }
 }
 
-/// The inbox and its threads.
+/// Whether `text` is a number: digits only.
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// What a chat is, by its id.
+fn chat_kind(id: &ChatId) -> ChatKind {
+    match id {
+        ChatId::Contact(_) | ChatId::Lid(_) => ChatKind::Direct,
+        ChatId::Group(_) => ChatKind::Group,
+        ChatId::Newsletter(_) => ChatKind::Channel,
+        ChatId::Status => ChatKind::Status,
+        ChatId::Broadcast(user) if user.as_str() == "status" => ChatKind::Status,
+        ChatId::Broadcast(_) => ChatKind::Broadcast,
+    }
+}
+
+/// Whether marking a chat read sends receipts, by the stored setting (R8):
+/// yes when it isn't set. Anything but `true` keeps them back.
+fn sends_receipts(setting: Option<&Value>) -> bool {
+    setting.is_none_or(|value| *value == Value::Bool(true))
+}
+
+/// The page size of a thread: 1 to 500.
+fn page_limit(limit: u32) -> u32 {
+    limit.clamp(1, u32::try_from(MAX_PAGE_LIMIT).unwrap_or(u32::MAX))
+}
+
+/// A poisoned lock is recovered: every change is a few map writes.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The inbox and its threads. See the module docs.
 pub(crate) struct Inbox {
     changes: Changes,
     sync: SyncEngine,
@@ -327,8 +413,9 @@ struct Heads {
 struct Head {
     /// Its number.
     id: u64,
-    /// `true` once it is over.
-    done: watch::Receiver<bool>,
+    /// `true` once it is over. A refresh that was aborted drops the sender,
+    /// which is over too.
+    over: watch::Receiver<bool>,
     task: AbortHandle,
 }
 
@@ -337,14 +424,50 @@ struct Head {
 struct Jumps {
     /// The number of the last one started.
     last: u64,
-    /// Each chat's newest: its number, and how to cancel it.
+    /// Each chat's newest: its number, and what cancels it.
     running: HashMap<ChatRef, (u64, watch::Sender<bool>)>,
+}
+
+/// One jump's place among the [`Jumps`], until it is dropped.
+struct Jump {
+    jumps: Arc<Mutex<Jumps>>,
+    chat: ChatRef,
+    id: u64,
+    cancelled: watch::Receiver<bool>,
+}
+
+impl Jump {
+    /// Ends once a newer jump in the same chat took over.
+    async fn cancelled(&mut self) {
+        if self
+            .cancelled
+            .wait_for(|cancelled| *cancelled)
+            .await
+            .is_err()
+        {
+            // Only this jump's own drop or the inbox's drops the sender:
+            // nothing can cancel it then.
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+impl Drop for Jump {
+    fn drop(&mut self) {
+        let mut jumps = lock(&self.jumps);
+        if jumps
+            .running
+            .get(&self.chat)
+            .is_some_and(|(id, _)| *id == self.id)
+        {
+            jumps.running.remove(&self.chat);
+        }
+    }
 }
 
 impl Drop for Inbox {
     fn drop(&mut self) {
-        let heads = self.heads.lock().unwrap_or_else(PoisonError::into_inner);
-        for head in heads.running.values() {
+        for head in lock(&self.heads).running.values() {
             head.task.abort();
         }
     }
@@ -352,7 +475,8 @@ impl Drop for Inbox {
 
 impl Inbox {
     /// Reads through `changes`, pages history through `sync`, asks `caps`
-    /// whether a session can mark a chat read, and `remote` to do it.
+    /// whether a session can mark a chat read and `remote` to do it, and
+    /// tells by `clock` whether a chat is muted.
     pub(crate) fn new(
         changes: Changes,
         sync: SyncEngine,
@@ -371,47 +495,779 @@ impl Inbox {
         }
     }
 
-    /// One page of the inbox (R2, R6).
-    pub(crate) async fn inbox(&self, _query: InboxQuery) -> Result<ChatPage, InboxError> {
-        Ok(ChatPage::default())
+    /// One page of the inbox (R2, R6): see [`InboxQuery`].
+    pub(crate) async fn inbox(&self, query: InboxQuery) -> Result<ChatPage, InboxError> {
+        let InboxQuery {
+            sessions,
+            unread_only,
+            groups_only,
+            label_id,
+            archived,
+            cursor,
+            limit,
+        } = query;
+        let filter = InboxFilter {
+            sessions,
+            unread_only,
+            groups_only,
+            label_id,
+            archived,
+        };
+        let limit = usize::try_from(limit.clamp(1, MAX_INBOX_LIMIT)).unwrap_or(1);
+        let now = unix_ms(self.clock.now()) / 1000;
+        let page = self.changes.store.read(move |conn| {
+            let page = chats::inbox(conn, &filter, cursor, limit)?;
+            let mut names = Names::new(conn);
+            let items = page
+                .items
+                .into_iter()
+                .map(|stored| names.chat_row(stored, now))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ChatPage {
+                items,
+                next: page.next,
+            })
+        });
+        Ok(page.await?)
     }
 
-    /// One page of a thread (R3).
+    /// One page of a thread (R3), oldest first: see [`MessagePage`].
+    ///
+    /// [`Direction::Older`] pages through [`SyncEngine::history_page`],
+    /// which asks WAHA when the store has fewer than `limit` and the
+    /// history hasn't reached its start. Without a cursor it is the newest
+    /// page, and it starts the chat's head refresh in the background. With
+    /// one above a head refresh that stopped short, it first lets that
+    /// refresh finish, so it doesn't page across the hole under it.
+    /// [`Direction::Newer`] reads the store only: what is newer comes from
+    /// the head refresh and the socket.
     pub(crate) async fn messages(
         &self,
-        _chat: ChatRef,
-        _cursor: Option<MessageCursor>,
-        _direction: Direction,
-        _limit: u32,
+        chat: ChatRef,
+        cursor: Option<MessageCursor>,
+        direction: Direction,
+        limit: u32,
     ) -> Result<MessagePage, InboxError> {
-        Ok(MessagePage::default())
+        let limit = page_limit(limit);
+        let chat = self.canonical(chat).await?;
+        let rows = match direction {
+            Direction::Older => {
+                match cursor {
+                    None => {
+                        self.start_head(&chat);
+                    }
+                    Some(cursor) => self.settle_head(&chat, cursor.ts).await?,
+                }
+                let page = self.sync.history_page(chat.clone(), cursor, limit).await?;
+                let mut rows = page.messages;
+                rows.reverse();
+                rows
+            }
+            Direction::Newer => {
+                let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
+                let limit = usize::try_from(limit).unwrap_or(MAX_PAGE_LIMIT);
+                let page = self.changes.store.read(move |conn| {
+                    messages::page(conn, &session, &chat_id, cursor, Direction::Newer, limit)
+                });
+                page.await?.items
+            }
+        };
+        self.page(chat, rows, cursor).await
     }
 
-    /// The messages around one (R4).
+    /// Up to `radius` stored messages on each side of `id`, and the message
+    /// itself, oldest first, with cursors both ways (R4). The store only.
     pub(crate) async fn messages_around(
         &self,
-        _chat: ChatRef,
-        _id: MessageId,
-        _radius: u32,
+        chat: ChatRef,
+        id: MessageId,
+        radius: u32,
     ) -> Result<MessagePage, InboxError> {
-        Ok(MessagePage::default())
+        let radius = usize::try_from(radius.min(MAX_RADIUS)).unwrap_or(0);
+        let chat = self.canonical(chat).await?;
+        let target = self.stored(&chat, id.clone()).await?;
+        // The messages on either side are paged like an older page.
+        self.settle_head(&chat, target.message.ts).await?;
+        let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
+        let rows = self.changes.store.read(move |conn| {
+            let Some(target) = messages::get(conn, &session, &id)? else {
+                return Ok(None);
+            };
+            let around = messages::around(conn, &session, &chat_id, target.cursor(), radius)?;
+            let mut rows = around.older;
+            rows.push(target);
+            rows.extend(around.newer);
+            Ok(Some(rows))
+        });
+        let rows = rows.await?.ok_or(InboxError::NotCached)?;
+        self.page(chat, rows, Some(target.cursor())).await
     }
 
-    /// The first message at or after a time (R5).
+    /// The chat's first message at or after `ts`, in Unix seconds (R5).
+    ///
+    /// When the store doesn't reach back that far, and the chat's history
+    /// didn't reach its start, it pages the history back, [`JUMP_PAGE`]
+    /// messages at a time, telling how far it got, until the store reaches
+    /// `ts` or the history starts. History stays contiguous: no island is
+    /// fetched around the date. When a page brings nothing more, as when
+    /// WAHA can't be reached, it answers with what the store has.
+    ///
+    /// A newer call for the same chat cancels this one: it returns
+    /// [`InboxError::Cancelled`].
     pub(crate) async fn message_at_or_after(
         &self,
-        _chat: ChatRef,
-        _ts: i64,
+        chat: ChatRef,
+        ts: i64,
     ) -> Result<Option<MessageRef>, InboxError> {
-        Ok(None)
+        let chat = self.canonical(chat).await?;
+        let mut jump = self.begin_jump(&chat);
+        tokio::select! {
+            biased;
+            () = jump.cancelled() => Err(InboxError::Cancelled),
+            found = self.jump(&chat, ts) => found,
+        }
     }
 
-    /// Marks a chat read (R8).
-    pub(crate) async fn mark_read(&self, _chat: ChatRef) -> Result<(), InboxError> {
+    /// Marks a chat read (R8): its counts go to 0, always. When the user's
+    /// setting allows it, the session is `WORKING` and its server can serve
+    /// chats, `POST /api/{session}/chats/{chat}/messages/read` goes to WAHA
+    /// with the server's own `messages` and `days`, which sends read
+    /// receipts.
+    pub(crate) async fn mark_read(&self, chat: ChatRef) -> Result<(), InboxError> {
+        unread::reset(&self.changes, chat.clone()).await?;
+        let session = chat.session.clone();
+        let read = self.changes.store.read(move |conn| {
+            let chat_id = aliases::canonical(conn, &chat.session, &chat.chat_id)?;
+            let wanted = sends_receipts(settings::get(conn, SEND_READ_RECEIPTS)?.as_ref());
+            let row = sessions::get(conn, &chat.session)?;
+            let server = servers::get(conn, chat.session.server)?;
+            let facts = match (wanted, row, server) {
+                (true, Some(row), Some(server)) if row.status == SessionStatus::Working => Some((
+                    ServerFacts::of(&server),
+                    SessionFacts::from_config_json(row.config_json.as_deref()),
+                )),
+                _ => None,
+            };
+            Ok((chat_id, facts))
+        });
+        let (chat_id, facts) = read.await?;
+        let Some((server, facts)) = facts else {
+            return Ok(());
+        };
+        // NOWEB needs its store for it (research receiving §5.1): the
+        // chats API's capability says so.
+        if let Capability::No(_) = self.caps.can(&server, Some(&facts), Action::ChatsApi) {
+            return Ok(());
+        }
+        self.remote.read_chat(&session, &chat_id).await?;
         Ok(())
     }
 
     /// Returns once no head refresh of `chat` runs.
     #[cfg(test)]
-    pub(crate) async fn head_settled(&self, _chat: &ChatRef) {}
+    pub(crate) async fn head_settled(&self, chat: &ChatRef) {
+        let over = lock(&self.heads)
+            .running
+            .get(chat)
+            .map(|head| head.over.clone());
+        if let Some(mut over) = over {
+            let _ = over.wait_for(|over| *over).await;
+        }
+    }
+
+    /// See [`Inbox::message_at_or_after`].
+    async fn jump(&self, chat: &ChatRef, ts: i64) -> Result<Option<MessageRef>, InboxError> {
+        self.settle_head(chat, ts).await?;
+        let mut done = 0;
+        let mut told = None;
+        let found = loop {
+            let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
+            let read = self.changes.store.read(move |conn| {
+                Ok((
+                    messages::at_or_after(conn, &session, &chat_id, ts)?,
+                    messages::oldest(conn, &session, &chat_id)?,
+                    chats::history_start_reached(conn, &session, &chat_id)?,
+                ))
+            });
+            let (found, oldest, at_start) = read.await?;
+            if at_start || oldest.is_some_and(|oldest| oldest.ts <= ts) {
+                break found;
+            }
+            let page = self
+                .sync
+                .history_page(chat.clone(), oldest, JUMP_PAGE)
+                .await?;
+            if page.messages.is_empty() && !page.at_start {
+                // Nothing older came: WAHA failed, or the session can't
+                // serve chats. The store's answer is the best there is.
+                break found;
+            }
+            done += page.messages.len();
+            self.sync.history_progress(chat, done, 0, &mut told).await;
+        };
+        if done > 0 {
+            self.sync
+                .history_progress(chat, done, done, &mut told)
+                .await;
+        }
+        Ok(found.map(|row| MessageRef {
+            session: chat.session.clone(),
+            id: row.message.id,
+        }))
+    }
+
+    /// Takes the place of the chat's running jump, and cancels it.
+    fn begin_jump(&self, chat: &ChatRef) -> Jump {
+        let (cancel, cancelled) = watch::channel(false);
+        let mut jumps = lock(&self.jumps);
+        jumps.last += 1;
+        let id = jumps.last;
+        if let Some((_, older)) = jumps.running.insert(chat.clone(), (id, cancel)) {
+            let _ = older.send(true);
+        }
+        Jump {
+            jumps: Arc::clone(&self.jumps),
+            chat: chat.clone(),
+            id,
+            cancelled,
+        }
+    }
+
+    /// Starts the chat's head refresh in the background, unless one runs:
+    /// it calls [`SyncEngine::refresh_head`] until that reaches the stored
+    /// messages, fails, or the inbox is dropped. Returns what says when it
+    /// is over.
+    fn start_head(&self, chat: &ChatRef) -> watch::Receiver<bool> {
+        let mut heads = lock(&self.heads);
+        if let Some(head) = heads.running.get(chat) {
+            return head.over.clone();
+        }
+        heads.last += 1;
+        let id = heads.last;
+        let (done, over) = watch::channel(false);
+        let (sync, all, key) = (self.sync.clone(), Arc::clone(&self.heads), chat.clone());
+        let refresh = async move {
+            loop {
+                match sync.refresh_head(key.clone()).await {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) => {
+                        tracing::debug!(server = %key.session.server, session = %key.session.name, %error, "a head refresh stopped");
+                        break;
+                    }
+                }
+            }
+            {
+                let mut heads = lock(&all);
+                if heads.running.get(&key).is_some_and(|head| head.id == id) {
+                    heads.running.remove(&key);
+                }
+            }
+            let _ = done.send(true);
+        };
+        // Spawned under the lock: the task removes its entry under it too,
+        // so never before it is there.
+        let task = tokio::spawn(refresh.in_current_span());
+        heads.running.insert(
+            chat.clone(),
+            Head {
+                id,
+                over: over.clone(),
+                task: task.abort_handle(),
+            },
+        );
+        over
+    }
+
+    /// Lets the chat's head refresh finish first when it stopped short and
+    /// `ts` is above where it stopped: a page from there would cross the
+    /// hole under the newest pages without a sign (the note on #71 from
+    /// M3-06b). A refresh that fails ends the wait too.
+    async fn settle_head(&self, chat: &ChatRef, ts: i64) -> Result<(), InboxError> {
+        let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
+        let head = self
+            .changes
+            .store
+            .read(move |conn| chats::head_cursor(conn, &session, &chat_id));
+        if head.await?.is_none_or(|head| ts <= head.newest) {
+            return Ok(());
+        }
+        let mut over = self.start_head(chat);
+        let _ = over.wait_for(|over| *over).await;
+        Ok(())
+    }
+
+    /// `chat` by the id the store keeps it under.
+    async fn canonical(&self, chat: ChatRef) -> Result<ChatRef, StoreError> {
+        self.changes
+            .store
+            .read(move |conn| {
+                let chat_id = aliases::canonical(conn, &chat.session, &chat.chat_id)?;
+                Ok(ChatRef {
+                    session: chat.session,
+                    chat_id,
+                })
+            })
+            .await
+    }
+
+    /// The stored message `id` of `chat`.
+    async fn stored(&self, chat: &ChatRef, id: MessageId) -> Result<StoredMessage, InboxError> {
+        let session = chat.session.clone();
+        let row = self
+            .changes
+            .store
+            .read(move |conn| messages::get(conn, &session, &id));
+        row.await?
+            .filter(|row| row.message.chat_id == chat.chat_id)
+            .ok_or(InboxError::NotCached)
+    }
+
+    /// The page of `rows`, oldest first, of `chat`, with its cursors: older
+    /// from its first row, unless nothing older is stored and the history
+    /// reached its start; newer from its last, when something newer is
+    /// stored. An empty page's cursors are `bound`'s.
+    async fn page(
+        &self,
+        chat: ChatRef,
+        rows: Vec<StoredMessage>,
+        bound: Option<MessageCursor>,
+    ) -> Result<MessagePage, InboxError> {
+        let page = self.changes.store.read(move |conn| {
+            let ChatRef { session, chat_id } = chat;
+            let lower = rows.first().map(StoredMessage::cursor).or(bound);
+            let upper = rows.last().map(StoredMessage::cursor).or(bound);
+            let at_start = chats::history_start_reached(conn, &session, &chat_id)?;
+            let oldest = messages::oldest(conn, &session, &chat_id)?;
+            let newest = messages::newest(conn, &session, &chat_id)?;
+            let older =
+                lower.filter(|lower| !at_start || oldest.is_some_and(|oldest| oldest < *lower));
+            let newer = upper.filter(|upper| newest.is_some_and(|newest| newest > *upper));
+            let mut names = Names::new(conn);
+            let items = rows
+                .into_iter()
+                .map(|row| names.message(&session, &chat_id, row))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(MessagePage {
+                items,
+                older,
+                newer,
+            })
+        });
+        Ok(page.await?)
+    }
+}
+
+/// What a page shows besides its rows, looked up once per read: each
+/// session's account and color, each server's engine, and each person's
+/// name.
+struct Names<'r, 'c> {
+    conn: &'r ReadConn<'c>,
+    accounts: HashMap<SessionKey, Option<Account>>,
+    engines: HashMap<ServerId, Engine>,
+    names: HashMap<(SessionKey, ChatId), Option<String>>,
+}
+
+/// What a page shows of a session's row.
+struct Account {
+    color: Option<u8>,
+    /// The account, with its name.
+    me: Option<Person>,
+    /// Its ids, as the store keeps them.
+    own: Vec<ChatId>,
+}
+
+impl<'r, 'c> Names<'r, 'c> {
+    fn new(conn: &'r ReadConn<'c>) -> Self {
+        Self {
+            conn,
+            accounts: HashMap::new(),
+            engines: HashMap::new(),
+            names: HashMap::new(),
+        }
+    }
+
+    /// The session's account, when the session is stored.
+    fn account(&mut self, session: &SessionKey) -> Result<Option<&Account>, StoreError> {
+        if !self.accounts.contains_key(session) {
+            let account = match sessions::get(self.conn, session)? {
+                None => None,
+                Some(row) => {
+                    let ids = [row.me_id.as_ref(), row.me_lid.as_ref()];
+                    let mut own = Vec::new();
+                    for id in ids.into_iter().flatten().filter_map(without_device) {
+                        own.push(aliases::canonical(self.conn, session, &id)?);
+                    }
+                    let me = own.first().map(|id| Person {
+                        id: id.clone(),
+                        display_name: display_name(id, row.me_pushname.as_deref()),
+                    });
+                    Some(Account {
+                        color: row.color,
+                        me,
+                        own,
+                    })
+                }
+            };
+            self.accounts.insert(session.clone(), account);
+        }
+        Ok(self.accounts.get(session).and_then(Option::as_ref))
+    }
+
+    /// The session's account as a person, when it is known.
+    fn me(&mut self, session: &SessionKey) -> Result<Option<Person>, StoreError> {
+        Ok(self
+            .account(session)?
+            .and_then(|account| account.me.clone()))
+    }
+
+    /// The person `id`, by the id the store keeps them under, with their
+    /// name: the account's own, or the name of their direct chat.
+    fn person(&mut self, session: &SessionKey, id: &ChatId) -> Result<Person, StoreError> {
+        let id = aliases::canonical(self.conn, session, id)?;
+        let me = self
+            .account(session)?
+            .filter(|account| account.own.contains(&id))
+            .and_then(|account| account.me.clone());
+        if let Some(me) = me {
+            return Ok(me);
+        }
+        let key = (session.clone(), id);
+        if !self.names.contains_key(&key) {
+            let chat = chats::get(self.conn, session, &key.1)?;
+            let name = chat.and_then(|row| row.chat.name);
+            self.names.insert(key.clone(), name);
+        }
+        let name = self.names.get(&key).and_then(Option::as_deref);
+        Ok(Person {
+            display_name: display_name(&key.1, name),
+            id: key.1,
+        })
+    }
+
+    /// The name of the person `id` in a group's preview or quote.
+    fn name_of(
+        &mut self,
+        session: &SessionKey,
+        id: Option<&ChatId>,
+    ) -> Result<Option<String>, StoreError> {
+        id.map(|id| self.person(session, id))
+            .transpose()
+            .map(|person| person.map(|person| person.display_name))
+    }
+
+    /// What the server runs.
+    fn engine(&mut self, server: ServerId) -> Result<Engine, StoreError> {
+        if let Some(engine) = self.engines.get(&server) {
+            return Ok(*engine);
+        }
+        let engine = servers::get(self.conn, server)?.map_or(Engine::Unknown, |row| row.engine);
+        self.engines.insert(server, engine);
+        Ok(engine)
+    }
+
+    /// An inbox row (R6). `now` is in Unix seconds.
+    fn chat_row(&mut self, stored: StoredChat, now: i64) -> Result<ChatRow, StoreError> {
+        let Chat {
+            session,
+            chat_id,
+            name,
+            // No avatar is cached yet: see `ChatRow::avatar_path`.
+            avatar_media: _,
+            last_msg_pk,
+            last_ts,
+            unread,
+            unread_mentions,
+            archived,
+            // The spec orders the inbox by time only.
+            pinned: _,
+            muted_until,
+            draft: _,
+            raw_json,
+        } = stored.chat;
+        let kind = chat_kind(&chat_id);
+        let group = kind == ChatKind::Group;
+        let last = match last_msg_pk {
+            Some(pk) => match messages::get_by_pk(self.conn, pk) {
+                Ok(row) => Some(row.message),
+                Err(StoreError::NotFound) => None,
+                Err(error) => return Err(error),
+            },
+            None => None,
+        };
+        let preview = match last {
+            Some(message) => Some(self.preview(&session, group, &message)?),
+            None => self.overview_preview(&session, group, raw_json.as_deref())?,
+        };
+        let session_color = self.account(&session)?.and_then(|account| account.color);
+        Ok(ChatRow {
+            display_name: display_name(&chat_id, name.as_deref()),
+            chat: ChatRef { session, chat_id },
+            kind,
+            avatar_path: None,
+            session_color,
+            last_ts,
+            preview,
+            unread,
+            unread_mentions,
+            archived,
+            muted: muted_until.is_some_and(|until| until > now),
+        })
+    }
+
+    /// A stored message as a chat's preview.
+    fn preview(
+        &mut self,
+        session: &SessionKey,
+        group: bool,
+        message: &Message,
+    ) -> Result<Preview, StoreError> {
+        let from_me = message.id.from_me();
+        let sender_name = if group && !from_me {
+            self.name_of(session, message.sender_id.as_ref())?
+        } else {
+            None
+        };
+        Ok(Preview {
+            kind: MessageKind::from_stored(&message.kind),
+            text: message.body.clone(),
+            from_me,
+            sender_name,
+            ack: message.ack,
+            revoked: message.revoked,
+        })
+    }
+
+    /// The overview's `lastMessage`, kept in the chat's `raw_json`, as its
+    /// preview: a chat whose messages aren't stored has only that.
+    fn overview_preview(
+        &mut self,
+        session: &SessionKey,
+        group: bool,
+        raw_json: Option<&str>,
+    ) -> Result<Option<Preview>, StoreError> {
+        let last = raw_json
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .and_then(|mut raw| raw.get_mut("lastMessage").map(Value::take))
+            .and_then(|last| serde_json::from_value::<WaMessage>(last).ok());
+        let Some(last) = last else {
+            return Ok(None);
+        };
+        let from_me = last
+            .from_me
+            .or_else(|| MessageId::parse(&last.id).ok().map(|id| id.from_me()))
+            .unwrap_or(false);
+        let sender = [last.participant.as_deref(), last.author.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|sender| ChatId::parse(sender).ok())
+            .and_then(|sender| without_device(&sender));
+        let sender_name = if group && !from_me {
+            self.name_of(session, sender.as_ref())?
+        } else {
+            None
+        };
+        let kind = kinds::infer(self.engine(session.server)?, &last);
+        Ok(Some(Preview {
+            kind,
+            text: last.body,
+            from_me,
+            sender_name,
+            ack: last.ack,
+            revoked: false,
+        }))
+    }
+
+    /// A message of `chat_id` as the thread shows it (R7).
+    fn message(
+        &mut self,
+        session: &SessionKey,
+        chat_id: &ChatId,
+        row: StoredMessage,
+    ) -> Result<MessageView, StoreError> {
+        let Message {
+            id,
+            sender_id,
+            ts,
+            kind,
+            body,
+            has_media,
+            quoted_msg_id,
+            quoted_body,
+            ack,
+            edited_at,
+            revoked,
+            raw_json,
+            ..
+        } = row.message;
+        let from_me = id.from_me();
+        // WAHA's payload, for the media's type and name and the quote's
+        // sender: never its URL.
+        let payload = raw_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<WaMessage>(raw).ok());
+        let sender = if from_me {
+            self.me(session)?
+        } else {
+            sender_id
+                .map(|sender| self.person(session, &sender))
+                .transpose()?
+        };
+        let quoted = if quoted_msg_id.is_some() || quoted_body.is_some() {
+            let reply = payload
+                .as_ref()
+                .and_then(|payload| payload.reply_to.as_ref());
+            let quote = Quote {
+                bare: quoted_msg_id.as_deref(),
+                body: quoted_body,
+                reply,
+            };
+            Some(self.quoted(session, chat_id, quote)?)
+        } else {
+            None
+        };
+        let reactions = self.reactions(session, row.pk)?;
+        let media = has_media.then(|| media_info(payload.as_ref().and_then(|p| p.media.as_ref())));
+        Ok(MessageView {
+            pk: row.pk,
+            id,
+            from_me,
+            sender,
+            ts,
+            kind: MessageKind::from_stored(&kind),
+            body,
+            mentions: Vec::new(),
+            failed: ack == Some(Ack::Error),
+            ack,
+            edited: edited_at.is_some(),
+            revoked,
+            quoted,
+            reactions,
+            media,
+        })
+    }
+
+    /// What a message quotes: the stored message of the same chat with its
+    /// bare id, else what the message's own payload says of it.
+    fn quoted(
+        &mut self,
+        session: &SessionKey,
+        chat_id: &ChatId,
+        quote: Quote<'_>,
+    ) -> Result<Quoted, StoreError> {
+        let Quote { bare, body, reply } = quote;
+        let stored = match bare {
+            Some(bare) => messages::find_by_short_id(self.conn, session, bare)?
+                .into_iter()
+                .find(|row| row.message.chat_id == *chat_id),
+            None => None,
+        };
+        if let Some(row) = stored {
+            let message = row.message;
+            let sender = if message.id.from_me() {
+                self.me(session)?.map(|me| me.display_name)
+            } else {
+                self.name_of(session, message.sender_id.as_ref())?
+            };
+            return Ok(Quoted {
+                kind: MessageKind::from_stored(&message.kind),
+                sender_name: sender,
+                body: message.body.or(body),
+                msg: Some(MessageRef {
+                    session: session.clone(),
+                    id: message.id,
+                }),
+            });
+        }
+        let participant = reply
+            .and_then(|reply| reply.participant.as_deref())
+            .and_then(|participant| ChatId::parse(participant).ok())
+            .and_then(|participant| without_device(&participant));
+        let sender_name = self.name_of(session, participant.as_ref())?;
+        let media = reply
+            .filter(|reply| reply.has_media)
+            .and_then(|reply| reply.media.as_ref())
+            .and_then(kinds::media_kind);
+        let has_text = body.as_deref().is_some_and(|body| !body.is_empty());
+        let kind = media.unwrap_or(if has_text {
+            MessageKind::Text
+        } else {
+            MessageKind::Unknown
+        });
+        Ok(Quoted {
+            msg: None,
+            sender_name,
+            body,
+            kind,
+        })
+    }
+
+    /// The message's reactions, one count per emoji in the order they first
+    /// came, with the account's own marked.
+    fn reactions(
+        &mut self,
+        session: &SessionKey,
+        pk: MessagePk,
+    ) -> Result<Vec<ReactionCount>, StoreError> {
+        let list = reactions::list(self.conn, pk)?;
+        if list.is_empty() {
+            return Ok(Vec::new());
+        }
+        let own = self
+            .account(session)?
+            .map(|account| account.own.clone())
+            .unwrap_or_default();
+        let mut counts: Vec<ReactionCount> = Vec::new();
+        for reaction in list {
+            let mine = own.contains(&reaction.sender_id);
+            match counts
+                .iter_mut()
+                .find(|count| count.emoji == reaction.emoji)
+            {
+                Some(count) => {
+                    count.count = count.count.saturating_add(1);
+                    count.mine |= mine;
+                }
+                None => counts.push(ReactionCount {
+                    emoji: reaction.emoji,
+                    count: 1,
+                    mine,
+                }),
+            }
+        }
+        Ok(counts)
+    }
+}
+
+/// What a stored message says of the message it quotes.
+struct Quote<'a> {
+    /// The quoted message's bare id.
+    bare: Option<&'a str>,
+    /// Its text, as the quoting message has it.
+    body: Option<String>,
+    /// The payload's `replyTo`.
+    reply: Option<&'a WaReplyTo>,
+}
+
+/// What a message's payload says of its media. The file itself waits for
+/// the media cache (#75).
+fn media_info(media: Option<&WaMedia>) -> MediaInfo {
+    let failed = media
+        .and_then(|media| media.error.as_ref())
+        .is_some_and(|error| !error.is_null());
+    MediaInfo {
+        mime: media.and_then(|media| media.mimetype.clone()),
+        filename: media.and_then(|media| media.filename.clone()),
+        size: None,
+        width: None,
+        height: None,
+        duration_ms: None,
+        state: if failed {
+            MediaState::Failed
+        } else {
+            MediaState::NotDownloaded
+        },
+        path: None,
+        thumb_path: None,
+    }
 }
