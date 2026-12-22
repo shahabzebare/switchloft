@@ -2128,6 +2128,84 @@ async fn on_gows_a_long_gap_fills_in_calls_of_ten_pages() {
     assert_eq!(state.last_event_ts, Some(START_S + 1_149));
 }
 
+/// R1, Plan §7: a 404 on the first page of a gap-fill's second call of
+/// every chat, as when a GOWS session restarts in the middle of a long
+/// gap-fill, says nothing about the `all` chat: it just served ten pages.
+/// The gap-fill fails and keeps its gap, without the overview's fallback,
+/// and the server isn't downgraded. The next gap-fill asks the `all` chat
+/// again, from the cursor.
+#[tokio::test]
+async fn a_404_on_a_later_call_of_every_chat_downgrades_nothing() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let missed_now = missed_messages(1_150, START_S);
+    h.mock
+        .store_messages(SESSION, missed_now.clone())
+        .expect("stores");
+    h.drain();
+    let before = h.probe.asked().len();
+    let (held, release) = h.probe.hold(Asked::is_all, 11);
+    h.drop_and_reopen().await;
+    h.sync.on_resynced(h.server()).await;
+    within("the second call's first page is asked for", held)
+        .await
+        .expect("held");
+    h.mock
+        .fault(
+            "/api/{session}/chats/all/messages",
+            Fault::status(404).times(1),
+        )
+        .expect("faults");
+    release.notify_one();
+    within("the gap-fill ends", h.sync.settle()).await;
+
+    let after = h.probe.asked().split_off(before);
+    let overviews = after
+        .iter()
+        .filter(|asked| matches!(asked, Asked::Overview { .. }))
+        .count();
+    assert_eq!(overviews, 0, "no fallback: {after:?}");
+    let (_, progress) = h.drain();
+    assert!(
+        !progress.iter().any(|(phase, ..)| *phase == SyncPhase::Live),
+        "{progress:?}"
+    );
+    assert_eq!(h.sync.phase(&h.session), SyncPhase::Idle);
+    let row = {
+        let server = h.server();
+        h.store
+            .read(move |conn| servers_repo::get(conn, server))
+            .await
+            .expect("reads")
+            .expect("stored")
+    };
+    let facts = ServerFacts::of(&row);
+    assert_eq!(
+        h.caps.can(&facts, None, Action::GapFillAllMessages),
+        Capability::Yes,
+        "not downgraded"
+    );
+    let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
+    assert_eq!(cursor, Some(START_S + 998), "the gap stays open");
+
+    let before = h.probe.asked().len();
+    h.reconnect().await;
+    let after = h.probe.asked().split_off(before);
+    assert_eq!(
+        after.first(),
+        Some(&Asked::All {
+            gte: START_S + 998,
+            limit: 100,
+            offset: 0
+        })
+    );
+    let mut stored = BTreeSet::new();
+    for chat in [ENGLISH_CHAT, GROUP_CHAT, NEW_CHAT] {
+        stored.extend(h.ids(chat).await);
+    }
+    assert!(full_ids(&missed_now).is_subset(&stored));
+}
+
 // ---- M3-06b: history past a crowded second (R2) ---------------------------------
 
 /// A chat that only the tests of a crowded second use.
