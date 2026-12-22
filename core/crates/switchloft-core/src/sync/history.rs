@@ -161,7 +161,7 @@ impl Shared {
                 // the next page of the same filter goes on past it, while
                 // the store has that many of the second (R2).
                 if all_stored && let Some(bound) = bound {
-                    let stored = self.stored_at(&session, &chat_id, bound).await;
+                    let stored = self.stored_at(&session, &chat_id, bound).await?;
                     if usize::try_from(next).is_ok_and(|next| next <= stored) {
                         crowded = true;
                         continue;
@@ -250,18 +250,18 @@ impl Shared {
     }
 
     /// How many of the chat's stored messages were sent in the second `ts`.
-    /// A store that fails counts none: the call then ends.
-    async fn stored_at(&self, session: &SessionKey, chat_id: &ChatId, ts: i64) -> usize {
+    async fn stored_at(
+        &self,
+        session: &SessionKey,
+        chat_id: &ChatId,
+        ts: i64,
+    ) -> Result<usize, SyncError> {
         let (session, chat_id) = (session.clone(), chat_id.clone());
         let counted = self
             .changes
             .store
-            .read(move |conn| messages::count_at(conn, &session, &chat_id, ts))
-            .await;
-        counted.unwrap_or_else(|error| {
-            tracing::debug!(%error, "the messages of a second were not counted");
-            0
-        })
+            .read(move |conn| messages::count_at(conn, &session, &chat_id, ts));
+        Ok(counted.await?)
     }
 
     /// The page from the store, with the chat's oldest stored time and
