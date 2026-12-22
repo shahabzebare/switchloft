@@ -563,7 +563,10 @@ impl Inbox {
     /// chat with no stored message waits for it, as there is nothing else
     /// to show. When a head refresh stopped short, a page from above where
     /// it stopped that the store can't fill above the hole first lets that
-    /// refresh finish, so it doesn't page across the hole.
+    /// refresh finish, so it doesn't page across the hole. The rows are
+    /// checked again once read: a refresh that runs meanwhile, such as the
+    /// one this page started, can leave that hole just then, and the page
+    /// then waits for it and reads again.
     /// [`Direction::Newer`] reads the store only: what is newer comes from
     /// the head refresh and the socket. A newer page from under that hole
     /// that would reach above it lets the refresh finish first too, and
@@ -599,7 +602,15 @@ impl Inbox {
                         pause.await;
                     }
                 }
-                let page = self.sync.history_page(chat.clone(), cursor, limit).await?;
+                let mut page = self.sync.history_page(chat.clone(), cursor, limit).await?;
+                // A refresh that runs can have stored a page above the
+                // stored messages since the check, and left the hole under
+                // it: the rows tell. The newest page starts above them all.
+                let from = cursor.map_or(i64::MAX, |cursor| cursor.ts);
+                if spans_hole(self.head(&chat).await?, Some(from), &page.messages) {
+                    self.head_over(&chat).await;
+                    page = self.sync.history_page(chat.clone(), cursor, limit).await?;
+                }
                 let mut rows = page.messages;
                 rows.reverse();
                 rows
@@ -830,16 +841,21 @@ impl Inbox {
     /// hole under the newest pages without a sign (the note on #71 from
     /// M3-06b). A refresh that fails ends the wait too.
     async fn settle_head(&self, chat: &ChatRef, ts: i64) -> Result<(), InboxError> {
-        let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
-        let head = self
-            .changes
-            .store
-            .read(move |conn| chats::head_cursor(conn, &session, &chat_id));
-        if head.await?.is_none_or(|head| ts <= head.newest) {
+        if self.head(chat).await?.is_none_or(|head| ts <= head.newest) {
             return Ok(());
         }
         self.head_over(chat).await;
         Ok(())
+    }
+
+    /// Where the chat's head refresh goes on, when one stopped short of the
+    /// stored messages.
+    async fn head(&self, chat: &ChatRef) -> Result<Option<HeadCursor>, StoreError> {
+        let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
+        self.changes
+            .store
+            .read(move |conn| chats::head_cursor(conn, &session, &chat_id))
+            .await
     }
 
     /// Whether an older page of `limit` from `cursor` (the newest page
