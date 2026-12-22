@@ -8,7 +8,8 @@ use rusqlite::{OptionalExtension, Row};
 use waha_types::{Ack, ChatId, MessageId, SessionKey};
 
 use crate::repo::{
-    Direction, Page, ack_from_column, corrupt, fetch_limit, into_page, merge_ack, page_limit,
+    Direction, MAX_PAGE_LIMIT, Page, ack_from_column, corrupt, fetch_limit, into_page, merge_ack,
+    page_limit,
 };
 use crate::{ReadConn, StoreError, WriteConn};
 
@@ -200,17 +201,22 @@ pub(crate) const PAGE_NEWER_AFTER: &str = concat!(
      AND (ts, pk) > (?4, ?5) ORDER BY ts ASC, pk ASC LIMIT ?6"
 );
 
-/// `?4` is the time to page back from, `?5` how many messages a page has
-/// before its oldest second is filled up.
+/// `?4` and `?5` are the `(ts, pk)` to page back from, `?6` how many
+/// messages a page has before its oldest second is filled up, and `?7` the
+/// most rows it has all the same (spec M3-06b, R2).
 pub(crate) const OLDER_THAN: &str = concat!(
     "SELECT ",
     message_columns!(),
-    " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 AND ts < ?4 \
+    " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
+     AND (ts, pk) < (?4, ?5) \
      AND ts >= (SELECT min(ts) FROM (SELECT ts FROM messages \
-     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 AND ts < ?4 \
-     ORDER BY ts DESC, pk DESC LIMIT ?5)) \
-     ORDER BY ts DESC, pk DESC"
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 AND (ts, pk) < (?4, ?5) \
+     ORDER BY ts DESC, pk DESC LIMIT ?6)) \
+     ORDER BY ts DESC, pk DESC LIMIT ?7"
 );
+
+const COUNT_AT: &str = "SELECT count(*) FROM messages \
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 AND ts = ?4";
 
 const TS_BOUNDS: &str = "SELECT min(ts), max(ts) FROM messages \
      WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3";
@@ -535,11 +541,13 @@ pub fn page(
     }))
 }
 
-/// The chat's messages sent before `before_ts`, or all of them with `None`,
-/// newest first (spec M3-06, R6): the newest `limit` of them, and then the
-/// others sent in the same second as the oldest of those. So a page never
-/// ends in the middle of a second, and the next one starts before it. 0 gives
-/// an empty page.
+/// The chat's messages before `before`, by `(ts, pk)`, or all of them with
+/// `None`, newest first (spec M3-06, R6): the newest `limit` of them, and
+/// then the others sent in the same second as the oldest of those. So a page
+/// ends in the middle of a second only when it would hold more than
+/// [`MAX_PAGE_LIMIT`] rows, which is where it stops (spec M3-06b, R2).
+/// Pass the last row of a page as `before` to get the next one. `limit` is
+/// capped at [`MAX_PAGE_LIMIT`]; 0 gives an empty page.
 ///
 /// # Errors
 ///
@@ -552,11 +560,11 @@ pub fn older_than(
     before: Option<MessageCursor>,
     limit: usize,
 ) -> Result<Vec<StoredMessage>, StoreError> {
-    let before_ts = before.map(|cursor| cursor.ts);
+    let limit = page_limit(limit);
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let (ts, pk) = before.map_or((i64::MAX, i64::MAX), |cursor| (cursor.ts, cursor.pk.get()));
     query(
         conn,
         OLDER_THAN,
@@ -564,8 +572,10 @@ pub fn older_than(
             session.server.to_string(),
             session.name,
             chat_id.to_string(),
-            before_ts.unwrap_or(i64::MAX),
-            limit
+            ts,
+            pk,
+            i64::try_from(limit).unwrap_or(i64::MAX),
+            i64::try_from(MAX_PAGE_LIMIT).unwrap_or(i64::MAX),
         ],
     )
 }
@@ -582,8 +592,16 @@ pub fn count_at(
     chat_id: &ChatId,
     ts: i64,
 ) -> Result<usize, StoreError> {
-    let _ = (conn, session, chat_id, ts);
-    Ok(0)
+    let count: i64 = conn.inner.prepare_cached(COUNT_AT)?.query_row(
+        rusqlite::params![
+            session.server.to_string(),
+            session.name,
+            chat_id.to_string(),
+            ts
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(usize::try_from(count).unwrap_or(0))
 }
 
 /// The times of the chat's oldest and newest stored messages, in Unix
@@ -718,7 +736,6 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
-    use crate::repo::MAX_PAGE_LIMIT;
     use crate::test_support::{self as support, TempDir};
 
     const ACKS: [Ack; 6] = [
@@ -860,7 +877,11 @@ mod tests {
         let second = read(first.last().map(cursor_of), 10);
         assert_eq!(second.len(), 103, "the rest of second 50");
         assert_eq!(count(&second, 50), 103);
-        assert_eq!(read(None, 100_000).len(), MAX_PAGE_LIMIT, "a large limit too");
+        assert_eq!(
+            read(None, 100_000).len(),
+            MAX_PAGE_LIMIT,
+            "a large limit too"
+        );
 
         let mut walked = Vec::new();
         let mut before = None;
@@ -1486,6 +1507,23 @@ mod tests {
             (PAGE_OLDER_AFTER, format!("{CHAT} AND ts<?)")),
             (PAGE_NEWER_FIRST, format!("{CHAT})")),
             (PAGE_NEWER_AFTER, format!("{CHAT} AND ts>?)")),
+            (
+                COUNT_AT,
+                "SEARCH messages USING COVERING INDEX messages_by_chat_ts \
+                 (server_id=? AND session=? AND chat_id=? AND ts=?)"
+                    .to_owned(),
+            ),
+            (
+                OLDER_THAN,
+                format!(
+                    "{CHAT} AND ts>? AND ts<?)\n\
+                     SCALAR SUBQUERY 2\n\
+                     CO-ROUTINE (subquery-1)\n\
+                     SEARCH messages USING COVERING INDEX messages_by_chat_ts \
+                     (server_id=? AND session=? AND chat_id=? AND ts<?)\n\
+                     SEARCH (subquery-1)"
+                ),
+            ),
         ] {
             assert_eq!(support::query_plan(&conn, sql), expected);
         }

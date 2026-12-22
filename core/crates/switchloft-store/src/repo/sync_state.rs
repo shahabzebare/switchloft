@@ -46,9 +46,12 @@ const UPSERT: &str = "INSERT INTO sync_state \
 const RAISE_LAST_EVENT_TS: &str = "UPDATE sync_state SET last_event_ts = ?3 \
      WHERE server_id = ?1 AND session = ?2 AND (last_event_ts IS NULL OR last_event_ts < ?3)";
 
-const OPEN_GAP: &str = "UPDATE sync_state \
-     SET gap_fill_cursor = coalesce(gap_fill_cursor, last_event_ts) \
-     WHERE server_id = ?1 AND session = ?2 RETURNING gap_fill_cursor";
+const OPEN_GAP: &str = concat!(
+    "UPDATE sync_state SET gap_fill_cursor = coalesce(gap_fill_cursor, last_event_ts) \
+     WHERE server_id = ?1 AND session = ?2 AND ",
+    of_a_current_account!("session"),
+    " RETURNING gap_fill_cursor"
+);
 
 const OPEN_GAPS: &str = concat!(
     "UPDATE sync_state SET gap_fill_cursor = coalesce(gap_fill_cursor, last_event_ts) \
@@ -130,7 +133,8 @@ pub fn raise_last_event_ts(
 
 /// Opens a gap for the session, unless one is open: the cursor becomes
 /// `last_event_ts`. Returns the cursor: `Some(None)` when the session has no
-/// message time yet, and `None` when it has no row.
+/// message time yet, and `None` when it has no row. Like [`open_gaps`], it
+/// leaves the row of an earlier account alone (spec M3-06b, R5).
 ///
 /// # Errors
 ///
