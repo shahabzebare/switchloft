@@ -445,16 +445,17 @@ pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
             status_at,
         },
         core::UiEvent::SessionRemoved { session } => UiEvent::SessionRemoved(session_ref(session)),
-        // Their variants come with the inbox (#71), and no function returns a
-        // chat before that. Until then nothing is lost: the chats are stored.
-        // Dart gets chats and messages with the inbox (#71) and the thread
-        // views, which bring their DTOs. A message's patches (spec M3-05) wait
-        // for the same views.
+        // Dart reads chats and messages with `inbox` and `messages` (#71),
+        // whose DTOs need the store: a row's name, colour and preview, and a
+        // message's sender and quote. Their events come with the views that
+        // keep a list up to date (#72, #73), and so do a message's patches
+        // (spec M3-05). Until then nothing is lost: everything is stored.
         core::UiEvent::ChatsUpsert { .. }
         | core::UiEvent::ChatRemoved { .. }
         | core::UiEvent::MessagesUpsert { .. }
         | core::UiEvent::MessagePatch { .. } => return None,
-        // The sync progress UI brings its DTO (#72).
+        // The sync progress UI brings its DTO (#72), also for a jump's
+        // progress in a chat (#71).
         core::UiEvent::SyncProgress { .. } => return None,
     })
 }
