@@ -275,6 +275,10 @@ pub(super) struct Machine {
     task: Option<(u64, AbortHandle)>,
     /// Whether a gap opened while a gap-fill ran: its cursor stays.
     pub(super) reopened: bool,
+    /// Whether the session's last gap-fill in this run failed: its gap is
+    /// open, and the session isn't `Live` until a gap-fill fills it (spec
+    /// M3-06b, R4).
+    pub(super) gap_failed: bool,
     /// The session's newest message time when a gap opened during its first
     /// sync: `Some(None)` when it had none yet.
     pub(super) gap_from: Option<Option<i64>>,
@@ -655,13 +659,21 @@ impl Shared {
                 synced
             }
             (Some(_), Trigger::Resynced) => self.gap_fill(session, &facts).await,
-            (Some(state), Trigger::Working) => {
-                let phase = self.phase(session);
+            (Some(_), Trigger::Working) => {
+                let (phase, gap_failed) = {
+                    let machines = self.machines();
+                    machines
+                        .get(session)
+                        .map_or_else(Default::default, |machine| {
+                            (machine.phase.clone(), machine.gap_failed)
+                        })
+                };
                 if matches!(phase, SyncPhase::Idle | SyncPhase::Unavailable(_)) {
-                    // A gap that is still open, as after a gap-fill that
-                    // failed, waits for the next gap-fill: the session isn't
-                    // up to date (spec M3-06b, R4).
-                    let next = if state.gap_fill_cursor.is_some() {
+                    // The gap of a gap-fill that failed waits for the next
+                    // gap-fill: the session isn't up to date (spec M3-06b,
+                    // R4). A gap that only a socket opened doesn't hold it
+                    // (open question 3).
+                    let next = if gap_failed {
                         SyncPhase::Idle
                     } else {
                         SyncPhase::Live
@@ -671,15 +683,6 @@ impl Shared {
                 Ok(())
             }
         }
-    }
-
-    /// The session's phase now.
-    fn phase(&self, session: &SessionKey) -> SyncPhase {
-        let machines = self.machines();
-        machines
-            .get(session)
-            .map(|machine| machine.phase.clone())
-            .unwrap_or_default()
     }
 
     /// Opens a gap for each synced session of the server: its socket opened

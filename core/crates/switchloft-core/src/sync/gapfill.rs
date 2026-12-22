@@ -35,8 +35,10 @@
 //! and the next call goes on there, with the same filter.
 //!
 //! **The end.** A gap-fill that fills its gap closes it and goes `Live`. One
-//! that fails leaves the gap open and goes `Idle` (spec M3-06b, R4): the next
-//! gap-fill, after a reconnect or a wake, goes on from the cursor.
+//! that fails leaves the gap open and goes `Idle` (spec M3-06b, R4), and a
+//! `WORKING` status doesn't make the session `Live` till a gap-fill fills
+//! it: the next gap-fill, after a reconnect or a wake, goes on from the
+//! cursor.
 //!
 //! [`Action::GapFillAllMessages`]: crate::caps::Action::GapFillAllMessages
 
@@ -109,6 +111,9 @@ impl Shared {
             Ok(())
         };
         let ended = filled.and(closed);
+        if let Some(machine) = self.machines().get_mut(session) {
+            machine.gap_failed = ended.is_err();
+        }
         let phase = if ended.is_ok() {
             SyncPhase::Live
         } else {
