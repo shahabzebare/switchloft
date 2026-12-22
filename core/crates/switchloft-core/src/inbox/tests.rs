@@ -883,6 +883,76 @@ async fn an_older_page_waits_for_the_head_refresh_to_fill_its_hole() {
     assert_eq!(bares(&page), expected);
 }
 
+/// R3: the head refresh stays off the caller's path while the store fills
+/// a page above the hole a refresh that stopped short left: such a page
+/// never crosses it. The newest page and an older one from above the hole
+/// come at once while the refresh is held; only a page that would reach the
+/// hole waits for it, then has the messages that were in it.
+#[tokio::test]
+async fn a_page_the_store_fills_above_a_hole_does_not_wait_for_the_refresh() {
+    /// Far longer than a read of the store; far shorter than [`WAIT`].
+    const AT_ONCE: Duration = Duration::from_secs(10);
+
+    let h = Harness::start(Seed::Builtin).await;
+    let all = texts(CHAT, "M", 200, START_S - 1_000);
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    // The oldest 50 and the newest 50 are stored, with a hole between them.
+    h.store_history(&all[..50]).await;
+    h.store_history(&all[150..]).await;
+    let (key, id) = (h.session.clone(), ChatId::parse(CHAT).expect("an id"));
+    let newest_before = START_S - 1_000 + 49;
+    h.store
+        .write(move |conn| {
+            let head = HeadCursor {
+                newest: newest_before,
+                offset: 50,
+            };
+            chats::set_head_cursor(conn, &key, &id, Some(head))
+        })
+        .await
+        .expect("keeps where it goes on");
+    let (held, release) = h.probe.hold(
+        |asked| matches!(asked, Asked::Chat { chat, query } if chat == CHAT && query.timestamp_lte.is_none()),
+    );
+    let chat = h.chat(CHAT);
+    let range = |from: usize, to: usize| -> Vec<String> {
+        (from..to).map(|n| format!("M{n:04}")).collect()
+    };
+
+    let newest = timeout(
+        AT_ONCE,
+        h.inbox.messages(chat.clone(), None, Direction::Older, 20),
+    )
+    .await
+    .expect("the newest page doesn't wait for the refresh")
+    .expect("a page");
+    assert_eq!(bares(&newest), range(180, 200));
+    within("the refresh asks", held).await.expect("held");
+
+    let older = timeout(
+        AT_ONCE,
+        h.inbox
+            .messages(chat.clone(), newest.older, Direction::Older, 20),
+    )
+    .await
+    .expect("an older page above the hole doesn't wait either")
+    .expect("a page");
+    assert_eq!(bares(&older), range(160, 180));
+
+    // Ten stored above the hole are fewer than the page: it waits.
+    let h = Arc::new(h);
+    let short = {
+        let (h, chat, cursor) = (Arc::clone(&h), chat.clone(), older.older);
+        tokio::spawn(async move { h.inbox.messages(chat, cursor, Direction::Older, 20).await })
+    };
+    release.notify_one();
+    let short = within("the page under the refresh", short)
+        .await
+        .expect("ran")
+        .expect("a page");
+    assert_eq!(bares(&short), range(140, 160));
+}
+
 // ---- Jumps (R4, R5) ----------------------------------------------------------
 
 /// AC3 (R4): around a middle message, `radius` on each side and the message
