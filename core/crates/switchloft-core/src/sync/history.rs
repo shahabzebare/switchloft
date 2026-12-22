@@ -28,20 +28,25 @@
 //!
 //! **The head** of a chat that opens comes newest first, by offset, until a
 //! page reaches the newest stored message, at most [`PAGES_PER_CALL`] pages
-//! a call, each stored in a batch of its own (spec M3-06b, R1). A call that
-//! stops before it reaches the stored messages, at the cap or on an error,
-//! leaves where it stopped, and the next call goes on there, towards the
-//! same message.
+//! a call, each stored in a batch of its own (spec M3-06b, R1). Where the
+//! call goes on is in the chat's row ([`chats::head_cursor`]) before a page
+//! that doesn't reach the stored messages is stored, and moves after it. So
+//! a call that stops before it gets there, at the cap, on an error,
+//! cancelled, or with the app, leaves no hole: the next call goes on there,
+//! towards the same message, also after a restart. A chat whose row goes
+//! meanwhile, as with its session, ends the call (R4).
 //!
 //! Both store what comes as [`Origin::History`]: the user reads it, so it
 //! counts as unread nowhere, and it doesn't move the session's last event.
 
+use switchloft_store::StoreError;
+use switchloft_store::repo::chats::HeadCursor;
 use switchloft_store::repo::messages::MessageCursor;
 use switchloft_store::repo::{MAX_PAGE_LIMIT, chats, messages};
 use waha_api::{MessagesQuery, SortOrder};
 use waha_types::{ChatId, SessionKey, WaMessage};
 
-use super::engine::{HeadCursor, HistoryPage, PAGE, PAGES_PER_CALL, Shared, SyncError};
+use super::engine::{HistoryPage, PAGE, PAGES_PER_CALL, Shared, SyncError};
 use super::ingest::{Origin, full_id};
 use crate::events::{ChatRef, StoredMessage};
 
@@ -197,66 +202,85 @@ impl Shared {
         }
         let session = chat.session.clone();
         let chat_id = self.canonical(&chat).await?;
-        // Where the last call stopped, if it did before the stored messages.
-        let resumed = self
-            .machines()
-            .get_mut(&session)
-            .and_then(|machine| machine.heads.remove(&chat_id));
-        let mut head = match resumed {
-            Some(head) => head,
-            None => {
-                let (key, id) = (session.clone(), chat_id.clone());
-                let newest = self
-                    .changes
-                    .store
-                    .read(move |conn| messages::ts_bounds(conn, &key, &id))
-                    .await?
-                    .map(|(_, newest)| newest);
-                HeadCursor { newest, offset: 0 }
-            }
-        };
-        let mut pages = 0;
-        let refreshed = loop {
-            if pages == PAGES_PER_CALL {
-                break Ok(true);
-            }
-            pages += 1;
+        // Where the last call stopped, if it did before the stored messages,
+        // and the time it pages towards.
+        let (key, id) = (session.clone(), chat_id.clone());
+        let (mut kept, newest) = self
+            .changes
+            .store
+            .read(move |conn| {
+                let kept = chats::head_cursor(conn, &key, &id)?;
+                let newest = match kept {
+                    Some(head) => Some(head.newest),
+                    None => messages::ts_bounds(conn, &key, &id)?.map(|(_, newest)| newest),
+                };
+                Ok((kept, newest))
+            })
+            .await?;
+        let mut offset = kept.map_or(0, |head| head.offset);
+        for _ in 0..PAGES_PER_CALL {
             let query = MessagesQuery {
-                offset: (head.offset > 0).then_some(head.offset),
+                offset: (offset > 0).then_some(offset),
                 sort_order: Some(SortOrder::Desc),
                 ..MessagesQuery::new(PAGE)
             };
-            let page = match self.remote.chat_messages(&session, &chat_id, query).await {
-                Ok(page) => page,
-                Err(error) => break Err(error.into()),
-            };
+            let page = self.remote.chat_messages(&session, &chat_id, query).await?;
             let count = page.len();
-            let overlaps = head
-                .newest
-                .is_none_or(|newest| page.iter().any(|message| message.timestamp <= newest));
+            let is_last = count < PAGE as usize
+                || newest
+                    .is_none_or(|newest| page.iter().any(|message| message.timestamp <= newest));
+            // A page that doesn't reach the stored messages leaves a hole
+            // under it until the next call fills it: the store says where
+            // that call goes on before the page is in (R1).
+            let here = newest.map(|newest| HeadCursor { newest, offset });
+            if !is_last && kept != here {
+                self.keep_head(&session, &chat_id, here).await?;
+                kept = here;
+            }
             if count > 0 {
-                let stored = self
-                    .ingest
+                self.ingest
                     .page(session.clone(), facts.engine, Origin::History, page)
-                    .await;
-                if let Err(error) = stored {
-                    break Err(error.into());
-                }
+                    .await?;
             }
-            head.offset += PAGE;
-            if overlaps || count < PAGE as usize {
-                break Ok(false);
+            offset += PAGE;
+            let next = if is_last {
+                None
+            } else {
+                newest.map(|newest| HeadCursor { newest, offset })
+            };
+            if kept != next {
+                self.keep_head(&session, &chat_id, next).await?;
+                kept = next;
             }
-        };
-        if !matches!(refreshed, Ok(false)) {
-            // The next call goes on from here.
-            self.machines()
-                .entry(session)
-                .or_default()
-                .heads
-                .insert(chat_id, head);
+            if is_last {
+                return Ok(false);
+            }
         }
-        refreshed
+        Ok(true)
+    }
+
+    /// Stores where the chat's head refresh goes on: `None` once it reached
+    /// the stored messages. A chat whose row is gone, as with its session,
+    /// ends the call (spec M3-06b, R4).
+    async fn keep_head(
+        &self,
+        session: &SessionKey,
+        chat_id: &ChatId,
+        cursor: Option<HeadCursor>,
+    ) -> Result<(), SyncError> {
+        let (key, id) = (session.clone(), chat_id.clone());
+        let kept = self
+            .changes
+            .write(move |conn| {
+                chats::set_head_cursor(conn, &key, &id, cursor)?;
+                Ok(((), Vec::new()))
+            })
+            .await;
+        match kept {
+            Ok(()) => Ok(()),
+            Err(StoreError::NotFound) => Err(SyncError::UnknownSession),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// How many of the chat's stored messages were sent in the second `ts`.

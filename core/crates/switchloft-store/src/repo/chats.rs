@@ -72,6 +72,18 @@ pub struct UnreadTotals {
     pub mentions: u32,
 }
 
+/// Where a chat's head refresh goes on (spec M3-06b, R1): it pages the
+/// chat's newest messages, newest first by offset, until a page reaches
+/// `newest`, and stopped before it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeadCursor {
+    /// The time of the newest message stored when the refresh began, in
+    /// Unix seconds.
+    pub newest: i64,
+    /// The offset of its next page.
+    pub offset: u32,
+}
+
 /// A chat and its row id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredChat {
@@ -160,6 +172,11 @@ const HISTORY_START_REACHED: &str =
     concat!("SELECT history_start_reached FROM chats", where_chat!());
 const SET_HISTORY_START_REACHED: &str =
     concat!("UPDATE chats SET history_start_reached = 1", where_chat!());
+const HEAD_CURSOR: &str = concat!("SELECT head_newest, head_offset FROM chats", where_chat!());
+const SET_HEAD_CURSOR: &str = concat!(
+    "UPDATE chats SET head_newest = ?4, head_offset = ?5",
+    where_chat!()
+);
 /// The index on `(server_id, session, last_ts)` finds it from the top.
 const NEWEST_TS: &str = "SELECT max(last_ts) FROM chats \
      WHERE server_id = ?1 AND session = ?2 AND last_msg_pk IS NOT NULL";
@@ -496,6 +513,58 @@ pub fn set_history_start_reached(
     set(conn, SET_HISTORY_START_REACHED, session, chat_id, &[])
 }
 
+/// Where the chat's head refresh goes on, if one stopped before it reached
+/// the stored messages (spec M3-06b, R1). `None` for a chat that isn't
+/// stored.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when the offset doesn't fit, or any SQLite
+/// error.
+pub fn head_cursor(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+) -> Result<Option<HeadCursor>, StoreError> {
+    let stored: Option<(Option<i64>, Option<i64>)> = conn
+        .inner
+        .prepare_cached(HEAD_CURSOR)?
+        .query_row(
+            rusqlite::params![
+                session.server.to_string(),
+                session.name,
+                chat_id.to_string()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match stored {
+        Some((Some(newest), Some(offset))) => {
+            let offset = u32::try_from(offset).map_err(|_| corrupt("chats", "head_offset"))?;
+            Ok(Some(HeadCursor { newest, offset }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Stores where the chat's head refresh goes on, or clears it with `None`
+/// (spec M3-06b, R1).
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
+/// error.
+pub fn set_head_cursor(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    cursor: Option<HeadCursor>,
+) -> Result<(), StoreError> {
+    let newest = cursor.map(|cursor| cursor.newest);
+    let offset = cursor.map(|cursor| i64::from(cursor.offset));
+    set(conn, SET_HEAD_CURSOR, session, chat_id, &[&newest, &offset])
+}
+
 /// The time of the newest message of the session's chats, in Unix seconds:
 /// the highest `last_ts` of a chat that has a last message. `None` when no
 /// chat has one.
@@ -739,6 +808,43 @@ mod tests {
         };
         upsert(&w, &renamed).expect("stores");
         assert!(reached(), "an upsert keeps it");
+    }
+
+    /// Spec M3-06b, R1: where a chat's head refresh goes on is kept until it
+    /// is cleared, also over an upsert of the chat's synced columns. A chat
+    /// that isn't stored has none, and can't get one.
+    #[test]
+    fn a_chat_keeps_where_its_head_refresh_goes_on() {
+        let dir = TempDir::new("chat-head-cursor");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let friend = support::chat_id("22222222222");
+        let other = support::chat_id("33333333333");
+        let w = WriteConn::new(&conn);
+        let cursor = |chat| head_cursor(&ReadConn::new(&conn), &key, chat).expect("reads");
+        let at = HeadCursor {
+            newest: 1_767_139_200,
+            offset: 450,
+        };
+        assert_eq!(cursor(&friend), None, "no chat");
+        assert!(matches!(
+            set_head_cursor(&w, &key, &friend, Some(at)),
+            Err(StoreError::NotFound)
+        ));
+        upsert(&w, &support::chat(&key, &friend, 10)).expect("stores");
+        upsert(&w, &support::chat(&key, &other, 10)).expect("stores");
+        assert_eq!(cursor(&friend), None, "a new chat");
+        set_head_cursor(&w, &key, &friend, Some(at)).expect("keeps");
+        assert_eq!(cursor(&friend), Some(at));
+        assert_eq!(cursor(&other), None, "one chat's");
+        let renamed = Chat {
+            name: Some("Friend".to_owned()),
+            ..support::chat(&key, &friend, 20)
+        };
+        upsert(&w, &renamed).expect("stores");
+        assert_eq!(cursor(&friend), Some(at), "an upsert keeps it");
+        set_head_cursor(&w, &key, &friend, None).expect("clears");
+        assert_eq!(cursor(&friend), None);
     }
 
     /// Spec M3-06, R5: the newest message time of a session is the highest

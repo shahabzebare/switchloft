@@ -27,7 +27,8 @@
 //! [`PAGES_PER_CALL`] pages and stores each page as it comes, in a batch of
 //! its own. A gap-fill makes as many calls as its gap needs, each from where
 //! the last one stopped; [`SyncEngine::refresh_head`] makes one, and its next
-//! call goes on from there.
+//! call goes on from there, which the chat's row keeps (schema v9), so a
+//! call that is cancelled or an app that quits leaves no hole.
 //!
 //! **Progress** goes to the UI as [`UiEvent::SyncProgress`]: on every phase
 //! change, and within a phase at most every 250 ms, by the engine's clock
@@ -272,10 +273,6 @@ pub(super) struct Machine {
     /// The task that works for the session, while one does: its number, and
     /// how to abort it.
     task: Option<(u64, AbortHandle)>,
-    /// Where the next call of [`SyncEngine::refresh_head`] goes on for each
-    /// chat whose last call stopped before it reached the stored messages
-    /// (spec M3-06b, R1).
-    pub(super) heads: HashMap<ChatId, HeadCursor>,
     /// Whether a gap opened while a gap-fill ran: its cursor stays.
     pub(super) reopened: bool,
     /// The session's newest message time when a gap opened during its first
@@ -283,16 +280,6 @@ pub(super) struct Machine {
     pub(super) gap_from: Option<Option<i64>>,
     /// When progress was last told, by the engine's clock.
     told: Option<SystemTime>,
-}
-
-/// Where a chat's head refresh goes on (spec M3-06b, R1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct HeadCursor {
-    /// The time of the newest stored message when the refresh began: it
-    /// pages until it reaches it. `None` without one.
-    pub(super) newest: Option<i64>,
-    /// The offset of the next page, newest first.
-    pub(super) offset: u32,
 }
 
 /// What the store says about a session, for one step.
@@ -355,10 +342,9 @@ impl SyncEngine {
         tasks.set.abort_all();
     }
 
-    /// Stops the session's work and forgets its machine, with where its
-    /// chats' head refreshes would go on: the session or its server was
-    /// removed (spec M3-06b, R4). It returns at once: the session's task is
-    /// aborted, not waited for.
+    /// Stops the session's work and forgets its machine: the session or its
+    /// server was removed (spec M3-06b, R4). It returns at once: the
+    /// session's task is aborted, not waited for.
     pub(crate) fn forget(&self, session: &SessionKey) {
         let machine = self.shared.machines().remove(session);
         if let Some((_, task)) = machine.and_then(|machine| machine.task) {
@@ -503,12 +489,18 @@ impl SyncEngine {
     /// stored as it comes. Call it when the chat opens. A call asks for at
     /// most [`PAGES_PER_CALL`] pages (spec M3-06b, R1), and returns whether
     /// it stopped there before it reached the stored messages: the next call
-    /// goes on from there.
+    /// goes on from there. Where it goes on is in the store before a page
+    /// past it is, so a call that is cancelled, or an app that quits, leaves
+    /// no hole between the newest pages and the older stored messages.
+    /// Until a call returns `false`, [`SyncEngine::history_page`] may page
+    /// across that hole.
     ///
     /// # Errors
     ///
     /// [`SyncError`]. The pages before the error are stored, and the next
-    /// call goes on after them.
+    /// call goes on after them. [`SyncError::UnknownSession`] when the
+    /// session isn't stored, or the chat's row went meanwhile, as with its
+    /// session: the call stops there.
     pub(crate) async fn refresh_head(&self, chat: ChatRef) -> Result<bool, SyncError> {
         self.shared.refresh_head(chat).await
     }
