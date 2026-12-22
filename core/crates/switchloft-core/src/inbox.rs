@@ -536,9 +536,11 @@ impl Inbox {
     /// [`Direction::Older`] pages through [`SyncEngine::history_page`],
     /// which asks WAHA when the store has fewer than `limit` and the
     /// history hasn't reached its start. Without a cursor it is the newest
-    /// page, and it starts the chat's head refresh in the background. With
-    /// one above a head refresh that stopped short, it first lets that
-    /// refresh finish, so it doesn't page across the hole under it.
+    /// page, and it starts the chat's head refresh in the background; only a
+    /// chat with no stored message waits for it, as there is nothing else
+    /// to show. With a cursor above a head refresh that stopped short, or
+    /// without one while one did, it first lets that refresh finish, so it
+    /// doesn't page across the hole under it.
     /// [`Direction::Newer`] reads the store only: what is newer comes from
     /// the head refresh and the socket.
     pub(crate) async fn messages(
@@ -552,11 +554,18 @@ impl Inbox {
         let chat = self.canonical(chat).await?;
         let rows = match direction {
             Direction::Older => {
-                match cursor {
-                    None => {
-                        self.start_head(&chat);
-                    }
-                    Some(cursor) => self.settle_head(&chat, cursor.ts).await?,
+                // The newest page reads above every message.
+                let from = cursor.map_or(i64::MAX, |cursor| cursor.ts);
+                let refresh = cursor.is_none().then(|| self.start_head(&chat));
+                self.settle_head(&chat, from).await?;
+                if let Some(mut over) = refresh
+                    && self.has_none(&chat).await?
+                {
+                    // Nothing to paint from: the refresh's one page is the
+                    // newest page. Asking WAHA for it here too would race
+                    // the refresh, and a page whose messages the refresh
+                    // stored first adds nothing and ends empty.
+                    let _ = over.wait_for(|over| *over).await;
                 }
                 let page = self.sync.history_page(chat.clone(), cursor, limit).await?;
                 let mut rows = page.messages;
@@ -795,6 +804,16 @@ impl Inbox {
         let mut over = self.start_head(chat);
         let _ = over.wait_for(|over| *over).await;
         Ok(())
+    }
+
+    /// Whether the chat has no stored message.
+    async fn has_none(&self, chat: &ChatRef) -> Result<bool, StoreError> {
+        let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
+        let oldest = self
+            .changes
+            .store
+            .read(move |conn| messages::oldest(conn, &session, &chat_id));
+        Ok(oldest.await?.is_none())
     }
 
     /// `chat` by the id the store keeps it under.
