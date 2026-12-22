@@ -549,9 +549,10 @@ pub fn older_than(
     conn: &ReadConn<'_>,
     session: &SessionKey,
     chat_id: &ChatId,
-    before_ts: Option<i64>,
+    before: Option<MessageCursor>,
     limit: usize,
 ) -> Result<Vec<StoredMessage>, StoreError> {
+    let before_ts = before.map(|cursor| cursor.ts);
     if limit == 0 {
         return Ok(Vec::new());
     }
@@ -567,6 +568,22 @@ pub fn older_than(
             limit
         ],
     )
+}
+
+/// How many of the chat's messages were sent in the second `ts` (Unix
+/// seconds).
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn count_at(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    ts: i64,
+) -> Result<usize, StoreError> {
+    let _ = (conn, session, chat_id, ts);
+    Ok(0)
 }
 
 /// The times of the chat's oldest and newest stored messages, in Unix
@@ -701,6 +718,7 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
+    use crate::repo::MAX_PAGE_LIMIT;
     use crate::test_support::{self as support, TempDir};
 
     const ACKS: [Ack; 6] = [
@@ -766,9 +784,9 @@ mod tests {
     }
 
     /// Spec M3-06, R6: a history page has the newest `limit` messages before
-    /// its time, then the rest of the oldest one's second. Walking back from
-    /// page to page by the oldest time finds every message once, also when
-    /// many share a second.
+    /// its cursor, then the rest of the oldest one's second. Walking back
+    /// from page to page by the oldest message finds every message once,
+    /// also when many share a second.
     #[test]
     fn older_than_never_ends_a_page_in_the_middle_of_a_second() {
         let dir = TempDir::new("msg-older-than");
@@ -788,15 +806,15 @@ mod tests {
             older_than(&ReadConn::new(&conn), &key, &chat, before, limit).expect("reads")
         };
         let times = |page: &[StoredMessage]| page.iter().map(|m| m.message.ts).collect::<Vec<_>>();
+        let after = |page: &[StoredMessage]| page.last().map(cursor_of);
 
-        assert_eq!(
-            times(&read(None, 3)),
-            [40, 30, 30, 30, 30, 30],
-            "second 30 whole"
-        );
-        assert_eq!(times(&read(Some(30), 2)), [20, 20, 20]);
-        assert_eq!(times(&read(Some(20), 5)), [10]);
-        assert_eq!(times(&read(Some(10), 5)), Vec::<i64>::new());
+        let first = read(None, 3);
+        assert_eq!(times(&first), [40, 30, 30, 30, 30, 30], "second 30 whole");
+        let second = read(after(&first), 2);
+        assert_eq!(times(&second), [20, 20, 20]);
+        let third = read(after(&second), 5);
+        assert_eq!(times(&third), [10]);
+        assert_eq!(times(&read(after(&third), 5)), Vec::<i64>::new());
         assert_eq!(times(&read(None, 0)), Vec::<i64>::new());
         let newest_first = read(None, 100);
         assert_eq!(
@@ -813,10 +831,64 @@ mod tests {
         loop {
             let page = read(before, 2);
             let Some(last) = page.last() else { break };
-            before = Some(last.message.ts);
+            before = Some(cursor_of(last));
             walked.extend(page);
         }
         assert_walk(&walked, 10, Direction::Older);
+    }
+
+    /// Spec M3-06b, R2: a page holds at most 500 rows, also when more share
+    /// its oldest second. The next page goes on inside that second from the
+    /// last row, so walking back still finds every message once.
+    #[test]
+    fn older_than_caps_a_page_at_500_rows_inside_a_second() {
+        let dir = TempDir::new("msg-older-than-cap");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("22222222222");
+        let mut times = vec![50; 600];
+        times.extend([60, 60, 60, 40, 40, 40, 40, 40]);
+        insert_all(&conn, &key, &chat, &times);
+        let read = |before, limit| {
+            older_than(&ReadConn::new(&conn), &key, &chat, before, limit).expect("reads")
+        };
+        let count = |page: &[StoredMessage], ts| page.iter().filter(|m| m.message.ts == ts).count();
+
+        let first = read(None, 10);
+        assert_eq!(first.len(), MAX_PAGE_LIMIT, "capped");
+        assert_eq!((count(&first, 60), count(&first, 50)), (3, 497));
+        let second = read(first.last().map(cursor_of), 10);
+        assert_eq!(second.len(), 103, "the rest of second 50");
+        assert_eq!(count(&second, 50), 103);
+        assert_eq!(read(None, 100_000).len(), MAX_PAGE_LIMIT, "a large limit too");
+
+        let mut walked = Vec::new();
+        let mut before = None;
+        loop {
+            let page = read(before, 10);
+            assert!(page.len() <= MAX_PAGE_LIMIT, "{}", page.len());
+            let Some(last) = page.last() else { break };
+            before = Some(cursor_of(last));
+            walked.extend(page);
+        }
+        assert_walk(&walked, times.len(), Direction::Older);
+    }
+
+    /// Spec M3-06b, R2: how many of one chat's messages share a second.
+    #[test]
+    fn count_at_counts_one_second_of_one_chat() {
+        let dir = TempDir::new("msg-count-at");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("22222222222");
+        let other = support::chat_id("33333333333");
+        insert_all(&conn, &key, &chat, &[30, 20, 30, 30, 10]);
+        insert_all(&conn, &key, &other, &[30, 30]);
+        let count = |chat, ts| count_at(&ReadConn::new(&conn), &key, chat, ts).expect("counts");
+        assert_eq!(count(&chat, 30), 3);
+        assert_eq!(count(&chat, 20), 1);
+        assert_eq!(count(&chat, 25), 0);
+        assert_eq!(count(&other, 30), 2);
     }
 
     /// The oldest and newest stored times of one chat.

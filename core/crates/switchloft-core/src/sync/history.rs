@@ -183,7 +183,17 @@ impl Shared {
         let (session, chat_id) = (session.clone(), chat_id.clone());
         let cached = self.changes.store.read(move |conn| {
             Ok(Cached {
-                rows: messages::older_than(conn, &session, &chat_id, before_ts, limit)?,
+                // Before every message of the second `before_ts`.
+                rows: messages::older_than(
+                    conn,
+                    &session,
+                    &chat_id,
+                    before_ts.map(|ts| messages::MessageCursor {
+                        ts,
+                        pk: messages::MessagePk::new(i64::MIN),
+                    }),
+                    limit,
+                )?,
                 oldest: messages::ts_bounds(conn, &session, &chat_id)?.map(|(oldest, _)| oldest),
                 at_start: chats::history_start_reached(conn, &session, &chat_id)?,
             })

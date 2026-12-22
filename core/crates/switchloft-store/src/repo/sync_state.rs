@@ -305,6 +305,22 @@ mod tests {
         assert_eq!(cursor(&earlier), None);
     }
 
+    /// Spec M3-06b, R5: a gap opens only for the account a session has now,
+    /// as with [`open_gaps`]. The row of an earlier account, kept apart, is
+    /// left alone.
+    #[test]
+    fn an_earlier_accounts_row_opens_no_gap() {
+        let dir = TempDir::new("sync-state-gap-earlier");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let w = WriteConn::new(&conn);
+        let earlier = support::session_key(key.server, "\u{1}7");
+        upsert(&w, &state(&earlier, Some(300))).expect("stores");
+        assert_eq!(open_gap(&w, &earlier).expect("opens"), None);
+        let cursor = stored(&conn, &earlier).and_then(|row| row.gap_fill_cursor);
+        assert_eq!(cursor, None);
+    }
+
     /// When the chat list was paged is stored on its own.
     #[test]
     fn the_time_of_the_overview_is_stored() {
