@@ -2431,6 +2431,29 @@ async fn a_gap_fill_that_fails_is_not_live() {
     );
 }
 
+/// R4: only a gap-fill that failed holds a session `Idle` when it goes
+/// `WORKING`. A synced session whose gap is open only because its socket
+/// opened, here after the app started again and before the session works
+/// again, goes `Live` on `WORKING`, as before spec M3-06b. Whether it should
+/// get a gap-fill then is the spec's open question 3: nothing is asked.
+#[tokio::test]
+async fn a_session_that_goes_working_with_a_gap_no_fill_failed_on_is_live() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let h = h.restart().await;
+    let server = h.server();
+    let connected = WsOutput::Signal(WsSignal::Connected { server });
+    h.sync.on_output(server, &connected).await;
+    let gap = h.state().await.and_then(|state| state.gap_fill_cursor);
+    assert!(gap.is_some(), "the gap is open");
+
+    h.sync.on_output(server, &working()).await;
+    within("the step ends", h.sync.settle()).await;
+
+    assert_eq!(h.sync.phase(&h.session), SyncPhase::Live);
+    assert_eq!(h.probe.asked(), [], "nothing is asked");
+}
+
 // ---- M3-06b: the tests #220's review asked for (AC5) ----------------------------
 
 /// AC5: a first sync that fails part-way, on the second chat's messages
