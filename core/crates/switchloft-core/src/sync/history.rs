@@ -242,7 +242,8 @@ impl Shared {
                     .page(session.clone(), facts.engine, Origin::History, page)
                     .await?;
             }
-            offset += PAGE;
+            // The offset comes from the store too: never overflow on it.
+            offset = offset.saturating_add(PAGE);
             let next = if is_last {
                 None
             } else {
