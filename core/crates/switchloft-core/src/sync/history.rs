@@ -2,18 +2,34 @@
 //! R7; research receiving §7.2).
 //!
 //! **History** pages back by time, never by offset: offsets move as new
-//! messages arrive. The store answers first. When it has fewer messages than
-//! the page needs, or the page reaches its oldest message, whose second may
-//! have more that it doesn't have, WAHA is asked for the page before the
-//! oldest stored message. That bound is inclusive, so what the store has of
-//! that second is dropped first. Once WAHA sends fewer than asked for, the
-//! chat's history has reached its start, and WAHA isn't asked again. A page
-//! from WAHA that adds no row to the chat, such as one whose messages name
-//! another chat or have no id, ends the call with what the store has: asking
-//! again would send the same query (R10). So does a fourth page in one call.
+//! messages arrive. The store answers first, from the oldest message of the
+//! page before, by `(ts, pk)`. A page has at most 500 rows, so it can end
+//! inside a second, and the next one goes on there (spec M3-06b, R2). When
+//! the store has fewer messages than the page needs, or the page reaches its
+//! oldest message, whose second may have more that it doesn't have, WAHA is
+//! asked for the page before the oldest stored message. That bound is
+//! inclusive, so what the store has of that second is dropped first. Once
+//! WAHA sends fewer than asked for, the chat's history has reached its
+//! start, and WAHA isn't asked again. A page from WAHA that adds no row to
+//! the chat, such as one whose messages name another chat or have no id,
+//! ends the call with what the store has: asking again would send the same
+//! query (R10). So does a fourth page in one call.
+//!
+//! **A crowded second** (spec M3-06b, R2). When more stored messages share
+//! the bound's second than a page holds, WAHA's page of that second can be
+//! all stored. Then the next page of the same filter, by offset, goes on
+//! past them: offsets hold within one filter, since what arrives is newer
+//! than the bound. It does so while the store has at least as many messages
+//! of that second as were paged through; else WAHA's order isn't the
+//! store's, and the call ends as above. These pages don't count towards the
+//! four.
 //!
 //! **The head** of a chat that opens comes newest first, by offset, until a
-//! page reaches the newest stored message.
+//! page reaches the newest stored message, at most [`PAGES_PER_CALL`] pages
+//! a call, each stored in a batch of its own (spec M3-06b, R1). A call that
+//! stops before it reaches the stored messages, at the cap or on an error,
+//! leaves where it stopped, and the next call goes on there, towards the
+//! same message.
 //!
 //! Both store what comes as [`Origin::History`]: the user reads it, so it
 //! counts as unread nowhere, and it doesn't move the session's last event.
@@ -23,14 +39,14 @@ use switchloft_store::repo::{MAX_PAGE_LIMIT, chats, messages};
 use waha_api::{MessagesQuery, SortOrder};
 use waha_types::{ChatId, SessionKey, WaMessage};
 
-use super::engine::{HistoryPage, PAGE, Shared, SyncError};
+use super::engine::{HeadCursor, HistoryPage, PAGE, PAGES_PER_CALL, Shared, SyncError};
 use super::ingest::{Origin, full_id};
 use crate::events::{ChatRef, StoredMessage};
 
-/// The most pages one history call asks WAHA for. Two are usual: the page
-/// the store lacks, then the one before it, so the page doesn't end at the
-/// oldest stored message. Only a backstop: a page that adds nothing to the
-/// chat ends the call first.
+/// The most pages one history call asks WAHA for, but for those that page
+/// through a crowded second. Two are usual: the page the store lacks, then
+/// the one before it, so the page doesn't end at the oldest stored message.
+/// Only a backstop: a page that adds nothing to the chat ends the call first.
 const MAX_FETCHES: usize = 4;
 
 /// What the store has of a chat, for one page.
@@ -51,12 +67,12 @@ impl Shared {
         before: Option<MessageCursor>,
         limit: u32,
     ) -> Result<HistoryPage, SyncError> {
-        let before_ts = before.map(|cursor| cursor.ts);
         let limit =
             usize::try_from(limit).map_or(MAX_PAGE_LIMIT, |limit| limit.min(MAX_PAGE_LIMIT));
         if limit == 0 {
             return Ok(HistoryPage::default());
         }
+        let page_size = u32::try_from(limit).unwrap_or(PAGE);
         let facts = self
             .facts(&chat.session)
             .await?
@@ -64,8 +80,13 @@ impl Shared {
         let session = chat.session.clone();
         let chat_id = self.canonical(&chat).await?;
         let mut fetches = 0;
+        // The bound of the last fetch, and the offset of its next page:
+        // offsets hold only within one filter.
+        let mut last: Option<(Option<i64>, u32)> = None;
+        // Whether the last fetch paged through a crowded second.
+        let mut crowded = false;
         loop {
-            let cached = self.cached(&session, &chat_id, before_ts, limit).await?;
+            let cached = self.cached(&session, &chat_id, before, limit).await?;
             let page_oldest = cached.rows.last().map(|row| row.message.ts);
             let reaches_oldest = page_oldest.is_none() || page_oldest <= cached.oldest;
             if cached.at_start || (cached.rows.len() >= limit && !reaches_oldest) {
@@ -83,29 +104,41 @@ impl Shared {
             if facts.unavailable.is_some() {
                 return Ok(incomplete);
             }
-            if fetches == MAX_FETCHES {
-                tracing::debug!(server = %session.server, "a history page stopped after its last fetch");
-                return Ok(incomplete);
-            }
-            fetches += 1;
-            let bound = match (cached.oldest, before_ts) {
+            let bound = match (cached.oldest, before.map(|cursor| cursor.ts)) {
                 (Some(oldest), Some(before)) => Some(oldest.min(before)),
                 (oldest, before) => oldest.or(before),
             };
+            let offset = match last {
+                Some((filter, next)) if filter == bound => next,
+                _ => 0,
+            };
+            if !(crowded && offset > 0) {
+                if fetches == MAX_FETCHES {
+                    tracing::debug!(server = %session.server, session = %session.name, "a history page stopped after its last fetch");
+                    return Ok(incomplete);
+                }
+                fetches += 1;
+            }
             let query = MessagesQuery {
+                offset: (offset > 0).then_some(offset),
                 sort_order: Some(SortOrder::Desc),
                 timestamp_lte: bound,
-                ..MessagesQuery::new(u32::try_from(limit).unwrap_or(PAGE))
+                ..MessagesQuery::new(page_size)
             };
             let fetched = match self.remote.chat_messages(&session, &chat_id, query).await {
                 Ok(fetched) => fetched,
                 Err(error) => {
-                    tracing::debug!(server = %session.server, %error, "older messages were not fetched");
+                    tracing::debug!(server = %session.server, session = %session.name, %error, "older messages were not fetched");
                     return Ok(incomplete);
                 }
             };
             let is_last = fetched.len() < limit;
+            let next = offset.saturating_add(page_size);
+            last = Some((bound, next));
             let fresh = self.without_stored(&session, bound, fetched).await?;
+            // Every message of a whole page was of the bound's second, and
+            // stored.
+            let all_stored = fresh.is_empty();
             // Progress is what the store gained in this chat: a message that
             // names another chat, or has no id, adds nothing here.
             let landed = if fresh.is_empty() {
@@ -120,12 +153,24 @@ impl Shared {
                     .filter(|row| row.inserted && row.chat.chat_id == chat_id)
                     .count()
             };
+            crowded = false;
             if is_last {
                 self.mark_start(&session, &chat_id).await?;
             } else if landed == 0 {
-                // A whole page of one second the store has, or of messages
-                // filed elsewhere: the same query would bring the same page.
-                tracing::debug!(server = %session.server, "a page of history added nothing to the chat");
+                // A whole page of the bound's second that the store has:
+                // the next page of the same filter goes on past it, while
+                // the store has that many of the second (R2).
+                if all_stored && let Some(bound) = bound {
+                    let stored = self.stored_at(&session, &chat_id, bound).await;
+                    if usize::try_from(next).is_ok_and(|next| next <= stored) {
+                        crowded = true;
+                        continue;
+                    }
+                }
+                // A page of messages filed elsewhere, or a crowded second
+                // that WAHA orders otherwise: the same query would bring the
+                // same page.
+                tracing::debug!(server = %session.server, session = %session.name, "a page of history added nothing to the chat");
                 return Ok(incomplete);
             }
         }
@@ -142,35 +187,81 @@ impl Shared {
         }
         let session = chat.session.clone();
         let chat_id = self.canonical(&chat).await?;
-        let (key, id) = (session.clone(), chat_id.clone());
-        let newest = self
-            .changes
-            .store
-            .read(move |conn| messages::ts_bounds(conn, &key, &id))
-            .await?
-            .map(|(_, newest)| newest);
-        let mut fetched = Vec::new();
-        let mut offset = 0;
-        loop {
+        // Where the last call stopped, if it did before the stored messages.
+        let resumed = self
+            .machines()
+            .get_mut(&session)
+            .and_then(|machine| machine.heads.remove(&chat_id));
+        let mut head = match resumed {
+            Some(head) => head,
+            None => {
+                let (key, id) = (session.clone(), chat_id.clone());
+                let newest = self
+                    .changes
+                    .store
+                    .read(move |conn| messages::ts_bounds(conn, &key, &id))
+                    .await?
+                    .map(|(_, newest)| newest);
+                HeadCursor { newest, offset: 0 }
+            }
+        };
+        let mut pages = 0;
+        let refreshed = loop {
+            if pages == PAGES_PER_CALL {
+                break Ok(true);
+            }
+            pages += 1;
             let query = MessagesQuery {
-                offset: (offset > 0).then_some(offset),
+                offset: (head.offset > 0).then_some(head.offset),
                 sort_order: Some(SortOrder::Desc),
                 ..MessagesQuery::new(PAGE)
             };
-            let page = self.remote.chat_messages(&session, &chat_id, query).await?;
+            let page = match self.remote.chat_messages(&session, &chat_id, query).await {
+                Ok(page) => page,
+                Err(error) => break Err(error.into()),
+            };
             let count = page.len();
-            let overlaps =
-                newest.is_none_or(|newest| page.iter().any(|message| message.timestamp <= newest));
-            fetched.extend(page);
-            if overlaps || count < PAGE as usize {
-                break;
+            let overlaps = head
+                .newest
+                .is_none_or(|newest| page.iter().any(|message| message.timestamp <= newest));
+            if count > 0 {
+                let stored = self
+                    .ingest
+                    .page(session.clone(), facts.engine, Origin::History, page)
+                    .await;
+                if let Err(error) = stored {
+                    break Err(error.into());
+                }
             }
-            offset += PAGE;
+            head.offset += PAGE;
+            if overlaps || count < PAGE as usize {
+                break Ok(false);
+            }
+        };
+        if !matches!(refreshed, Ok(false)) {
+            // The next call goes on from here.
+            self.machines()
+                .entry(session)
+                .or_default()
+                .heads
+                .insert(chat_id, head);
         }
-        self.ingest
-            .page(session, facts.engine, Origin::History, fetched)
-            .await?;
-        Ok(false)
+        refreshed
+    }
+
+    /// How many of the chat's stored messages were sent in the second `ts`.
+    /// A store that fails counts none: the call then ends.
+    async fn stored_at(&self, session: &SessionKey, chat_id: &ChatId, ts: i64) -> usize {
+        let (session, chat_id) = (session.clone(), chat_id.clone());
+        let counted = self
+            .changes
+            .store
+            .read(move |conn| messages::count_at(conn, &session, &chat_id, ts))
+            .await;
+        counted.unwrap_or_else(|error| {
+            tracing::debug!(%error, "the messages of a second were not counted");
+            0
+        })
     }
 
     /// The page from the store, with the chat's oldest stored time and
@@ -179,23 +270,13 @@ impl Shared {
         &self,
         session: &SessionKey,
         chat_id: &ChatId,
-        before_ts: Option<i64>,
+        before: Option<MessageCursor>,
         limit: usize,
     ) -> Result<Cached, SyncError> {
         let (session, chat_id) = (session.clone(), chat_id.clone());
         let cached = self.changes.store.read(move |conn| {
             Ok(Cached {
-                // Before every message of the second `before_ts`.
-                rows: messages::older_than(
-                    conn,
-                    &session,
-                    &chat_id,
-                    before_ts.map(|ts| messages::MessageCursor {
-                        ts,
-                        pk: messages::MessagePk::new(i64::MIN),
-                    }),
-                    limit,
-                )?,
+                rows: messages::older_than(conn, &session, &chat_id, before, limit)?,
                 oldest: messages::ts_bounds(conn, &session, &chat_id)?.map(|(oldest, _)| oldest),
                 at_start: chats::history_start_reached(conn, &session, &chat_id)?,
             })

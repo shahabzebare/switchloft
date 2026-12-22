@@ -22,5 +22,5 @@ pub(crate) mod pending;
 pub(crate) mod remote;
 
 pub use engine::{HistoryPage, SyncError, SyncPhase, Unavailable};
-pub use switchloft_store::repo::messages::MessageCursor;
 pub use remote::RemoteError;
+pub use switchloft_store::repo::messages::MessageCursor;

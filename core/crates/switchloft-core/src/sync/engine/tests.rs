@@ -382,11 +382,7 @@ impl Harness {
         let (sender, events) = mpsc::channel(EVENTS);
         // As in the app: what the UI hears was removed stops its sync.
         let engine = Arc::new(OnceLock::new());
-        let changes = Changes::watched(
-            store.clone(),
-            sender,
-            forget_removed(Arc::clone(&engine)),
-        );
+        let changes = Changes::watched(store.clone(), sender, forget_removed(Arc::clone(&engine)));
         let normalizer = Normalizer::with_changes(changes.clone());
         let hooks: Vec<Arc<dyn TxHook>> = vec![Arc::new(LastEventTs)];
         let ingest = Ingest::start_with(
@@ -477,7 +473,9 @@ impl Harness {
     /// Notes the size of a batch of the session's messages.
     fn note(&mut self, event: &UiEvent) {
         if let UiEvent::MessagesUpsert { messages } = event
-            && messages.iter().any(|row| row.message.session == self.session)
+            && messages
+                .iter()
+                .any(|row| row.message.session == self.session)
         {
             self.batches.push(messages.len());
         }
@@ -1755,7 +1753,6 @@ async fn only_live_and_gap_fill_messages_move_the_last_event_time() {
     );
 }
 
-
 // ---- M3-06b: page caps (R1) ----------------------------------------------------
 
 /// `count` messages in the group, one a second from `from`, newest last.
@@ -2016,7 +2013,7 @@ async fn on_gows_a_long_gap_fills_in_calls_of_ten_pages() {
     h.mock
         .store_messages(SESSION, missed_now.clone())
         .expect("stores");
-    let before = h.probe.asked().len();
+    let (before, count) = (h.probe.asked().len(), h.message_count());
 
     h.reconnect().await;
 
@@ -2034,7 +2031,7 @@ async fn on_gows_a_long_gap_fills_in_calls_of_ten_pages() {
         offset: page * 100,
     }));
     assert_eq!(after, expected);
-    assert_eq!(h.message_count(), 1_150 + 3, "each once, and the three seeded");
+    assert_eq!(h.message_count(), count + 1_150, "each once");
     let state = h.state().await.expect("synced");
     assert_eq!(state.gap_fill_cursor, None, "the gap is closed");
     assert_eq!(state.last_event_ts, Some(START_S + 1_149));
@@ -2276,7 +2273,10 @@ async fn a_gap_fill_that_fails_is_not_live() {
         stored.extend(h.ids(chat).await);
     }
     assert!(full_ids(&missed_now).is_subset(&stored));
-    assert_eq!(h.state().await.and_then(|state| state.gap_fill_cursor), None);
+    assert_eq!(
+        h.state().await.and_then(|state| state.gap_fill_cursor),
+        None
+    );
 }
 
 // ---- M3-06b: the tests #220's review asked for (AC5) ----------------------------
@@ -2403,13 +2403,8 @@ async fn the_debug_lines_of_history_name_the_session() {
         assert!(page.incomplete, "{chat}");
     }
 
-    let log = String::from_utf8(
-        log.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone(),
-    )
-    .expect("UTF-8");
+    let log = String::from_utf8(log.0.lock().unwrap_or_else(PoisonError::into_inner).clone())
+        .expect("UTF-8");
     for message in [
         "older messages were not fetched",
         "a history page stopped after its last fetch",

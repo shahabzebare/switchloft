@@ -109,7 +109,8 @@ pub enum UiEvent {
         reactions: Vec<Reaction>,
     },
     /// How this session's sync goes (spec M3-06, R8): sent when its phase
-    /// changes, and within a phase at most every 250 ms.
+    /// changes, and within a phase at most every 250 ms, but for its last
+    /// event, `done == total`, which always comes (spec M3-06b, R3).
     SyncProgress {
         /// The session.
         session: SessionKey,
@@ -120,7 +121,7 @@ pub enum UiEvent {
         /// once. 0 when a phase starts.
         done: u32,
         /// How much there is to do, in the same unit. 0 while it isn't
-        /// known.
+        /// known: a gap-fill of every chat knows it only at its end.
         total: u32,
     },
     /// This chat is gone.
