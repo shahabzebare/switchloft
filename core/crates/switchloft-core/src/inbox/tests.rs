@@ -799,6 +799,45 @@ async fn the_newest_page_comes_from_the_store_and_the_head_refreshes_behind_it()
     );
 }
 
+/// R3: the newest page of a chat with nothing stored is the head refresh's
+/// newest messages. It never races the refresh for them: a page that asked
+/// WAHA for the same newest messages would find them stored by the refresh,
+/// add nothing, and come back empty, as if the chat had none.
+#[tokio::test]
+async fn the_newest_page_of_a_chat_with_nothing_stored_has_its_newest_messages() {
+    let h = Harness::start(Seed::Builtin).await;
+    h.mock
+        .store_messages(SESSION, texts(CHAT, "M", 30, START_S - 1_000))
+        .expect("stores");
+    // A request of the page's own size waits until the refresh is over.
+    let (held, release) = h.probe.hold(
+        |asked| matches!(asked, Asked::Chat { chat, query } if chat == CHAT && query.limit == 20),
+    );
+    let chat = h.chat(CHAT);
+    let h = Arc::new(h);
+    let mut page = {
+        let (h, chat) = (Arc::clone(&h), chat.clone());
+        tokio::spawn(async move { h.inbox.messages(chat, None, Direction::Older, 20).await })
+    };
+    let page = within("the newest page", async {
+        tokio::select! {
+            page = &mut page => page,
+            reached = held => {
+                reached.expect("held");
+                h.inbox.head_settled(&chat).await;
+                release.notify_one();
+                page.await
+            }
+        }
+    })
+    .await
+    .expect("ran")
+    .expect("a page");
+    let expected: Vec<String> = (10..30).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&page), expected);
+    assert!(page.older.is_some(), "ten more");
+}
+
 /// The note on #71 from M3-06b: an older page from above a head refresh
 /// that stopped short first lets the refresh fill the hole under it, so the
 /// page has the messages in the hole instead of the older ones under it.
