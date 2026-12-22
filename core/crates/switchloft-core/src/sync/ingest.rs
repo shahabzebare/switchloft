@@ -563,7 +563,7 @@ fn extra_json(message: &WaMessage) -> Option<String> {
 /// JSON text with every object's keys sorted, so the same value is the same
 /// text whether or not a crate in the build turns serde_json's
 /// `preserve_order` on (as `sessions::resync` does).
-fn sorted_json(mut value: serde_json::Value) -> String {
+pub(super) fn sorted_json(mut value: serde_json::Value) -> String {
     value.sort_all_objects();
     value.to_string()
 }
@@ -1264,7 +1264,7 @@ fn store_group(
 }
 
 /// A chat without messages, name or anything the app keeps.
-fn new_chat(session: &SessionKey, chat_id: ChatId) -> Chat {
+pub(super) fn new_chat(session: &SessionKey, chat_id: ChatId) -> Chat {
     Chat {
         session: session.clone(),
         chat_id,

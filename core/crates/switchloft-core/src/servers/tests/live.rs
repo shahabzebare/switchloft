@@ -356,6 +356,23 @@ async fn each_connect_asks_for_the_sessions_once_and_idle_time_never() {
     assert_eq!(app.servers.state(server.id), Some(ServerState::Connected));
 }
 
+/// Spec M3-06, R4: sync hears of each resync after a connect, once its list
+/// is stored, to fill the gaps after it.
+#[tokio::test]
+async fn each_resync_is_announced_once_its_list_is_stored() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let mut resynced = app.servers.resynced();
+    let server = app.connected(&mock).await;
+    let heard = within("a resync", resynced.recv()).await;
+    assert_eq!(heard.expect("announced"), server.id);
+    assert_eq!(app.names(server.id).await, [SESSION, STOPPED_SESSION]);
+
+    app.servers.connect_all().await.expect("reconnects");
+    let heard = within("the next resync", resynced.recv()).await;
+    assert_eq!(heard.expect("announced"), server.id, "a reconnect");
+}
+
 /// AC2 (R1): nobody sends an event for it, so only the next connect can tell.
 #[tokio::test]
 async fn a_session_deleted_on_the_server_disappears_with_the_next_connect() {

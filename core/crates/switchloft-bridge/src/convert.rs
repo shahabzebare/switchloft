@@ -98,6 +98,8 @@ pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
         | core::UiEvent::ChatRemoved { .. }
         | core::UiEvent::MessagesUpsert { .. }
         | core::UiEvent::MessagePatch { .. } => return None,
+        // The sync progress UI brings its DTO (#72).
+        core::UiEvent::SyncProgress { .. } => return None,
     })
 }
 

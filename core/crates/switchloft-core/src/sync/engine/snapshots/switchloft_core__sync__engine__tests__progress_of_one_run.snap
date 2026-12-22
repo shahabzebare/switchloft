@@ -1,0 +1,10 @@
+---
+source: crates/switchloft-core/src/sync/engine/tests.rs
+expression: "lines.join(\"\\n\")"
+---
+Initial 0/0
+Initial 2/3
+Live 0/0
+GapFill 0/0
+GapFill 251/0
+Live 0/0

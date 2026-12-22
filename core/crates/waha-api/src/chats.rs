@@ -12,7 +12,7 @@ use reqwest::Method;
 use waha_types::{ChatId, MessageId, WaMessage, WahaVersion};
 
 use crate::client::endpoint::{Param, endpoints};
-use crate::models::chat::{ChatSummary, MessagesQuery, ReadMessages};
+use crate::models::chat::{ChatSummary, MessagesQuery, ReadMessages, SortOrder};
 use crate::sessions::session_scope;
 use crate::{ApiError, EndpointSpec, WahaClient};
 
@@ -111,8 +111,12 @@ impl WahaClient {
     }
 
     /// Messages of every chat sent at or after `timestamp_gte` (Unix
-    /// seconds, inclusive), without media:
+    /// seconds, inclusive), oldest first, without media:
     /// `GET /api/{session}/chats/all/messages`.
+    ///
+    /// Oldest first, so that with the same `timestamp_gte` what arrives
+    /// meanwhile comes at the end, and the next `offset` still starts where
+    /// the last page ended (research receiving §7.2).
     ///
     /// **NOWEB and GOWS only.** WEBJS and WPP don't have the `all` chat.
     ///
@@ -128,6 +132,7 @@ impl WahaClient {
     ) -> Result<Vec<WaMessage>, ApiError> {
         let query = MessagesQuery {
             offset: Some(offset),
+            sort_order: Some(SortOrder::Asc),
             timestamp_gte: Some(timestamp_gte),
             ..MessagesQuery::new(limit)
         };

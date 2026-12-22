@@ -28,6 +28,7 @@ pub use switchloft_store::repo::reactions::Reaction;
 pub use switchloft_store::repo::servers::Server;
 
 use crate::servers::ServerState;
+use crate::sync::SyncPhase;
 
 /// One chat of one session. A chat id alone doesn't name a chat: two
 /// sessions can talk to the same person.
@@ -106,6 +107,21 @@ pub enum UiEvent {
         ///
         /// [`reactions::list`]: switchloft_store::repo::reactions::list
         reactions: Vec<Reaction>,
+    },
+    /// How this session's sync goes (spec M3-06, R8): sent when its phase
+    /// changes, and within a phase at most every 250 ms.
+    SyncProgress {
+        /// The session.
+        session: SessionKey,
+        /// Its phase now.
+        phase: SyncPhase,
+        /// How much of the phase is done: chats for a first sync and for a
+        /// gap-fill chat by chat, messages for a gap-fill of every chat at
+        /// once. 0 when a phase starts.
+        done: u32,
+        /// How much there is to do, in the same unit. 0 while it isn't
+        /// known.
+        total: u32,
     },
     /// This chat is gone.
     ChatRemoved {
