@@ -1843,6 +1843,97 @@ async fn refresh_head_stops_at_its_page_cap_and_the_next_call_goes_on() {
     assert_eq!(chat_offsets(&third, GROUP_CHAT), [None]);
 }
 
+/// A head refresh of the group, on a task of its own.
+fn refresh_group(h: &Harness) -> tokio::task::JoinHandle<Result<bool, SyncError>> {
+    let (sync, chat) = (h.sync.clone(), h.chat(GROUP_CHAT));
+    tokio::spawn(async move { sync.refresh_head(chat).await })
+}
+
+/// R1: a head refresh that is cancelled while it waits for its third page
+/// leaves where it stopped. The next call goes on at that page and reaches
+/// the stored messages: no hole is left between the two pages it stored
+/// and the older ones.
+#[tokio::test]
+async fn a_cancelled_head_refresh_goes_on_where_it_stopped() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let stored = h.ids(GROUP_CHAT).await.len();
+    let newer = in_group(170, START_S, "HEAD");
+    h.mock
+        .store_messages(SESSION, newer.clone())
+        .expect("stores");
+    let (held, _release) = h.probe.hold(Asked::is_chat, 3);
+    let call = refresh_group(&h);
+    within("the third page is asked for", held)
+        .await
+        .expect("held");
+    call.abort();
+    let ended = within("the call ends", call).await;
+    assert!(ended.is_err_and(|error| error.is_cancelled()));
+    assert_eq!(h.ids(GROUP_CHAT).await.len(), stored + 100, "two pages");
+
+    let asked = h.probe.asked().len();
+    let more = within("the next call", h.sync.refresh_head(h.chat(GROUP_CHAT)))
+        .await
+        .expect("refreshes");
+
+    assert!(!more, "it reached the stored messages");
+    let after = h.probe.asked().split_off(asked);
+    assert_eq!(chat_offsets(&after, GROUP_CHAT), offsets_from(100, 2));
+    let ids = h.ids(GROUP_CHAT).await;
+    assert_eq!(ids.len(), stored + 170);
+    assert!(full_ids(&newer).is_subset(&ids.into_iter().collect()));
+}
+
+/// R1: where a head refresh stopped outlives the app. The first call fails
+/// on its second page, and the app starts again: the next call goes on at
+/// that page and stops at its cap. After another start, the call after it
+/// goes on from there and reaches the stored messages.
+#[tokio::test]
+async fn a_head_refresh_cut_short_goes_on_after_a_restart() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let stored = h.ids(GROUP_CHAT).await.len();
+    let newer = in_group(620, START_S, "HEAD");
+    h.mock
+        .store_messages(SESSION, newer.clone())
+        .expect("stores");
+    let (held, release) = h.probe.hold(Asked::is_chat, 2);
+    let call = refresh_group(&h);
+    within("the second page is asked for", held)
+        .await
+        .expect("held");
+    h.mock
+        .fault(
+            "/api/{session}/chats/{chat}/messages",
+            Fault::status(500).times(1),
+        )
+        .expect("faults");
+    release.notify_one();
+    let failed = within("the call ends", call).await.expect("joins");
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(h.ids(GROUP_CHAT).await.len(), stored + 50, "one page");
+
+    let h = h.restart().await;
+    let more = within("a call", h.sync.refresh_head(h.chat(GROUP_CHAT)))
+        .await
+        .expect("refreshes");
+    assert!(more, "it stopped at the cap");
+    let asked = h.probe.asked();
+    assert_eq!(chat_offsets(&asked, GROUP_CHAT), offsets_from(50, 10));
+
+    let h = h.restart().await;
+    let more = within("a call", h.sync.refresh_head(h.chat(GROUP_CHAT)))
+        .await
+        .expect("refreshes");
+    assert!(!more, "it reached the stored messages");
+    let asked = h.probe.asked();
+    assert_eq!(chat_offsets(&asked, GROUP_CHAT), offsets_from(550, 2));
+    let ids = h.ids(GROUP_CHAT).await;
+    assert_eq!(ids.len(), stored + 620);
+    assert!(full_ids(&newer).is_subset(&ids.into_iter().collect()));
+}
+
 /// AC1 (R1): a gap-fill's `newest_since` stops after 10 pages of a chat,
 /// each stored in a batch of its own, and the next call goes on at the
 /// offset where it stopped, until a page is short.
@@ -2229,6 +2320,42 @@ async fn removing_a_session_mid_gap_fill_stops_its_requests_and_drops_its_machin
     tokio::task::yield_now().await;
     assert_eq!(h.probe.asked().len(), asked);
     assert_eq!(h.mock.requests().len(), requests, "no more calls");
+}
+
+/// R4: a session removed while a head refresh of one of its chats waits
+/// for a page gets no machine back from that call, and the call stops after
+/// the page: nothing more is asked.
+#[tokio::test]
+async fn removing_a_session_during_a_head_refresh_leaves_no_machine() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    h.mock
+        .store_messages(SESSION, in_group(620, START_S, "HEAD"))
+        .expect("stores");
+    let asked = h.probe.asked().len();
+    let (held, release) = h.probe.hold(Asked::is_chat, 2);
+    let call = refresh_group(&h);
+    within("the second page is asked for", held)
+        .await
+        .expect("held");
+    let key = h.session.clone();
+    h.changes
+        .write(move |conn| {
+            let removed = crate::sessions::forget_session(conn, key, CLOCK_START_MS)?;
+            Ok(((), removed.into_iter().collect()))
+        })
+        .await
+        .expect("deletes");
+    within("the session's task ends", h.sync.settle()).await;
+    assert!(!h.sync.has_machine(&h.session));
+
+    release.notify_one();
+    let ended = within("the call ends", call).await.expect("joins");
+
+    assert!(!h.sync.has_machine(&h.session), "{ended:?}");
+    assert!(matches!(ended, Err(SyncError::UnknownSession)), "{ended:?}");
+    let after = h.probe.asked().split_off(asked);
+    assert_eq!(chat_offsets(&after, GROUP_CHAT), offsets_from(0, 2));
 }
 
 /// R4: a trigger that comes as the engine stops starts nothing. Here the
