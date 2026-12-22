@@ -2165,6 +2165,31 @@ async fn no_history_page_holds_more_than_500_rows() {
     assert_each_once(&seen, 620);
 }
 
+/// AC2 (R2): 600 stored messages share the chat's first second, and nothing
+/// is older. The first page ends inside that second at 500 rows, so it
+/// doesn't reach the start of the chat's history, even once WAHA says the
+/// chat has nothing older: only the page with the second's last 100 rows
+/// does. Paging back sees every message once.
+#[tokio::test]
+async fn a_first_second_of_more_than_500_messages_reaches_the_start_on_its_last_page() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    let crowded: Vec<Value> = (0..600)
+        .map(|n| missed(CROWDED, &format!("SAME{n:03}"), at))
+        .collect();
+    h.mock
+        .store_messages(SESSION, crowded.clone())
+        .expect("stores");
+    store_as_history(&h, &crowded).await;
+
+    let (seen, sizes, at_start) = page_back(&h, CROWDED, 100, 20).await;
+
+    assert_eq!(sizes, [500, 100], "only the last page says at_start");
+    assert!(at_start, "{sizes:?}");
+    assert_each_once(&seen, 600);
+}
+
 // ---- M3-06b: stopping (R4) -----------------------------------------------------
 
 /// AC4 (R4): a session that is removed in the middle of its gap-fill stops:
