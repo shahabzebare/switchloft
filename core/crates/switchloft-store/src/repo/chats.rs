@@ -742,15 +742,68 @@ pub fn page(
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn inbox(
-    _conn: &ReadConn<'_>,
-    _filter: &InboxFilter,
-    _after: Option<ChatCursor>,
-    _limit: usize,
+    conn: &ReadConn<'_>,
+    filter: &InboxFilter,
+    after: Option<ChatCursor>,
+    limit: usize,
 ) -> Result<Page<StoredChat, ChatCursor>, StoreError> {
-    Ok(Page {
-        items: Vec::new(),
-        next: None,
-    })
+    let limit = page_limit(limit);
+    if limit == 0 {
+        return Ok(Page {
+            items: Vec::new(),
+            next: None,
+        });
+    }
+    let fetch = fetch_limit(limit);
+    // No chat is at `i64::MAX`: the first page starts above every one.
+    let (ts, pk) = after.map_or((i64::MAX, i64::MAX), |after| {
+        (after.last_ts, after.pk.get())
+    });
+    let InboxFilter {
+        sessions,
+        unread_only,
+        groups_only,
+        label_id,
+        archived,
+    } = filter;
+    let rows = if sessions.is_empty() {
+        query(
+            conn,
+            INBOX_ALL,
+            rusqlite::params![ts, pk, archived, unread_only, groups_only, label_id, fetch],
+        )?
+    } else {
+        let mut sessions: Vec<&SessionKey> = sessions.iter().collect();
+        sessions.sort();
+        sessions.dedup();
+        let mut rows = Vec::new();
+        for key in sessions {
+            rows.extend(query(
+                conn,
+                INBOX_SESSION,
+                rusqlite::params![
+                    ts,
+                    pk,
+                    archived,
+                    unread_only,
+                    groups_only,
+                    label_id,
+                    fetch,
+                    key.server.to_string(),
+                    key.name
+                ],
+            )?);
+        }
+        // Each session's rows are in order: the newest of all of them, one
+        // past the page, are the page.
+        rows.sort_by_key(|row| std::cmp::Reverse((row.chat.last_ts, row.pk)));
+        rows.truncate(limit.saturating_add(1));
+        rows
+    };
+    Ok(into_page(rows, limit, |chat| ChatCursor {
+        last_ts: chat.chat.last_ts,
+        pk: chat.pk,
+    }))
 }
 
 /// Runs a chat query and decodes its rows.
@@ -1514,12 +1567,7 @@ mod tests {
                 // message or the overview brings them.
                 store_chat(&conn, &key, &format!("1666000{n:04}@c.us"), 1_000 + n);
                 store_chat(&conn, &key, &format!("1888000{n:04}@c.us"), cursor.last_ts);
-                store_chat(
-                    &conn,
-                    &key,
-                    &format!("1777000{n:04}@c.us"),
-                    i64::from(n) - 100,
-                );
+                store_chat(&conn, &key, &format!("1777000{n:04}@c.us"), n - 100);
                 n += 1;
                 let page = inbox(&ReadConn::new(&conn), &filter, Some(cursor), 5).expect("pages");
                 seen.extend(page.items);

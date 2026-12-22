@@ -83,6 +83,16 @@ pub struct StoredMessage {
     pub message: Message,
 }
 
+impl StoredMessage {
+    /// Where a page that ends with this message goes on.
+    pub fn cursor(&self) -> MessageCursor {
+        MessageCursor {
+            ts: self.message.ts,
+            pk: self.pk,
+        }
+    }
+}
+
 /// A message's key, without its content: what a patch needs to find a
 /// message by its bare id (spec M3-05).
 ///
@@ -653,9 +663,19 @@ pub fn oldest(
     session: &SessionKey,
     chat_id: &ChatId,
 ) -> Result<Option<MessageCursor>, StoreError> {
+    end(conn, OLDEST, session, chat_id)
+}
+
+/// The `(ts, pk)` that `sql`, [`OLDEST`] or [`NEWEST`], finds in the chat.
+fn end(
+    conn: &ReadConn<'_>,
+    sql: &str,
+    session: &SessionKey,
+    chat_id: &ChatId,
+) -> Result<Option<MessageCursor>, StoreError> {
     Ok(conn
         .inner
-        .prepare_cached(OLDEST)?
+        .prepare_cached(sql)?
         .query_row(
             rusqlite::params![
                 session.server.to_string(),
@@ -679,11 +699,11 @@ pub fn oldest(
 ///
 /// Any SQLite error.
 pub fn newest(
-    _conn: &ReadConn<'_>,
-    _session: &SessionKey,
-    _chat_id: &ChatId,
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
 ) -> Result<Option<MessageCursor>, StoreError> {
-    Ok(None)
+    end(conn, NEWEST, session, chat_id)
 }
 
 /// The chat's first stored message sent at or after `ts` (Unix seconds),
@@ -694,12 +714,22 @@ pub fn newest(
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn at_or_after(
-    _conn: &ReadConn<'_>,
-    _session: &SessionKey,
-    _chat_id: &ChatId,
-    _ts: i64,
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    ts: i64,
 ) -> Result<Option<StoredMessage>, StoreError> {
-    Ok(None)
+    let rows = query(
+        conn,
+        AT_OR_AFTER,
+        rusqlite::params![
+            session.server.to_string(),
+            session.name,
+            chat_id.to_string(),
+            ts
+        ],
+    )?;
+    Ok(rows.into_iter().next())
 }
 
 /// The stored messages around one, oldest first on each side (spec M3-08,
@@ -725,13 +755,28 @@ pub struct Around {
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn around(
-    _conn: &ReadConn<'_>,
-    _session: &SessionKey,
-    _chat_id: &ChatId,
-    _at: MessageCursor,
-    _radius: usize,
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    at: MessageCursor,
+    radius: usize,
 ) -> Result<Around, StoreError> {
-    Ok(Around::default())
+    let older = page(conn, session, chat_id, Some(at), Direction::Older, radius)?;
+    let newer = page(conn, session, chat_id, Some(at), Direction::Newer, radius)?;
+    let mut older = older.items;
+    older.reverse();
+    let newer = newer.items;
+    // Past the rows on each side, or past `at` itself when a side is empty.
+    let first = older.first().map_or(at, |row| row.cursor());
+    let last = newer.last().map_or(at, |row| row.cursor());
+    let more_older = oldest(conn, session, chat_id)?.is_some_and(|oldest| oldest < first);
+    let more_newer = newest(conn, session, chat_id)?.is_some_and(|newest| newest > last);
+    Ok(Around {
+        older,
+        more_older,
+        newer,
+        more_newer,
+    })
 }
 
 /// Runs a message query and decodes its rows.
