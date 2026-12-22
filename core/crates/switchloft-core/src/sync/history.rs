@@ -5,17 +5,20 @@
 //! messages arrive. The store answers first, from the oldest message of the
 //! page before, by `(ts, pk)`. A page has at most 500 rows, so it can end
 //! inside a second, and the next one goes on there (spec M3-06b, R2). When
-//! the store has fewer messages than the page needs, or the page reaches its
-//! oldest message, whose second may have more that it doesn't have, WAHA is
-//! asked for the page before the oldest stored message. A page reaches it
-//! when its last row is that message, not just its second: a page that the
-//! 500 rows end inside the oldest second hasn't (R2). That bound is
-//! inclusive, so what the store has of that second is dropped first. Once
-//! WAHA sends fewer than asked for, the chat's history has reached its
-//! start, and WAHA isn't asked again. A page from WAHA that adds no row to
-//! the chat, such as one whose messages name another chat or have no id,
-//! ends the call with what the store has: asking again would send the same
-//! query (R10). So does a fourth page in one call.
+//! the store has fewer messages than the page needs, or the page reaches the
+//! second of its oldest message, which may have more that it doesn't have,
+//! WAHA is asked for the page before the oldest stored message. So is a page
+//! that the 500 rows end inside that second: what the store lacks of it is
+//! stored before the page is read again, so the next page's cursor doesn't
+//! leave it out (R2). That bound is inclusive, so what the store has of that
+//! second is dropped first. Once WAHA sends fewer than asked for, the chat's
+//! history has reached its start, and WAHA isn't asked again. A page says
+//! it is at the start only when its last row is the oldest stored message,
+//! not just one of its second: a page that the 500 rows end inside the
+//! oldest second has more of it to come (R2). A page from WAHA that adds no
+//! row to the chat, such as one whose messages name another chat or have no
+//! id, ends the call with what the store has: asking again would send the
+//! same query (R10). So does a fourth page in one call.
 //!
 //! **A crowded second** (spec M3-06b, R2). When more stored messages share
 //! the bound's second than a page holds, WAHA's page of that second can be
@@ -94,18 +97,24 @@ impl Shared {
         let mut crowded = false;
         loop {
             let cached = self.cached(&session, &chat_id, before, limit).await?;
-            // By row, not by second: a page that the 500 rows end inside the
-            // oldest second has more of it to come (R2).
-            let reaches_oldest = cached.rows.last().is_none_or(|row| {
-                let last = MessageCursor {
-                    ts: row.message.ts,
-                    pk: row.pk,
-                };
-                Some(last) == cached.oldest
+            let last_row = cached.rows.last().map(|row| MessageCursor {
+                ts: row.message.ts,
+                pk: row.pk,
             });
-            if cached.at_start || (cached.rows.len() >= limit && !reaches_oldest) {
+            // WAHA is asked by second: a page that ends in the oldest stored
+            // second, even inside it, asks for what the store lacks of it
+            // first, so the page read again has it and its last row's cursor
+            // doesn't leave it out (R2).
+            let reaches_oldest_second = match (last_row, cached.oldest) {
+                (Some(last), Some(oldest)) => last.ts <= oldest.ts,
+                _ => true,
+            };
+            // The start is said by row: a page that the 500 rows end inside
+            // the oldest second has more of it to come (R2).
+            let reaches_oldest_row = last_row.is_none_or(|last| Some(last) == cached.oldest);
+            if cached.at_start || (cached.rows.len() >= limit && !reaches_oldest_second) {
                 return Ok(HistoryPage {
-                    at_start: cached.at_start && reaches_oldest,
+                    at_start: cached.at_start && reaches_oldest_row,
                     messages: cached.rows,
                     incomplete: false,
                 });
