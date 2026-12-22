@@ -465,6 +465,31 @@ impl Harness {
         (row.chat.unread, row.chat.unread_mentions)
     }
 
+    /// [`CHAT`] with a hole a head refresh that stopped short left: WAHA
+    /// has 200 texts, `M0000` to `M0199`, one a second; the store has the
+    /// oldest 50 and the newest 50, and the head cursor says the refresh
+    /// goes on at offset 50 towards `M0049`.
+    async fn store_with_hole(&self) {
+        let all = texts(CHAT, "M", 200, START_S - 1_000);
+        self.mock
+            .store_messages(SESSION, all.clone())
+            .expect("stores");
+        self.store_history(&all[..50]).await;
+        self.store_history(&all[150..]).await;
+        let (key, id) = (self.session.clone(), ChatId::parse(CHAT).expect("an id"));
+        let newest_before = START_S - 1_000 + 49;
+        self.store
+            .write(move |conn| {
+                let head = HeadCursor {
+                    newest: newest_before,
+                    offset: 50,
+                };
+                chats::set_head_cursor(conn, &key, &id, Some(head))
+            })
+            .await
+            .expect("keeps where it goes on");
+    }
+
     /// Every progress event of a jump in `chat` told so far, as `(done,
     /// total)`.
     fn jump_progress(&mut self, chat: &ChatRef) -> Vec<(u32, u32)> {
@@ -844,24 +869,8 @@ async fn the_newest_page_of_a_chat_with_nothing_stored_has_its_newest_messages()
 #[tokio::test]
 async fn an_older_page_waits_for_the_head_refresh_to_fill_its_hole() {
     let h = Harness::start(Seed::Builtin).await;
-    let all = texts(CHAT, "M", 200, START_S - 1_000);
-    h.mock.store_messages(SESSION, all.clone()).expect("stores");
-    // The oldest 50 and the newest 50 are stored: a refresh stored the
-    // newest page and stopped before the next.
-    h.store_history(&all[..50]).await;
-    h.store_history(&all[150..]).await;
-    let (key, id) = (h.session.clone(), ChatId::parse(CHAT).expect("an id"));
-    let newest_before = START_S - 1_000 + 49;
-    h.store
-        .write(move |conn| {
-            let head = HeadCursor {
-                newest: newest_before,
-                offset: 50,
-            };
-            chats::set_head_cursor(conn, &key, &id, Some(head))
-        })
-        .await
-        .expect("keeps where it goes on");
+    // A refresh stored the newest page and stopped before the next.
+    h.store_with_hole().await;
     let chat = h.chat(CHAT);
     let above = h.stored(&format!("false_{CHAT}_M0150")).await;
 
@@ -883,6 +892,53 @@ async fn an_older_page_waits_for_the_head_refresh_to_fill_its_hole() {
     assert_eq!(bares(&page), expected);
 }
 
+/// The note on #71 from M3-06b, going up: a newer page from under the hole
+/// a head refresh that stopped short left, which the store can't fill
+/// under it, first lets the refresh fill the hole, so the page has the
+/// messages in the hole instead of jumping to the ones above it.
+#[tokio::test]
+async fn a_newer_page_from_below_a_hole_waits_for_the_refresh() {
+    let h = Harness::start(Seed::Builtin).await;
+    h.store_with_hole().await;
+    let below = h.stored(&format!("false_{CHAT}_M0040")).await;
+
+    let page = within(
+        "the newer page",
+        h.inbox.messages(
+            h.chat(CHAT),
+            Some(MessageCursor {
+                ts: below.message.ts,
+                pk: below.pk,
+            }),
+            Direction::Newer,
+            20,
+        ),
+    )
+    .await
+    .expect("a page");
+    let expected: Vec<String> = (41..61).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&page), expected);
+}
+
+/// The note on #71 from M3-06b, going up: around a message under the hole
+/// a head refresh that stopped short left, the newer side first lets the
+/// refresh fill the hole, so it has the messages in the hole.
+#[tokio::test]
+async fn messages_around_below_a_hole_waits_for_the_refresh() {
+    let h = Harness::start(Seed::Builtin).await;
+    h.store_with_hole().await;
+    let below = MessageId::parse(&format!("false_{CHAT}_M0045")).expect("an id");
+
+    let page = within(
+        "the page around",
+        h.inbox.messages_around(h.chat(CHAT), below, 10),
+    )
+    .await
+    .expect("a page");
+    let expected: Vec<String> = (35..56).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&page), expected);
+}
+
 /// R3: the head refresh stays off the caller's path while the store fills
 /// a page above the hole a refresh that stopped short left: such a page
 /// never crosses it. The newest page and an older one from above the hole
@@ -894,23 +950,7 @@ async fn a_page_the_store_fills_above_a_hole_does_not_wait_for_the_refresh() {
     const AT_ONCE: Duration = Duration::from_secs(10);
 
     let h = Harness::start(Seed::Builtin).await;
-    let all = texts(CHAT, "M", 200, START_S - 1_000);
-    h.mock.store_messages(SESSION, all.clone()).expect("stores");
-    // The oldest 50 and the newest 50 are stored, with a hole between them.
-    h.store_history(&all[..50]).await;
-    h.store_history(&all[150..]).await;
-    let (key, id) = (h.session.clone(), ChatId::parse(CHAT).expect("an id"));
-    let newest_before = START_S - 1_000 + 49;
-    h.store
-        .write(move |conn| {
-            let head = HeadCursor {
-                newest: newest_before,
-                offset: 50,
-            };
-            chats::set_head_cursor(conn, &key, &id, Some(head))
-        })
-        .await
-        .expect("keeps where it goes on");
+    h.store_with_hole().await;
     let (held, release) = h.probe.hold(
         |asked| matches!(asked, Asked::Chat { chat, query } if chat == CHAT && query.timestamp_lte.is_none()),
     );
