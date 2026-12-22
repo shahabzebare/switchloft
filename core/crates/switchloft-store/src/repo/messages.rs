@@ -221,6 +221,9 @@ const COUNT_AT: &str = "SELECT count(*) FROM messages \
 const TS_BOUNDS: &str = "SELECT min(ts), max(ts) FROM messages \
      WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3";
 
+const OLDEST: &str = "SELECT ts, pk FROM messages \
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 ORDER BY ts ASC, pk ASC LIMIT 1";
+
 /// Inserts the message, or updates WAHA's columns of the stored one, which
 /// keeps its row id. The ack never moves backwards: the stored ack is
 /// [`Ack::merge`]d with the new one, and a missing new ack keeps the stored
@@ -627,6 +630,37 @@ pub fn ts_bounds(
     Ok(oldest.zip(newest))
 }
 
+/// The chat's oldest stored message by `(ts, pk)`, the order
+/// [`older_than`] pages in: a page whose last row is this one has every
+/// stored message before it (spec M3-06b, R2). `None` when it has none.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn oldest(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+) -> Result<Option<MessageCursor>, StoreError> {
+    Ok(conn
+        .inner
+        .prepare_cached(OLDEST)?
+        .query_row(
+            rusqlite::params![
+                session.server.to_string(),
+                session.name,
+                chat_id.to_string()
+            ],
+            |row| {
+                Ok(MessageCursor {
+                    ts: row.get(0)?,
+                    pk: MessagePk::new(row.get(1)?),
+                })
+            },
+        )
+        .optional()?)
+}
+
 /// Runs a message query and decodes its rows.
 fn query(
     conn: &ReadConn<'_>,
@@ -926,6 +960,34 @@ mod tests {
         insert_all(&conn, &key, &other, &[5, 50]);
         assert_eq!(bounds(&chat), Some((10, 30)));
         assert_eq!(bounds(&other), Some((5, 50)));
+    }
+
+    /// Spec M3-06b, R2: the oldest stored message of one chat is the last
+    /// row of a walk back through it, also inside a crowded second.
+    #[test]
+    fn oldest_is_the_last_row_of_a_walk_back() {
+        let dir = TempDir::new("msg-oldest");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("22222222222");
+        let other = support::chat_id("33333333333");
+        let read = ReadConn::new(&conn);
+        assert_eq!(oldest(&read, &key, &chat).expect("reads"), None);
+        insert_all(&conn, &key, &other, &[1, 2]);
+        let mut times = vec![30, 10, 20];
+        times.extend([10; 600]);
+        insert_all(&conn, &key, &chat, &times);
+
+        let mut before = None;
+        let mut last = None;
+        loop {
+            let page = older_than(&read, &key, &chat, before, 100).expect("reads");
+            let Some(row) = page.last() else { break };
+            last = Some(cursor_of(row));
+            before = last;
+        }
+        assert_eq!(last.map(|cursor| cursor.ts), Some(10));
+        assert_eq!(oldest(&read, &key, &chat).expect("reads"), last);
     }
 
     fn full_message(key: &SessionKey) -> Message {
@@ -1511,6 +1573,12 @@ mod tests {
                 COUNT_AT,
                 "SEARCH messages USING COVERING INDEX messages_by_chat_ts \
                  (server_id=? AND session=? AND chat_id=? AND ts=?)"
+                    .to_owned(),
+            ),
+            (
+                OLDEST,
+                "SEARCH messages USING COVERING INDEX messages_by_chat_ts \
+                 (server_id=? AND session=? AND chat_id=?)"
                     .to_owned(),
             ),
             (

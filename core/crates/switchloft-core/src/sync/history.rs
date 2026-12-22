@@ -7,7 +7,9 @@
 //! inside a second, and the next one goes on there (spec M3-06b, R2). When
 //! the store has fewer messages than the page needs, or the page reaches its
 //! oldest message, whose second may have more that it doesn't have, WAHA is
-//! asked for the page before the oldest stored message. That bound is
+//! asked for the page before the oldest stored message. A page reaches it
+//! when its last row is that message, not just its second: a page that the
+//! 500 rows end inside the oldest second hasn't (R2). That bound is
 //! inclusive, so what the store has of that second is dropped first. Once
 //! WAHA sends fewer than asked for, the chat's history has reached its
 //! start, and WAHA isn't asked again. A page from WAHA that adds no row to
@@ -53,8 +55,8 @@ const MAX_FETCHES: usize = 4;
 struct Cached {
     /// The page: see [`messages::older_than`].
     rows: Vec<StoredMessage>,
-    /// The time of the chat's oldest stored message.
-    oldest: Option<i64>,
+    /// The chat's oldest stored message.
+    oldest: Option<MessageCursor>,
     /// Whether its history reached its start.
     at_start: bool,
 }
@@ -87,8 +89,15 @@ impl Shared {
         let mut crowded = false;
         loop {
             let cached = self.cached(&session, &chat_id, before, limit).await?;
-            let page_oldest = cached.rows.last().map(|row| row.message.ts);
-            let reaches_oldest = page_oldest.is_none() || page_oldest <= cached.oldest;
+            // By row, not by second: a page that the 500 rows end inside the
+            // oldest second has more of it to come (R2).
+            let reaches_oldest = cached.rows.last().is_none_or(|row| {
+                let last = MessageCursor {
+                    ts: row.message.ts,
+                    pk: row.pk,
+                };
+                Some(last) == cached.oldest
+            });
             if cached.at_start || (cached.rows.len() >= limit && !reaches_oldest) {
                 return Ok(HistoryPage {
                     at_start: cached.at_start && reaches_oldest,
@@ -104,7 +113,8 @@ impl Shared {
             if facts.unavailable.is_some() {
                 return Ok(incomplete);
             }
-            let bound = match (cached.oldest, before.map(|cursor| cursor.ts)) {
+            let oldest = cached.oldest.map(|cursor| cursor.ts);
+            let bound = match (oldest, before.map(|cursor| cursor.ts)) {
                 (Some(oldest), Some(before)) => Some(oldest.min(before)),
                 (oldest, before) => oldest.or(before),
             };
@@ -264,7 +274,7 @@ impl Shared {
         Ok(counted.await?)
     }
 
-    /// The page from the store, with the chat's oldest stored time and
+    /// The page from the store, with the chat's oldest stored message and
     /// whether its history reached its start.
     async fn cached(
         &self,
@@ -277,7 +287,7 @@ impl Shared {
         let cached = self.changes.store.read(move |conn| {
             Ok(Cached {
                 rows: messages::older_than(conn, &session, &chat_id, before, limit)?,
-                oldest: messages::ts_bounds(conn, &session, &chat_id)?.map(|(oldest, _)| oldest),
+                oldest: messages::oldest(conn, &session, &chat_id)?,
                 at_start: chats::history_start_reached(conn, &session, &chat_id)?,
             })
         });
