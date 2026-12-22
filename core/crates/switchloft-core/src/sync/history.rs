@@ -18,6 +18,7 @@
 //! Both store what comes as [`Origin::History`]: the user reads it, so it
 //! counts as unread nowhere, and it doesn't move the session's last event.
 
+use switchloft_store::repo::messages::MessageCursor;
 use switchloft_store::repo::{MAX_PAGE_LIMIT, chats, messages};
 use waha_api::{MessagesQuery, SortOrder};
 use waha_types::{ChatId, SessionKey, WaMessage};
@@ -47,9 +48,10 @@ impl Shared {
     pub(super) async fn history_page(
         &self,
         chat: ChatRef,
-        before_ts: Option<i64>,
+        before: Option<MessageCursor>,
         limit: u32,
     ) -> Result<HistoryPage, SyncError> {
+        let before_ts = before.map(|cursor| cursor.ts);
         let limit =
             usize::try_from(limit).map_or(MAX_PAGE_LIMIT, |limit| limit.min(MAX_PAGE_LIMIT));
         if limit == 0 {
@@ -130,7 +132,7 @@ impl Shared {
     }
 
     /// See [`SyncEngine::refresh_head`](super::engine::SyncEngine::refresh_head).
-    pub(super) async fn refresh_head(&self, chat: ChatRef) -> Result<(), SyncError> {
+    pub(super) async fn refresh_head(&self, chat: ChatRef) -> Result<bool, SyncError> {
         let facts = self
             .facts(&chat.session)
             .await?
@@ -168,7 +170,7 @@ impl Shared {
         self.ingest
             .page(session, facts.engine, Origin::History, fetched)
             .await?;
-        Ok(())
+        Ok(false)
     }
 
     /// The page from the store, with the chat's oldest stored time and

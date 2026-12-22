@@ -42,7 +42,7 @@ use crate::sync::engine::{LastEventTs, SyncEngine};
 use crate::sync::ingest::{Ingest, TxHook};
 use crate::sync::patches::Fetch;
 use crate::sync::remote::{Remote, ServersRemote};
-use crate::sync::{HistoryPage, SyncError};
+use crate::sync::{HistoryPage, MessageCursor, SyncError};
 use crate::unread::{self, ChatCounters, UnreadSummary};
 
 /// How many events may wait for the UI's side of the channel.
@@ -412,10 +412,10 @@ impl App {
     pub async fn history_page(
         &self,
         chat: ChatRef,
-        before_ts: Option<i64>,
+        before: Option<MessageCursor>,
         limit: u32,
     ) -> Result<HistoryPage, SyncError> {
-        self.sync.history_page(chat, before_ts, limit).await
+        self.sync.history_page(chat, before, limit).await
     }
 
     /// Brings the newest messages of a chat that opens (spec M3-06, R7). The
@@ -424,7 +424,7 @@ impl App {
     /// # Errors
     ///
     /// [`SyncError`]. Nothing is stored then.
-    pub async fn refresh_head(&self, chat: ChatRef) -> Result<(), SyncError> {
+    pub async fn refresh_head(&self, chat: ChatRef) -> Result<bool, SyncError> {
         self.sync.refresh_head(chat).await
     }
 
@@ -436,6 +436,12 @@ impl App {
     /// What the window shows, now and after each change.
     pub fn window(&self) -> watch::Receiver<WindowState> {
         self.window.subscribe()
+    }
+
+    /// The sync engine.
+    #[cfg(test)]
+    pub(crate) fn sync(&self) -> &SyncEngine {
+        &self.sync
     }
 }
 

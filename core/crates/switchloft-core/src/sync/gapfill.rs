@@ -29,11 +29,11 @@
 
 use switchloft_store::repo::sync_state;
 use waha_api::{ApiError, ChatSummary, MessagesQuery, SortOrder};
-use waha_types::{ChatId, SessionKey};
+use waha_types::{ChatId, Engine, SessionKey};
 
 use crate::caps::{Action, Learned, SettingsLearnedStore};
 
-use super::engine::{ALL_PAGE, Facts, PAGE, Shared, SyncError, SyncPhase, unix_s};
+use super::engine::{ALL_PAGE, Facts, PAGE, Paged, Shared, SyncError, SyncPhase, unix_s};
 use super::ingest::Origin;
 use super::remote::RemoteError;
 
@@ -63,7 +63,12 @@ impl Shared {
                     .as_ref()
                     .and_then(|state| state.last_overview_at);
                 match cursor.or(overview) {
-                    Some(from) if facts.all_messages => self.fill_all(session, facts, from).await,
+                    Some(from) if facts.all_messages => {
+                        let mut done = 0;
+                        self.fill_all(session, facts, from, &mut done)
+                            .await
+                            .map(|_| ())
+                    }
                     Some(from) => self.fill_by_chat(session, facts, from).await,
                     None => {
                         tracing::debug!(server = %session.server, session = %session.name, "a gap without a start was not filled");
@@ -95,14 +100,14 @@ impl Shared {
     }
 
     /// Every chat at once, from `from` (NOWEB, GOWS).
-    async fn fill_all(
+    pub(super) async fn fill_all(
         &self,
         session: &SessionKey,
         facts: &Facts,
         from: i64,
-    ) -> Result<(), SyncError> {
+        done: &mut usize,
+    ) -> Result<Paged<i64>, SyncError> {
         let mut offset = 0;
-        let mut done = 0;
         loop {
             let page = match self
                 .remote
@@ -118,14 +123,15 @@ impl Shared {
                     // was the route's.
                     let rows = self.remote.overview(session, PAGE, 0).await?;
                     self.learn_no_all_chat(session, facts).await;
-                    return self.fill_from_overview(session, facts, from, rows).await;
+                    self.fill_from_overview(session, facts, from, rows).await?;
+                    return Ok(Paged::Done);
                 }
                 Err(error) => return Err(error.into()),
             };
             let Some(reached) = page.iter().map(|message| message.timestamp).max() else {
-                return Ok(());
+                return Ok(Paged::Done);
             };
-            done += page.len();
+            *done += page.len();
             self.ingest
                 .page(session.clone(), facts.engine, Origin::GapFill, page)
                 .await?;
@@ -136,7 +142,7 @@ impl Shared {
                     Ok(((), Vec::new()))
                 })
                 .await?;
-            self.progress(session, done, 0).await;
+            self.progress(session, *done, 0).await;
             offset += ALL_PAGE;
         }
     }
@@ -200,9 +206,7 @@ impl Shared {
         let total = behind.len();
         self.progress(session, 0, total).await;
         for (done, (chat, since)) in behind.iter().enumerate() {
-            let messages = self.newest_since(session, chat, *since).await?;
-            self.ingest
-                .page(session.clone(), facts.engine, Origin::GapFill, messages)
+            self.newest_since(session, facts.engine, chat, *since, 0)
                 .await?;
             self.progress(session, done + 1, total).await;
         }
@@ -212,14 +216,16 @@ impl Shared {
     /// Every message of the chat sent at or after `since`, newest first, in
     /// pages until one is shorter. Stored together, so the chat's newest
     /// message moves only once all of them are in.
-    async fn newest_since(
+    pub(super) async fn newest_since(
         &self,
         session: &SessionKey,
+        engine: Engine,
         chat: &ChatId,
         since: i64,
-    ) -> Result<Vec<waha_types::WaMessage>, SyncError> {
+        offset: u32,
+    ) -> Result<Paged<u32>, SyncError> {
         let mut messages = Vec::new();
-        let mut offset = 0;
+        let mut offset = offset;
         loop {
             let query = MessagesQuery {
                 offset: (offset > 0).then_some(offset),
@@ -231,7 +237,10 @@ impl Shared {
             let count = page.len();
             messages.extend(page);
             if count < PAGE as usize {
-                return Ok(messages);
+                self.ingest
+                    .page(session.clone(), engine, Origin::GapFill, messages)
+                    .await?;
+                return Ok(Paged::Done);
             }
             offset += PAGE;
         }

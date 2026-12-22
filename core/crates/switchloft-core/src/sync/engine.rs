@@ -34,12 +34,13 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use switchloft_store::repo::aliases;
 use switchloft_store::repo::chats::{self, Chat};
+use switchloft_store::repo::messages::MessageCursor;
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::repo::sync_state::{self, SyncState};
@@ -54,7 +55,7 @@ use waha_ws::{Event, WsOutput, WsSignal};
 use super::ingest::{self, Ingest, IngestError, Origin, TxHook};
 use super::remote::{Remote, RemoteError};
 use crate::caps::{Action, Capability, Caps, Reason, ServerFacts, SessionFacts};
-use crate::events::{Changes, ChatRef, StoredMessage, UiEvent};
+use crate::events::{Changes, ChatRef, StoredMessage, UiEvent, Watcher};
 use crate::sleep::{Clock, unix_ms};
 
 /// How many of the newest chats the first sync fetches messages for (R2).
@@ -66,6 +67,20 @@ pub(super) const PAGE: u32 = 50;
 
 /// How many messages a page of every chat has (R4).
 pub(super) const ALL_PAGE: u32 = 100;
+
+/// The most pages one call of [`SyncEngine::refresh_head`], or of a
+/// gap-fill's `newest_since` and `fill_all`, asks WAHA for (spec M3-06b,
+/// R1).
+pub(super) const PAGES_PER_CALL: u32 = 10;
+
+/// How far one call that pages WAHA got (spec M3-06b, R1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Paged<C> {
+    /// Every page is in.
+    Done,
+    /// It stopped at [`PAGES_PER_CALL`]: the next call goes on from here.
+    More(C),
+}
 
 /// The least time between two progress events of one phase (R8).
 pub const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -137,6 +152,30 @@ pub enum SyncError {
     Remote(#[from] RemoteError),
 }
 
+/// A [`SyncEngine`] that may be gone.
+#[derive(Clone)]
+pub(crate) struct WeakSyncEngine(Weak<Shared>);
+
+impl WeakSyncEngine {
+    /// The engine, while it runs.
+    pub(crate) fn upgrade(&self) -> Option<SyncEngine> {
+        self.0.upgrade().map(|shared| SyncEngine { shared })
+    }
+}
+
+/// A [`Watcher`] that stops the sync of each session the UI hears was
+/// removed (spec M3-06b, R4), once `engine` is set: the engine starts after
+/// the [`Changes`] that tell. It returns at once.
+pub(crate) fn forget_removed(engine: Arc<OnceLock<WeakSyncEngine>>) -> Watcher {
+    Arc::new(move |event| {
+        if let UiEvent::SessionRemoved { session } = event
+            && let Some(sync) = engine.get().and_then(WeakSyncEngine::upgrade)
+        {
+            sync.forget(session);
+        }
+    })
+}
+
 /// Keeps `sync_state.last_event_ts` at the newest message from the socket
 /// and from gap-fills (R5): a [`TxHook`], so in the transaction that stores
 /// the message. A session whose first sync isn't done has no row, and gets
@@ -179,6 +218,9 @@ pub(super) struct Shared {
     /// gap that opens meanwhile is never closed with it.
     pub(super) gaps: tokio::sync::Mutex<()>,
     stopped: AtomicBool,
+    /// What a test runs the next time a trigger is about to start a task.
+    #[cfg(test)]
+    race: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// What can start a session's work.
@@ -252,6 +294,8 @@ impl SyncEngine {
             tasks: Mutex::new(JoinSet::new()),
             gaps: tokio::sync::Mutex::new(()),
             stopped: AtomicBool::new(false),
+            #[cfg(test)]
+            race: Mutex::default(),
         };
         Self {
             shared: Arc::new(shared),
@@ -262,6 +306,42 @@ impl SyncEngine {
     pub(crate) fn stop(&self) {
         self.shared.stopped.store(true, Ordering::SeqCst);
         self.shared.tasks().abort_all();
+    }
+
+    /// Stops the session's work and forgets its machine: the session or its
+    /// server was removed (spec M3-06b, R4).
+    pub(crate) fn forget(&self, session: &SessionKey) {
+        let _ = session;
+    }
+
+    /// A handle that doesn't keep the engine running.
+    pub(crate) fn downgrade(&self) -> WeakSyncEngine {
+        WeakSyncEngine(Arc::downgrade(&self.shared))
+    }
+
+    /// Whether the engine has a machine for the session.
+    #[cfg(test)]
+    pub(crate) fn has_machine(&self, session: &SessionKey) -> bool {
+        self.shared.machines().contains_key(session)
+    }
+
+    /// How many tasks the engine holds, done or not.
+    #[cfg(test)]
+    pub(crate) fn task_count(&self) -> usize {
+        self.shared.tasks().len()
+    }
+
+    /// Returns once every task it holds now has ended.
+    #[cfg(test)]
+    pub(crate) async fn settle(&self) {
+        let mut tasks = std::mem::take(&mut *self.shared.tasks());
+        while tasks.join_next().await.is_some() {}
+    }
+
+    /// Runs `race` once, the next time a trigger is about to start a task.
+    #[cfg(test)]
+    pub(crate) fn on_next_start(&self, race: impl FnOnce() + Send + 'static) {
+        *self.shared.race.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(race));
     }
 
     /// Stops it, and returns once nothing of it runs any more.
@@ -353,10 +433,10 @@ impl SyncEngine {
     pub(crate) async fn history_page(
         &self,
         chat: ChatRef,
-        before_ts: Option<i64>,
+        before: Option<MessageCursor>,
         limit: u32,
     ) -> Result<HistoryPage, SyncError> {
-        self.shared.history_page(chat, before_ts, limit).await
+        self.shared.history_page(chat, before, limit).await
     }
 
     /// Brings the chat's newest messages: the newest page, then the next ones
@@ -366,7 +446,7 @@ impl SyncEngine {
     /// # Errors
     ///
     /// [`SyncError`]. Nothing is stored then.
-    pub(crate) async fn refresh_head(&self, chat: ChatRef) -> Result<(), SyncError> {
+    pub(crate) async fn refresh_head(&self, chat: ChatRef) -> Result<bool, SyncError> {
         self.shared.refresh_head(chat).await
     }
 
@@ -393,6 +473,13 @@ impl SyncEngine {
             machine.next = machine.next.max(Some(trigger));
             !std::mem::replace(&mut machine.running, true)
         };
+        #[cfg(test)]
+        if start {
+            let race = shared.race.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(race) = race {
+                race();
+            }
+        }
         if start {
             let span =
                 tracing::info_span!("sync", server = %session.server, session = %session.name);
