@@ -15,8 +15,9 @@
 //! head refresh in the background, which calls
 //! [`SyncEngine::refresh_head`] until it reaches the stored messages (the
 //! note on #71 from M3-06b). Until then the store can have a hole under the
-//! newest pages, so a page from above that hole that the store can't fill
-//! without crossing it waits for the refresh first.
+//! newest pages, so a page that the store can't fill without crossing it,
+//! going down from above it or up from under it, or around a message,
+//! waits for the refresh first.
 //!
 //! **Jumps.** [`Inbox::messages_around`] reads around a stored message
 //! (R4). [`Inbox::message_at_or_after`] finds the first message from a time
@@ -44,7 +45,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
-use switchloft_store::repo::chats::{self, Chat, InboxFilter, StoredChat};
+use switchloft_store::repo::chats::{self, Chat, HeadCursor, InboxFilter, StoredChat};
 use switchloft_store::repo::messages::{self, Message, StoredMessage};
 use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases, reactions, servers, sessions, settings};
 use switchloft_store::{ReadConn, StoreError};
@@ -378,6 +379,22 @@ fn sends_receipts(setting: Option<&Value>) -> bool {
     setting.is_none_or(|value| *value == Value::Bool(true))
 }
 
+/// Whether a page has messages on both sides of the hole that a head
+/// refresh going on at `head` left under the newest pages (the note on #71
+/// from M3-06b): it would cross the hole without a sign. `from` is the time
+/// the page was read from, past its rows, which counts as one of them:
+/// `None` for a page around a message, which has the message. While the
+/// refresh goes on, every message above the hole is newer than
+/// `head.newest`, and one of that second may be under it.
+fn spans_hole(head: Option<HeadCursor>, from: Option<i64>, rows: &[StoredMessage]) -> bool {
+    let Some(head) = head else {
+        return false;
+    };
+    let mut times = rows.iter().map(|row| row.message.ts).chain(from);
+    let above = times.clone().any(|ts| ts > head.newest);
+    above && times.any(|ts| ts <= head.newest)
+}
+
 /// The page size of a thread: 1 to 500.
 fn page_limit(limit: u32) -> u32 {
     limit.clamp(1, u32::try_from(MAX_PAGE_LIMIT).unwrap_or(u32::MAX))
@@ -542,7 +559,9 @@ impl Inbox {
     /// it stopped that the store can't fill above the hole first lets that
     /// refresh finish, so it doesn't page across the hole.
     /// [`Direction::Newer`] reads the store only: what is newer comes from
-    /// the head refresh and the socket.
+    /// the head refresh and the socket. A newer page from under that hole
+    /// that would reach above it lets the refresh finish first too, and
+    /// starts one if none runs.
     pub(crate) async fn messages(
         &self,
         chat: ChatRef,
@@ -573,12 +592,15 @@ impl Inbox {
                 rows
             }
             Direction::Newer => {
-                let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
-                let limit = usize::try_from(limit).unwrap_or(MAX_PAGE_LIMIT);
-                let page = self.changes.store.read(move |conn| {
-                    messages::page(conn, &session, &chat_id, cursor, Direction::Newer, limit)
-                });
-                page.await?.items
+                // The oldest page starts under every message.
+                let from = cursor.map_or(i64::MIN, |cursor| cursor.ts);
+                let (rows, head) = self.newer_rows(&chat, cursor, limit).await?;
+                if spans_hole(head, Some(from), &rows) {
+                    self.head_over(&chat).await;
+                    self.newer_rows(&chat, cursor, limit).await?.0
+                } else {
+                    rows
+                }
             }
         };
         self.page(chat, rows, cursor).await
@@ -586,6 +608,8 @@ impl Inbox {
 
     /// Up to `radius` stored messages on each side of `id`, and the message
     /// itself, oldest first, with cursors both ways (R4). The store only.
+    /// When they would cross the hole a head refresh that stopped short
+    /// left, on either side, that refresh finishes first.
     pub(crate) async fn messages_around(
         &self,
         chat: ChatRef,
@@ -595,20 +619,13 @@ impl Inbox {
         let radius = usize::try_from(radius.min(MAX_RADIUS)).unwrap_or(0);
         let chat = self.canonical(chat).await?;
         let target = self.stored(&chat, id.clone()).await?;
-        // The messages on either side are paged like an older page.
-        self.settle_head(&chat, target.message.ts).await?;
-        let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
-        let rows = self.changes.store.read(move |conn| {
-            let Some(target) = messages::get(conn, &session, &id)? else {
-                return Ok(None);
-            };
-            let around = messages::around(conn, &session, &chat_id, target.cursor(), radius)?;
-            let mut rows = around.older;
-            rows.push(target);
-            rows.extend(around.newer);
-            Ok(Some(rows))
-        });
-        let rows = rows.await?.ok_or(InboxError::NotCached)?;
+        let (rows, head) = self.around(&chat, &id, radius).await?;
+        let rows = if spans_hole(head, None, &rows) {
+            self.head_over(&chat).await;
+            self.around(&chat, &id, radius).await?.0
+        } else {
+            rows
+        };
         self.page(chat, rows, Some(target.cursor())).await
     }
 
@@ -839,6 +856,48 @@ impl Inbox {
             Ok(!above)
         });
         crosses.await
+    }
+
+    /// A newer page of `limit` from `cursor`, oldest first, from the store,
+    /// and where the chat's head refresh goes on, read after it.
+    async fn newer_rows(
+        &self,
+        chat: &ChatRef,
+        cursor: Option<MessageCursor>,
+        limit: u32,
+    ) -> Result<(Vec<StoredMessage>, Option<HeadCursor>), StoreError> {
+        let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
+        let limit = usize::try_from(limit).unwrap_or(MAX_PAGE_LIMIT);
+        let read = self.changes.store.read(move |conn| {
+            let page = messages::page(conn, &session, &chat_id, cursor, Direction::Newer, limit)?;
+            let head = chats::head_cursor(conn, &session, &chat_id)?;
+            Ok((page.items, head))
+        });
+        read.await
+    }
+
+    /// Up to `radius` stored messages on each side of `id`, and the message
+    /// itself, oldest first, and where the chat's head refresh goes on, read
+    /// after them. [`InboxError::NotCached`] when `id` isn't stored.
+    async fn around(
+        &self,
+        chat: &ChatRef,
+        id: &MessageId,
+        radius: usize,
+    ) -> Result<(Vec<StoredMessage>, Option<HeadCursor>), InboxError> {
+        let (session, chat_id, id) = (chat.session.clone(), chat.chat_id.clone(), id.clone());
+        let read = self.changes.store.read(move |conn| {
+            let Some(target) = messages::get(conn, &session, &id)? else {
+                return Ok(None);
+            };
+            let around = messages::around(conn, &session, &chat_id, target.cursor(), radius)?;
+            let mut rows = around.older;
+            rows.push(target);
+            rows.extend(around.newer);
+            let head = chats::head_cursor(conn, &session, &chat_id)?;
+            Ok(Some((rows, head)))
+        });
+        read.await?.ok_or(InboxError::NotCached)
     }
 
     /// Returns once the chat's head refresh is over, and starts one if none

@@ -939,6 +939,25 @@ async fn messages_around_below_a_hole_waits_for_the_refresh() {
     assert_eq!(bares(&page), expected);
 }
 
+/// The note on #71 from M3-06b, going down: around a message above the
+/// hole, the older side first lets the refresh fill the hole, so it has
+/// the messages in the hole instead of the ones under it.
+#[tokio::test]
+async fn messages_around_above_a_hole_waits_for_the_refresh() {
+    let h = Harness::start(Seed::Builtin).await;
+    h.store_with_hole().await;
+    let above = MessageId::parse(&format!("false_{CHAT}_M0155")).expect("an id");
+
+    let page = within(
+        "the page around",
+        h.inbox.messages_around(h.chat(CHAT), above, 10),
+    )
+    .await
+    .expect("a page");
+    let expected: Vec<String> = (145..166).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&page), expected);
+}
+
 /// R3: the head refresh stays off the caller's path while the store fills
 /// a page above the hole a refresh that stopped short left: such a page
 /// never crosses it. The newest page and an older one from above the hole
