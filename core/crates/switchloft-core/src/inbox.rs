@@ -15,8 +15,8 @@
 //! head refresh in the background, which calls
 //! [`SyncEngine::refresh_head`] until it reaches the stored messages (the
 //! note on #71 from M3-06b). Until then the store can have a hole under the
-//! newest pages, so an older page from above that hole waits for the
-//! refresh first.
+//! newest pages, so a page from above that hole that the store can't fill
+//! without crossing it waits for the refresh first.
 //!
 //! **Jumps.** [`Inbox::messages_around`] reads around a stored message
 //! (R4). [`Inbox::message_at_or_after`] finds the first message from a time
@@ -538,9 +538,9 @@ impl Inbox {
     /// history hasn't reached its start. Without a cursor it is the newest
     /// page, and it starts the chat's head refresh in the background; only a
     /// chat with no stored message waits for it, as there is nothing else
-    /// to show. With a cursor above a head refresh that stopped short, or
-    /// without one while one did, it first lets that refresh finish, so it
-    /// doesn't page across the hole under it.
+    /// to show. When a head refresh stopped short, a page from above where
+    /// it stopped that the store can't fill above the hole first lets that
+    /// refresh finish, so it doesn't page across the hole.
     /// [`Direction::Newer`] reads the store only: what is newer comes from
     /// the head refresh and the socket.
     pub(crate) async fn messages(
@@ -554,10 +554,10 @@ impl Inbox {
         let chat = self.canonical(chat).await?;
         let rows = match direction {
             Direction::Older => {
-                // The newest page reads above every message.
-                let from = cursor.map_or(i64::MAX, |cursor| cursor.ts);
                 let refresh = cursor.is_none().then(|| self.start_head(&chat));
-                self.settle_head(&chat, from).await?;
+                if self.crosses_hole(&chat, cursor, limit).await? {
+                    self.head_over(&chat).await;
+                }
                 if let Some(mut over) = refresh
                     && self.has_none(&chat).await?
                 {
@@ -801,9 +801,51 @@ impl Inbox {
         if head.await?.is_none_or(|head| ts <= head.newest) {
             return Ok(());
         }
+        self.head_over(chat).await;
+        Ok(())
+    }
+
+    /// Whether an older page of `limit` from `cursor` (the newest page
+    /// without one) would cross the hole a head refresh that stopped short
+    /// left under the newest pages (the note on #71 from M3-06b): it starts
+    /// above where the refresh stopped, and the store has fewer than `limit`
+    /// messages between there and the hole. A page that the store fills
+    /// above the hole never reaches it, so it is read at once, and the
+    /// refresh stays in the background (R3).
+    async fn crosses_hole(
+        &self,
+        chat: &ChatRef,
+        cursor: Option<MessageCursor>,
+        limit: u32,
+    ) -> Result<bool, StoreError> {
+        let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
+        let limit = usize::try_from(limit).unwrap_or(MAX_PAGE_LIMIT);
+        let crosses = self.changes.store.read(move |conn| {
+            let Some(head) = chats::head_cursor(conn, &session, &chat_id)? else {
+                return Ok(false);
+            };
+            // The newest page reads above every message.
+            if cursor.is_some_and(|cursor| cursor.ts <= head.newest) {
+                return Ok(false);
+            }
+            let page = messages::page(conn, &session, &chat_id, cursor, Direction::Older, limit)?;
+            // Newest first: the last row is the page's oldest. A row of the
+            // second the refresh pages towards may be under the hole.
+            let above = page.items.len() >= limit
+                && page
+                    .items
+                    .last()
+                    .is_some_and(|row| row.message.ts > head.newest);
+            Ok(!above)
+        });
+        crosses.await
+    }
+
+    /// Returns once the chat's head refresh is over, and starts one if none
+    /// runs.
+    async fn head_over(&self, chat: &ChatRef) {
         let mut over = self.start_head(chat);
         let _ = over.wait_for(|over| *over).await;
-        Ok(())
     }
 
     /// Whether the chat has no stored message.
