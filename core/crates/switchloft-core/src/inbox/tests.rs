@@ -1,0 +1,1201 @@
+//! The inbox and its threads against `waha-mock`, a real `store.db`, ingest
+//! and the sync engine (spec M3-08, test plan). Nothing sleeps. The core asks
+//! the mock through a probe that records each call and can hold one.
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
+
+use serde_json::{Value, json};
+use switchloft_store::Store;
+use switchloft_store::repo::chats::{self, HeadCursor};
+use switchloft_store::repo::messages;
+use switchloft_store::repo::reactions::{self, Reaction};
+use switchloft_store::repo::servers::{self as servers_repo, Server};
+use switchloft_store::repo::sessions::{self as sessions_repo, Session};
+use switchloft_store::repo::settings;
+use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::time::timeout;
+use waha_api::{ApiKey, ClientConfig, MessagesQuery, RateLimit, RetryPolicy, Url, WahaClient};
+use waha_mock::fixtures::tenk;
+use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, GROUP_CHAT, ME, ME_LID, SESSION};
+use waha_mock::{CLOCK_START_MS, DEFAULT_API_KEY, MockConfig, MockHandle, MockServer, Seed};
+use waha_types::{Engine, ServerId, SessionStatus, Tier, WaMessage, WahaVersion};
+
+use super::*;
+use crate::events::{StoredMessage, UiEvent};
+use crate::normalize::Normalizer;
+use crate::sync::SyncPhase;
+use crate::sync::engine::LastEventTs;
+use crate::sync::ingest::{Ingest, Origin, TxHook};
+use crate::sync::remote::Call;
+
+/// Upper bound for one wait, so a bug fails the test instead of hanging it.
+const WAIT: Duration = Duration::from_secs(60);
+
+async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+    timeout(WAIT, future)
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"))
+}
+
+static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+
+/// A folder under the system temp folder, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "switchloft-core-inbox-{}-{}",
+            std::process::id(),
+            FOLDERS.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("creates the temp folder");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A clock that stands still unless a test moves it.
+struct ManualClock(Mutex<SystemTime>);
+
+impl ManualClock {
+    fn new() -> Arc<Self> {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_millis(CLOCK_START_MS as u64);
+        Arc::new(Self(Mutex::new(start)))
+    }
+}
+
+impl Clock for ManualClock {
+    fn now(&self) -> SystemTime {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(tokio::time::sleep(duration))
+    }
+}
+
+// ---- The probe ---------------------------------------------------------------
+
+/// One call to WAHA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Asked {
+    Overview,
+    Chat { chat: String, query: MessagesQuery },
+    All,
+    Read { chat: String },
+}
+
+impl Asked {
+    /// A page of the chat's history: older than a time.
+    fn is_history_of(&self, of: &str) -> bool {
+        matches!(self, Self::Chat { chat, query } if chat == of && query.timestamp_lte.is_some())
+    }
+}
+
+/// Holds the first call that `matches` until the test releases it.
+struct Hold {
+    matches: Box<dyn Fn(&Asked) -> bool + Send>,
+    reached: oneshot::Sender<()>,
+    release: Arc<Notify>,
+}
+
+/// [`Remote`] over a client of the mock, recording each call.
+struct Probe {
+    client: WahaClient,
+    asked: Mutex<Vec<Asked>>,
+    hold: Mutex<Option<Hold>>,
+}
+
+impl Probe {
+    fn asked(&self) -> Vec<Asked> {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Holds the next call that `matches`. The first receiver ends once it
+    /// is held; notify the second to let it go on.
+    fn hold(
+        &self,
+        matches: impl Fn(&Asked) -> bool + Send + 'static,
+    ) -> (oneshot::Receiver<()>, Arc<Notify>) {
+        let (reached, held) = oneshot::channel();
+        let release = Arc::new(Notify::new());
+        let hold = Hold {
+            matches: Box::new(matches),
+            reached,
+            release: Arc::clone(&release),
+        };
+        *self.hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+        (held, release)
+    }
+
+    /// Records the call. Returns what to wait for when it is held.
+    fn record(&self, asked: Asked) -> Option<Arc<Notify>> {
+        let held = {
+            let mut hold = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
+            if hold.as_ref().is_some_and(|hold| (hold.matches)(&asked)) {
+                hold.take()
+            } else {
+                None
+            }
+        };
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(asked);
+        held.map(|hold| {
+            let _ = hold.reached.send(());
+            hold.release
+        })
+    }
+}
+
+async fn wait_for(release: Option<Arc<Notify>>) {
+    if let Some(release) = release {
+        release.notified().await;
+    }
+}
+
+impl Remote for Probe {
+    fn overview(
+        &self,
+        session: &SessionKey,
+        limit: u32,
+        offset: u32,
+    ) -> Call<Vec<waha_api::ChatSummary>> {
+        let held = self.record(Asked::Overview);
+        let (client, name) = (self.client.clone(), session.name.clone());
+        Box::pin(async move {
+            wait_for(held).await;
+            Ok(client.chats_overview(&name, limit, offset, &[]).await?)
+        })
+    }
+
+    fn chat_messages(
+        &self,
+        session: &SessionKey,
+        chat: &ChatId,
+        query: MessagesQuery,
+    ) -> Call<Vec<WaMessage>> {
+        let held = self.record(Asked::Chat {
+            chat: chat.to_string(),
+            query: query.clone(),
+        });
+        let (client, name, chat) = (self.client.clone(), session.name.clone(), chat.clone());
+        Box::pin(async move {
+            wait_for(held).await;
+            Ok(client.chat_messages(&name, &chat, &query).await?)
+        })
+    }
+
+    fn all_messages(
+        &self,
+        session: &SessionKey,
+        gte: i64,
+        limit: u32,
+        offset: u32,
+    ) -> Call<Vec<WaMessage>> {
+        let held = self.record(Asked::All);
+        let (client, name) = (self.client.clone(), session.name.clone());
+        Box::pin(async move {
+            wait_for(held).await;
+            Ok(client.all_messages(&name, gte, limit, offset).await?)
+        })
+    }
+
+    fn read_chat(&self, session: &SessionKey, chat: &ChatId) -> Call<()> {
+        let held = self.record(Asked::Read {
+            chat: chat.to_string(),
+        });
+        let (client, name, chat) = (self.client.clone(), session.name.clone(), chat.clone());
+        Box::pin(async move {
+            wait_for(held).await;
+            client.read_chat(&name, &chat, None, None).await?;
+            Ok(())
+        })
+    }
+}
+
+// ---- The harness -------------------------------------------------------------
+
+const VERSION: &str = "2026.10.1";
+
+/// The session's color in its row.
+const COLOR: u8 = 4;
+
+/// A client of the mock that is never rate limited in practice, and sends
+/// `merge=true` like the client of a 2026.10.1 server.
+fn client(mock: &MockHandle) -> WahaClient {
+    let mut config = ClientConfig::new(Url::parse(mock.base_url()).expect("a URL"));
+    config.api_key = Some(ApiKey::new(DEFAULT_API_KEY));
+    let lots = std::num::NonZeroU32::new(100_000).expect("not zero");
+    config.session_rate = RateLimit::new(lots, lots);
+    config.server_rate = RateLimit::new(lots, lots);
+    config.retry = RetryPolicy {
+        max_retries: 0,
+        ..RetryPolicy::default()
+    };
+    let client = WahaClient::new(config).expect("builds");
+    client.set_server_version(Some(VERSION.parse::<WahaVersion>().expect("a version")));
+    client
+}
+
+/// The inbox over a store with one GOWS server, the mock, and its
+/// `default` session `WORKING`, logged in as the mock's account.
+struct Harness {
+    mock: MockHandle,
+    store: Store,
+    session: SessionKey,
+    ingest: Ingest,
+    sync: SyncEngine,
+    inbox: Inbox,
+    events: mpsc::Receiver<UiEvent>,
+    probe: Arc<Probe>,
+    _dir: TempDir,
+}
+
+impl Harness {
+    async fn start(seed: Seed) -> Self {
+        let config = MockConfig {
+            seed,
+            ..MockConfig::default()
+        };
+        let mock = MockServer::start(config).await.expect("the mock starts");
+        let dir = TempDir::new();
+        let store = Store::open(&dir.0).await.expect("opens");
+        let server = ServerId::new();
+        let row = Server {
+            id: server,
+            name: "mock".to_owned(),
+            base_url: mock.base_url().to_owned(),
+            engine: Engine::Gows,
+            version: Some(VERSION.parse().expect("a version")),
+            tier: Tier::Core,
+            worker_id: None,
+            key_ref: None,
+            key_scope: Some("admin".to_owned()),
+            tls_mode: None,
+            insecure_http: true,
+            ssh_profile_id: None,
+            last_seen_at: None,
+        };
+        let session = SessionKey {
+            server,
+            name: SESSION.to_owned(),
+        };
+        let stored = Session {
+            key: session.clone(),
+            status: SessionStatus::Working,
+            status_data_json: None,
+            status_at: None,
+            me_id: Some(ME.parse().expect("an id")),
+            me_lid: Some(ME_LID.parse().expect("an id")),
+            me_pushname: Some("Switchloft Mock".to_owned()),
+            metadata_json: None,
+            config_json: Some(json!({ "debug": false }).to_string()),
+            config_hash: None,
+            color: Some(COLOR),
+            last_activity_at: None,
+            me_jid: None,
+            assigned_worker: None,
+            me_restrictions_json: None,
+        };
+        store
+            .write(move |conn| {
+                servers_repo::insert(conn, &row)?;
+                sessions_repo::upsert(conn, &stored)
+            })
+            .await
+            .expect("stores the server and session");
+        let clock = ManualClock::new();
+        let probe = Arc::new(Probe {
+            client: client(&mock),
+            asked: Mutex::default(),
+            hold: Mutex::default(),
+        });
+        let (sender, events) = mpsc::channel(1 << 16);
+        let changes = Changes::new(store.clone(), sender);
+        let normalizer = Normalizer::with_changes(changes.clone());
+        let hooks: Vec<Arc<dyn TxHook>> = vec![Arc::new(LastEventTs)];
+        let clock: Arc<dyn Clock> = clock;
+        let ingest =
+            Ingest::start_with(changes.clone(), normalizer, hooks, None, Arc::clone(&clock));
+        let caps = Arc::new(Caps::new());
+        let remote: Arc<dyn Remote> = Arc::clone(&probe) as Arc<dyn Remote>;
+        let sync = SyncEngine::start(
+            changes.clone(),
+            ingest.clone(),
+            Arc::clone(&caps),
+            Arc::clone(&remote),
+            Arc::clone(&clock),
+        );
+        let inbox = Inbox::new(changes, sync.clone(), caps, remote, clock);
+        Self {
+            mock,
+            store,
+            session,
+            ingest,
+            sync,
+            inbox,
+            events,
+            probe,
+            _dir: dir,
+        }
+    }
+
+    fn chat(&self, id: &str) -> ChatRef {
+        ChatRef {
+            session: self.session.clone(),
+            chat_id: ChatId::parse(id).expect("a chat id"),
+        }
+    }
+
+    /// The first sync, as after the first connect, until the session is
+    /// live.
+    async fn first_sync(&mut self) {
+        self.sync.on_resynced(self.session.server).await;
+        let session = self.session.clone();
+        within("the first sync", async {
+            loop {
+                let event = self.events.recv().await.expect("the channel is open");
+                if let UiEvent::SyncProgress {
+                    session: told,
+                    chat: None,
+                    phase: SyncPhase::Live,
+                    ..
+                } = event
+                    && told == session
+                {
+                    return;
+                }
+            }
+        })
+        .await;
+    }
+
+    /// Stores `messages` as a page of history.
+    async fn store_history(&self, messages: &[Value]) {
+        let messages: Vec<WaMessage> = messages
+            .iter()
+            .map(|message| serde_json::from_value(message.clone()).expect("a message"))
+            .collect();
+        self.ingest
+            .page(
+                self.session.clone(),
+                Engine::Gows,
+                Origin::History,
+                messages,
+            )
+            .await
+            .expect("stores");
+    }
+
+    /// The stored message with this full id.
+    async fn stored(&self, id: &str) -> StoredMessage {
+        let (session, id) = (self.session.clone(), MessageId::parse(id).expect("an id"));
+        self.store
+            .read(move |conn| messages::get(conn, &session, &id))
+            .await
+            .expect("reads")
+            .expect("stored")
+    }
+
+    /// The bare ids of every message of `chat` in the store.
+    async fn stored_bares(&self, chat: &ChatRef) -> HashSet<String> {
+        let chat = chat.clone();
+        self.store
+            .read(move |conn| {
+                let mut ids = HashSet::new();
+                let mut cursor = None;
+                loop {
+                    let page = messages::page(
+                        conn,
+                        &chat.session,
+                        &chat.chat_id,
+                        cursor,
+                        Direction::Older,
+                        500,
+                    )?;
+                    ids.extend(
+                        page.items
+                            .iter()
+                            .map(|row| row.message.id.bare().to_owned()),
+                    );
+                    match page.next {
+                        Some(next) => cursor = Some(next),
+                        None => return Ok(ids),
+                    }
+                }
+            })
+            .await
+            .expect("reads")
+    }
+
+    /// How many history pages of `chat` were asked for so far.
+    fn history_asks(&self, chat: &str) -> usize {
+        let asked = self.probe.asked();
+        asked
+            .iter()
+            .filter(|asked| asked.is_history_of(chat))
+            .count()
+    }
+
+    /// The chat's stored unread counts.
+    async fn unread(&self, chat: &ChatRef) -> (u32, u32) {
+        let chat = chat.clone();
+        let row = self
+            .store
+            .read(move |conn| chats::get(conn, &chat.session, &chat.chat_id))
+            .await
+            .expect("reads")
+            .expect("stored");
+        (row.chat.unread, row.chat.unread_mentions)
+    }
+
+    /// Every progress event of a jump in `chat` told so far, as `(done,
+    /// total)`.
+    fn jump_progress(&mut self, chat: &ChatRef) -> Vec<(u32, u32)> {
+        let mut seen = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            if let UiEvent::SyncProgress {
+                session,
+                chat: Some(id),
+                done,
+                total,
+                ..
+            } = event
+                && session == chat.session
+                && id == chat.chat_id
+            {
+                seen.push((done, total));
+            }
+        }
+        seen
+    }
+}
+
+/// An incoming text in a direct chat at `at` (Unix seconds).
+fn text(chat: &str, wa_id: &str, at: i64) -> Value {
+    json!({
+        "id": format!("false_{chat}_{wa_id}"), "timestamp": at, "from": chat, "fromMe": false,
+        "to": ME, "body": format!("text {wa_id}"), "hasMedia": false, "ack": 2, "_data": {},
+    })
+}
+
+/// `count` texts in `chat`, one a second from `from`, oldest first.
+fn texts(chat: &str, tag: &str, count: i64, from: i64) -> Vec<Value> {
+    (0..count)
+        .map(|n| text(chat, &format!("{tag}{n:04}"), from + n))
+        .collect()
+}
+
+/// A chat only these tests write.
+const CHAT: &str = "55555550001@c.us";
+
+const START_S: i64 = CLOCK_START_MS / 1000;
+
+/// The bare ids of a page's messages, in page order.
+fn bares(page: &MessagePage) -> Vec<String> {
+    page.items
+        .iter()
+        .map(|item| item.id.bare().to_owned())
+        .collect()
+}
+
+/// Whether a page is in strict `(ts, pk)` order, oldest first.
+fn is_oldest_first(page: &MessagePage) -> bool {
+    page.items
+        .windows(2)
+        .all(|pair| (pair[0].ts, pair[0].pk) < (pair[1].ts, pair[1].pk))
+}
+
+// ---- Names (R6, R7) ----------------------------------------------------------
+
+/// Research contacts §8.1, as far as the store knows names: a name, then
+/// the phone number, then the LID's own number.
+#[test]
+fn a_display_name_is_the_name_then_the_phone_then_the_lid() {
+    let id = |text: &str| ChatId::parse(text).expect("an id");
+    let phone = id("15550001111@c.us");
+    assert_eq!(display_name(&phone, Some("Sara")), "Sara");
+    assert_eq!(display_name(&phone, Some("  ")), "+15550001111", "blank");
+    assert_eq!(display_name(&phone, None), "+15550001111");
+    assert_eq!(
+        display_name(&id("100000000000044@lid"), None),
+        "100000000000044"
+    );
+    assert_eq!(
+        display_name(&id("120363000000000001@g.us"), None),
+        "120363000000000001"
+    );
+}
+
+// ---- The inbox (R2, R6) ------------------------------------------------------
+
+/// R6: each row has its chat's name, kind, session and color, the last
+/// message as its preview with the sender in a group, the counts, and
+/// whether it is muted now. Archived chats wait for their filter.
+#[tokio::test]
+async fn an_inbox_row_has_what_the_list_shows() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let (group, arabic) = (h.chat(GROUP_CHAT), h.chat(ARABIC_CHAT));
+    let (key, id) = (h.session.clone(), arabic.chat_id.clone());
+    h.store
+        .write(move |conn| {
+            chats::set_unread(conn, &key, &id, 3, 1)?;
+            chats::set_muted_until(conn, &key, &id, Some(START_S + 3_600))
+        })
+        .await
+        .expect("counts and mutes");
+
+    let page = h
+        .inbox
+        .inbox(InboxQuery {
+            limit: 50,
+            ..InboxQuery::default()
+        })
+        .await
+        .expect("a page");
+    assert_eq!(page.next, None);
+    let row = |chat: &ChatRef| {
+        page.items
+            .iter()
+            .find(|row| row.chat == *chat)
+            .unwrap_or_else(|| panic!("{chat:?} in {:?}", page.items))
+            .clone()
+    };
+    let in_order = page
+        .items
+        .windows(2)
+        .all(|pair| pair[0].last_ts >= pair[1].last_ts);
+    assert!(in_order, "newest first");
+
+    let team = row(&group);
+    assert_eq!(team.kind, ChatKind::Group);
+    assert_eq!(team.display_name, "Switchloft Team");
+    assert_eq!(team.session_color, Some(COLOR));
+    assert_eq!(
+        (team.unread, team.unread_mentions, team.muted),
+        (0, 0, false)
+    );
+    assert_eq!(
+        team.preview,
+        Some(Preview {
+            kind: MessageKind::Text,
+            text: Some("Lunch after?".to_owned()),
+            from_me: false,
+            sender_name: Some("Alex Rivera".to_owned()),
+            ack: Some(Ack::Device),
+            revoked: false,
+        })
+    );
+
+    let layla = row(&arabic);
+    assert_eq!(layla.kind, ChatKind::Direct);
+    assert_eq!(layla.display_name, "ليلى حسن");
+    assert_eq!(
+        (layla.unread, layla.unread_mentions, layla.muted),
+        (3, 1, true)
+    );
+    let preview = layla.preview.expect("a preview");
+    assert_eq!(preview.kind, MessageKind::Voice);
+    assert_eq!(preview.sender_name, None, "a direct chat has one sender");
+    assert_eq!(layla.avatar_path, None);
+}
+
+/// R2: the query's filters and cursor reach the store: a limit of 2 pages
+/// the inbox, 0 counts as 1, and more than 200 is capped.
+#[tokio::test]
+async fn the_inbox_pages_by_its_query() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let query = |cursor, limit| InboxQuery {
+        sessions: vec![h.session.clone()],
+        cursor,
+        limit,
+        ..InboxQuery::default()
+    };
+    let all = h.inbox.inbox(query(None, 500)).await.expect("a page");
+    assert!(all.items.len() >= 3, "{:?}", all.items);
+    let first = h.inbox.inbox(query(None, 2)).await.expect("a page");
+    assert_eq!(first.items, all.items[..2]);
+    let second = h.inbox.inbox(query(first.next, 2)).await.expect("a page");
+    assert_eq!(second.items[0], all.items[2]);
+    let one = h.inbox.inbox(query(None, 0)).await.expect("a page");
+    assert_eq!(one.items.len(), 1);
+    let groups = InboxQuery {
+        groups_only: true,
+        limit: 50,
+        ..InboxQuery::default()
+    };
+    let groups = h.inbox.inbox(groups).await.expect("a page");
+    let kinds: BTreeSet<_> = groups.items.iter().map(|row| row.kind as u8).collect();
+    assert_eq!(kinds, BTreeSet::from([ChatKind::Group as u8]));
+}
+
+// ---- A thread (R3) -----------------------------------------------------------
+
+/// AC2 (R3): paging the 10k chat back to its start, then forward to its
+/// end, returns each message once in each direction, oldest first on every
+/// page, and the cursors end at both ends.
+#[tokio::test]
+async fn paging_the_10k_chat_both_ways_returns_each_message_once() {
+    let mut h = Harness::start(Seed::TenK).await;
+    h.first_sync().await;
+    let chat = h.chat(tenk::CHAT_ID);
+
+    let mut back = Vec::new();
+    let mut cursor = None;
+    let mut pages = 0;
+    loop {
+        let page = within(
+            "an older page",
+            h.inbox
+                .messages(chat.clone(), cursor, Direction::Older, 100),
+        )
+        .await
+        .expect("a page");
+        assert!(is_oldest_first(&page));
+        pages += 1;
+        assert!(pages <= 200, "it ends");
+        let mut ids: Vec<_> = page.items.iter().map(|item| item.pk).collect();
+        ids.reverse();
+        back.extend(ids);
+        match page.older {
+            Some(older) => cursor = Some(older),
+            None => break,
+        }
+    }
+    assert_eq!(back.len(), tenk::MESSAGE_COUNT);
+    let unique: HashSet<_> = back.iter().collect();
+    assert_eq!(unique.len(), back.len(), "each message once going back");
+
+    let mut forward = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = h
+            .inbox
+            .messages(chat.clone(), cursor, Direction::Newer, 500)
+            .await
+            .expect("a page");
+        assert!(is_oldest_first(&page));
+        forward.extend(page.items.iter().map(|item| item.pk));
+        match page.newer {
+            Some(newer) => cursor = Some(newer),
+            None => break,
+        }
+    }
+    assert_eq!(forward.len(), tenk::MESSAGE_COUNT);
+    back.reverse();
+    assert_eq!(forward, back, "the same messages, in the same order");
+}
+
+/// AC2 (R3): an older page that the store has only part of asks WAHA once,
+/// and one that the store has whole asks nothing.
+#[tokio::test]
+async fn a_short_sqlite_page_asks_waha_once() {
+    let mut h = Harness::start(Seed::TenK).await;
+    h.first_sync().await;
+    let chat = h.chat(tenk::CHAT_ID);
+    // The first sync stored the newest 50.
+    let newest = h
+        .inbox
+        .messages(chat.clone(), None, Direction::Newer, 500)
+        .await
+        .expect("a page");
+    assert_eq!(newest.items.len(), 50);
+    h.inbox.head_settled(&chat).await;
+    let from = |n: usize| MessageCursor {
+        ts: newest.items[n].ts,
+        pk: newest.items[n].pk,
+    };
+
+    let asked = h.history_asks(tenk::CHAT_ID);
+    let whole = h
+        .inbox
+        .messages(chat.clone(), Some(from(45)), Direction::Older, 20)
+        .await
+        .expect("a page");
+    assert_eq!(whole.items.len(), 20);
+    assert_eq!(h.history_asks(tenk::CHAT_ID), asked, "the store had it");
+
+    let short = h
+        .inbox
+        .messages(chat.clone(), Some(from(10)), Direction::Older, 100)
+        .await
+        .expect("a page");
+    assert_eq!(short.items.len(), 100);
+    assert!(is_oldest_first(&short));
+    assert_eq!(h.history_asks(tenk::CHAT_ID), asked + 1, "one request");
+    let request = h
+        .mock
+        .requests()
+        .into_iter()
+        .filter(|request| {
+            request
+                .query
+                .iter()
+                .any(|(name, _)| name == "filter.timestamp.lte")
+        })
+        .count();
+    assert_eq!(request, 1, "the mock's log has it once");
+}
+
+/// R3: the newest page comes from the store at once, while the head
+/// refresh it starts runs in the background, call after call, until it
+/// reaches the stored messages: 600 new ones are more than one call's 500.
+#[tokio::test]
+async fn the_newest_page_comes_from_the_store_and_the_head_refreshes_behind_it() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let chat = h.chat(ENGLISH_CHAT);
+    let stored = h
+        .inbox
+        .messages(chat.clone(), None, Direction::Older, 5)
+        .await
+        .expect("a page");
+    h.inbox.head_settled(&chat).await;
+    let newer = texts(ENGLISH_CHAT, "HEAD", 600, START_S + 10);
+    h.mock
+        .store_messages(SESSION, newer.clone())
+        .expect("stores");
+    let (held, release) = h.probe.hold(|asked| {
+        matches!(asked, Asked::Chat { chat, query } if chat == ENGLISH_CHAT && query.timestamp_lte.is_none())
+    });
+
+    let page = within(
+        "the newest page",
+        h.inbox.messages(chat.clone(), None, Direction::Older, 5),
+    )
+    .await
+    .expect("a page");
+    assert_eq!(
+        page.items, stored.items,
+        "from the store, while the refresh waits"
+    );
+    assert_eq!(page.newer, None);
+    within("the refresh asks", held).await.expect("held");
+    release.notify_one();
+    within("the refresh", h.inbox.head_settled(&chat)).await;
+
+    let ids = h.stored_bares(&chat).await;
+    assert!(
+        (0..600).all(|n| ids.contains(&format!("HEAD{n:04}"))),
+        "all 600"
+    );
+}
+
+/// The note on #71 from M3-06b: an older page from above a head refresh
+/// that stopped short first lets the refresh fill the hole under it, so the
+/// page has the messages in the hole instead of the older ones under it.
+#[tokio::test]
+async fn an_older_page_waits_for_the_head_refresh_to_fill_its_hole() {
+    let h = Harness::start(Seed::Builtin).await;
+    let all = texts(CHAT, "M", 200, START_S - 1_000);
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    // The oldest 50 and the newest 50 are stored: a refresh stored the
+    // newest page and stopped before the next.
+    h.store_history(&all[..50]).await;
+    h.store_history(&all[150..]).await;
+    let (key, id) = (h.session.clone(), ChatId::parse(CHAT).expect("an id"));
+    let newest_before = START_S - 1_000 + 49;
+    h.store
+        .write(move |conn| {
+            let head = HeadCursor {
+                newest: newest_before,
+                offset: 50,
+            };
+            chats::set_head_cursor(conn, &key, &id, Some(head))
+        })
+        .await
+        .expect("keeps where it goes on");
+    let chat = h.chat(CHAT);
+    let above = h.stored(&format!("false_{CHAT}_M0150")).await;
+
+    let page = within(
+        "the older page",
+        h.inbox.messages(
+            chat,
+            Some(MessageCursor {
+                ts: above.message.ts,
+                pk: above.pk,
+            }),
+            Direction::Older,
+            20,
+        ),
+    )
+    .await
+    .expect("a page");
+    let expected: Vec<String> = (130..150).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&page), expected);
+}
+
+// ---- Jumps (R4, R5) ----------------------------------------------------------
+
+/// AC3 (R4): around a middle message, `radius` on each side and the message
+/// itself, oldest first, with cursors both ways; at most what is stored at
+/// either end, and no cursor past the newest.
+#[tokio::test]
+async fn messages_around_a_middle_message_has_two_radius_and_one_items() {
+    let h = Harness::start(Seed::Builtin).await;
+    let all = texts(CHAT, "M", 101, START_S - 1_000);
+    h.store_history(&all).await;
+    let chat = h.chat(CHAT);
+    let middle = MessageId::parse(&format!("false_{CHAT}_M0050")).expect("an id");
+
+    let page = h
+        .inbox
+        .messages_around(chat.clone(), middle.clone(), 10)
+        .await
+        .expect("a page");
+    let expected: Vec<String> = (40..=60).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&page), expected);
+    assert!(is_oldest_first(&page));
+    assert_eq!(page.items[10].id, middle);
+    let cursor = |n: usize| {
+        Some(MessageCursor {
+            ts: page.items[n].ts,
+            pk: page.items[n].pk,
+        })
+    };
+    assert_eq!((page.older, page.newer), (cursor(0), cursor(20)));
+
+    let wide = h
+        .inbox
+        .messages_around(chat, middle, 70)
+        .await
+        .expect("a page");
+    assert_eq!(wide.items.len(), 101, "what is stored");
+    assert!(wide.older.is_some(), "WAHA may have older ones");
+    assert_eq!(wide.newer, None, "nothing newer is stored");
+}
+
+/// R4: a message that isn't stored, or is stored in another chat, is
+/// `NotCached`.
+#[tokio::test]
+async fn messages_around_a_message_that_is_not_stored_is_not_cached() {
+    let h = Harness::start(Seed::Builtin).await;
+    h.store_history(&texts(CHAT, "M", 3, START_S - 100)).await;
+    let elsewhere = MessageId::parse(&format!("false_{CHAT}_M0001")).expect("an id");
+    let missing = MessageId::parse(&format!("false_{CHAT}_NOPE")).expect("an id");
+    for (chat, id) in [(h.chat(CHAT), missing), (h.chat(ENGLISH_CHAT), elsewhere)] {
+        let error = h
+            .inbox
+            .messages_around(chat, id, 5)
+            .await
+            .expect_err("not stored there");
+        assert!(matches!(error, InboxError::NotCached), "{error:?}");
+    }
+}
+
+/// AC3 (R5): a jump to a date before what the 10k chat has stored pages
+/// its history back, 100 at a time, telling how far it got, until the
+/// store reaches the date; then it is the first message at or after it.
+/// A date the store has already asks nothing.
+#[tokio::test]
+async fn a_jump_to_a_date_before_the_cache_pages_history_then_finds_it() {
+    let mut h = Harness::start(Seed::TenK).await;
+    h.first_sync().await;
+    let chat = h.chat(tenk::CHAT_ID);
+    let fixture = tenk::generate(tenk::DEFAULT_SEED);
+    let times: Vec<i64> = fixture
+        .messages
+        .iter()
+        .map(|message| message["timestamp"].as_i64().expect("a time"))
+        .collect();
+    let target = times[9_000] - 1;
+    let first_after = *times.iter().find(|ts| **ts >= target).expect("one");
+    let _ = h.jump_progress(&chat);
+
+    let found = within(
+        "the jump",
+        h.inbox.message_at_or_after(chat.clone(), target),
+    )
+    .await
+    .expect("a jump")
+    .expect("a message");
+    let row = h.stored(&found.id.canonical_string()).await;
+    assert_eq!(row.message.ts, first_after);
+    assert_eq!(found.session, h.session);
+    let pages = h.history_asks(tenk::CHAT_ID);
+    assert!(pages >= 9, "about 950 messages back: {pages}");
+    let sizes: BTreeSet<u32> = h
+        .probe
+        .asked()
+        .iter()
+        .filter(|asked| asked.is_history_of(tenk::CHAT_ID))
+        .map(|asked| match asked {
+            Asked::Chat { query, .. } => query.limit,
+            _ => 0,
+        })
+        .collect();
+    assert_eq!(sizes, BTreeSet::from([JUMP_PAGE]));
+    let progress = h.jump_progress(&chat);
+    let (done, total) = *progress.last().expect("progress");
+    assert!(done > 0 && done == total, "{progress:?}");
+
+    let again = h
+        .inbox
+        .message_at_or_after(chat.clone(), times[9_500])
+        .await
+        .expect("a jump");
+    assert!(again.is_some());
+    assert_eq!(h.history_asks(tenk::CHAT_ID), pages, "the store reaches it");
+    assert_eq!(h.jump_progress(&chat), [], "nothing to tell");
+    let future = h
+        .inbox
+        .message_at_or_after(chat, i64::MAX)
+        .await
+        .expect("a jump");
+    assert_eq!(future, None);
+}
+
+/// R5: a newer jump in the same chat cancels the older one, which is
+/// waiting for a page of history; the newer one answers.
+#[tokio::test]
+async fn a_newer_jump_in_the_chat_cancels_the_older_one() {
+    let mut h = Harness::start(Seed::TenK).await;
+    h.first_sync().await;
+    let chat = h.chat(tenk::CHAT_ID);
+    let (held, release) = h.probe.hold(|asked| asked.is_history_of(tenk::CHAT_ID));
+    let h = Arc::new(h);
+    let older = {
+        let (h, chat) = (Arc::clone(&h), chat.clone());
+        tokio::spawn(async move { h.inbox.message_at_or_after(chat, 0).await })
+    };
+    within("the older jump asks", held).await.expect("held");
+
+    let oldest = h
+        .inbox
+        .messages(chat.clone(), None, Direction::Newer, 1)
+        .await
+        .expect("a page");
+    let stored_ts = oldest.items[0].ts;
+    let newer = within(
+        "the newer jump",
+        h.inbox.message_at_or_after(chat.clone(), stored_ts),
+    )
+    .await
+    .expect("a jump");
+    let older = within("the older jump", older).await.expect("ran");
+    assert!(matches!(older, Err(InboxError::Cancelled)), "{older:?}");
+    assert!(newer.is_some());
+    release.notify_one();
+}
+
+// ---- A message (R7) ----------------------------------------------------------
+
+/// R7: a message's sender, quote, reactions and media, as stored: the
+/// account's own with its name, a quote of a stored message with a
+/// reference to it, one of a message that isn't stored with what the
+/// payload says, and one count per emoji with the account's own marked.
+#[tokio::test]
+async fn a_message_has_its_sender_quote_reactions_and_media() {
+    let h = Harness::start(Seed::Builtin).await;
+    let at = START_S - 1_000;
+    let mut quoted = text(CHAT, "FIRST", at);
+    quoted["body"] = json!("the floor plan?");
+    let mine = json!({
+        "id": format!("true_{CHAT}_MINE"), "timestamp": at + 1, "from": ME, "fromMe": true,
+        "to": CHAT, "body": "here", "hasMedia": true, "ack": -1,
+        "media": { "url": format!("{}/api/files/default/MINE.pdf", h.mock.base_url()),
+                   "mimetype": "application/pdf", "filename": "plan.pdf", "error": null },
+        "replyTo": { "id": "FIRST", "body": "the floor plan?" }, "_data": {},
+    });
+    let answer = json!({
+        "id": format!("false_{CHAT}_ANSWER"), "timestamp": at + 2, "from": CHAT, "fromMe": false,
+        "to": ME, "body": "thanks", "hasMedia": false,
+        "replyTo": { "id": "GONE", "participant": ME, "body": null, "hasMedia": true,
+                     "media": { "mimetype": "image/jpeg" } },
+        "_data": {},
+    });
+    let video = json!({
+        "id": format!("false_{CHAT}_VIDEO"), "timestamp": at + 3, "from": CHAT, "fromMe": false,
+        "to": ME, "body": "tour", "hasMedia": true,
+        "media": { "url": null, "mimetype": "video/mp4", "filename": "tour.mp4",
+                   "error": { "message": "Failed to download media" } },
+        "_data": {},
+    });
+    h.store_history(&[quoted, mine, answer, video]).await;
+    let first = h.stored(&format!("false_{CHAT}_FIRST")).await;
+    let pk = first.pk;
+    h.store
+        .write(move |conn| {
+            for (sender, emoji) in [(CHAT, "👍"), (ME, "👍"), ("15550002222@c.us", "😂")] {
+                let reaction = Reaction {
+                    sender_id: ChatId::parse(sender).expect("an id"),
+                    emoji: emoji.to_owned(),
+                    ts: Some(at + 5),
+                };
+                reactions::set(conn, pk, &reaction)?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("reacts");
+
+    let page = h
+        .inbox
+        .messages(h.chat(CHAT), None, Direction::Older, 10)
+        .await
+        .expect("a page");
+    assert_eq!(bares(&page), ["FIRST", "MINE", "ANSWER", "VIDEO"]);
+    let [first, mine, answer, video] = page.items.as_slice() else {
+        panic!("four");
+    };
+
+    let them = Person {
+        id: ChatId::parse(CHAT).expect("an id"),
+        display_name: "+55555550001".to_owned(),
+    };
+    assert_eq!(first.sender, Some(them.clone()));
+    assert_eq!(
+        first.reactions,
+        [
+            ReactionCount {
+                emoji: "👍".to_owned(),
+                count: 2,
+                mine: true
+            },
+            ReactionCount {
+                emoji: "😂".to_owned(),
+                count: 1,
+                mine: false
+            },
+        ]
+    );
+
+    assert!(mine.from_me);
+    let me = Person {
+        id: ChatId::parse(ME).expect("an id"),
+        display_name: "Switchloft Mock".to_owned(),
+    };
+    assert_eq!(mine.sender, Some(me));
+    assert_eq!((mine.ack, mine.failed), (Some(Ack::Error), true));
+    assert_eq!(
+        mine.quoted,
+        Some(Quoted {
+            msg: Some(MessageRef {
+                session: h.session.clone(),
+                id: first.id.clone(),
+            }),
+            sender_name: Some("+55555550001".to_owned()),
+            body: Some("the floor plan?".to_owned()),
+            kind: MessageKind::Text,
+        })
+    );
+    assert_eq!(
+        mine.media,
+        Some(MediaInfo {
+            mime: Some("application/pdf".to_owned()),
+            filename: Some("plan.pdf".to_owned()),
+            size: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+            state: MediaState::NotDownloaded,
+            path: None,
+            thumb_path: None,
+        })
+    );
+
+    assert_eq!(
+        answer.quoted,
+        Some(Quoted {
+            msg: None,
+            sender_name: Some("Switchloft Mock".to_owned()),
+            body: None,
+            kind: MessageKind::Image,
+        })
+    );
+    assert_eq!(answer.media, None);
+    let failed = video.media.as_ref().expect("media");
+    assert_eq!(failed.state, MediaState::Failed);
+    assert_eq!(failed.filename.as_deref(), Some("tour.mp4"));
+}
+
+// ---- Mark read (R8) ----------------------------------------------------------
+
+/// AC4 (R8): marking a chat read resets its counts every time. With the
+/// setting on, or not set, it also sends `POST …/messages/read` with the
+/// server's own counts; with it off, or with the session not `WORKING`,
+/// nothing goes to WAHA.
+#[tokio::test]
+async fn mark_read_resets_and_sends_receipts_only_when_the_setting_is_on() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let chat = h.chat(ENGLISH_CHAT);
+    let unread = async |h: &Harness| {
+        let (key, id) = (h.session.clone(), chat.chat_id.clone());
+        h.store
+            .write(move |conn| chats::set_unread(conn, &key, &id, 4, 2))
+            .await
+            .expect("counts");
+    };
+    let set = async |h: &Harness, value: Option<Value>| {
+        h.store
+            .write(move |conn| match value {
+                Some(value) => settings::set(conn, SEND_READ_RECEIPTS, &value),
+                None => settings::delete(conn, SEND_READ_RECEIPTS).map(drop),
+            })
+            .await
+            .expect("sets");
+    };
+    let receipts = |h: &Harness| {
+        h.mock
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "POST" && request.path.ends_with("/messages/read"))
+            .map(|request| (request.path, request.query))
+            .collect::<Vec<_>>()
+    };
+
+    for (setting, sends) in [
+        (None, true),
+        (Some(json!(true)), true),
+        (Some(json!(false)), false),
+    ] {
+        unread(&h).await;
+        set(&h, setting.clone()).await;
+        let before = receipts(&h).len();
+        h.inbox.mark_read(chat.clone()).await.expect("marks");
+        assert_eq!(h.unread(&chat).await, (0, 0), "{setting:?}");
+        let sent = receipts(&h).split_off(before);
+        if sends {
+            let path = format!("/api/{SESSION}/chats/22222222222%40c.us/messages/read");
+            assert_eq!(sent, [(path, Vec::new())], "{setting:?}");
+        } else {
+            assert_eq!(sent, [], "{setting:?}");
+        }
+    }
+
+    set(&h, None).await;
+    let key = h.session.clone();
+    h.store
+        .write(move |conn| {
+            let mut row = sessions_repo::get(conn, &key)?.expect("stored");
+            row.status = SessionStatus::Stopped;
+            sessions_repo::upsert(conn, &row)
+        })
+        .await
+        .expect("stops");
+    unread(&h).await;
+    let before = receipts(&h).len();
+    h.inbox.mark_read(chat.clone()).await.expect("marks");
+    assert_eq!(h.unread(&chat).await, (0, 0));
+    assert_eq!(receipts(&h).len(), before, "a stopped session sends none");
+}

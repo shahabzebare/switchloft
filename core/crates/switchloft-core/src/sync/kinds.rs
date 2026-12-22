@@ -126,7 +126,7 @@ pub fn infer(engine: Engine, message: &WaMessage) -> MessageKind {
 
 /// The kind a media's mimetype names: its type, before any parameter, in any
 /// case. `None` without a `type/subtype`.
-fn media_kind(media: &WaMedia) -> Option<MessageKind> {
+pub(crate) fn media_kind(media: &WaMedia) -> Option<MessageKind> {
     let mut parts = media.mimetype.as_deref()?.split(';');
     let essence = parts.next()?.trim().to_ascii_lowercase();
     let (top, _) = essence.split_once('/')?;

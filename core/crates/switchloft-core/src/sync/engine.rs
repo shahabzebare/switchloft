@@ -509,6 +509,21 @@ impl SyncEngine {
         self.shared.refresh_head(chat).await
     }
 
+    /// Tells the UI how far paging back through `chat` got for a jump to a
+    /// date (spec M3-08, R5): `done` messages so far, and `total` once it
+    /// is over, when it is `done`. Like the progress of a phase (R8), at
+    /// most every [`PROGRESS_EVERY`] by the engine's clock since `told`,
+    /// but for the last event, which always goes. The event has the
+    /// session's phase, which this doesn't change.
+    pub(crate) async fn history_progress(
+        &self,
+        _chat: &ChatRef,
+        _done: usize,
+        _total: usize,
+        _told: &mut Option<SystemTime>,
+    ) {
+    }
+
     /// The session's phase now.
     #[cfg(test)]
     pub(crate) fn phase(&self, session: &SessionKey) -> SyncPhase {
@@ -758,6 +773,7 @@ impl Shared {
         if changed {
             let event = UiEvent::SyncProgress {
                 session: session.clone(),
+                chat: None,
                 phase,
                 done: 0,
                 total: 0,
@@ -793,6 +809,7 @@ impl Shared {
         };
         let event = UiEvent::SyncProgress {
             session: session.clone(),
+            chat: None,
             phase,
             done: u32::try_from(done).unwrap_or(u32::MAX),
             total: u32::try_from(total).unwrap_or(u32::MAX),
