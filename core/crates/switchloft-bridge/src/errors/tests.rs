@@ -228,3 +228,73 @@ fn every_action_error_has_its_code() {
     let error = BridgeError::from(ActionError::NotAllowed(too_old()));
     assert!(error.message.contains("2024.9.1"), "{error:?}");
 }
+
+/// Spec M3-08: the inbox's and the threads' errors. A server's answer keeps
+/// its trace id, and never its words.
+#[test]
+fn every_inbox_error_has_its_code() {
+    use switchloft_core::inbox::InboxError;
+    use switchloft_core::sync::{RemoteError, SyncError, Unavailable};
+
+    let failed = || ApiError::Server {
+        status: 500,
+        message: Some(PRIVATE.to_owned()),
+        trace_id: Some(TRACE.to_owned()),
+    };
+    for (error, code, trace_id) in [
+        (InboxError::NotCached, ErrorCode::NotCached, None),
+        (InboxError::Cancelled, ErrorCode::Cancelled, None),
+        (
+            InboxError::Store(StoreError::WriterGone),
+            ErrorCode::Store,
+            None,
+        ),
+        (
+            InboxError::Sync(SyncError::UnknownSession),
+            ErrorCode::NotFound,
+            None,
+        ),
+        (
+            InboxError::Sync(SyncError::Unavailable(Unavailable::NowebStore)),
+            ErrorCode::Unsupported,
+            None,
+        ),
+        (
+            InboxError::Sync(SyncError::Store(StoreError::WriterGone)),
+            ErrorCode::Store,
+            None,
+        ),
+        (
+            InboxError::Sync(SyncError::Remote(RemoteError::NotConnected)),
+            ErrorCode::Unreachable,
+            None,
+        ),
+        (
+            InboxError::Sync(SyncError::Remote(RemoteError::Api(failed()))),
+            ErrorCode::Server,
+            Some(TRACE),
+        ),
+        (
+            InboxError::Sync(SyncError::Stalled),
+            ErrorCode::Server,
+            None,
+        ),
+        (
+            InboxError::Remote(RemoteError::NotConnected),
+            ErrorCode::Unreachable,
+            None,
+        ),
+        (
+            InboxError::Remote(RemoteError::Api(failed())),
+            ErrorCode::Server,
+            Some(TRACE),
+        ),
+    ] {
+        let error = BridgeError::from(error);
+        assert_eq!(error.code, code, "{error:?}");
+        assert_eq!(error.trace_id.as_deref(), trace_id, "{error:?}");
+        assert!(!error.message.is_empty());
+        assert!(!error.message.contains("15550001111"), "{error:?}");
+        assert!(!error.message.contains("hunter2"), "{error:?}");
+    }
+}

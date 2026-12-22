@@ -7,23 +7,26 @@ mod tests;
 
 use switchloft_core::caps::{Action, Capability, Reason};
 use switchloft_core::events::{self as core, Server, ServerView, SessionView};
+use switchloft_core::inbox::{self, ChatCursor, ChatKind, MediaState, MessageCursor, MessageRef};
 use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
 use switchloft_core::sessions::{HistoryItem, Me, SessionAction, SessionDetail};
+use switchloft_core::sync::kinds::MessageKind;
 use switchloft_core::unread::UnreadSummary;
 use waha_types::{
-    CappingStatus, ChatId, Engine, FailedEvent, FailedReason, MessageCapping, ReachoutTimelock,
-    ServerId, SessionKey, SessionStatus, StatusData, Tier,
+    Ack, CappingStatus, ChatId, Engine, FailedEvent, FailedReason, MessageCapping, MessageId,
+    ReachoutTimelock, ServerId, SessionKey, SessionStatus, StatusData, Tier,
 };
 
 use crate::dto::{
-    ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatRef, ConnectionDto,
-    DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto,
-    KeyProblemDto, KeyScopeDto, MeDto, MessageCappingDto, ProbeStateDto, ProbeStepDto,
-    ReachoutTimelockDto, ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef,
-    SessionStatusDto, SessionUnreadDto, StatusChangeDto, StatusDataDto, SupportDto, TierDto,
-    TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
+    AckDto, ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatKindDto,
+    ChatPage, ChatRef, ConnectionDto, Cursor, Direction, DisconnectReasonDto, EngineDto, ErrorCode,
+    FailedEventDto, FailedReasonDto, FailureDto, InboxQuery, KeyProblemDto, KeyScopeDto, MeDto,
+    MediaStateDto, MessageCappingDto, MessageKindDto, MessagePage, MsgRef, ProbeStateDto,
+    ProbeStepDto, ReachoutTimelockDto, ServerDto, SessionActionDto, SessionDetailDto, SessionDto,
+    SessionRef, SessionStatusDto, SessionUnreadDto, StatusChangeDto, StatusDataDto, SupportDto,
+    TierDto, TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -68,6 +71,92 @@ pub(crate) fn chat_ref(chat: ChatRef) -> Result<core::ChatRef, BridgeError> {
         session: session_key(SessionRef { server_id, name })?,
         chat_id,
     })
+}
+
+// ---- The inbox and its threads (spec M3-08) -------------------------------------
+
+/// The core's query for the one Dart sends.
+pub(crate) fn inbox_query(_query: InboxQuery) -> Result<inbox::InboxQuery, BridgeError> {
+    Ok(inbox::InboxQuery::default())
+}
+
+/// Where an inbox page goes on, for Dart.
+pub(crate) fn chat_cursor_dto(_cursor: ChatCursor) -> Cursor {
+    Cursor {
+        value: String::new(),
+    }
+}
+
+/// The core's inbox cursor for the one Dart sends back.
+pub(crate) fn chat_cursor(_cursor: Cursor) -> Result<ChatCursor, BridgeError> {
+    Err(BridgeError::new(ErrorCode::InvalidInput, "not a cursor"))
+}
+
+/// Where a thread page goes on, for Dart.
+pub(crate) fn message_cursor_dto(_cursor: MessageCursor) -> Cursor {
+    Cursor {
+        value: String::new(),
+    }
+}
+
+/// The core's thread cursor for the one Dart sends back.
+pub(crate) fn message_cursor(_cursor: Cursor) -> Result<MessageCursor, BridgeError> {
+    Err(BridgeError::new(ErrorCode::InvalidInput, "not a cursor"))
+}
+
+/// The core's direction for the one Dart names.
+pub(crate) fn direction(_direction: Direction) -> inbox::Direction {
+    inbox::Direction::Older
+}
+
+/// The message Dart names, in `chat`'s session.
+pub(crate) fn message_id(_msg: MsgRef, _chat: &core::ChatRef) -> Result<MessageId, BridgeError> {
+    Err(BridgeError::new(
+        ErrorCode::InvalidInput,
+        "not a message id",
+    ))
+}
+
+/// A stored message, for Dart.
+pub(crate) fn msg_ref(_msg: MessageRef) -> MsgRef {
+    MsgRef {
+        server_id: String::new(),
+        session: String::new(),
+        msg_id: String::new(),
+    }
+}
+
+/// An inbox page.
+pub(crate) fn chat_page(_page: inbox::ChatPage) -> ChatPage {
+    ChatPage {
+        items: Vec::new(),
+        next: None,
+    }
+}
+
+/// A thread page.
+pub(crate) fn message_page(_page: inbox::MessagePage) -> MessagePage {
+    MessagePage {
+        items: Vec::new(),
+        older: None,
+        newer: None,
+    }
+}
+
+fn message_kind(_kind: MessageKind) -> MessageKindDto {
+    MessageKindDto::Unknown
+}
+
+fn ack(_ack: Ack) -> AckDto {
+    AckDto::Pending
+}
+
+fn chat_kind(_kind: ChatKind) -> ChatKindDto {
+    ChatKindDto::Direct
+}
+
+fn media_state(_state: MediaState) -> MediaStateDto {
+    MediaStateDto::NotDownloaded
 }
 
 // ---- Events --------------------------------------------------------------------

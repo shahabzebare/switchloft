@@ -67,7 +67,7 @@ use crate::sync::remote::{Remote, RemoteError};
 use crate::unread;
 
 pub use switchloft_store::repo::Direction;
-pub use switchloft_store::repo::chats::ChatCursor;
+pub use switchloft_store::repo::chats::{ChatCursor, ChatPk};
 pub use switchloft_store::repo::messages::{MessageCursor, MessagePk};
 
 /// The most chats one inbox page has (R2).

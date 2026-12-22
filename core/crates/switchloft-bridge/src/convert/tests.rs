@@ -504,6 +504,396 @@ fn an_id_from_dart_that_is_not_one_is_invalid_input() {
     assert!(!error.message.contains("15550001111"), "{error:?}");
 }
 
+// ---- The inbox and its threads (spec M3-08) -----------------------------------------
+
+use switchloft_core::inbox::{
+    ChatKind, ChatRow, MediaInfo, MediaState, MessagePk, MessageView, Person, Preview, Quoted,
+    ReactionCount,
+};
+use switchloft_core::sync::kinds::MessageKind;
+use waha_types::Ack;
+
+use crate::dto::{
+    AckDto, ChatKindDto, ChatRowDto, MediaDto, MediaStateDto, MessageDto, MessageKindDto,
+    PersonDto, PreviewDto, QuotedDto, ReactionDto,
+};
+
+fn chat_of(id: &str) -> core::ChatRef {
+    core::ChatRef {
+        session: key(),
+        chat_id: id.parse().expect("a chat id"),
+    }
+}
+
+/// An inbox row with every field set.
+fn chat_row() -> ChatRow {
+    ChatRow {
+        chat: chat_of("120363000000000001@g.us"),
+        kind: ChatKind::Group,
+        display_name: "Switchloft Team".to_owned(),
+        avatar_path: Some("/cache/avatars/team.jpg".to_owned()),
+        session_color: Some(4),
+        last_ts: 1_767_139_200,
+        preview: Some(Preview {
+            kind: MessageKind::Voice,
+            text: Some("listen".to_owned()),
+            from_me: false,
+            sender_name: Some("Alex Rivera".to_owned()),
+            ack: Some(Ack::Device),
+            revoked: false,
+        }),
+        unread: 3,
+        unread_mentions: 1,
+        archived: true,
+        muted: true,
+    }
+}
+
+/// A message with every field set.
+fn message_view() -> MessageView {
+    let id = "false_120363000000000001@g.us_3EB0AAAA_15550002222@c.us";
+    let quoted = "true_120363000000000001@g.us_3EB0BBBB";
+    MessageView {
+        pk: MessagePk::new(42),
+        id: id.parse().expect("a message id"),
+        from_me: false,
+        sender: Some(Person {
+            id: "15550002222@c.us".parse().expect("an id"),
+            display_name: "+15550002222".to_owned(),
+        }),
+        ts: 1_767_139_200,
+        kind: MessageKind::Image,
+        body: Some("the plan".to_owned()),
+        mentions: vec![Person {
+            id: "15550001111@c.us".parse().expect("an id"),
+            display_name: "Me".to_owned(),
+        }],
+        ack: Some(Ack::Read),
+        failed: false,
+        edited: true,
+        revoked: false,
+        quoted: Some(Quoted {
+            msg: Some(MessageRef {
+                session: key(),
+                id: quoted.parse().expect("a message id"),
+            }),
+            sender_name: Some("Me".to_owned()),
+            body: Some("send it".to_owned()),
+            kind: MessageKind::Text,
+        }),
+        reactions: vec![ReactionCount {
+            emoji: "👍".to_owned(),
+            count: 2,
+            mine: true,
+        }],
+        media: Some(MediaInfo {
+            mime: Some("image/jpeg".to_owned()),
+            filename: Some("plan.jpg".to_owned()),
+            size: Some(1_024),
+            width: Some(640),
+            height: Some(480),
+            duration_ms: None,
+            state: MediaState::Ready,
+            path: Some("/cache/media/ab/abcdef".to_owned()),
+            thumb_path: Some("/cache/media/ab/abcdef-thumb".to_owned()),
+        }),
+    }
+}
+
+/// R6: an inbox row reaches Dart with every field, and its session's name.
+#[test]
+fn an_inbox_row_keeps_every_field() {
+    let page = chat_page(inbox::ChatPage {
+        items: vec![chat_row()],
+        next: Some(ChatCursor {
+            last_ts: 1_767_139_200,
+            pk: switchloft_core::inbox::ChatPk::new(7),
+        }),
+    });
+    let chat = ChatRef {
+        server_id: SERVER.to_owned(),
+        session: "default".to_owned(),
+        chat_id: "120363000000000001@g.us".to_owned(),
+    };
+    assert_eq!(
+        page.items,
+        [ChatRowDto {
+            chat,
+            kind: ChatKindDto::Group,
+            display_name: "Switchloft Team".to_owned(),
+            avatar_path: Some("/cache/avatars/team.jpg".to_owned()),
+            session_name: "default".to_owned(),
+            session_color: Some(4),
+            last_ts: 1_767_139_200,
+            preview: Some(PreviewDto {
+                kind: MessageKindDto::Voice,
+                text: Some("listen".to_owned()),
+                from_me: false,
+                sender_name: Some("Alex Rivera".to_owned()),
+                ack: Some(AckDto::Device),
+                revoked: false,
+            }),
+            unread: 3,
+            unread_mentions: 1,
+            archived: true,
+            muted: true,
+        }]
+    );
+    let next = page.next.expect("a cursor");
+    assert_eq!(
+        chat_cursor(next),
+        Ok(ChatCursor {
+            last_ts: 1_767_139_200,
+            pk: switchloft_core::inbox::ChatPk::new(7),
+        })
+    );
+}
+
+/// R7: a message reaches Dart with every field. What later tasks fill is
+/// empty.
+#[test]
+fn a_message_keeps_every_field() {
+    let cursor = |pk| MessageCursor {
+        ts: 1_767_139_200,
+        pk: MessagePk::new(pk),
+    };
+    let page = message_page(inbox::MessagePage {
+        items: vec![message_view()],
+        older: Some(cursor(42)),
+        newer: None,
+    });
+    let person = |id: &str, name: &str| PersonDto {
+        id: id.to_owned(),
+        display_name: name.to_owned(),
+    };
+    assert_eq!(
+        page.items,
+        [MessageDto {
+            pk: 42,
+            msg_id: "false_120363000000000001@g.us_3EB0AAAA_15550002222@c.us".to_owned(),
+            from_me: false,
+            sender: Some(person("15550002222@c.us", "+15550002222")),
+            ts: 1_767_139_200,
+            kind: MessageKindDto::Image,
+            body: Some("the plan".to_owned()),
+            mentions: vec![person("15550001111@c.us", "Me")],
+            ack: Some(AckDto::Read),
+            failed: false,
+            edited: true,
+            revoked: false,
+            quoted: Some(QuotedDto {
+                msg: Some(MsgRef {
+                    server_id: SERVER.to_owned(),
+                    session: "default".to_owned(),
+                    msg_id: "true_120363000000000001@g.us_3EB0BBBB".to_owned(),
+                }),
+                sender_name: Some("Me".to_owned()),
+                body: Some("send it".to_owned()),
+                kind: MessageKindDto::Text,
+            }),
+            reactions: vec![ReactionDto {
+                emoji: "👍".to_owned(),
+                count: 2,
+                mine: true,
+            }],
+            media: Some(MediaDto {
+                mime: Some("image/jpeg".to_owned()),
+                filename: Some("plan.jpg".to_owned()),
+                size: Some(1_024),
+                width: Some(640),
+                height: Some(480),
+                duration_ms: None,
+                state: MediaStateDto::Ready,
+                path: Some("/cache/media/ab/abcdef".to_owned()),
+                thumb_path: Some("/cache/media/ab/abcdef-thumb".to_owned()),
+            }),
+            location: None,
+            vcards: None,
+            poll: None,
+            system: None,
+        }]
+    );
+    assert_eq!(page.newer, None);
+    assert_eq!(page.older.map(message_cursor), Some(Ok(cursor(42))));
+}
+
+/// The kinds, ticks, chat kinds, media states and directions have their
+/// DTOs, by name.
+#[test]
+fn every_kind_and_tick_has_its_dto() {
+    for kind in MessageKind::ALL {
+        let dto = message_kind(kind);
+        let name = json_of(&dto);
+        let expected = match kind {
+            MessageKind::VCard => "VCard".to_owned(),
+            kind => format!("{kind:?}"),
+        };
+        assert_eq!(name, expected);
+    }
+    for ack in [
+        Ack::Error,
+        Ack::Pending,
+        Ack::Server,
+        Ack::Device,
+        Ack::Read,
+        Ack::Played,
+    ] {
+        assert_eq!(json_of(&self::ack(ack)), format!("{ack:?}"));
+    }
+    for kind in [
+        ChatKind::Direct,
+        ChatKind::Group,
+        ChatKind::Channel,
+        ChatKind::Broadcast,
+        ChatKind::Status,
+    ] {
+        assert_eq!(json_of(&chat_kind(kind)), format!("{kind:?}"));
+    }
+    for state in [
+        MediaState::NotDownloaded,
+        MediaState::Ready,
+        MediaState::Failed,
+    ] {
+        assert_eq!(json_of(&media_state(state)), format!("{state:?}"));
+    }
+    assert_eq!(direction(Direction::Older), inbox::Direction::Older);
+    assert_eq!(direction(Direction::Newer), inbox::Direction::Newer);
+}
+
+/// R1, design notes: a cursor is opaque to Dart, and comes back as it
+/// went, at either end of the ranges.
+#[test]
+fn a_cursor_comes_back_as_it_went() {
+    use switchloft_core::inbox::ChatPk;
+
+    for (ts, pk) in [
+        (0, 1),
+        (-5, 2),
+        (1_767_139_200, 9_000),
+        (i64::MIN, i64::MAX),
+    ] {
+        let chat = ChatCursor {
+            last_ts: ts,
+            pk: ChatPk::new(pk),
+        };
+        assert_eq!(chat_cursor(chat_cursor_dto(chat)), Ok(chat));
+        let message = MessageCursor {
+            ts,
+            pk: MessagePk::new(pk),
+        };
+        assert_eq!(message_cursor(message_cursor_dto(message)), Ok(message));
+    }
+}
+
+/// A cursor that isn't one, or one of the other list, is `InvalidInput`.
+#[test]
+fn a_cursor_that_is_not_one_is_invalid_input() {
+    use switchloft_core::inbox::ChatPk;
+
+    let chat = chat_cursor_dto(ChatCursor {
+        last_ts: 1,
+        pk: ChatPk::new(2),
+    });
+    let message = message_cursor_dto(MessageCursor {
+        ts: 1,
+        pk: MessagePk::new(2),
+    });
+    assert_ne!(chat.value, message.value);
+    let text = |value: &str| Cursor {
+        value: value.to_owned(),
+    };
+    for bad in [
+        text(""),
+        text("garbage"),
+        text("c1:1"),
+        text("c1:1:2:3"),
+        text("c1:x:2"),
+        message.clone(),
+    ] {
+        let error = chat_cursor(bad.clone()).expect_err("not a chat cursor");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{bad:?}");
+    }
+    for bad in [text("m1:1:x"), text("m2:1:2"), chat] {
+        let error = message_cursor(bad.clone()).expect_err("not a message cursor");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{bad:?}");
+    }
+}
+
+/// R2: Dart's query reaches the core as it was, its sessions and cursor
+/// parsed.
+#[test]
+fn an_inbox_query_reaches_the_core() {
+    use switchloft_core::inbox::ChatPk;
+
+    let cursor = ChatCursor {
+        last_ts: 10,
+        pk: ChatPk::new(3),
+    };
+    let query = InboxQuery {
+        sessions: vec![SessionRef {
+            server_id: SERVER.to_owned(),
+            name: "default".to_owned(),
+        }],
+        unread_only: true,
+        groups_only: true,
+        label_id: Some("7".to_owned()),
+        archived: true,
+        cursor: Some(chat_cursor_dto(cursor)),
+        limit: 25,
+    };
+    assert_eq!(
+        inbox_query(query.clone()),
+        Ok(inbox::InboxQuery {
+            sessions: vec![key()],
+            unread_only: true,
+            groups_only: true,
+            label_id: Some("7".to_owned()),
+            archived: true,
+            cursor: Some(cursor),
+            limit: 25,
+        })
+    );
+    let elsewhere = InboxQuery {
+        sessions: vec![SessionRef {
+            server_id: "not a server".to_owned(),
+            name: "default".to_owned(),
+        }],
+        ..query
+    };
+    let error = inbox_query(elsewhere).expect_err("not a server");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+}
+
+/// R4: the message Dart names is in the chat's session, or it is
+/// `InvalidInput`; and a stored message goes to Dart by its session.
+#[test]
+fn a_message_reference_is_in_its_chats_session() {
+    let chat = chat_of("15550002222@c.us");
+    let id = "false_15550002222@c.us_3EB0AAAA";
+    let msg = |server_id: &str, session: &str, msg_id: &str| MsgRef {
+        server_id: server_id.to_owned(),
+        session: session.to_owned(),
+        msg_id: msg_id.to_owned(),
+    };
+    assert_eq!(
+        message_id(msg(SERVER, "default", id), &chat),
+        Ok(id.parse().expect("an id"))
+    );
+    for bad in [
+        msg(SERVER, "work", id),
+        msg("01JD2V6Q9ZKX3Y8B5N7M4P1R0V", "default", id),
+        msg(SERVER, "default", "3EB0AAAA"),
+    ] {
+        let error = message_id(bad, &chat).expect_err("not this session's");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+    let stored = MessageRef {
+        session: key(),
+        id: id.parse().expect("an id"),
+    };
+    assert_eq!(msg_ref(stored), msg(SERVER, "default", id));
+}
+
 // ---- No key for Dart (AC3) ---------------------------------------------------------
 
 /// The names no field that goes to Dart may have.
@@ -576,6 +966,15 @@ fn nothing_that_goes_to_dart_has_a_field_for_a_key() {
             value_json: "\"ar\"".to_owned(),
         }]),
         json_of(&problem),
+        json_of(&chat_page(inbox::ChatPage {
+            items: vec![chat_row()],
+            next: None,
+        })),
+        json_of(&message_page(inbox::MessagePage {
+            items: vec![message_view()],
+            older: None,
+            newer: None,
+        })),
         json_of(&UiEventBatch {
             events: vec![
                 UiEvent::ServerChanged(server(server_view(None))),

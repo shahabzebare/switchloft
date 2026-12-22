@@ -12,6 +12,7 @@ use std::error::Error as _;
 use switchloft_core::StoreError;
 use switchloft_core::app::SettingError;
 use switchloft_core::caps::Reason;
+use switchloft_core::inbox::InboxError;
 use switchloft_core::servers::{
     AddServerError, ApiError, NetworkKind, ProbeStep, ServersError, UpdateServerError,
 };
@@ -138,6 +139,12 @@ impl From<ActionError> for BridgeError {
             trace_id,
             ..Self::new(code, error)
         }
+    }
+}
+
+impl From<InboxError> for BridgeError {
+    fn from(error: InboxError) -> Self {
+        Self::new(ErrorCode::Internal, error)
     }
 }
 
