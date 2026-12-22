@@ -1048,8 +1048,9 @@ async fn no_inbox_or_thread_dto_holds_the_key_or_a_server_url() {
         assert!(around.items.iter().any(|item| item.pk == middle.pk), "{id}");
         let found = core.message_at_or_after(chat(id), middle.ts);
         let found = within("a jump", found).await.expect("a jump");
-        assert_eq!(found.map(|found| found.session), Some(session.name.clone()));
-        told.extend([json_of(&newest), json_of(&around)]);
+        let jumped = found.as_ref().map(|found| found.session.clone());
+        assert_eq!(jumped, Some(session.name.clone()));
+        told.extend([json_of(&newest), json_of(&around), json_of(&found)]);
     }
 
     let mut cursor = None;
