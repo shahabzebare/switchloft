@@ -14,6 +14,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/006_session_status_history.sql")),
     M::up(include_str!("migrations/007_deleted_sessions.sql")),
     M::up(include_str!("migrations/008_history_start.sql")),
+    M::up(include_str!("migrations/009_head_refresh.sql")),
 ];
 
 /// The migration set.
@@ -21,7 +22,7 @@ pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRAT
 
 /// The schema version of every open store: `user_version` after every
 /// migration.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 #[cfg(test)]
 mod tests {
@@ -260,7 +261,8 @@ mod tests {
     /// AC1, R1, R3: an empty file migrates to the latest version and gets
     /// every table: v1's, v2's search tables (spec M1-11), v5's accounts
     /// (spec M1-15b), v6's status history (spec M2-03) and v7's marks of
-    /// deleted sessions (spec M2-03b). v8 adds a column only (spec M3-06).
+    /// deleted sessions (spec M2-03b). v8 and v9 add columns only (spec M3-06,
+    /// M3-06b).
     #[test]
     fn empty_file_migrates_to_the_latest_version() {
         let dir = TempDir::new("empty-file");
@@ -272,7 +274,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 8);
+        assert_eq!(MIGRATION_LIST.len(), 9);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -1187,6 +1189,57 @@ mod tests {
         let dir = TempDir::new("snapshot-v8");
         let conn = migrated(&dir, 8);
         insta::assert_snapshot!("schema_v8", schema_text(&conn));
+    }
+
+    /// Spec M3-06b, R1: schema v9 adds where a chat's head refresh goes on,
+    /// `chats.head_newest` and `chats.head_offset`: both set, or both NULL as
+    /// on a chat stored before it, and never a negative offset.
+    #[test]
+    fn migration_9_adds_where_a_chats_head_refresh_goes_on() {
+        let dir = TempDir::new("v9-head-refresh");
+        let mut conn = migrated(&dir, 8);
+        insert_message(&conn, "A");
+        conn.execute(
+            "INSERT INTO chats (server_id, session, chat_id, kind) \
+             SELECT id, 'default', '22222222222@c.us', 'contact' FROM servers",
+            [],
+        )
+        .expect("inserts a chat");
+        MIGRATIONS.to_version(&mut conn, 9).expect("migrates");
+        let names = columns(&conn, "chats");
+        assert_eq!(names[names.len() - 2..], ["head_newest", "head_offset"]);
+        let cursor = || {
+            conn.query_row("SELECT head_newest, head_offset FROM chats", [], |row| {
+                Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+            })
+        };
+        assert_eq!(cursor().expect("reads"), (None, None), "the chat from v8");
+
+        let set = |newest: Option<i64>, offset: Option<i64>| {
+            conn.execute(
+                "UPDATE chats SET head_newest = ?1, head_offset = ?2",
+                [newest, offset],
+            )
+        };
+        assert_eq!(set(Some(100), Some(50)).expect("both"), 1);
+        assert_eq!(set(Some(100), Some(0)).expect("from the top"), 1);
+        assert_eq!(set(None, None).expect("neither"), 1);
+        for (newest, offset) in [(Some(100), None), (None, Some(50)), (Some(100), Some(-1))] {
+            let error = set(newest, offset).expect_err("not a cursor");
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation),
+                "{newest:?}, {offset:?}: {error}"
+            );
+        }
+    }
+
+    /// Schema v9 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v9_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v9");
+        let conn = migrated(&dir, 9);
+        insta::assert_snapshot!("schema_v9", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

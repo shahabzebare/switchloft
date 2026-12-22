@@ -109,7 +109,8 @@ pub enum UiEvent {
         reactions: Vec<Reaction>,
     },
     /// How this session's sync goes (spec M3-06, R8): sent when its phase
-    /// changes, and within a phase at most every 250 ms.
+    /// changes, and within a phase at most every 250 ms, but for its last
+    /// event, `done == total`, which always comes (spec M3-06b, R3).
     SyncProgress {
         /// The session.
         session: SessionKey,
@@ -120,7 +121,7 @@ pub enum UiEvent {
         /// once. 0 when a phase starts.
         done: u32,
         /// How much there is to do, in the same unit. 0 while it isn't
-        /// known.
+        /// known: a gap-fill of every chat knows it only at its end.
         total: u32,
     },
     /// This chat is gone.
@@ -257,6 +258,11 @@ impl fmt::Debug for SessionView {
     }
 }
 
+/// Hears every event just before the UI does, in the same order: for a part
+/// of the core that acts on what changed, such as the presence policy (spec
+/// M3-19, R3). It must return at once.
+pub(crate) type Watcher = Arc<dyn Fn(&UiEvent) + Send + Sync>;
+
 /// The store, and the channel that hears about every change in it.
 ///
 /// **Order.** The events of its writes go out in the order the writes ran on
@@ -275,6 +281,8 @@ pub(crate) struct Changes {
     telling: Arc<RwLock<()>>,
     /// The turns of the writes to tell, in the order they ran.
     turns: Arc<Turns>,
+    /// Hears each event before the UI does.
+    watcher: Option<Watcher>,
 }
 
 impl Changes {
@@ -284,6 +292,16 @@ impl Changes {
             events,
             telling: Arc::default(),
             turns: Arc::default(),
+            watcher: None,
+        }
+    }
+
+    /// [`Changes::new`], with `watcher` hearing each event just before the UI
+    /// does.
+    pub(crate) fn watched(store: Store, events: mpsc::Sender<UiEvent>, watcher: Watcher) -> Self {
+        Self {
+            watcher: Some(watcher),
+            ..Self::new(store, events)
         }
     }
 
@@ -362,6 +380,9 @@ impl Changes {
     /// Sends one event, for what isn't stored. It waits while the channel is
     /// full.
     pub(crate) async fn tell(&self, event: UiEvent) {
+        if let Some(watcher) = &self.watcher {
+            watcher(&event);
+        }
         // Nobody listens any more: the app is shutting down.
         let _ = self.events.send(event).await;
     }

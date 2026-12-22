@@ -23,9 +23,22 @@
 //! opens while a gap-fill runs stays open, and so does one that opens during
 //! the first sync: the next gap-fill fills it.
 //!
+//! **Bounds** (spec M3-06b, R1). A call that pages WAHA asks for at most
+//! [`PAGES_PER_CALL`] pages and stores each page as it comes, in a batch of
+//! its own. A gap-fill makes as many calls as its gap needs, each from where
+//! the last one stopped; [`SyncEngine::refresh_head`] makes one, and its next
+//! call goes on from there, which the chat's row keeps (schema v9), so a
+//! call that is cancelled or an app that quits leaves no hole.
+//!
 //! **Progress** goes to the UI as [`UiEvent::SyncProgress`]: on every phase
 //! change, and within a phase at most every 250 ms, by the engine's clock
-//! (R8).
+//! (R8), but for the last event of a phase, `done == total`, which always
+//! goes (spec M3-06b, R3).
+//!
+//! **Stopping.** A session that is removed, or whose server is, stops at
+//! once: [`forget_removed`] hears it from [`Changes`], aborts the session's
+//! task and drops its machine (spec M3-06b, R4). [`SyncEngine::stop`] stops
+//! every session, and no trigger starts anything after it.
 //!
 //! [`Initial`]: SyncPhase::Initial
 
@@ -33,19 +46,19 @@
 mod tests;
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use switchloft_store::repo::aliases;
 use switchloft_store::repo::chats::{self, Chat};
+use switchloft_store::repo::messages::MessageCursor;
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::repo::sync_state::{self, SyncState};
 use switchloft_store::{StoreError, WriteConn};
 use tokio::sync::broadcast;
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tracing::Instrument;
 use waha_api::ChatSummary;
 use waha_types::{ChatId, Engine, ServerId, SessionKey, SessionStatus};
@@ -54,7 +67,7 @@ use waha_ws::{Event, WsOutput, WsSignal};
 use super::ingest::{self, Ingest, IngestError, Origin, TxHook};
 use super::remote::{Remote, RemoteError};
 use crate::caps::{Action, Capability, Caps, Reason, ServerFacts, SessionFacts};
-use crate::events::{Changes, ChatRef, StoredMessage, UiEvent};
+use crate::events::{Changes, ChatRef, StoredMessage, UiEvent, Watcher};
 use crate::sleep::{Clock, unix_ms};
 
 /// How many of the newest chats the first sync fetches messages for (R2).
@@ -66,6 +79,22 @@ pub(super) const PAGE: u32 = 50;
 
 /// How many messages a page of every chat has (R4).
 pub(super) const ALL_PAGE: u32 = 100;
+
+/// The most pages one call of [`SyncEngine::refresh_head`], or of a
+/// gap-fill's `newest_since` and `fill_all`, asks WAHA for (spec M3-06b,
+/// R1): 500 messages of one chat, or 1,000 of every chat. Small enough that
+/// one call stays short and holds little, so a chat that opens shows its
+/// newest messages soon; big enough that most gaps fill in one call.
+pub(super) const PAGES_PER_CALL: u32 = 10;
+
+/// How far one call that pages WAHA got (spec M3-06b, R1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Paged<C> {
+    /// Every page is in.
+    Done,
+    /// It stopped at [`PAGES_PER_CALL`]: the next call goes on from here.
+    More(C),
+}
 
 /// The least time between two progress events of one phase (R8).
 pub const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -79,7 +108,9 @@ pub enum SyncPhase {
     /// The first sync: the chat list, then the newest messages of the newest
     /// chats.
     Initial,
-    /// Up to date: the socket brings what is new.
+    /// Up to date: the socket brings what is new. A session whose gap-fill
+    /// failed is never `Live` until a gap-fill fills its gap (spec M3-06b,
+    /// R4): it is `Idle` till then.
     Live,
     /// Filling what the socket missed while it was closed.
     GapFill,
@@ -103,9 +134,9 @@ pub enum Unavailable {
 /// One page of a chat's history (R6), newest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HistoryPage {
-    /// The messages, newest first. A page can hold a few more than asked for:
-    /// it never ends in the middle of a second, so the next page starts
-    /// before its oldest message's time.
+    /// The messages, newest first. A page can hold a few more than asked
+    /// for: it ends in the middle of a second only at 500 rows (spec M3-06b,
+    /// R2). The next page starts before its oldest message.
     pub messages: Vec<StoredMessage>,
     /// Whether the page ends with the chat's first message: nothing is older.
     pub at_start: bool,
@@ -135,6 +166,35 @@ pub enum SyncError {
     /// WAHA brought nothing.
     #[error(transparent)]
     Remote(#[from] RemoteError),
+    /// A gap-fill's pages stopped moving on: every message of a call of
+    /// [`PAGES_PER_CALL`] pages had the same time, so the next call would
+    /// ask for them again (spec M3-06b, R1). The gap stays open.
+    #[error("the pages stopped moving on")]
+    Stalled,
+}
+
+/// A [`SyncEngine`] that may be gone.
+#[derive(Clone)]
+pub(crate) struct WeakSyncEngine(Weak<Shared>);
+
+impl WeakSyncEngine {
+    /// The engine, while it runs.
+    pub(crate) fn upgrade(&self) -> Option<SyncEngine> {
+        self.0.upgrade().map(|shared| SyncEngine { shared })
+    }
+}
+
+/// A [`Watcher`] that stops the sync of each session the UI hears was
+/// removed (spec M3-06b, R4), once `engine` is set: the engine starts after
+/// the [`Changes`] that tell. It returns at once.
+pub(crate) fn forget_removed(engine: Arc<OnceLock<WeakSyncEngine>>) -> Watcher {
+    Arc::new(move |event| {
+        if let UiEvent::SessionRemoved { session } = event
+            && let Some(sync) = engine.get().and_then(WeakSyncEngine::upgrade)
+        {
+            sync.forget(session);
+        }
+    })
 }
 
 /// Keeps `sync_state.last_event_ts` at the newest message from the socket
@@ -171,14 +231,27 @@ pub(super) struct Shared {
     pub(super) remote: Arc<dyn Remote>,
     /// For the progress throttle (R8) and `last_overview_at`.
     pub(super) clock: Arc<dyn Clock>,
-    /// Each session's machine. Never held across an `.await`.
+    /// Each session's machine. Never held across an `.await`. Lock it
+    /// before `tasks` when both are needed.
     machines: Mutex<HashMap<SessionKey, Machine>>,
     /// The task of each session that has work, until it is done.
-    tasks: Mutex<JoinSet<()>>,
+    tasks: Mutex<Tasks>,
     /// Orders opening gaps with the end of a gap-fill or a first sync, so a
     /// gap that opens meanwhile is never closed with it.
     pub(super) gaps: tokio::sync::Mutex<()>,
-    stopped: AtomicBool,
+    /// What a test runs the next time a trigger comes.
+    #[cfg(test)]
+    race: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// The sessions' tasks.
+#[derive(Default)]
+struct Tasks {
+    set: JoinSet<()>,
+    /// The number of the last task started.
+    last: u64,
+    /// Whether the engine stopped: no task starts any more.
+    stopped: bool,
 }
 
 /// What can start a session's work.
@@ -197,10 +270,15 @@ pub(super) struct Machine {
     phase: SyncPhase,
     /// What the session's task does next.
     pub(super) next: Option<Trigger>,
-    /// Whether a task works for the session.
-    running: bool,
+    /// The task that works for the session, while one does: its number, and
+    /// how to abort it.
+    task: Option<(u64, AbortHandle)>,
     /// Whether a gap opened while a gap-fill ran: its cursor stays.
     pub(super) reopened: bool,
+    /// Whether the session's last gap-fill in this run failed: its gap is
+    /// open, and the session isn't `Live` until a gap-fill fills it (spec
+    /// M3-06b, R4).
+    pub(super) gap_failed: bool,
     /// The session's newest message time when a gap opened during its first
     /// sync: `Some(None)` when it had none yet.
     pub(super) gap_from: Option<Option<i64>>,
@@ -249,27 +327,76 @@ impl SyncEngine {
             remote,
             clock,
             machines: Mutex::default(),
-            tasks: Mutex::new(JoinSet::new()),
+            tasks: Mutex::default(),
             gaps: tokio::sync::Mutex::new(()),
-            stopped: AtomicBool::new(false),
+            #[cfg(test)]
+            race: Mutex::default(),
         };
         Self {
             shared: Arc::new(shared),
         }
     }
 
-    /// Stops every session's work at once, and starts none from now on.
+    /// Stops every session's work at once, and starts none from now on. A
+    /// trigger that races it either starts its task first, which is aborted
+    /// here, or finds the engine stopped (spec M3-06b, R4).
     pub(crate) fn stop(&self) {
-        self.shared.stopped.store(true, Ordering::SeqCst);
-        self.shared.tasks().abort_all();
+        let mut tasks = self.shared.tasks();
+        tasks.stopped = true;
+        tasks.set.abort_all();
+    }
+
+    /// Stops the session's work and forgets its machine: the session or its
+    /// server was removed (spec M3-06b, R4). It returns at once: the
+    /// session's task is aborted, not waited for.
+    pub(crate) fn forget(&self, session: &SessionKey) {
+        let machine = self.shared.machines().remove(session);
+        if let Some((_, task)) = machine.and_then(|machine| machine.task) {
+            task.abort();
+        }
+    }
+
+    /// A handle that doesn't keep the engine running.
+    pub(crate) fn downgrade(&self) -> WeakSyncEngine {
+        WeakSyncEngine(Arc::downgrade(&self.shared))
+    }
+
+    /// Whether the engine has a machine for the session.
+    #[cfg(test)]
+    pub(crate) fn has_machine(&self, session: &SessionKey) -> bool {
+        self.shared.machines().contains_key(session)
+    }
+
+    /// How many tasks the engine holds, done or not.
+    #[cfg(test)]
+    pub(crate) fn task_count(&self) -> usize {
+        self.shared.tasks().set.len()
+    }
+
+    /// Returns once every task it holds now has ended.
+    #[cfg(test)]
+    pub(crate) async fn settle(&self) {
+        let mut set = std::mem::take(&mut self.shared.tasks().set);
+        while set.join_next().await.is_some() {}
+    }
+
+    /// Runs `race` once, the next time a trigger comes, before it is looked
+    /// at.
+    #[cfg(test)]
+    pub(crate) fn on_next_start(&self, race: impl FnOnce() + Send + 'static) {
+        *self
+            .shared
+            .race
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(race));
     }
 
     /// Stops it, and returns once nothing of it runs any more.
     #[cfg(test)]
     pub(crate) async fn shutdown(&self) {
         self.stop();
-        let mut tasks = std::mem::take(&mut *self.shared.tasks());
-        tasks.shutdown().await;
+        let mut set = std::mem::take(&mut self.shared.tasks().set);
+        set.shutdown().await;
     }
 
     /// What a server's socket sent, before what comes after it is stored.
@@ -339,11 +466,13 @@ impl SyncEngine {
         }
     }
 
-    /// One page of the chat's history, newest first, of what was sent before
-    /// `before_ts` (Unix seconds), or the newest page with `None` (R6). The
-    /// store answers first. Only when it has fewer than `limit` messages, or
-    /// its oldest one is in the page, WAHA is asked for older ones, which are
-    /// stored, and the page is read again. `limit` is capped at 500.
+    /// One page of the chat's history, newest first, of what comes before
+    /// `before` by time and row id, or the newest page with `None` (R6): to
+    /// page back, pass the oldest message of the last page. The store
+    /// answers first. Only when it has fewer than `limit` messages, or its
+    /// oldest one is in the page, WAHA is asked for older ones, which are
+    /// stored, and the page is read again. `limit` is capped at 500, and so
+    /// is the page (spec M3-06b, R2).
     ///
     /// # Errors
     ///
@@ -353,20 +482,30 @@ impl SyncEngine {
     pub(crate) async fn history_page(
         &self,
         chat: ChatRef,
-        before_ts: Option<i64>,
+        before: Option<MessageCursor>,
         limit: u32,
     ) -> Result<HistoryPage, SyncError> {
-        self.shared.history_page(chat, before_ts, limit).await
+        self.shared.history_page(chat, before, limit).await
     }
 
     /// Brings the chat's newest messages: the newest page, then the next ones
-    /// by offset until a page reaches the newest stored message (R7). Call it
-    /// when the chat opens.
+    /// by offset until a page reaches the newest stored message (R7), each
+    /// stored as it comes. Call it when the chat opens. A call asks for at
+    /// most [`PAGES_PER_CALL`] pages (spec M3-06b, R1), and returns whether
+    /// it stopped there before it reached the stored messages: the next call
+    /// goes on from there. Where it goes on is in the store before a page
+    /// past it is, so a call that is cancelled, or an app that quits, leaves
+    /// no hole between the newest pages and the older stored messages.
+    /// Until a call returns `false`, [`SyncEngine::history_page`] may page
+    /// across that hole.
     ///
     /// # Errors
     ///
-    /// [`SyncError`]. Nothing is stored then.
-    pub(crate) async fn refresh_head(&self, chat: ChatRef) -> Result<(), SyncError> {
+    /// [`SyncError`]. The pages before the error are stored, and the next
+    /// call goes on after them. [`SyncError::UnknownSession`] when the
+    /// session isn't stored, or the chat's row went meanwhile, as with its
+    /// session: the call stops there.
+    pub(crate) async fn refresh_head(&self, chat: ChatRef) -> Result<bool, SyncError> {
         self.shared.refresh_head(chat).await
     }
 
@@ -384,43 +523,64 @@ impl SyncEngine {
     /// runs.
     fn want(&self, session: SessionKey, trigger: Trigger) {
         let shared = &self.shared;
-        if shared.stopped.load(Ordering::SeqCst) {
+        #[cfg(test)]
+        {
+            let race = shared
+                .race
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(race) = race {
+                race();
+            }
+        }
+        let mut machines = shared.machines();
+        // Under the lock `stop` takes, so a trigger that races it either
+        // starts its task before, and `stop` aborts it, or starts none (spec
+        // M3-06b, R4).
+        let mut tasks = shared.tasks();
+        if tasks.stopped {
             return;
         }
-        let start = {
-            let mut machines = shared.machines();
-            let machine = machines.entry(session.clone()).or_default();
-            machine.next = machine.next.max(Some(trigger));
-            !std::mem::replace(&mut machine.running, true)
-        };
-        if start {
+        let machine = machines.entry(session.clone()).or_default();
+        machine.next = machine.next.max(Some(trigger));
+        if machine.task.is_none() {
+            tasks.last += 1;
+            let id = tasks.last;
             let span =
                 tracing::info_span!("sync", server = %session.server, session = %session.name);
-            let task = work(Arc::clone(shared), session).instrument(span);
-            let mut tasks = shared.tasks();
+            let task = work(Arc::clone(shared), session, id).instrument(span);
             // Forget the ones that are done.
-            while tasks.try_join_next().is_some() {}
-            tasks.spawn(task);
+            while tasks.set.try_join_next().is_some() {}
+            machine.task = Some((id, tasks.set.spawn(task)));
         }
     }
 }
 
-/// A session's task: it does what is asked of it, one thing after the other,
-/// until nothing is.
-async fn work(shared: Arc<Shared>, session: SessionKey) {
+/// A session's task, number `id`: it does what is asked of it, one thing
+/// after the other, until nothing is, or the session is forgotten.
+async fn work(shared: Arc<Shared>, session: SessionKey, id: u64) {
     let mut running = Running {
         shared: Arc::clone(&shared),
         session: session.clone(),
+        id,
         done: false,
     };
     loop {
         let trigger = {
             let mut machines = shared.machines();
-            let machine = machines.entry(session.clone()).or_default();
+            // Forgotten (R4): the machine is gone, or another task's.
+            let Some(machine) = machines
+                .get_mut(&session)
+                .filter(|machine| machine.is_worked_by(id))
+            else {
+                running.done = true;
+                return;
+            };
             match machine.next.take() {
                 Some(trigger) => trigger,
                 None => {
-                    machine.running = false;
+                    machine.task = None;
                     running.done = true;
                     return;
                 }
@@ -432,21 +592,35 @@ async fn work(shared: Arc<Shared>, session: SessionKey) {
     }
 }
 
+impl Machine {
+    /// Whether task number `id` works for the session.
+    fn is_worked_by(&self, id: u64) -> bool {
+        self.task.as_ref().is_some_and(|(task, _)| *task == id)
+    }
+}
+
 /// Says that a session's task stopped when it is aborted or panics, so the
 /// next trigger starts another.
 struct Running {
     shared: Arc<Shared>,
     session: SessionKey,
+    /// The task's number: a machine that another task works for since is
+    /// left alone.
+    id: u64,
     /// Whether it stopped on its own, and said so.
     done: bool,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if !self.done
-            && let Some(machine) = self.shared.machines().get_mut(&self.session)
+        if self.done {
+            return;
+        }
+        let mut machines = self.shared.machines();
+        if let Some(machine) = machines.get_mut(&self.session)
+            && machine.is_worked_by(self.id)
         {
-            machine.running = false;
+            machine.task = None;
         }
     }
 }
@@ -457,7 +631,7 @@ impl Shared {
         self.machines.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn tasks(&self) -> MutexGuard<'_, JoinSet<()>> {
+    fn tasks(&self) -> MutexGuard<'_, Tasks> {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -486,22 +660,29 @@ impl Shared {
             }
             (Some(_), Trigger::Resynced) => self.gap_fill(session, &facts).await,
             (Some(_), Trigger::Working) => {
-                let phase = self.phase(session);
+                let (phase, gap_failed) = {
+                    let machines = self.machines();
+                    machines
+                        .get(session)
+                        .map_or_else(Default::default, |machine| {
+                            (machine.phase.clone(), machine.gap_failed)
+                        })
+                };
                 if matches!(phase, SyncPhase::Idle | SyncPhase::Unavailable(_)) {
-                    self.enter(session, SyncPhase::Live).await;
+                    // The gap of a gap-fill that failed waits for the next
+                    // gap-fill: the session isn't up to date (spec M3-06b,
+                    // R4). A gap that only a socket opened doesn't hold it
+                    // (open question 3).
+                    let next = if gap_failed {
+                        SyncPhase::Idle
+                    } else {
+                        SyncPhase::Live
+                    };
+                    self.enter(session, next).await;
                 }
                 Ok(())
             }
         }
-    }
-
-    /// The session's phase now.
-    fn phase(&self, session: &SessionKey) -> SyncPhase {
-        let machines = self.machines();
-        machines
-            .get(session)
-            .map(|machine| machine.phase.clone())
-            .unwrap_or_default()
     }
 
     /// Opens a gap for each synced session of the server: its socket opened
@@ -557,12 +738,15 @@ impl Shared {
         Ok(facts.map(|(server, row, state)| judge(&self.caps, &server, &row, state)))
     }
 
-    /// Enters `phase`, and tells the UI when that is a change (R8).
+    /// Enters `phase`, and tells the UI when that is a change (R8). A
+    /// session that was forgotten meanwhile enters nothing (spec M3-06b, R4).
     pub(super) async fn enter(&self, session: &SessionKey, phase: SyncPhase) {
         let now = self.clock.now();
         let changed = {
             let mut machines = self.machines();
-            let machine = machines.entry(session.clone()).or_default();
+            let Some(machine) = machines.get_mut(session) else {
+                return;
+            };
             if machine.phase == phase {
                 false
             } else {
@@ -583,12 +767,17 @@ impl Shared {
     }
 
     /// Tells the UI how far the phase got, unless it did less than
-    /// [`PROGRESS_EVERY`] ago (R8). `total` is 0 while it isn't known.
+    /// [`PROGRESS_EVERY`] ago (R8). `total` is 0 while it isn't known. The
+    /// last event of a phase, with `done == total`, always goes (spec
+    /// M3-06b, R3).
     pub(super) async fn progress(&self, session: &SessionKey, done: usize, total: usize) {
         let now = self.clock.now();
+        let is_last = total > 0 && done >= total;
         let phase = {
             let mut machines = self.machines();
-            let machine = machines.entry(session.clone()).or_default();
+            let Some(machine) = machines.get_mut(session) else {
+                return;
+            };
             // A clock that was set back counts as time enough.
             let is_due = machine
                 .told
@@ -596,7 +785,7 @@ impl Shared {
                     Ok(since) => since >= PROGRESS_EVERY,
                     Err(_) => true,
                 });
-            if !is_due {
+            if !is_due && !is_last {
                 return;
             }
             machine.told = Some(now);
