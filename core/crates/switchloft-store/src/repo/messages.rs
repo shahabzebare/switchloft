@@ -224,6 +224,17 @@ const TS_BOUNDS: &str = "SELECT min(ts), max(ts) FROM messages \
 const OLDEST: &str = "SELECT ts, pk FROM messages \
      WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 ORDER BY ts ASC, pk ASC LIMIT 1";
 
+const NEWEST: &str = "SELECT ts, pk FROM messages \
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 ORDER BY ts DESC, pk DESC LIMIT 1";
+
+/// The first message of the chat sent at or after `?4` (spec M3-08, R5).
+pub(crate) const AT_OR_AFTER: &str = concat!(
+    "SELECT ",
+    message_columns!(),
+    " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 AND ts >= ?4 \
+     ORDER BY ts ASC, pk ASC LIMIT 1"
+);
+
 /// Inserts the message, or updates WAHA's columns of the stored one, which
 /// keeps its row id. The ack never moves backwards: the stored ack is
 /// [`Ack::merge`]d with the new one, and a missing new ack keeps the stored
@@ -661,6 +672,68 @@ pub fn oldest(
         .optional()?)
 }
 
+/// The chat's newest stored message by `(ts, pk)`: a page whose newest row
+/// is this one has every stored message after it. `None` when it has none.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn newest(
+    _conn: &ReadConn<'_>,
+    _session: &SessionKey,
+    _chat_id: &ChatId,
+) -> Result<Option<MessageCursor>, StoreError> {
+    Ok(None)
+}
+
+/// The chat's first stored message sent at or after `ts` (Unix seconds),
+/// by `(ts, pk)` (spec M3-08, R5). `None` when none is.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn at_or_after(
+    _conn: &ReadConn<'_>,
+    _session: &SessionKey,
+    _chat_id: &ChatId,
+    _ts: i64,
+) -> Result<Option<StoredMessage>, StoreError> {
+    Ok(None)
+}
+
+/// The stored messages around one, oldest first on each side (spec M3-08,
+/// R4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Around {
+    /// Up to the radius of messages before it, oldest first.
+    pub older: Vec<StoredMessage>,
+    /// Whether more are stored before those.
+    pub more_older: bool,
+    /// Up to the radius of messages after it, oldest first.
+    pub newer: Vec<StoredMessage>,
+    /// Whether more are stored after those.
+    pub more_newer: bool,
+}
+
+/// Up to `radius` of the chat's stored messages on each side of `at`, by
+/// `(ts, pk)`, without `at` itself (spec M3-08, R4). `radius` is capped at
+/// [`MAX_PAGE_LIMIT`] a side.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn around(
+    _conn: &ReadConn<'_>,
+    _session: &SessionKey,
+    _chat_id: &ChatId,
+    _at: MessageCursor,
+    _radius: usize,
+) -> Result<Around, StoreError> {
+    Ok(Around::default())
+}
+
 /// Runs a message query and decodes its rows.
 fn query(
     conn: &ReadConn<'_>,
@@ -988,6 +1061,113 @@ mod tests {
         }
         assert_eq!(last.map(|cursor| cursor.ts), Some(10));
         assert_eq!(oldest(&read, &key, &chat).expect("reads"), last);
+    }
+
+    /// Spec M3-08: the newest stored message of one chat is the last row of
+    /// a walk forward through it, also inside a crowded second.
+    #[test]
+    fn newest_is_the_last_row_of_a_walk_forward() {
+        let dir = TempDir::new("msg-newest");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("22222222222");
+        let other = support::chat_id("33333333333");
+        let read = ReadConn::new(&conn);
+        assert_eq!(newest(&read, &key, &chat).expect("reads"), None);
+        insert_all(&conn, &key, &other, &[90, 91]);
+        let mut times = vec![30, 50, 20];
+        times.extend([50; 30]);
+        insert_all(&conn, &key, &chat, &times);
+        let last = walk(&conn, &key, &chat, Direction::Newer, 7)
+            .last()
+            .map(cursor_of);
+        assert_eq!(last.map(|cursor| cursor.ts), Some(50));
+        assert_eq!(newest(&read, &key, &chat).expect("reads"), last);
+    }
+
+    /// Spec M3-08, R5: the first message of one chat at or after a time, by
+    /// `(ts, pk)`. Nothing after the newest.
+    #[test]
+    fn at_or_after_is_the_first_message_from_a_time() {
+        let dir = TempDir::new("msg-at-or-after");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("22222222222");
+        let other = support::chat_id("33333333333");
+        insert_all(&conn, &key, &other, &[15, 25]);
+        insert_all(&conn, &key, &chat, &[30, 20, 10, 20, 40]);
+        let first = |ts| {
+            at_or_after(&ReadConn::new(&conn), &key, &chat, ts)
+                .expect("reads")
+                .map(|row| (row.message.ts, row.message.id.bare().to_owned()))
+        };
+        let at = |ts: i64, bare: &str| Some((ts, bare.to_owned()));
+        assert_eq!(first(i64::MIN), at(10, "M00002"));
+        assert_eq!(first(10), at(10, "M00002"));
+        assert_eq!(first(11), at(20, "M00001"), "the lower pk of second 20");
+        assert_eq!(first(21), at(30, "M00000"));
+        assert_eq!(first(40), at(40, "M00004"));
+        assert_eq!(first(41), None);
+        let elsewhere = support::session_key(key.server, "work");
+        let none = at_or_after(&ReadConn::new(&conn), &elsewhere, &chat, 0).expect("reads");
+        assert_eq!(none, None);
+    }
+
+    /// Spec M3-08, R4: up to `radius` messages on each side, oldest first,
+    /// without the message itself, and whether more are stored past them.
+    #[test]
+    fn around_has_up_to_radius_on_each_side_oldest_first() {
+        let dir = TempDir::new("msg-around");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("22222222222");
+        let other = support::chat_id("33333333333");
+        insert_all(&conn, &key, &other, &[1, 99]);
+        // M00000 to M00009, in seconds 10 to 19, with M00005 to M00007 in
+        // the same second.
+        insert_all(
+            &conn,
+            &key,
+            &chat,
+            &[10, 11, 12, 13, 14, 15, 15, 15, 18, 19],
+        );
+        let all = walk(&conn, &key, &chat, Direction::Newer, 100);
+        let bares = |rows: &[StoredMessage]| {
+            rows.iter()
+                .map(|row| row.message.id.bare().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let read = |n: usize, radius| {
+            around(
+                &ReadConn::new(&conn),
+                &key,
+                &chat,
+                cursor_of(&all[n]),
+                radius,
+            )
+            .expect("reads")
+        };
+
+        let middle = read(6, 2);
+        assert_eq!(bares(&middle.older), ["M00004", "M00005"]);
+        assert_eq!(bares(&middle.newer), ["M00007", "M00008"]);
+        assert!(middle.more_older && middle.more_newer);
+
+        let first = read(0, 3);
+        assert_eq!(bares(&first.older), Vec::<String>::new());
+        assert!(!first.more_older);
+        assert_eq!(bares(&first.newer), ["M00001", "M00002", "M00003"]);
+        assert!(first.more_newer);
+
+        let last = read(9, 9);
+        assert_eq!(bares(&last.older).len(), 9);
+        assert!(!last.more_older, "all nine are there");
+        assert_eq!(bares(&last.newer), Vec::<String>::new());
+        assert!(!last.more_newer);
+
+        let alone = read(6, 0);
+        assert!(alone.older.is_empty() && alone.newer.is_empty());
+        assert!(alone.more_older && alone.more_newer);
     }
 
     fn full_message(key: &SessionKey) -> Message {
@@ -1581,6 +1761,14 @@ mod tests {
                  (server_id=? AND session=? AND chat_id=?)"
                     .to_owned(),
             ),
+            (
+                NEWEST,
+                "SEARCH messages USING COVERING INDEX messages_by_chat_ts \
+                 (server_id=? AND session=? AND chat_id=?)"
+                    .to_owned(),
+            ),
+            // Spec M3-08, R5: the jump to a date seeks to it.
+            (AT_OR_AFTER, format!("{CHAT} AND ts>?)")),
             (
                 OLDER_THAN,
                 format!(
