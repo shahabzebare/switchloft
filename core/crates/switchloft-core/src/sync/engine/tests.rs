@@ -2359,6 +2359,40 @@ async fn a_first_second_of_more_than_500_messages_reaches_the_start_on_its_last_
     assert_each_once(&seen, 600);
 }
 
+/// AC2 (R2): the store has the chat's 499 newest messages, each in its own
+/// second, and three of the five sent in the second before them, as a WAHA
+/// page that ends inside that second leaves it. WAHA has 20 older ones too.
+/// A page of 500 ends inside that second, the chat's oldest stored one, so
+/// WAHA is asked for the rest of it before the page is cut: the two the
+/// store lacked land above the cut, not below the next page's cursor.
+/// Paging back sees every message once.
+#[tokio::test]
+async fn a_page_cut_inside_a_partly_stored_oldest_second_misses_none_of_it() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    let newer: Vec<Value> = (1..=499)
+        .map(|n| missed(CROWDED, &format!("NEWER{n:03}"), at + n))
+        .collect();
+    let second: Vec<Value> = (0..5)
+        .map(|n| missed(CROWDED, &format!("SAME{n}"), at))
+        .collect();
+    let older: Vec<Value> = (1..=20)
+        .map(|n| missed(CROWDED, &format!("OLDER{n:02}"), at - n))
+        .collect();
+    let all: Vec<Value> = older.iter().chain(&second).chain(&newer).cloned().collect();
+    h.mock.store_messages(SESSION, all).expect("stores");
+    // Newest first, WAHA's page brings the second's last three.
+    let stored: Vec<Value> = newer.iter().chain(&second[2..]).cloned().collect();
+    store_as_history(&h, &stored).await;
+
+    let (seen, sizes, at_start) = page_back(&h, CROWDED, 500, 10).await;
+
+    assert_eq!(sizes.first(), Some(&500), "{sizes:?}");
+    assert!(at_start, "{sizes:?}");
+    assert_each_once(&seen, 524);
+}
+
 // ---- M3-06b: stopping (R4) -----------------------------------------------------
 
 /// AC4 (R4): a session that is removed in the middle of its gap-fill stops:
