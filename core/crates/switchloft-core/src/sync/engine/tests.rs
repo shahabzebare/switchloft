@@ -2045,7 +2045,7 @@ async fn fill_all_stops_at_its_page_cap_and_the_next_call_goes_on_from_its_curso
     let asked = h.probe.asked().len();
     let mut done = 0;
     let first = shared
-        .fill_all(&h.session, &facts, from, &mut done)
+        .fill_all(&h.session, &facts, from, &mut done, true)
         .await
         .expect("fills");
     // The newest message of the first sync again (the bound is
@@ -2068,7 +2068,7 @@ async fn fill_all_stops_at_its_page_cap_and_the_next_call_goes_on_from_its_curso
 
     let asked = h.probe.asked().len();
     let second = shared
-        .fill_all(&h.session, &facts, START_S + 998, &mut done)
+        .fill_all(&h.session, &facts, START_S + 998, &mut done, false)
         .await
         .expect("fills");
     assert_eq!(second, Paged::Done);

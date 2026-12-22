@@ -16,7 +16,10 @@
 //!   chat by chat instead, and the registry learns it (Plan §7: a 404 or 501
 //!   downgrades the action for that server at runtime), so its next
 //!   gap-fills go chat by chat at once. A 404 counts only once the session
-//!   answers the overview: then the route was missing, not the session.
+//!   answers the overview: then the route was missing, not the session. It
+//!   counts only on the first page of a gap-fill's first call, too: once the
+//!   route has served a page, a 404 or 501 is an error like any other, and
+//!   the gap stays open (spec M3-06b, R1).
 //! - **WEBJS and WPP**: the first overview page, stored with its time as
 //!   `last_overview_at`, then each chat whose `lastMessage` is newer than
 //!   its newest stored message, newest first, 50 at a time by offset until
@@ -132,9 +135,13 @@ impl Shared {
         facts: &Facts,
         from: i64,
     ) -> Result<(), SyncError> {
-        let (mut from, mut done) = (from, 0);
+        let (mut from, mut done, mut first) = (from, 0, true);
         loop {
-            match self.fill_all(session, facts, from, &mut done).await? {
+            let paged = self
+                .fill_all(session, facts, from, &mut done, first)
+                .await?;
+            first = false;
+            match paged {
                 Paged::Done => break,
                 Paged::More(cursor) if cursor > from => from = cursor,
                 Paged::More(_) => {
@@ -154,12 +161,15 @@ impl Shared {
     /// comes (spec M3-06b, R1). The gap cursor moves to each stored page's
     /// newest message. Returns that cursor when it stopped at the cap, for
     /// the next call to ask from. `done` counts the messages that came.
+    /// Only the `first` call of a gap-fill falls back to chat by chat on a
+    /// 404 or 501 to its first page.
     pub(super) async fn fill_all(
         &self,
         session: &SessionKey,
         facts: &Facts,
         from: i64,
         done: &mut usize,
+        first: bool,
     ) -> Result<Paged<i64>, SyncError> {
         let mut cursor = from;
         for offset in (0..PAGES_PER_CALL).map(|page| page * ALL_PAGE) {
@@ -169,8 +179,9 @@ impl Shared {
                 .await
             {
                 Ok(page) => page,
+                // Not on a later call: the route served its pages (R1).
                 Err(RemoteError::Api(ApiError::NotFound { .. } | ApiError::Unsupported { .. }))
-                    if offset == 0 =>
+                    if first && offset == 0 =>
                 {
                     tracing::debug!(server = %session.server, session = %session.name, "no all chat: the gap fills chat by chat");
                     // A session that answers the overview exists: the 404
