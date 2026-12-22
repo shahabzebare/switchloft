@@ -416,6 +416,10 @@ pub(crate) struct Inbox {
     heads: Arc<Mutex<Heads>>,
     /// The jump that runs for each chat.
     jumps: Arc<Mutex<Jumps>>,
+    /// What the next older page waits for after its check for a hole,
+    /// before its read: a test's race.
+    #[cfg(test)]
+    pause_before_read: Mutex<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>,
 }
 
 /// The head refreshes that run, by chat.
@@ -509,6 +513,8 @@ impl Inbox {
             clock,
             heads: Arc::default(),
             jumps: Arc::default(),
+            #[cfg(test)]
+            pause_before_read: Mutex::default(),
         }
     }
 
@@ -585,6 +591,13 @@ impl Inbox {
                     // the refresh, and a page whose messages the refresh
                     // stored first adds nothing and ends empty.
                     let _ = over.wait_for(|over| *over).await;
+                }
+                #[cfg(test)]
+                {
+                    let pause = lock(&self.pause_before_read).take();
+                    if let Some(pause) = pause {
+                        pause.await;
+                    }
                 }
                 let page = self.sync.history_page(chat.clone(), cursor, limit).await?;
                 let mut rows = page.messages;
@@ -687,6 +700,13 @@ impl Inbox {
         }
         self.remote.read_chat(&session, &chat_id).await?;
         Ok(())
+    }
+
+    /// Makes the next older page wait for `pause` after its check for a
+    /// hole, before its read.
+    #[cfg(test)]
+    pub(crate) fn pause_before_read(&self, pause: impl Future<Output = ()> + Send + 'static) {
+        *lock(&self.pause_before_read) = Some(Box::pin(pause));
     }
 
     /// Returns once no head refresh of `chat` runs.

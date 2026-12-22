@@ -1012,6 +1012,60 @@ async fn a_page_the_store_fills_above_a_hole_does_not_wait_for_the_refresh() {
     assert_eq!(bares(&short), range(140, 160));
 }
 
+/// The note on #71 from M3-06b, in a race: the head refresh that the
+/// newest page starts stores its first page, and leaves a hole under it,
+/// after the page checked for a hole and before it reads the store. The
+/// page doesn't have the 50 messages above the hole and 50 under it: it
+/// waits for the refresh, then reads again.
+#[tokio::test]
+async fn the_newest_page_read_while_its_refresh_leaves_a_hole_waits_for_it() {
+    let h = Harness::start(Seed::Builtin).await;
+    let all = texts(CHAT, "M", 300, START_S - 1_000);
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    // The oldest 200 are stored: the newest 100 are two pages of the head.
+    h.store_history(&all[..200]).await;
+    let head_page = |offset: Option<u32>| {
+        move |asked: &Asked| {
+            matches!(asked, Asked::Chat { chat, query }
+                if chat == CHAT && query.timestamp_lte.is_none() && query.offset == offset)
+        }
+    };
+    let (first_held, first_release) = h.probe.hold(head_page(None));
+    let (checked, paused) = oneshot::channel();
+    let read = Arc::new(Notify::new());
+    {
+        let read = Arc::clone(&read);
+        h.inbox.pause_before_read(async move {
+            let _ = checked.send(());
+            read.notified().await;
+        });
+    }
+    let chat = h.chat(CHAT);
+    let h = Arc::new(h);
+    let page = {
+        let (h, chat) = (Arc::clone(&h), chat.clone());
+        tokio::spawn(async move { h.inbox.messages(chat, None, Direction::Older, 100).await })
+    };
+    // The page checked while the refresh waited for its first page.
+    within("the refresh asks", first_held).await.expect("held");
+    within("the page checks", paused).await.expect("paused");
+    // The refresh stores its first page, and waits for its second.
+    let (second_held, second_release) = h.probe.hold(head_page(Some(50)));
+    first_release.notify_one();
+    within("the refresh asks again", second_held)
+        .await
+        .expect("held");
+    read.notify_one();
+    second_release.notify_one();
+
+    let page = within("the newest page", page)
+        .await
+        .expect("ran")
+        .expect("a page");
+    let expected: Vec<String> = (200..300).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&page), expected);
+}
+
 // ---- Jumps (R4, R5) ----------------------------------------------------------
 
 /// AC3 (R4): around a middle message, `radius` on each side and the message
