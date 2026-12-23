@@ -154,14 +154,17 @@ pub(crate) fn chat_cursor(cursor: Cursor) -> Result<ChatCursor, BridgeError> {
     })
 }
 
-/// Where a thread page goes on, for Dart.
-pub(crate) fn message_cursor_dto(cursor: MessageCursor) -> Cursor {
+/// Where a thread page of `_chat` goes on, for Dart.
+pub(crate) fn message_cursor_dto(cursor: MessageCursor, _chat: &core::ChatRef) -> Cursor {
     let MessageCursor { ts, pk } = cursor;
     cursor_text(MESSAGE_CURSOR, ts, pk.get())
 }
 
-/// The core's thread cursor for the one Dart sends back.
-pub(crate) fn message_cursor(cursor: Cursor) -> Result<MessageCursor, BridgeError> {
+/// The core's thread cursor for the one Dart sends back with `_chat`.
+pub(crate) fn message_cursor(
+    cursor: Cursor,
+    _chat: &core::ChatRef,
+) -> Result<MessageCursor, BridgeError> {
     let (ts, pk) = cursor_parts(MESSAGE_CURSOR, &cursor)?;
     Ok(MessageCursor {
         ts,
@@ -271,8 +274,8 @@ fn preview(preview: Preview) -> PreviewDto {
     }
 }
 
-/// A thread page.
-pub(crate) fn message_page(page: inbox::MessagePage) -> MessagePage {
+/// A thread page of `chat`.
+pub(crate) fn message_page(page: inbox::MessagePage, chat: &core::ChatRef) -> MessagePage {
     let inbox::MessagePage {
         items,
         older,
@@ -280,8 +283,8 @@ pub(crate) fn message_page(page: inbox::MessagePage) -> MessagePage {
     } = page;
     MessagePage {
         items: items.into_iter().map(message).collect(),
-        older: older.map(message_cursor_dto),
-        newer: newer.map(message_cursor_dto),
+        older: older.map(|cursor| message_cursor_dto(cursor, chat)),
+        newer: newer.map(|cursor| message_cursor_dto(cursor, chat)),
     }
 }
 

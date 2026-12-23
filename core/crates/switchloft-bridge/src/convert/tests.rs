@@ -550,6 +550,14 @@ fn chat_row() -> ChatRow {
 }
 
 /// A message with every field set.
+/// The chat of [`message_view`].
+fn thread() -> core::ChatRef {
+    core::ChatRef {
+        session: key(),
+        chat_id: ChatId::parse("120363000000000001@g.us").expect("an id"),
+    }
+}
+
 fn message_view() -> MessageView {
     let id = "false_120363000000000001@g.us_3EB0AAAA_15550002222@c.us";
     let quoted = "true_120363000000000001@g.us_3EB0BBBB";
@@ -657,11 +665,14 @@ fn a_message_keeps_every_field() {
         ts: 1_767_139_200,
         pk: MessagePk::new(pk),
     };
-    let page = message_page(inbox::MessagePage {
-        items: vec![message_view()],
-        older: Some(cursor(42)),
-        newer: None,
-    });
+    let page = message_page(
+        inbox::MessagePage {
+            items: vec![message_view()],
+            older: Some(cursor(42)),
+            newer: None,
+        },
+        &thread(),
+    );
     let person = |id: &str, name: &str| PersonDto {
         id: id.to_owned(),
         display_name: name.to_owned(),
@@ -714,7 +725,8 @@ fn a_message_keeps_every_field() {
         }]
     );
     assert_eq!(page.newer, None);
-    assert_eq!(page.older.map(message_cursor), Some(Ok(cursor(42))));
+    let older = page.older.map(|older| message_cursor(older, &thread()));
+    assert_eq!(older, Some(Ok(cursor(42))));
 }
 
 /// The kinds, ticks, chat kinds, media states and directions have their
@@ -781,7 +793,8 @@ fn a_cursor_comes_back_as_it_went() {
             ts,
             pk: MessagePk::new(pk),
         };
-        assert_eq!(message_cursor(message_cursor_dto(message)), Ok(message));
+        let dto = message_cursor_dto(message, &thread());
+        assert_eq!(message_cursor(dto, &thread()), Ok(message));
     }
 }
 
@@ -794,10 +807,13 @@ fn a_cursor_that_is_not_one_is_invalid_input() {
         last_ts: 1,
         pk: ChatPk::new(2),
     });
-    let message = message_cursor_dto(MessageCursor {
-        ts: 1,
-        pk: MessagePk::new(2),
-    });
+    let message = message_cursor_dto(
+        MessageCursor {
+            ts: 1,
+            pk: MessagePk::new(2),
+        },
+        &thread(),
+    );
     assert_ne!(chat.value, message.value);
     let text = |value: &str| Cursor {
         value: value.to_owned(),
@@ -813,9 +829,46 @@ fn a_cursor_that_is_not_one_is_invalid_input() {
         let error = chat_cursor(bad.clone()).expect_err("not a chat cursor");
         assert_eq!(error.code, ErrorCode::InvalidInput, "{bad:?}");
     }
-    for bad in [text("m1:1:x"), text("m2:1:2"), chat] {
-        let error = message_cursor(bad.clone()).expect_err("not a message cursor");
+    // `m1:` is the format before a cursor named its chat (spec M3-08b, R2).
+    for bad in [text("m1:1:x"), text("m1:1:2"), text("m2:1:2"), chat] {
+        let error = message_cursor(bad.clone(), &thread()).expect_err("not a message cursor");
         assert_eq!(error.code, ErrorCode::InvalidInput, "{bad:?}");
+    }
+}
+
+/// Spec M3-08b, AC2 (R2): a thread cursor names its chat. With another
+/// chat, the same chat of another session, or of another server, it is
+/// `InvalidInput`, like a cursor of the wrong kind. With its own chat it
+/// comes back as it went, also when Dart names the chat in another form of
+/// the same id.
+#[test]
+fn a_message_cursor_of_another_chat_is_invalid_input() {
+    let chat = |server: &str, session: &str, id: &str| core::ChatRef {
+        session: SessionKey {
+            server: server.parse().expect("a ULID"),
+            name: session.to_owned(),
+        },
+        chat_id: ChatId::parse(id).expect("an id"),
+    };
+    let mine = chat(SERVER, "default", "15550001111@c.us");
+    let at = MessageCursor {
+        ts: 1_767_139_200,
+        pk: MessagePk::new(42),
+    };
+    let cursor = message_cursor_dto(at, &mine);
+    assert_eq!(message_cursor(cursor.clone(), &mine), Ok(at));
+    let same = chat(SERVER, "default", "15550001111@s.whatsapp.net");
+    assert_eq!(message_cursor(cursor.clone(), &same), Ok(at));
+
+    for other in [
+        chat(SERVER, "default", "15550002222@c.us"),
+        chat(SERVER, "default", "15550001111@lid"),
+        chat(SERVER, "work", "15550001111@c.us"),
+        chat("01JD2V6Q9ZKX3Y8B5N7M4P1R0V", "default", "15550001111@c.us"),
+    ] {
+        let error = message_cursor(cursor.clone(), &other).expect_err("of another chat");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{other:?}");
+        assert!(!error.message.contains("15550001111"), "{error:?}");
     }
 }
 
@@ -970,11 +1023,14 @@ fn nothing_that_goes_to_dart_has_a_field_for_a_key() {
             items: vec![chat_row()],
             next: None,
         })),
-        json_of(&message_page(inbox::MessagePage {
-            items: vec![message_view()],
-            older: None,
-            newer: None,
-        })),
+        json_of(&message_page(
+            inbox::MessagePage {
+                items: vec![message_view()],
+                older: None,
+                newer: None,
+            },
+            &thread(),
+        )),
         json_of(&UiEventBatch {
             events: vec![
                 UiEvent::ServerChanged(server(server_view(None))),

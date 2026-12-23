@@ -239,10 +239,12 @@ impl Core {
         limit: u32,
     ) -> Result<MessagePage, BridgeError> {
         let chat = convert::chat_ref(chat)?;
-        let cursor = cursor.map(convert::message_cursor).transpose()?;
+        let cursor = cursor
+            .map(|cursor| convert::message_cursor(cursor, &chat))
+            .transpose()?;
         let direction = convert::direction(direction);
-        let page = self.app.messages(chat, cursor, direction, limit).await?;
-        Ok(convert::message_page(page))
+        let page = self.app.messages(chat.clone(), cursor, direction, limit);
+        Ok(convert::message_page(page.await?, &chat))
     }
 
     pub(crate) async fn messages_around(
@@ -253,8 +255,8 @@ impl Core {
     ) -> Result<MessagePage, BridgeError> {
         let chat = convert::chat_ref(chat)?;
         let id = convert::message_id(msg, &chat)?;
-        let page = self.app.messages_around(chat, id, radius).await?;
-        Ok(convert::message_page(page))
+        let page = self.app.messages_around(chat.clone(), id, radius).await?;
+        Ok(convert::message_page(page, &chat))
     }
 
     pub(crate) async fn message_at_or_after(
