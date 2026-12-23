@@ -67,6 +67,8 @@ struct Cached {
     oldest: Option<MessageCursor>,
     /// Whether its history reached its start.
     at_start: bool,
+    /// Where its head refresh goes on.
+    head: Option<HeadCursor>,
 }
 
 impl Shared {
@@ -117,12 +119,14 @@ impl Shared {
                     at_start: cached.at_start && reaches_oldest_row,
                     messages: cached.rows,
                     incomplete: false,
+                    head: cached.head,
                 });
             }
             let incomplete = HistoryPage {
                 messages: cached.rows,
                 at_start: false,
                 incomplete: true,
+                head: cached.head,
             };
             if facts.unavailable.is_some() {
                 return Ok(incomplete);
@@ -308,8 +312,9 @@ impl Shared {
         Ok(counted.await?)
     }
 
-    /// The page from the store, with the chat's oldest stored message and
-    /// whether its history reached its start.
+    /// The page from the store, with the chat's oldest stored message,
+    /// whether its history reached its start, and where its head refresh
+    /// goes on, all read at once.
     async fn cached(
         &self,
         session: &SessionKey,
@@ -323,6 +328,7 @@ impl Shared {
                 rows: messages::older_than(conn, &session, &chat_id, before, limit)?,
                 oldest: messages::oldest(conn, &session, &chat_id)?,
                 at_start: chats::history_start_reached(conn, &session, &chat_id)?,
+                head: chats::head_cursor(conn, &session, &chat_id)?,
             })
         });
         Ok(cached.await?)
