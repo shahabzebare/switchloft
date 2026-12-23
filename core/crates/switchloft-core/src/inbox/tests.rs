@@ -642,8 +642,52 @@ async fn an_inbox_row_has_what_the_list_shows() {
     assert_eq!(layla.avatar_path, None);
 }
 
+/// R2: an inbox page has at most 200 chats, however many are asked for,
+/// and a cursor to the rest.
+#[tokio::test]
+async fn an_inbox_page_has_at_most_200_chats() {
+    let h = Harness::start(Seed::Builtin).await;
+    let key = h.session.clone();
+    h.store
+        .write(move |conn| {
+            for n in 0..205 {
+                let chat = Chat {
+                    session: key.clone(),
+                    chat_id: ChatId::parse(&format!("5555556{n:04}@c.us")).expect("an id"),
+                    name: None,
+                    avatar_media: None,
+                    last_msg_pk: None,
+                    last_ts: START_S - n,
+                    unread: 0,
+                    unread_mentions: 0,
+                    archived: false,
+                    pinned: false,
+                    muted_until: None,
+                    draft: None,
+                    raw_json: None,
+                };
+                chats::upsert(conn, &chat)?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("stores 205 chats");
+    let query = |cursor, limit| InboxQuery {
+        cursor,
+        limit,
+        ..InboxQuery::default()
+    };
+
+    let first = h.inbox.inbox(query(None, 500)).await.expect("a page");
+    assert_eq!(first.items.len(), 200, "R2's most");
+    assert!(first.next.is_some(), "more to come");
+    let rest = h.inbox.inbox(query(first.next, 500)).await.expect("a page");
+    assert_eq!(rest.items.len(), 5);
+    assert_eq!(rest.next, None);
+}
+
 /// R2: the query's filters and cursor reach the store: a limit of 2 pages
-/// the inbox, 0 counts as 1, and more than 200 is capped.
+/// the inbox, and 0 counts as 1.
 #[tokio::test]
 async fn the_inbox_pages_by_its_query() {
     let mut h = Harness::start(Seed::Builtin).await;
