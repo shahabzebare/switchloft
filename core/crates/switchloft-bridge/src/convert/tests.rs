@@ -549,7 +549,6 @@ fn chat_row() -> ChatRow {
     }
 }
 
-/// A message with every field set.
 /// The chat of [`message_view`].
 fn thread() -> core::ChatRef {
     core::ChatRef {
@@ -558,6 +557,7 @@ fn thread() -> core::ChatRef {
     }
 }
 
+/// A message with every field set.
 fn message_view() -> MessageView {
     let id = "false_120363000000000001@g.us_3EB0AAAA_15550002222@c.us";
     let quoted = "true_120363000000000001@g.us_3EB0BBBB";
