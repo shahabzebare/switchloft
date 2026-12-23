@@ -506,11 +506,11 @@ fn an_id_from_dart_that_is_not_one_is_invalid_input() {
 
 // ---- The inbox and its threads (spec M3-08) -----------------------------------------
 
+use proptest::prelude::*;
 use switchloft_core::inbox::{
     ChatKind, ChatRow, MediaInfo, MediaState, MessagePk, MessageView, Person, Preview, Quoted,
     ReactionCount,
 };
-use proptest::prelude::*;
 use switchloft_core::sync::kinds::MessageKind;
 use waha_types::Ack;
 

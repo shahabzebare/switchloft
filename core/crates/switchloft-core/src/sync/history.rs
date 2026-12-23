@@ -314,7 +314,8 @@ impl Shared {
 
     /// The page from the store, with the chat's oldest stored message,
     /// whether its history reached its start, and where its head refresh
-    /// goes on, all read at once.
+    /// goes on, read back to back in one store call. Each statement has its
+    /// own read transaction: it is not one snapshot.
     async fn cached(
         &self,
         session: &SessionKey,

@@ -475,7 +475,7 @@ struct Jump {
     cancelled: watch::Receiver<bool>,
 }
 
-/// What a jump reads of the store at once (R5).
+/// What a jump reads of the store in one store call (R5).
 struct JumpRead {
     /// The chat's first stored message at or after the jump's time.
     found: Option<StoredMessage>,
@@ -602,8 +602,8 @@ impl Inbox {
     /// to show. When a head refresh stopped short, a page from above where
     /// it stopped that the store can't fill above the hole first lets that
     /// refresh finish, so it doesn't page across the hole. The rows are
-    /// checked again once read, with where the refresh goes on read at the
-    /// same time: a refresh that runs meanwhile, such as the one this page
+    /// checked again once read, with where the refresh goes on, read in the
+    /// same store call: a refresh that runs meanwhile, such as the one this page
     /// started, can leave that hole just then, and the page then waits for
     /// it and reads again. A page waits for one refresh at most: when it
     /// fails, the page has what the store has.
@@ -647,10 +647,14 @@ impl Inbox {
                 paused(&self.pause_after_read).await;
                 // A refresh that runs can have stored a page above the
                 // stored messages since the check, and left the hole under
-                // it: the rows tell, with the head cursor read at the same
-                // time. One read later, a refresh that ended between the
-                // two would hide the hole the rows cross (spec M3-08b,
-                // R1). The newest page starts above them all.
+                // it: the rows tell, with the head cursor read right after
+                // them in the same store call (spec M3-08b, R1). Read after
+                // the page's await, a refresh that ended in between would
+                // hide the hole the rows cross. Each statement still has
+                // its own read transaction, so a refresh that ends between
+                // the two can hide it yet, as in `newer_rows` and `around`:
+                // a much smaller window. The newest page starts above them
+                // all.
                 let from = cursor.map_or(i64::MAX, |cursor| cursor.ts);
                 if !waited && spans_hole(page.head, Some(from), &page.messages) {
                     self.head_over(&chat).await;
@@ -849,7 +853,8 @@ impl Inbox {
         }))
     }
 
-    /// What a jump to `ts` reads of the store at once: see [`JumpRead`].
+    /// What a jump to `ts` reads of the store in one store call: see
+    /// [`JumpRead`].
     async fn jump_read(&self, chat: &ChatRef, ts: i64) -> Result<JumpRead, StoreError> {
         let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
         self.changes
