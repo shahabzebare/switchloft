@@ -55,7 +55,8 @@ final class SessionsState {
       : this;
 }
 
-/// [session] with the status of [event].
+/// [session] with the status of [event]. Its unread counts stay: a status
+/// change doesn't change them (spec M3-07).
 SessionDto _withStatus(SessionDto session, UiEvent_SessionStatus event) =>
     SessionDto(
       serverId: session.serverId,
@@ -68,9 +69,9 @@ SessionDto _withStatus(SessionDto session, UiEvent_SessionStatus event) =>
       metadata: session.metadata,
       color: session.color,
       lastActivityAt: session.lastActivityAt,
-      unreadChats: 0,
-      unreadMessages: 0,
-      unreadMentions: 0,
+      unreadChats: session.unreadChats,
+      unreadMessages: session.unreadMessages,
+      unreadMentions: session.unreadMentions,
     );
 
 /// The sessions of one server (`sessionsByServerProvider(serverId)`): the
