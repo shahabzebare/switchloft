@@ -216,6 +216,19 @@ impl MockHandle {
         self.state.emit(session, event, payload)
     }
 
+    /// Stores `message.any` payloads the way WAHA stores messages that came
+    /// while no socket was open: later REST calls return them, and no event
+    /// is sent (spec M3-06, AC2). They are stored in order, until one that
+    /// can't be.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::UnknownSession`] if no session has this name, and
+    /// [`MockError::InvalidMessage`] like [`MockHandle::emit`].
+    pub fn store_messages(&self, session: &str, messages: Vec<Value>) -> Result<(), MockError> {
+        self.state.store_messages(session, messages)
+    }
+
     /// The engine the mock pretends to run.
     pub fn engine(&self) -> Engine {
         self.state.engine

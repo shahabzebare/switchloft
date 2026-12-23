@@ -1,0 +1,325 @@
+//! Filling what the socket missed (spec M3-06, R4, R5; Plan §6.7; research
+//! receiving §7.3).
+//!
+//! The gap starts at the session's gap cursor: its last event when the
+//! socket opened or dropped, or where an earlier gap-fill stopped. A row
+//! without either starts at its last overview, and one without that too has
+//! nothing to start from: a gap-fill never asks from 0, which is every
+//! message the server has.
+//!
+//! - **NOWEB and GOWS** ([`Action::GapFillAllMessages`]): one query over every
+//!   chat, `chats/all/messages` from the cursor, oldest first, 100 at a time
+//!   by offset until a page is empty. The filter stays the same, so what
+//!   arrives meanwhile comes at the end and the offsets hold. The cursor
+//!   moves to each stored page's newest message, so a gap-fill that stops
+//!   goes on from there. A server without the `all` chat (404, 501) is filled
+//!   chat by chat instead, and the registry learns it (Plan §7: a 404 or 501
+//!   downgrades the action for that server at runtime), so its next
+//!   gap-fills go chat by chat at once. A 404 counts only once the session
+//!   answers the overview: then the route was missing, not the session. It
+//!   counts only on the first page of a gap-fill's first call, too: once the
+//!   route has served a page, a 404 or 501 is an error like any other, and
+//!   the gap stays open (spec M3-06b, R1).
+//! - **WEBJS and WPP**: the first overview page, stored with its time as
+//!   `last_overview_at`, then each chat whose `lastMessage` is newer than
+//!   its newest stored message, newest first, 50 at a time by offset until
+//!   a page is shorter, from that message (or from the cursor, whichever is
+//!   older). A chat with no stored message is filled from the cursor, and
+//!   so is one whose newest stored message is past the cursor: the socket
+//!   brought it after the gap.
+//!
+//! **Calls** (spec M3-06b, R1). Both page in calls of at most
+//! [`PAGES_PER_CALL`] pages, and store each page as it comes, in a batch of
+//! its own. A call of every chat that stops at the cap leaves the cursor at
+//! its newest stored message, and the next call asks from there: its offsets
+//! start at 0 again. One whose pages all had one time would ask for them
+//! again, so the gap-fill stops there instead ([`SyncError::Stalled`]). A
+//! call of one chat that stops at the cap gives the offset of its next page,
+//! and the next call goes on there, with the same filter.
+//!
+//! **The end.** A gap-fill that fills its gap closes it and goes `Live`. One
+//! that fails leaves the gap open and goes `Idle` (spec M3-06b, R4), and a
+//! `WORKING` status doesn't make the session `Live` till a gap-fill fills
+//! it: the next gap-fill, after a reconnect or a wake, goes on from the
+//! cursor.
+//!
+//! [`Action::GapFillAllMessages`]: crate::caps::Action::GapFillAllMessages
+
+use switchloft_store::repo::sync_state;
+use waha_api::{ApiError, ChatSummary, MessagesQuery, SortOrder};
+use waha_types::{ChatId, Engine, SessionKey};
+
+use crate::caps::{Action, Learned, SettingsLearnedStore};
+
+use super::engine::{
+    ALL_PAGE, Facts, PAGE, PAGES_PER_CALL, Paged, Shared, SyncError, SyncPhase, unix_s,
+};
+use super::ingest::Origin;
+use super::remote::RemoteError;
+
+impl Shared {
+    /// Fills the session's gap, then goes `Live`. The gap closes, unless the
+    /// fill failed or another gap opened meanwhile: then the next gap-fill
+    /// goes on from the cursor. One that failed goes `Idle`, not `Live`
+    /// (spec M3-06b, R4).
+    pub(super) async fn gap_fill(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+    ) -> Result<(), SyncError> {
+        let opened = {
+            let _gaps = self.gaps.lock().await;
+            self.enter(session, SyncPhase::GapFill).await;
+            let key = session.clone();
+            self.changes
+                .write(move |conn| Ok((sync_state::open_gap(conn, &key)?, Vec::new())))
+                .await
+        };
+        let filled = match opened {
+            // No row: the session's rows went with its account meanwhile.
+            Ok(None) => Ok(()),
+            Ok(Some(cursor)) => {
+                let overview = facts
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.last_overview_at);
+                match cursor.or(overview) {
+                    Some(from) if facts.all_messages => {
+                        self.fill_every_chat(session, facts, from).await
+                    }
+                    Some(from) => self.fill_by_chat(session, facts, from).await,
+                    None => {
+                        tracing::debug!(server = %session.server, session = %session.name, "a gap without a start was not filled");
+                        Ok(())
+                    }
+                }
+            }
+            Err(error) => Err(error.into()),
+        };
+        let _gaps = self.gaps.lock().await;
+        let reopened = self
+            .machines()
+            .get_mut(session)
+            .is_some_and(|machine| std::mem::take(&mut machine.reopened));
+        let closed = if filled.is_ok() && !reopened {
+            let key = session.clone();
+            self.changes
+                .write(move |conn| {
+                    sync_state::set_gap_fill_cursor(conn, &key, None)?;
+                    Ok(((), Vec::new()))
+                })
+                .await
+                .map_err(SyncError::from)
+        } else {
+            Ok(())
+        };
+        let ended = filled.and(closed);
+        if let Some(machine) = self.machines().get_mut(session) {
+            machine.gap_failed = ended.is_err();
+        }
+        let phase = if ended.is_ok() {
+            SyncPhase::Live
+        } else {
+            SyncPhase::Idle
+        };
+        self.enter(session, phase).await;
+        ended
+    }
+
+    /// Every chat at once, from `from` (NOWEB, GOWS): [`Shared::fill_all`]
+    /// until its pages are all in, each call from the cursor the last one
+    /// left. The last progress event says how many messages came.
+    async fn fill_every_chat(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+        from: i64,
+    ) -> Result<(), SyncError> {
+        let (mut from, mut done, mut first) = (from, 0, true);
+        loop {
+            let paged = self
+                .fill_all(session, facts, from, &mut done, first)
+                .await?;
+            first = false;
+            match paged {
+                Paged::Done => break,
+                Paged::More(cursor) if cursor > from => from = cursor,
+                Paged::More(_) => {
+                    tracing::debug!(server = %session.server, session = %session.name, "a call's pages all had one time");
+                    return Err(SyncError::Stalled);
+                }
+            }
+        }
+        if done > 0 {
+            self.progress(session, done, done).await;
+        }
+        Ok(())
+    }
+
+    /// One call of [`Shared::fill_every_chat`]: at most [`PAGES_PER_CALL`]
+    /// pages of every chat from `from`, oldest first, each stored as it
+    /// comes (spec M3-06b, R1). The gap cursor moves to each stored page's
+    /// newest message. Returns that cursor when it stopped at the cap, for
+    /// the next call to ask from. `done` counts the messages that came.
+    /// Only the `first` call of a gap-fill falls back to chat by chat on a
+    /// 404 or 501 to its first page.
+    pub(super) async fn fill_all(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+        from: i64,
+        done: &mut usize,
+        first: bool,
+    ) -> Result<Paged<i64>, SyncError> {
+        let mut cursor = from;
+        for offset in (0..PAGES_PER_CALL).map(|page| page * ALL_PAGE) {
+            let page = match self
+                .remote
+                .all_messages(session, from, ALL_PAGE, offset)
+                .await
+            {
+                Ok(page) => page,
+                // Not on a later call: the route served its pages (R1).
+                Err(RemoteError::Api(ApiError::NotFound { .. } | ApiError::Unsupported { .. }))
+                    if first && offset == 0 =>
+                {
+                    tracing::debug!(server = %session.server, session = %session.name, "no all chat: the gap fills chat by chat");
+                    // A session that answers the overview exists: the 404
+                    // was the route's.
+                    let rows = self.remote.overview(session, PAGE, 0).await?;
+                    self.learn_no_all_chat(session, facts).await;
+                    self.fill_from_overview(session, facts, from, rows).await?;
+                    return Ok(Paged::Done);
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let Some(reached) = page.iter().map(|message| message.timestamp).max() else {
+                return Ok(Paged::Done);
+            };
+            *done += page.len();
+            self.ingest
+                .page(session.clone(), facts.engine, Origin::GapFill, page)
+                .await?;
+            cursor = cursor.max(reached);
+            let (key, stored) = (session.clone(), cursor);
+            self.changes
+                .write(move |conn| {
+                    sync_state::set_gap_fill_cursor(conn, &key, Some(stored))?;
+                    Ok(((), Vec::new()))
+                })
+                .await?;
+            self.progress(session, *done, 0).await;
+        }
+        Ok(Paged::More(cursor))
+    }
+
+    /// Records that the session's server has no `all` chat. A save that
+    /// fails still holds for this run.
+    async fn learn_no_all_chat(&self, session: &SessionKey, facts: &Facts) {
+        let learned = SettingsLearnedStore::new(self.changes.store.clone());
+        let saved = self
+            .caps
+            .learn(
+                &learned,
+                &facts.server,
+                Action::GapFillAllMessages,
+                Learned::Unsupported,
+            )
+            .await;
+        if let Err(error) = saved {
+            tracing::warn!(server = %session.server, %error, "that the server has no all chat was not saved");
+        }
+    }
+
+    /// Chat by chat, from the first overview page (WEBJS, WPP).
+    async fn fill_by_chat(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+        from: i64,
+    ) -> Result<(), SyncError> {
+        let rows = self.remote.overview(session, PAGE, 0).await?;
+        self.fill_from_overview(session, facts, from, rows).await
+    }
+
+    /// [`Shared::fill_by_chat`] once the first overview page is in. The
+    /// page is stored, and so is when the chat list was paged. Each chat
+    /// that is behind fills in calls of [`Shared::newest_since`], each
+    /// from where the last one stopped.
+    async fn fill_from_overview(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+        from: i64,
+        rows: Vec<ChatSummary>,
+    ) -> Result<(), SyncError> {
+        let heads = self.store_overview(session, rows).await?;
+        let (key, now) = (session.clone(), unix_s(&*self.clock));
+        self.changes
+            .write(move |conn| {
+                sync_state::set_last_overview_at(conn, &key, now)?;
+                Ok(((), Vec::new()))
+            })
+            .await?;
+        let behind: Vec<(ChatId, i64)> = heads
+            .into_iter()
+            .filter_map(|head| {
+                let newest = head.last_message_ts?;
+                let cached = head.cached_ts;
+                let since = if cached == 0 { from } else { cached.min(from) };
+                let is_behind = newest > cached || cached > from;
+                (is_behind && newest >= since).then_some((head.chat, since))
+            })
+            .collect();
+        let total = behind.len();
+        self.progress(session, 0, total).await;
+        for (done, (chat, since)) in behind.iter().enumerate() {
+            let mut offset = 0;
+            while let Paged::More(next) = self
+                .newest_since(session, facts.engine, chat, *since, offset)
+                .await?
+            {
+                offset = next;
+            }
+            self.progress(session, done + 1, total).await;
+        }
+        Ok(())
+    }
+
+    /// One call for the messages of the chat sent at or after `since`,
+    /// newest first: at most [`PAGES_PER_CALL`] pages from `offset`, until
+    /// one is shorter (spec M3-06b, R1). Each page is stored as it comes,
+    /// in a batch of its own: a gap-fill that stops after it leaves its gap
+    /// open, and the next one fills the chat from the cursor again. Returns
+    /// the offset of the next page when it stopped at the cap.
+    pub(super) async fn newest_since(
+        &self,
+        session: &SessionKey,
+        engine: Engine,
+        chat: &ChatId,
+        since: i64,
+        offset: u32,
+    ) -> Result<Paged<u32>, SyncError> {
+        let mut offset = offset;
+        for _ in 0..PAGES_PER_CALL {
+            let query = MessagesQuery {
+                offset: (offset > 0).then_some(offset),
+                sort_order: Some(SortOrder::Desc),
+                timestamp_gte: Some(since),
+                ..MessagesQuery::new(PAGE)
+            };
+            let page = self.remote.chat_messages(session, chat, query).await?;
+            let count = page.len();
+            if count > 0 {
+                self.ingest
+                    .page(session.clone(), engine, Origin::GapFill, page)
+                    .await?;
+            }
+            offset += PAGE;
+            if count < PAGE as usize {
+                return Ok(Paged::Done);
+            }
+        }
+        Ok(Paged::More(offset))
+    }
+}

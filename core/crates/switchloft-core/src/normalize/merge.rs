@@ -45,12 +45,19 @@ impl MergeOutcome {
 /// The pairs worth a write: those the store doesn't have, or has while a
 /// thread is still filed under the `@lid`. Pairs that contradict the
 /// session's own account are left out.
+///
+/// A session that was deleted, and that nothing has brought back since,
+/// learns none (spec M2-03b, R1): what named them came late. [`learn`]
+/// checks this again in its write.
 pub(super) fn news(
     conn: &ReadConn<'_>,
     session: &SessionKey,
     pairs: &[(ChatId, ChatId)],
     source: AliasSource,
 ) -> Result<Vec<(ChatId, ChatId)>, StoreError> {
+    if sessions::is_deleted(conn, session)? {
+        return Ok(Vec::new());
+    }
     let mut news = Vec::new();
     for (lid, pn) in pairs {
         let settled = aliases::canonical(conn, session, lid)? == *pn
@@ -136,6 +143,9 @@ mod tests {
             config_hash: None,
             color: None,
             last_activity_at: None,
+            me_jid: None,
+            assigned_worker: None,
+            me_restrictions_json: None,
         }
     }
 
@@ -228,5 +238,65 @@ mod tests {
             .expect("reads");
         assert_eq!(canonical, id("100000000000077@lid"));
         assert!(chat.is_some(), "the stranger keeps their chat");
+    }
+
+    /// Spec M2-03b, R1 and R2: a pair that was checked before a Delete of
+    /// the session and is written after it is not learned. The write checks
+    /// again, and a deleted session learns no pair that came for it late.
+    #[tokio::test]
+    async fn a_pair_of_a_session_deleted_before_the_write_is_not_learned() {
+        let session = SessionKey {
+            server: ServerId::new(),
+            name: "default".to_owned(),
+        };
+        let name = format!("switchloft-core-merge-deleted-{}", session.server);
+        let dir = TempDir(std::env::temp_dir().join(name));
+        std::fs::create_dir_all(&dir.0).expect("creates the temp folder");
+        let store = Store::open(&dir.0).await.expect("opens");
+        let server = Server {
+            id: session.server,
+            name: "Test".to_owned(),
+            base_url: "http://localhost:3000".to_owned(),
+            engine: Engine::Gows,
+            version: None,
+            tier: Tier::Core,
+            worker_id: None,
+            key_ref: None,
+            key_scope: None,
+            tls_mode: None,
+            insecure_http: false,
+            ssh_profile_id: None,
+            last_seen_at: None,
+        };
+        store
+            .write(move |conn| servers::insert(conn, &server))
+            .await
+            .expect("stores the server");
+        let lid = id("100000000000022@lid");
+        let pairs = vec![(lid.clone(), id("15550002222@c.us"))];
+
+        let key = session.clone();
+        let checked = store
+            .read(move |conn| news(conn, &key, &pairs, AliasSource::Payload))
+            .await
+            .expect("checks");
+        assert_eq!(checked.len(), 1, "the session is there yet");
+        let key = session.clone();
+        store
+            .write(move |conn| sessions::mark_deleted(conn, &key, 1))
+            .await
+            .expect("deletes the session");
+        let key = session.clone();
+        let outcomes = store
+            .write(move |conn| learn(conn, &key, &checked, AliasSource::Payload))
+            .await
+            .expect("checks again");
+
+        assert_eq!(outcomes, []);
+        let canonical = store
+            .read(move |conn| aliases::canonical(conn, &session, &lid))
+            .await
+            .expect("reads");
+        assert_eq!(canonical, id("100000000000022@lid"), "nothing learned");
     }
 }

@@ -102,3 +102,52 @@ final class CoreStartErrorProvider
 }
 
 String _$coreStartErrorHash() => r'aeb6ecfb76bbc59ba0305b09a783b17db2b4cfc5';
+
+/// What the core said about itself when it started (its versions), or null
+/// when it didn't start. `runSwitchloft` sets it.
+
+@ProviderFor(appInfo)
+final appInfoProvider = AppInfoProvider._();
+
+/// What the core said about itself when it started (its versions), or null
+/// when it didn't start. `runSwitchloft` sets it.
+
+final class AppInfoProvider
+    extends $FunctionalProvider<AppInfo?, AppInfo?, AppInfo?>
+    with $Provider<AppInfo?> {
+  /// What the core said about itself when it started (its versions), or null
+  /// when it didn't start. `runSwitchloft` sets it.
+  AppInfoProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'appInfoProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$appInfoHash();
+
+  @$internal
+  @override
+  $ProviderElement<AppInfo?> $createElement($ProviderPointer pointer) =>
+      $ProviderElement(pointer);
+
+  @override
+  AppInfo? create(Ref ref) {
+    return appInfo(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(AppInfo? value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<AppInfo?>(value),
+    );
+  }
+}
+
+String _$appInfoHash() => r'74b97b250a0710d06528a20e4b3e9a7015ebfba3';

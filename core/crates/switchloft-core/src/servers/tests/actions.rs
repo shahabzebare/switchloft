@@ -3,13 +3,15 @@
 //! `sessions/tests.rs`.
 
 use serde_json::Value;
+use switchloft_store::repo::chats::{self, ChatFilter};
+use switchloft_store::repo::status_history::{self, StatusChange};
 use waha_api::{ApiKey as RestKey, ClientConfig as RestConfig, WahaClient as Rest};
 use waha_mock::RequestRecord;
 use waha_types::{SessionKey, WahaVersion};
 
 use super::*;
 use crate::caps::Reason;
-use crate::sessions::{ActionError, SessionAction};
+use crate::sessions::{ActionError, SessionAction, SessionDetail};
 
 impl App {
     /// Does `action` to the session `name` of `server`.
@@ -39,6 +41,31 @@ impl App {
     async fn can(&self, server: ServerId, action: Action) -> Capability {
         let facts = ServerFacts::of(&self.row(server).await);
         self.caps.can(&facts, None, action)
+    }
+
+    /// The stored row of a session, its status history, its detail and the
+    /// names of its chats.
+    async fn stored(
+        &self,
+        session: &SessionKey,
+    ) -> (
+        Option<Session>,
+        Vec<StatusChange>,
+        Option<SessionDetail>,
+        Vec<String>,
+    ) {
+        let session = session.clone();
+        let reading = self.store.read(move |conn| {
+            let filter = ChatFilter::Session(session.clone());
+            let chats = chats::page(conn, &filter, None, 100)?.items;
+            Ok((
+                sessions_repo::get(conn, &session)?,
+                status_history::newest(conn, &session, usize::MAX)?,
+                sessions::detail(conn, &session)?,
+                chats.into_iter().filter_map(|c| c.chat.name).collect(),
+            ))
+        });
+        reading.await.expect("reads")
     }
 }
 
@@ -422,4 +449,45 @@ async fn a_server_whose_socket_task_has_stopped_sends_nothing() {
     assert_eq!(changes_since(&mock, before), []);
     let session = key(server.id, SESSION);
     assert_eq!(app.servers.started_action(&session), None);
+}
+
+/// Spec M2-03, AC2 (R5): after a Delete, the store has nothing of the session
+/// to read: no row, no status history, no detail and no chat. The UI hears
+/// once that it is gone, and the STOPPED the server sends as it deletes a
+/// running session brings nothing back.
+#[tokio::test]
+async fn a_deleted_session_leaves_nothing_and_the_ui_hears_it_once() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let server = app.connected(&mock).await;
+    app.settle(&mock, server.id).await;
+    let session = key(server.id, SESSION);
+    let chat = crate::sessions::tests::chat_named(session.clone(), "mine");
+    let storing = app.store.write(move |conn| chats::upsert(conn, &chat));
+    storing.await.expect("stores a chat");
+    let (row, history, detail, chats) = app.stored(&session).await;
+    assert!(row.is_some() && detail.is_some());
+    assert_eq!(chats, ["mine"]);
+    assert!(
+        history.len() >= 2,
+        "the first list and the event: {history:?}"
+    );
+    app.told();
+
+    app.act(server.id, SESSION, SessionAction::Delete)
+        .await
+        .expect("deleted");
+    let marker = json!({ "id": ENGLISH_CHAT });
+    let id = mock
+        .emit(STOPPED_SESSION, "presence.update", marker)
+        .expect("emit");
+    app.handled(&id).await;
+
+    let (row, history, detail, chats) = app.stored(&session).await;
+    assert_eq!((row, history, detail), (None, Vec::new(), None));
+    assert_eq!(chats, [""; 0]);
+    let removed = UiEvent::SessionRemoved { session };
+    let told = app.told();
+    let removals = told.iter().filter(|event| **event == removed).count();
+    assert_eq!(removals, 1, "{told:?}");
 }

@@ -1,0 +1,82 @@
+Switchloft
+Copyright 2026 The Switchloft Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Switchloft is an independent open-source project. It is not affiliated with,
+endorsed by or sponsored by WhatsApp, Meta or devlike.pro.
+
+Third-party components
+======================
+
+Each pull request that adds a dependency, font or bundled asset adds a row here.
+"How it is used" is one of: linked, bundled, dynamically loaded.
+
+| Component | Version | License | How it is used | Source URL |
+|---|---|---|---|---|
+| Inter (400, 500, 600, 700) | 4.001 | SIL OFL 1.1 | bundled (app/assets/fonts) | https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/inter |
+| Noto Sans Arabic (400, 500, 700) | 2.012 | SIL OFL 1.1 | bundled (app/assets/fonts) | https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/notosansarabic |
+| JetBrains Mono (400) | 2.211 | SIL OFL 1.1 | bundled (app/assets/fonts) | https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/jetbrainsmono |
+| Bricolage Grotesque (800) | 1.001 | SIL OFL 1.1 | bundled (app/assets/fonts) | https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/bricolagegrotesque |
+| Noto Color Emoji, flags only, bitmap (CBDT) build (`NotoColorEmoji-flagsonly.ttf`) | 2.057 | SIL OFL 1.1 (app/assets/fonts/NotoColorEmoji/OFL.txt) | bundled (app/assets/fonts) | https://github.com/googlefonts/noto-emoji/tree/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/2D/fonts |
+| Noto Color Emoji, vector (COLRv1) build cut to flags only (`Noto-COLRv1-flags.ttf`, by tools/fonts/build_emoji_flags.py) | 2.057 | SIL OFL 1.1 (app/assets/fonts/NotoColorEmoji/OFL.txt) | bundled (app/assets/fonts) | https://github.com/googlefonts/noto-emoji/tree/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e/2D/fonts |
+| Unicode Character Database: DerivedBidiClass.txt (strong bidi ranges, generated into app/lib/core/text/text_direction_table.g.dart) | 18.0.0 | Unicode License v3 (app/lib/core/text/UNICODE-LICENSE.txt) | bundled (generated table) | https://www.unicode.org/Public/18.0.0/ucd/extracted/DerivedBidiClass.txt |
+| Flutter engine and framework | 3.50.1 | BSD-3-Clause | linked | https://github.com/flutter/flutter |
+| material_ui (Dart) | 1.11.1 | BSD-3-Clause | linked | https://github.com/flutter/packages/tree/main/packages/material_ui |
+| cupertino_ui (Dart, via material_ui) | 1.1.7 | BSD-3-Clause | linked | https://github.com/flutter/packages |
+| window_manager (Dart + native plugin) | 0.7.1 | MIT | linked | https://github.com/leanflutter/window_manager |
+| url_launcher (Dart + native plugins: url_launcher_macos 3.2.6, url_launcher_windows 3.1.6, url_launcher_linux 3.2.3; with url_launcher_platform_interface 2.3.2 and plugin_platform_interface 2.1.8) | 6.3.3 | BSD-3-Clause | linked | https://github.com/flutter/packages/tree/main/packages/url_launcher |
+| nativeapi, nativeapi_flutter, cnativeapi (Dart + native C++ library, via window_manager) | 0.6.2 | MIT | linked | https://github.com/libnativeapi/nativeapi |
+| flutter_rust_bridge (Rust crate and Dart package) | 2.13.0 | MIT | linked | https://github.com/fzyzcjy/flutter_rust_bridge |
+| Cargokit (build glue in app/rust_builder/cargokit, with a local patch) | as shipped by flutter_rust_bridge 2.13.0 | MIT | build tool, not shipped | https://github.com/irondash/cargokit |
+| freezed_annotation (Dart), with json_annotation 4.12.0 (BSD-3-Clause) | 3.1.0 | MIT | linked | https://github.com/rrousselGit/freezed |
+| freezed (Dart; writes the sealed classes for bridge enums that carry data) | 4.0.3 | MIT | build tool, not shipped | https://github.com/rrousselGit/freezed |
+| build_runner (Dart; runs freezed and riverpod_generator) | 2.17.2 | BSD-3-Clause | build tool, not shipped | https://github.com/dart-lang/build |
+| go_router (Dart; the shell's routes), with logging 1.3.0 (BSD-3-Clause) | 18.1.4 | BSD-3-Clause | linked | https://github.com/flutter/packages/tree/main/packages/go_router |
+| flutter_riverpod (Dart; app state), with riverpod 3.5.0 (MIT), state_notifier 1.0.0 (MIT) and uuid 4.7.0 (MIT) | 3.5.0 | MIT | linked | https://github.com/rrousselGit/riverpod |
+| riverpod_annotation (Dart) | 4.0.8 | MIT | linked | https://github.com/rrousselGit/riverpod |
+| riverpod_generator (Dart; writes the Riverpod providers, run by build_runner), with riverpod_analyzer_utils 1.0.0 (MIT) | 4.0.10 | MIT | build tool, not shipped | https://github.com/rrousselGit/riverpod |
+| flutter_localizations (Dart, from the Flutter SDK; Material, Cupertino and widget strings and text direction for Arabic and English) | 3.50.1 (SDK) | BSD-3-Clause | linked | https://github.com/flutter/flutter/tree/master/packages/flutter_localizations |
+| intl (Dart; the app's localized strings and plurals, through gen-l10n), with clock 1.1.3 (Apache-2.0) and path 1.9.1 (BSD-3-Clause) | 0.20.3 | BSD-3-Clause | linked | https://github.com/dart-lang/i18n/tree/main/pkgs/intl |
+| tokio (Rust crate) | 1.54.1 | MIT | linked | https://github.com/tokio-rs/tokio |
+| serde (Rust crate) | 1.0.229 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws, switchloft-bridge, thread spike code; also waha-mock) | https://github.com/serde-rs/serde |
+| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws, switchloft-store, switchloft-core caps, switchloft-bridge settings and thread spike code; switchloft-sys secrets file, Linux only; also waha-mock) | https://github.com/serde-rs/json |
+| thiserror (Rust crate) | 2.0.21 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws, switchloft-store, switchloft-core caps and normalize errors, switchloft-sys logging and secrets errors; also waha-mock) | https://github.com/dtolnay/thiserror |
+| ulid (Rust crate) | 3.0.0 | MIT | linked (waha-types; also waha-mock) | https://github.com/dylanhart/ulid-rs |
+| tracing (Rust crate) | 0.1.44 | MIT | linked (waha-api debug logs; waha-ws; switchloft-core normalize; switchloft-sys logging and secrets; switchloft-bridge) | https://github.com/tokio-rs/tracing |
+| tracing-subscriber (Rust crate) | 0.3.23 | MIT | linked (switchloft-sys logging) | https://github.com/tokio-rs/tracing |
+| tracing-appender (Rust crate) | 0.2.5 | MIT | linked (switchloft-sys logging) | https://github.com/tokio-rs/tracing |
+| rusqlite (Rust crate, `bundled` and `cache` features; switchloft-store) | 0.43.0 | MIT | linked | https://github.com/rusqlite/rusqlite |
+| libsqlite3-sys (Rust crate, via rusqlite; compiles the bundled SQLite) | 0.40.0 | MIT | linked | https://github.com/rusqlite/rusqlite/tree/master/libsqlite3-sys |
+| SQLite (C library, bundled by libsqlite3-sys) | 3.54.1 | Public domain | linked (compiled in) | https://sqlite.org/copyright.html |
+| rusqlite_migration (Rust crate; switchloft-store) | 2.9.0 | Apache-2.0 | linked | https://github.com/cljoly/rusqlite_migration |
+| unicode-normalization (Rust crate, no default features; switchloft-store search) | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | linked (switchloft-store) | https://github.com/unicode-rs/unicode-normalization |
+| tinyvec (Rust crate, via unicode-normalization; switchloft-store) | 1.13.3 | Zlib OR Apache-2.0 OR MIT | linked (switchloft-store) | https://github.com/Lokathor/tinyvec |
+| axum (Rust crate, waha-mock only) | 0.8.9 | MIT | dev tool (waha-mock), not shipped | https://github.com/tokio-rs/axum |
+| insta (Rust crate, tests only) | 1.49.0 | Apache-2.0 | tests only, not shipped | https://github.com/mitsuhiko/insta |
+| proptest (Rust crate, tests only) | 1.12.0 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/proptest-rs/proptest |
+| toml (Rust crate, `parse` and `serde` features, with serde_spanned 1.1.3; the contract test's list of known gaps) | 1.2.3 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/toml-rs/toml |
+| reqwest (Rust crate, `json`, `query` and `rustls` features) | 0.13.5 | MIT OR Apache-2.0 | linked (waha-api); also waha-mock tests and the waha-ws fixture recorder (dev tool, not shipped) | https://github.com/seanmonstar/reqwest |
+| tokio-tungstenite (Rust crate, `connect` and `rustls-tls-native-roots` features; waha-ws), with tungstenite 0.30.0 (MIT OR Apache-2.0) | 0.30.0 | MIT | linked (waha-ws); also waha-mock tests | https://github.com/snapview/tokio-tungstenite |
+| rustls (Rust crate, `std`, `tls12` and `aws_lc_rs` features; waha-ws), with tokio-rustls 0.26.6 (MIT OR Apache-2.0), rustls-webpki 0.103.17 (ISC) and rustls-pki-types 1.16.0 (MIT OR Apache-2.0) | 0.23.46 | Apache-2.0 OR ISC OR MIT | linked (waha-api, waha-ws) | https://github.com/rustls/rustls |
+| rustls-platform-verifier (Rust crate; waha-ws checks server certificates against the OS trust store), with rustls-native-certs 0.8.5 (loads the roots on Linux; also a dependency of tokio-tungstenite's feature, which waha-ws never lets load them; Apache-2.0 OR ISC OR MIT), openssl-probe 0.2.2 (Linux, finds the certificate files only, no OpenSSL is linked; MIT OR Apache-2.0), security-framework 3.7.0 (macOS; MIT OR Apache-2.0) and schannel 0.1.30 (Windows; MIT) | 0.7.1 | MIT OR Apache-2.0 | linked (waha-api, waha-ws) | https://github.com/rustls/rustls-platform-verifier |
+| aws-lc-rs (Rust crate; the rustls crypto provider) | 1.19.0 | ISC AND (Apache-2.0 OR ISC) | linked (waha-api, waha-ws) | https://github.com/aws/aws-lc-rs |
+| aws-lc-sys (Rust crate, via aws-lc-rs; compiles the AWS-LC C library) | 0.47.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | linked (waha-api, waha-ws) | https://github.com/aws/aws-lc-rs/tree/main/aws-lc-sys |
+| AWS-LC (C library, compiled in by aws-lc-sys 0.47.0) | 0.47.0 (aws-lc-sys) | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | linked (compiled in) | https://github.com/aws/aws-lc |
+| backon (Rust crate; waha-api GET retries) | 1.6.0 | Apache-2.0 | linked (waha-api) | https://github.com/Xuanwo/backon |
+| wiremock (Rust crate, tests only) | 0.6.5 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/LukeMathWalker/wiremock-rs |
+| log (Rust crate; waha-ws pins it with `max_level_debug` and `release_max_level_debug`, so trace records are compiled out) | 0.4.35 | MIT OR Apache-2.0 | linked (waha-ws; tungstenite and rustls log through it) | https://github.com/rust-lang/log |
+| futures-util (Rust crate, `sink` feature) | 0.3.34 | MIT OR Apache-2.0 | linked (waha-ws); also tests | https://github.com/rust-lang/futures-rs |
+| image (Rust crate, JPEG only; waha-mock fixtures, thread spike image sizes) | 0.25.10 | MIT OR Apache-2.0 | linked (switchloft-bridge, spike code that #73 removes); dev tool in waha-mock | https://github.com/image-rs/image |
+| sha2 (Rust crate) | 0.11.2 | MIT OR Apache-2.0 | linked (switchloft-core; also its contract test and waha-mock fixtures) | https://github.com/RustCrypto/hashes |
+| keyring (Rust crate, feature v1; switchloft-sys secrets) with its platform stores apple-native-keyring-store 1.0.3, windows-native-keyring-store 1.1.0 and zbus-secret-service-keyring-store 1.0.1 (Linux, via secret-service 5.2.0 and zbus 5.19.0, MIT) | 4.2.0 | MIT OR Apache-2.0 | linked (switchloft-sys) | https://github.com/open-source-cooperative/keyring-rs |
+| keyring-core (Rust crate; switchloft-sys secrets) | 1.1.0 | MIT OR Apache-2.0 | linked (switchloft-sys) | https://github.com/open-source-cooperative/keyring-core |
+| argon2 (Rust crate; switchloft-sys secrets file) | 0.6.0 | MIT OR Apache-2.0 | linked (switchloft-sys, Linux only) | https://github.com/RustCrypto/password-hashes |
+| chacha20poly1305 (Rust crate; switchloft-sys secrets file) | 0.11.0 | Apache-2.0 OR MIT | linked (switchloft-sys, Linux only) | https://github.com/RustCrypto/AEADs |
+| getrandom (Rust crate; switchloft-sys secrets file, and the time shift of the waha-ws fixture recorder) | 0.4.3 | MIT OR Apache-2.0 | linked (switchloft-sys, Linux only); also the waha-ws fixture recorder (dev tool, not shipped) | https://github.com/rust-random/getrandom |
+| zeroize (Rust crate; switchloft-sys secrets) | 1.9.2 | Apache-2.0 OR MIT | linked (switchloft-sys) | https://github.com/RustCrypto/utils |
+| WAHA OpenAPI document (`tools/openapi/2026.11.1.json`, unmodified), from the source of WAHA's docs site | 2026.11.1 | Apache-2.0 (WAHA, whose server generates it) | tests only, not shipped | https://github.com/devlikeapro/waha-docs/blob/d8082c090b5b4633bb9edd6678284faabab88a88/static/swagger/openapi.json |
+
+Indirect Rust crates (for example those flutter_rust_bridge pulls in) are not
+listed one by one yet. A generated third-party license list is decided with the
+release builds (spec M2-15, issue #58).

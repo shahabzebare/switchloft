@@ -204,7 +204,11 @@ void main() {
   });
 
   group('the placeholders (R3)', () {
-    for (final destination in AppDestination.values) {
+    // Settings has its sections since M1-19 (#39): settings_screen_test.
+    final placeholders = AppDestination.values.where(
+      (destination) => destination != AppDestination.settings,
+    );
+    for (final destination in placeholders) {
       testWidgets('${destination.name} shows an empty state', (tester) async {
         final container = await pumpSwitchloft(tester);
         container.read(routerProvider).go(destination.path);

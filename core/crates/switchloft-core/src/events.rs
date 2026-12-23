@@ -9,20 +9,26 @@
 //! [`Normalizer`](crate::normalize::Normalizer) and
 //! [`Ingest`](crate::sync::ingest::Ingest), and reads the other end.
 
-use std::fmt;
-use std::sync::Arc;
+#[cfg(test)]
+mod tests;
 
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use switchloft_store::repo::chats::{self, UnreadTotals};
 use switchloft_store::repo::sessions::Session;
-use switchloft_store::{Store, StoreError, WriteConn};
-use tokio::sync::{RwLock, mpsc};
+use switchloft_store::{ReadConn, Store, StoreError, WriteConn};
+use tokio::sync::{RwLock, mpsc, oneshot};
 use tracing::Instrument;
 use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
 
 pub use switchloft_store::repo::chats::StoredChat;
 pub use switchloft_store::repo::messages::StoredMessage;
+pub use switchloft_store::repo::reactions::Reaction;
 pub use switchloft_store::repo::servers::Server;
 
 use crate::servers::ServerState;
+use crate::sync::SyncPhase;
 
 /// One chat of one session. A chat id alone doesn't name a chat: two
 /// sessions can talk to the same person.
@@ -53,9 +59,10 @@ pub enum UiEvent {
         /// The server as it is now.
         server: ServerView,
     },
-    /// This session is new, or more than its status changed. When it belongs to
-    /// another account than before, its chats are other ones now: a view that
-    /// shows them reads them again (spec M1-15b, R2).
+    /// This session is new, more than its status changed, or its unread
+    /// totals changed (spec M3-07, R6). When it belongs to another account
+    /// than before, its chats are other ones now: a view that shows them reads
+    /// them again (spec M1-15b, R2).
     SessionUpsert {
         /// The session as it is stored now, its status included.
         session: SessionView,
@@ -89,6 +96,33 @@ pub enum UiEvent {
     MessagesUpsert {
         /// The messages as they are stored now.
         messages: Vec<StoredMessage>,
+    },
+    /// This message's ticks, text, deletion, reactions or group receipts
+    /// changed (spec M3-05, R10). A burst for one message within ingest's
+    /// batch window is one of these.
+    MessagePatch {
+        /// The message as it is stored now.
+        message: StoredMessage,
+        /// Its reactions, as [`reactions::list`] gives them.
+        ///
+        /// [`reactions::list`]: switchloft_store::repo::reactions::list
+        reactions: Vec<Reaction>,
+    },
+    /// How this session's sync goes (spec M3-06, R8): sent when its phase
+    /// changes, and within a phase at most every 250 ms, but for its last
+    /// event, `done == total`, which always comes (spec M3-06b, R3).
+    SyncProgress {
+        /// The session.
+        session: SessionKey,
+        /// Its phase now.
+        phase: SyncPhase,
+        /// How much of the phase is done: chats for a first sync and for a
+        /// gap-fill chat by chat, messages for a gap-fill of every chat at
+        /// once. 0 when a phase starts.
+        done: u32,
+        /// How much there is to do, in the same unit. 0 while it isn't
+        /// known: a gap-fill of every chat knows it only at its end.
+        total: u32,
     },
     /// This chat is gone.
     ChatRemoved {
@@ -147,11 +181,24 @@ pub struct SessionView {
     pub color: Option<u8>,
     /// The last activity, in Unix seconds.
     pub last_activity_at: Option<i64>,
+    /// Its unread counts, summed over its chats (spec M3-07, R6).
+    pub unread: UnreadTotals,
 }
 
 impl SessionView {
-    /// What the UI may see of a stored session.
-    pub(crate) fn of(row: &Session) -> Self {
+    /// What the UI may see of a stored session, with its unread totals as
+    /// they are stored: one query on the session's chats.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the totals can't be read.
+    pub(crate) fn read(conn: &ReadConn<'_>, row: &Session) -> Result<Self, StoreError> {
+        Ok(Self::of(row, chats::unread_totals(conn, &row.key)?))
+    }
+
+    /// What the UI may see of a stored session whose unread totals are
+    /// `unread`.
+    pub(crate) fn of(row: &Session, unread: UnreadTotals) -> Self {
         Self {
             key: row.key.clone(),
             status: row.status.clone(),
@@ -163,6 +210,7 @@ impl SessionView {
             metadata_json: row.metadata_json.clone(),
             color: row.color,
             last_activity_at: row.last_activity_at,
+            unread,
         }
     }
 }
@@ -192,6 +240,7 @@ impl fmt::Debug for SessionView {
             metadata_json,
             color,
             last_activity_at,
+            unread,
         } = self;
         f.debug_struct("SessionView")
             .field("key", key)
@@ -204,11 +253,25 @@ impl fmt::Debug for SessionView {
             .field("metadata_bytes", &metadata_json.as_ref().map(String::len))
             .field("color", color)
             .field("last_activity_at", last_activity_at)
+            .field("unread", unread)
             .finish()
     }
 }
 
+/// Hears every event just before the UI does, in the same order: for a part
+/// of the core that acts on what changed, such as the presence policy (spec
+/// M3-19, R3). It must return at once.
+pub(crate) type Watcher = Arc<dyn Fn(&UiEvent) + Send + Sync>;
+
 /// The store, and the channel that hears about every change in it.
+///
+/// **Order.** The events of its writes go out in the order the writes ran on
+/// the store's writer thread, which is the order they are committed in, also
+/// when two writers' batches commit together. An event tells its thing as a
+/// write read it, and the bridge keeps the newest event of each thing, so a
+/// write's events must not overtake those of one that ran before it. Every
+/// writer whose events are about the same things shares one `Changes` (or a
+/// clone of it).
 #[derive(Clone)]
 pub(crate) struct Changes {
     pub(crate) store: Store,
@@ -216,6 +279,10 @@ pub(crate) struct Changes {
     /// Every [`Changes::write`] shares it until its events are sent, so
     /// [`Changes::tell_after`] can wait for them.
     telling: Arc<RwLock<()>>,
+    /// The turns of the writes to tell, in the order they ran.
+    turns: Arc<Turns>,
+    /// Hears each event before the UI does.
+    watcher: Option<Watcher>,
 }
 
 impl Changes {
@@ -224,12 +291,27 @@ impl Changes {
             store,
             events,
             telling: Arc::default(),
+            turns: Arc::default(),
+            watcher: None,
+        }
+    }
+
+    /// [`Changes::new`], with `watcher` hearing each event just before the UI
+    /// does.
+    pub(crate) fn watched(store: Store, events: mpsc::Sender<UiEvent>, watcher: Watcher) -> Self {
+        Self {
+            watcher: Some(watcher),
+            ..Self::new(store, events)
         }
     }
 
     /// Runs `op`, and sends the events it returns once its writes are
-    /// committed. Both happen even when the caller stops waiting: the write
+    /// committed, after the events of every write that ran before it (see
+    /// [`Changes`]). Both happen even when the caller stops waiting: the write
     /// does anyway ([`Store::write`]), and the UI must hear about it.
+    ///
+    /// It returns once its events are sent. A write without events also waits
+    /// for the writes that ran before it to tell theirs.
     pub(crate) async fn write<T, F>(&self, op: F) -> Result<T, StoreError>
     where
         T: Send + 'static,
@@ -238,11 +320,34 @@ impl Changes {
         let this = self.clone();
         let task = async move {
             let _telling = this.telling.read().await;
-            let (value, events) = this.store.write(op).await?;
-            for event in events {
-                this.tell(event).await;
+            // Taken on the writer thread as `op` runs, so the turns are in the
+            // order the writes ran: in a batch too.
+            let taken = Arc::new(Mutex::new(None));
+            let (turns, turn) = (Arc::clone(&this.turns), Arc::clone(&taken));
+            let written = this
+                .store
+                .write(move |conn| {
+                    *turn.lock().unwrap_or_else(PoisonError::into_inner) = Some(turns.take());
+                    op(conn)
+                })
+                .await;
+            let (result, events) = match written {
+                Ok((value, events)) => (Ok(value), events),
+                Err(error) => (Err(error), Vec::new()),
+            };
+            // A write whose `op` never ran has no turn, and nothing to tell.
+            // One that ran and failed waits for its turn all the same: the
+            // writes after it wait for it.
+            let turn = taken.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(mut turn) = turn {
+                turn.wait().await;
+                for event in events {
+                    this.tell(event).await;
+                }
+                // The next write tells now.
+                drop(turn);
             }
-            Ok(value)
+            result
         };
         tokio::spawn(task.in_current_span())
             .await
@@ -265,10 +370,60 @@ impl Changes {
         tokio::spawn(task.in_current_span());
     }
 
+    /// Whether the events of `other`'s writes keep their order with those of
+    /// this one's.
+    #[cfg(test)]
+    pub(crate) fn shares_order_with(&self, other: &Changes) -> bool {
+        Arc::ptr_eq(&self.turns, &other.turns)
+    }
+
     /// Sends one event, for what isn't stored. It waits while the channel is
     /// full.
     pub(crate) async fn tell(&self, event: UiEvent) {
+        if let Some(watcher) = &self.watcher {
+            watcher(&event);
+        }
         // Nobody listens any more: the app is shutting down.
         let _ = self.events.send(event).await;
+    }
+}
+
+/// The order in which [`Changes::write`] tells: each write's turn comes after
+/// the turn of the write that ran before it.
+#[derive(Default)]
+struct Turns {
+    /// Ends once the last write that ran has told its events, or is gone.
+    last: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl Turns {
+    /// The turn of the write that runs now, after the last one. Only the
+    /// store's writer thread takes turns, as it runs each write.
+    fn take(&self) -> Turn {
+        let (done, next) = oneshot::channel();
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        Turn {
+            before: last.replace(next),
+            _done: done,
+        }
+    }
+}
+
+/// One write's place in the order. Once it is dropped, the next write tells:
+/// also when its task panicked or was cancelled.
+struct Turn {
+    /// Ends once the write before it has told its events.
+    before: Option<oneshot::Receiver<()>>,
+    /// Dropped with the turn, which ends the next turn's `before`.
+    _done: oneshot::Sender<()>,
+}
+
+impl Turn {
+    /// Waits until the write that ran before it has told its events.
+    async fn wait(&mut self) {
+        if let Some(before) = self.before.take() {
+            // The error is what it waits for: the sender is dropped.
+            let _ = before.await;
+        }
     }
 }

@@ -9,13 +9,26 @@ import 'package:switchloft/core/l10n/l10n.dart';
 import 'package:switchloft/core/routing/router.dart';
 import 'package:switchloft/core/shell/destinations.dart';
 import 'package:switchloft/features/settings/state/locale.dart';
+import 'package:switchloft/features/settings/ui/settings_section.dart';
 
 import '../../support/switchloft_app.dart';
 
-/// Names that stay in Latin letters in every language, and the fake
-/// server's own data on its card and its rail dot (spec M1-20): its name,
-/// its host and its engine.
-const _kept = ['Switchloft', 'WAHA', 'Office', 'waha.example.com', 'GOWS'];
+/// Names that stay in Latin letters in every language: the app, WAHA, the
+/// names in the disclaimer and the project link (spec M1-19, R6), and the
+/// fake server's own data on its card and its rail dot (spec M1-20): its
+/// name, its host and its engine.
+const _kept = [
+  'Switchloft',
+  'WAHA',
+  'WhatsApp',
+  'Meta Platforms, Inc.',
+  'Meta',
+  'devlike.pro',
+  'github.com/shahabzebare/switchloft',
+  'Office',
+  'waha.example.com',
+  'GOWS',
+];
 
 /// Every text on screen: texts, rich texts and tooltips.
 List<String> _textsOnScreen(WidgetTester tester) => [
@@ -55,6 +68,34 @@ void main() {
       final texts = _textsOnScreen(tester);
       expect(texts, isNotEmpty);
       for (final text in texts) {
+        expect(_english(text), isEmpty, reason: '"$text" is English');
+      }
+    });
+  }
+
+  for (final section in SettingsSection.values) {
+    testWidgets('in Arabic, the ${section.name} settings show no English '
+        '(M1-19, R7)', (tester) async {
+      final container = await pumpSwitchloft(
+        tester,
+        appInfo: const AppInfo(
+          appVersion: '0.1.0',
+          coreVersion: '0.1.0',
+          schemaVersion: 1,
+        ),
+      );
+      container.read(localeProvider.notifier).set(AppLanguage.ar);
+      container.read(routerProvider).go(section.path);
+      await tester.pumpAndSettle();
+
+      final texts = _textsOnScreen(tester);
+      expect(texts, contains(section.label(ar)));
+      for (final text in texts) {
+        // The English option is named in English (M1-19, R3).
+        if (section == SettingsSection.language &&
+            text == ar.settingsLanguageEnglish) {
+          continue;
+        }
         expect(_english(text), isEmpty, reason: '"$text" is English');
       }
     });

@@ -376,6 +376,164 @@ pub struct SessionDto {
     pub color: Option<u8>,
     /// The last activity.
     pub last_activity_at: Option<i64>,
+    /// How many of its chats have unread messages (spec M3-07, R6).
+    pub unread_chats: u32,
+    /// The unread messages of its chats.
+    pub unread_messages: u32,
+    /// The unread mentions of the account in its chats.
+    pub unread_mentions: u32,
+}
+
+/// The unread counts of every session, and their sums, for the first paint
+/// (spec M3-07, R7). Later changes come with each `SessionUpsert`.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct UnreadSummaryDto {
+    /// Each stored session's counts, by server and name: also the ones with
+    /// none.
+    pub per_session: Vec<SessionUnreadDto>,
+    /// How many chats have unread messages, in every session.
+    pub total_chats: u32,
+    /// The unread messages of every session.
+    pub total_messages: u32,
+    /// The unread mentions of every session.
+    pub total_mentions: u32,
+}
+
+/// One session's unread counts: like the ones in its [`SessionDto`].
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct SessionUnreadDto {
+    /// The session.
+    pub session: SessionRef,
+    /// How many of its chats have unread messages.
+    pub unread_chats: u32,
+    /// The unread messages of its chats.
+    pub unread_messages: u32,
+    /// The unread mentions of the account in its chats.
+    pub unread_mentions: u32,
+}
+
+/// Everything the detail panel shows of a session (spec M2-03). Nothing in it
+/// is secret: not the API key, and nothing of the session's config but its
+/// metadata.
+///
+/// The units are in the names: `_ms` is Unix milliseconds, `_s` Unix
+/// seconds, and `_ns` a duration in nanoseconds.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct SessionDetailDto {
+    /// The server's id.
+    pub server_id: String,
+    /// The session's name.
+    pub name: String,
+    /// What it is doing.
+    pub status: SessionStatusDto,
+    /// When WAHA sent the status, by the server's clock. Missing when that
+    /// isn't known.
+    pub status_at_ms: Option<i64>,
+    /// The session's metadata, as JSON text.
+    pub metadata: Option<String>,
+    /// An index into the six session colors.
+    pub color: Option<u8>,
+    /// The last activity.
+    pub last_activity_at_s: Option<i64>,
+    /// Who is logged in, also while the session is stopped.
+    pub me: Option<MeDto>,
+    /// The engine of the session's server.
+    pub engine: EngineDto,
+    /// The server's WAHA version, for example `2026.10.1`. Missing until it is
+    /// known.
+    pub waha_version: Option<String>,
+    /// The server's tier.
+    pub tier: TierDto,
+    /// The WAHA worker that runs the session.
+    pub assigned_worker: Option<String>,
+    /// WhatsApp's block on messages to new contacts, as last known.
+    pub timelock: Option<TimelockDto>,
+    /// WhatsApp's quota for new contacts, as last known.
+    pub capping: Option<CappingDto>,
+    /// Why the session failed, while it is failed and the engine said why.
+    pub failure: Option<FailureDto>,
+    /// The newest 20 changes of the status, newest first.
+    pub history: Vec<StatusChangeDto>,
+}
+
+/// Who is logged in to a session.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct MeDto {
+    /// The account's WhatsApp id, `…@c.us`.
+    pub id: String,
+    /// The same account's `…@lid` id.
+    pub lid: Option<String>,
+    /// The id with the device number, for example `123:12@s.whatsapp.net`.
+    pub jid: Option<String>,
+    /// The account's name.
+    pub push_name: Option<String>,
+}
+
+/// WhatsApp's block on messages to new contacts (463).
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct TimelockDto {
+    /// Whether it counts now.
+    pub active: bool,
+    /// When it ends.
+    pub ends_at_s: Option<i64>,
+    /// WhatsApp's name for this kind of block, as sent, for example
+    /// `RESTRICT_ALL_COMPANIONS`.
+    pub enforcement_type: String,
+}
+
+/// WhatsApp's quota for new contacts (475).
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct CappingDto {
+    /// How close the account is to it, as sent: `NONE`, `FIRST_WARNING`,
+    /// `SECOND_WARNING`, `CAPPED` or one this build doesn't know.
+    pub status: String,
+    /// New chats allowed this cycle; `-1` means no limit.
+    pub total: i64,
+    /// New chats used this cycle.
+    pub used: i64,
+    /// When the cycle started.
+    pub cycle_start_s: Option<i64>,
+    /// When it ends.
+    pub cycle_end_s: Option<i64>,
+}
+
+/// Why a session failed, as the engine said it (GOWS only).
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct FailureDto {
+    /// What happened, as sent, for example `TemporaryBan`.
+    pub event: String,
+    /// The `Code` of a temporary ban, for example 101.
+    pub code: Option<i64>,
+    /// The `Reason`: WhatsApp's code for a refused connection, for example
+    /// 401.
+    pub reason_code: Option<i64>,
+    /// The `Expire` of a temporary ban, as sent: how long it lasts, counted
+    /// from [`SessionDetailDto::status_at_ms`]. 0 means unknown.
+    pub expire_ns: Option<i64>,
+    /// The whole reason as the engine sent it, as JSON text. It is the
+    /// engine's own words: show them, never log them.
+    pub raw_json: String,
+}
+
+/// One change of a session's status.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct StatusChangeDto {
+    /// The status.
+    pub status: SessionStatusDto,
+    /// When: by the server's clock when an event said it, by this
+    /// computer's when the app saw it without one.
+    pub ts_ms: i64,
+    /// Why a `Failed` failed, as the engine said it, for example
+    /// `TemporaryBan`.
+    pub reason_event: Option<String>,
 }
 
 /// What a session is doing.
@@ -687,9 +845,10 @@ pub enum UiEvent {
     /// This server is new, or something about it changed. A server that was
     /// removed has no event: `remove_server` says when it is gone.
     ServerChanged(ServerDto),
-    /// This session is new, or more than its status changed. When its
-    /// `me_id` is another account than before, its chats are other ones now: a
-    /// view that shows them reads them again (spec M1-15b, R2).
+    /// This session is new, more than its status changed, or its unread
+    /// counts changed (spec M3-07, R6). When its `me_id` is another account
+    /// than before, its chats are other ones now: a view that shows them reads
+    /// them again (spec M1-15b, R2).
     SessionUpsert(SessionDto),
     /// Only this session's status changed, or what comes with it.
     SessionStatus {

@@ -91,12 +91,50 @@ void main() {
     );
   });
 
+  test('each language is named in its own language, in every file '
+      '(M1-19, R3)', () {
+    for (final MapEntry(key: locale, value: arb) in arbs.entries) {
+      expect(arb['settingsLanguageEnglish'], 'English', reason: locale);
+      expect(arb['settingsLanguageArabic'], 'العربية', reason: locale);
+    }
+  });
+
+  test(
+    'the Arabic disclaimer keeps the names in Latin letters (M1-19, R6)',
+    () {
+      final disclaimer = arbs['ar']!['settingsAboutDisclaimer']! as String;
+      for (final name in [
+        'Switchloft',
+        'WhatsApp',
+        'Meta',
+        'devlike.pro',
+        'Meta Platforms, Inc.',
+      ]) {
+        expect(disclaimer, contains(name));
+      }
+      // A left-to-right mark keeps the closing period on "Inc." in a
+      // right-to-left paragraph; without it, the period goes to the far left.
+      expect(disclaimer, endsWith('Meta Platforms, Inc.\u200e'));
+    },
+  );
+
   test('the Arabic strings are Arabic (R2)', () {
     // Each Arabic string, without its placeholders and the names kept in
-    // Latin letters, has no Latin letter left: it was translated.
-    const kept = ['Switchloft', 'WAHA'];
+    // Latin letters, has no Latin letter left: it was translated. The
+    // names in the disclaimer stay as they are (M1-19, R6), and English is
+    // named in English (M1-19, R3).
+    const kept = [
+      'Switchloft',
+      'WAHA',
+      'WhatsApp',
+      'Meta Platforms, Inc.',
+      'Meta',
+      'devlike.pro',
+    ];
+    const untranslated = {'appName', 'settingsLanguageEnglish'};
     final ar = arbs['ar']!;
     for (final key in _messages(template)) {
+      if (untranslated.contains(key)) continue;
       var text = (ar[key] as String?) ?? '';
       text = text.replaceAll(RegExp(r'\{\w+\}'), '');
       text = text.replaceAll(RegExp(r'\{\w+, (plural|select),'), '');
@@ -104,7 +142,6 @@ void main() {
       for (final name in kept) {
         text = text.replaceAll(name, '');
       }
-      if (key == 'appName') continue;
       expect(text, isNot(matches(RegExp('[A-Za-z]'))), reason: key);
       expect(text, matches(RegExp('[\u0600-\u06FF]')), reason: key);
     }

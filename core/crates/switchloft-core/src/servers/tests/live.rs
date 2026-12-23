@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::io;
 use std::sync::Once;
 
-use switchloft_store::repo::chats::{self, ChatFilter};
+use switchloft_store::repo::chats::{self, ChatFilter, UnreadTotals};
 use waha_types::{ChatId, SessionKey, WorkerInfo};
 use waha_ws::{Envelope, Event};
 
@@ -354,6 +354,23 @@ async fn each_connect_asks_for_the_sessions_once_and_idle_time_never() {
     let _ = blocking.await;
     assert_eq!(mock.requests().len(), sent, "nothing in 60 s");
     assert_eq!(app.servers.state(server.id), Some(ServerState::Connected));
+}
+
+/// Spec M3-06, R4: sync hears of each resync after a connect, once its list
+/// is stored, to fill the gaps after it.
+#[tokio::test]
+async fn each_resync_is_announced_once_its_list_is_stored() {
+    let mock = mock().await;
+    let mut app = App::start().await;
+    let mut resynced = app.servers.resynced();
+    let server = app.connected(&mock).await;
+    let heard = within("a resync", resynced.recv()).await;
+    assert_eq!(heard.expect("announced"), server.id);
+    assert_eq!(app.names(server.id).await, [SESSION, STOPPED_SESSION]);
+
+    app.servers.connect_all().await.expect("reconnects");
+    let heard = within("the next resync", resynced.recv()).await;
+    assert_eq!(heard.expect("announced"), server.id, "a reconnect");
 }
 
 /// AC2 (R1): nobody sends an event for it, so only the next connect can tell.
@@ -949,7 +966,7 @@ async fn an_events_account_is_known_before_the_event_is_passed_on() {
             _ => None,
         })
         .collect();
-    assert_eq!(upserts, [SessionView::of(&row)]);
+    assert_eq!(upserts, [SessionView::of(&row, UnreadTotals::default())]);
     release_list(&mock).await;
 }
 
@@ -1614,7 +1631,7 @@ async fn the_last_event_about_a_session_says_that_it_went_with_its_server() {
     let changes = inner.changes.clone();
     let storing = tokio::spawn(async move {
         changes
-            .write(move |conn| Ok(((), sessions::reconcile(conn, id, listed, true)?)))
+            .write(move |conn| Ok(((), sessions::reconcile(conn, id, listed, true, 0)?)))
             .await
     });
     within("the sessions are stored", async {

@@ -564,6 +564,20 @@ pub enum FailedEvent {
 }
 
 impl FailedEvent {
+    /// The wire string, for example `TemporaryBan`. An unknown event keeps
+    /// the one it came with.
+    pub fn as_str(&self) -> &str {
+        match self {
+            FailedEvent::LoggedOut => "LoggedOut",
+            FailedEvent::TemporaryBan => "TemporaryBan",
+            FailedEvent::ClientOutdated => "ClientOutdated",
+            FailedEvent::StreamReplaced => "StreamReplaced",
+            FailedEvent::ConnectFailure => "ConnectFailure",
+            FailedEvent::CatRefreshError => "CATRefreshError",
+            FailedEvent::Unknown(event) => event,
+        }
+    }
+
     fn from_wire(event: &str) -> Self {
         match event {
             "LoggedOut" => FailedEvent::LoggedOut,
@@ -676,8 +690,8 @@ pub enum CappingStatus {
 }
 
 impl CappingStatus {
-    /// The wire string.
-    fn as_str(&self) -> &str {
+    /// The wire string. An unknown status keeps the one it came with.
+    pub fn as_str(&self) -> &str {
         match self {
             CappingStatus::None => "NONE",
             CappingStatus::FirstWarning => "FIRST_WARNING",
@@ -1176,6 +1190,34 @@ mod tests {
         let odd = failed_reason(json!({ "event": "LoggedOut", "Reason": "401" }));
         assert_eq!(odd.reason, None);
         assert_eq!(odd.raw["Reason"], json!("401"));
+    }
+
+    /// Spec M2-03, R7: the open sets pass through as the strings WAHA sent,
+    /// the ones this build doesn't know too.
+    #[test]
+    fn open_set_values_name_themselves_as_sent() {
+        for event in [
+            "LoggedOut",
+            "TemporaryBan",
+            "ClientOutdated",
+            "StreamReplaced",
+            "ConnectFailure",
+            "CATRefreshError",
+            "AccountMigrated",
+        ] {
+            let failure = failed_reason(json!({ "event": event }));
+            assert_eq!(failure.event.as_str(), event);
+        }
+        for status in [
+            "NONE",
+            "FIRST_WARNING",
+            "SECOND_WARNING",
+            "CAPPED",
+            "THIRD_WARNING",
+        ] {
+            let capping = serde_json::from_value::<CappingStatus>(json!(status));
+            assert_eq!(capping.expect("decodes").as_str(), status);
+        }
     }
 
     /// #181: GOWS's `Expire` is how long the ban lasts (whatsmeow's

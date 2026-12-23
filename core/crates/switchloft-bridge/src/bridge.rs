@@ -16,8 +16,8 @@ use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
     AddServerInput, AppInfo, BridgeError, CapsDto, ChatRef, ErrorCode, InitConfig, ServerDto,
-    ServerPatchInput, SessionActionDto, SessionDto, SessionFilter, SessionRef, SettingDto, UiEvent,
-    UiEventBatch,
+    ServerPatchInput, SessionActionDto, SessionDetailDto, SessionDto, SessionFilter, SessionRef,
+    SettingDto, UiEvent, UiEventBatch, UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -188,6 +188,11 @@ impl Core {
         Ok(sessions.into_iter().map(convert::session).collect())
     }
 
+    pub(crate) async fn unread_summary(&self) -> Result<UnreadSummaryDto, BridgeError> {
+        let summary = self.app.unread_summary().await?;
+        Ok(convert::unread_summary(summary))
+    }
+
     pub(crate) async fn session_action(
         &self,
         session: SessionRef,
@@ -196,6 +201,17 @@ impl Core {
         let session = convert::session_key(session)?;
         let action = convert::session_action(action);
         Ok(self.app.session_action(&session, action).await?)
+    }
+
+    pub(crate) async fn session_detail(
+        &self,
+        session: SessionRef,
+    ) -> Result<SessionDetailDto, BridgeError> {
+        let session = convert::session_key(session)?;
+        let detail = self.app.session_detail(&session).await?;
+        let detail =
+            detail.ok_or_else(|| BridgeError::new(ErrorCode::NotFound, "no such session"))?;
+        Ok(convert::session_detail(detail))
     }
 
     pub(crate) async fn capabilities(&self, session: SessionRef) -> Result<CapsDto, BridgeError> {

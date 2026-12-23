@@ -140,7 +140,7 @@ From plan §2:
 A pull request that adds a dependency (Rust crate, Dart package), font or other bundled asset must:
 
 - pin its exact version (Rust crates in `[workspace.dependencies]`; also update the pinned tables in plan §4.1 or §5.1);
-- add a row to [`NOTICE`](NOTICE) with its license and how it is used (linked, bundled or dynamically loaded).
+- add a row to [`NOTICE`](NOTICE) with its license and how it is used (linked, bundled or dynamically loaded), then copy it to `app/assets/NOTICE` (`cp NOTICE app/assets/NOTICE`). The app's license page shows that copy, because Flutter bundles only files below `app/`; a test fails when the two differ.
 
 ## Translations
 

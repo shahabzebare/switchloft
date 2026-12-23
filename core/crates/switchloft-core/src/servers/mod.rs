@@ -37,14 +37,14 @@ mod url;
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions as stored_sessions;
 use switchloft_store::repo::settings;
 use switchloft_store::{Store, StoreError};
 use switchloft_sys::secrets::{KeyRef, KeychainErrorKind, Secret, SecretError, SecretStore};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::Instrument;
 use waha_api::{ClientConfig, ConfigError, SessionInfo, WahaClient};
@@ -180,6 +180,10 @@ impl KeyScope {
         }
     }
 }
+
+/// How many resyncs [`Servers::resynced`] keeps for a receiver that is
+/// behind. One that falls further behind hears that it lagged.
+const RESYNCS: usize = 64;
 
 /// `servers.tls_mode` for a server checked against the OS trust store, the
 /// only mode so far (R9). #142 adds a custom CA and pinning.
@@ -333,6 +337,19 @@ pub struct Servers {
     inner: Arc<Inner>,
 }
 
+/// The servers, without keeping them running: for what they themselves keep
+/// running, such as ingest's fetches (spec M3-05, R9). A strong reference
+/// there would keep every socket open after the app is gone.
+#[derive(Clone)]
+pub(crate) struct WeakServers(Weak<Inner>);
+
+impl WeakServers {
+    /// The servers, while they still run.
+    pub(crate) fn upgrade(&self) -> Option<Servers> {
+        self.0.upgrade().map(|inner| Servers { inner })
+    }
+}
+
 struct Inner {
     store: Store,
     /// The same store, and the UI.
@@ -341,6 +358,8 @@ struct Inner {
     caps: Arc<Caps>,
     normalizer: Normalizer,
     outputs: mpsc::Sender<ServerOutput>,
+    /// Hears each server whose sessions were resynced after a connect.
+    resyncs: broadcast::Sender<ServerId>,
     /// Shared by the sleep watch and the OS's signal.
     wakes: Arc<Wakes>,
     /// Opens every socket again after a sleep (spec M1-15, R8). It starts with
@@ -381,6 +400,9 @@ struct Link {
     /// Where that task takes the lifecycle requests for the server's sessions
     /// (spec M2-02).
     calls: mpsc::Sender<CallRequest>,
+    /// The REST client for the socket's URL and key, which that task uses
+    /// too.
+    client: WahaClient,
 }
 
 impl Link {
@@ -438,29 +460,51 @@ impl Servers {
         events: mpsc::Sender<UiEvent>,
         clock: Arc<dyn Clock>,
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
+        let changes = Changes::new(store, events);
         let backoff = Backoff::default();
-        Self::build(store, secrets, caps, normalizer, events, clock, backoff)
+        Self::build(changes, secrets, caps, normalizer, clock, backoff)
     }
 
-    /// [`Servers::with_clock`] with another reconnect timing. Tests pass one
-    /// the socket client refuses, to make `Connect` fail.
-    fn build(
-        store: Store,
+    /// [`Servers::new`] that writes and tells through `changes`, so the events
+    /// of its sessions keep their place among those of the other writers that
+    /// share it (see [`Changes`]).
+    pub(crate) fn sharing(
+        changes: Changes,
         secrets: Arc<dyn SecretStore>,
         caps: Arc<Caps>,
         normalizer: Normalizer,
-        events: mpsc::Sender<UiEvent>,
+    ) -> (Self, mpsc::Receiver<ServerOutput>) {
+        let clock = Arc::new(SystemClock);
+        Self::build(
+            changes,
+            secrets,
+            caps,
+            normalizer,
+            clock,
+            Backoff::default(),
+        )
+    }
+
+    /// [`Servers::sharing`] with another clock and reconnect timing. Tests
+    /// pass a timing the socket client refuses, to make `Connect` fail.
+    fn build(
+        changes: Changes,
+        secrets: Arc<dyn SecretStore>,
+        caps: Arc<Caps>,
+        normalizer: Normalizer,
         clock: Arc<dyn Clock>,
         backoff: Backoff,
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
         let (outputs, receiver) = mpsc::channel(waha_ws::OUTPUT_CAPACITY);
+        let (resyncs, _) = broadcast::channel(RESYNCS);
         let inner = Arc::new(Inner {
-            changes: Changes::new(store.clone(), events),
-            store,
+            store: changes.store.clone(),
+            changes,
             secrets,
             caps,
             normalizer,
             outputs,
+            resyncs,
             wakes: Arc::new(Wakes::new(clock)),
             sleep_watch: OnceLock::new(),
             backoff,
@@ -775,9 +819,41 @@ impl Servers {
         self.inner.started.last(session)
     }
 
+    /// Hears the id of each server whose sessions were resynced after a
+    /// connect, once the list is stored (spec M3-06, R4): also when the
+    /// request failed, and the stored sessions are as they were. Subscribe
+    /// before [`Servers::connect_all`].
+    pub(crate) fn resynced(&self) -> broadcast::Receiver<ServerId> {
+        self.inner.resyncs.subscribe()
+    }
+
     /// The capability registry.
     pub(crate) fn caps(&self) -> &Caps {
         &self.inner.caps
+    }
+
+    /// The servers, without keeping them running.
+    pub(crate) fn downgrade(&self) -> WeakServers {
+        WeakServers(Arc::downgrade(&self.inner))
+    }
+
+    /// What its sessions write and tell through.
+    #[cfg(test)]
+    pub(crate) fn changes(&self) -> &Changes {
+        &self.inner.changes
+    }
+
+    /// The normalizer it hands the account's ids to.
+    #[cfg(test)]
+    pub(crate) fn normalizer(&self) -> &Normalizer {
+        &self.inner.normalizer
+    }
+
+    /// The REST client of the server's socket, with its URL and key. `None`
+    /// when the server has no socket.
+    pub(crate) async fn client(&self, server: ServerId) -> Option<WahaClient> {
+        let links = self.inner.links.lock().await;
+        links.get(&server).map(|link| link.client.clone())
     }
 
     /// What the session's server runs, and what the session's config says,
@@ -889,11 +965,12 @@ impl Inner {
             .await?;
         let key = self.put_key(KeyRef::for_server(&row.id), key).await?;
         let row = row.clone();
+        let now_ms = sleep::unix_ms(self.wakes.now());
         let news = self
             .store
             .write(move |conn| {
                 servers::insert(conn, &row)?;
-                sessions::reconcile(conn, row.id, listed, false)
+                sessions::reconcile(conn, row.id, listed, false, now_ms)
             })
             .await
             .map_err(ServersError::from)?;
@@ -1199,7 +1276,7 @@ impl Inner {
         // R6). The old socket's task has stopped, so it can't add to it.
         self.caps.clear_forbidden(id);
         self.states.set(id, ServerState::Connecting);
-        let pump = Pump::new(self, &row, scope, client);
+        let pump = Pump::new(self, &row, scope, client.clone());
         let calls = pump.calls();
         let mut pump_task = JoinSet::new();
         pump_task.spawn(pump.run(outputs, news));
@@ -1209,6 +1286,7 @@ impl Inner {
                 socket,
                 pump: pump_task,
                 calls,
+                client,
             },
         );
         self.sleep_watch.get_or_init(|| self.watch_sleep());

@@ -16,6 +16,15 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 Future<List<SessionDto>> listSessions({required SessionFilter filter}) =>
     RustLib.instance.api.crateApiSessionsListSessions(filter: filter);
 
+/// The unread counts of every session, and their sums, for the first paint
+/// (spec M3-07). Listen to `ui_events` first: later changes come with each
+/// `SessionUpsert`, which has the session's counts.
+///
+/// # Errors
+/// `Store` when the database can't be read.
+Future<UnreadSummaryDto> unreadSummary() =>
+    RustLib.instance.api.crateApiSessionsUnreadSummary();
+
 /// Starts, stops, restarts, logs out or deletes a session, and returns once
 /// the server's answer is stored. What changes later comes as events.
 ///
@@ -32,3 +41,14 @@ Future<void> sessionAction({
   required SessionRef s,
   required SessionActionDto action,
 }) => RustLib.instance.api.crateApiSessionsSessionAction(s: s, action: action);
+
+/// Everything the detail panel shows of a session, as it is stored: its
+/// account, its server, its limits, why it failed, and the newest 20 changes
+/// of its status. Nothing is asked of the server, and nothing secret comes
+/// back.
+///
+/// # Errors
+/// `NotFound` when there is no such session, `InvalidInput` for a server id
+/// that isn't one, and `Store` when the database can't be read.
+Future<SessionDetailDto> sessionDetail({required SessionRef s}) =>
+    RustLib.instance.api.crateApiSessionsSessionDetail(s: s);

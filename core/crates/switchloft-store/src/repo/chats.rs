@@ -61,6 +61,29 @@ pub struct Chat {
     pub raw_json: Option<String>,
 }
 
+/// One session's unread counts, summed over its chats (spec M3-07, R6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct UnreadTotals {
+    /// How many chats have unread messages.
+    pub chats: u32,
+    /// The unread messages of every chat.
+    pub messages: u32,
+    /// The unread mentions of every chat.
+    pub mentions: u32,
+}
+
+/// Where a chat's head refresh goes on (spec M3-06b, R1): it pages the
+/// chat's newest messages, newest first by offset, until a page reaches
+/// `newest`, and stopped before it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeadCursor {
+    /// The time of the newest message stored when the refresh began, in
+    /// Unix seconds.
+    pub newest: i64,
+    /// The offset of its next page.
+    pub offset: u32,
+}
+
 /// A chat and its row id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredChat {
@@ -122,10 +145,41 @@ const SET_UNREAD: &str = concat!(
     "UPDATE chats SET unread = ?4, unread_mentions = ?5",
     where_chat!()
 );
+/// `?4` is 1 for a mention and 0 otherwise. The CHECKs' range caps both.
+const ADD_UNREAD: &str = concat!(
+    "UPDATE chats SET unread = min(unread + 1, 4294967295), \
+     unread_mentions = min(unread_mentions + ?4, 4294967295)",
+    where_chat!()
+);
+
+pub(crate) const UNREAD_TOTALS: &str = "SELECT coalesce(sum(unread > 0), 0), \
+     coalesce(sum(unread), 0), coalesce(sum(unread_mentions), 0) \
+     FROM chats WHERE server_id = ?1 AND session = ?2";
+
+/// Every session's row, so one without chats is there too, and only the
+/// chats stored under a session's name: none of an earlier account's.
+pub(crate) const UNREAD_BY_SESSION: &str = "SELECT s.server_id, s.name, \
+     coalesce(sum(c.unread > 0), 0), coalesce(sum(c.unread), 0), \
+     coalesce(sum(c.unread_mentions), 0) \
+     FROM sessions AS s LEFT JOIN chats AS c ON c.server_id = s.server_id AND c.session = s.name \
+     GROUP BY s.server_id, s.name ORDER BY s.server_id, s.name";
+
 const SET_ARCHIVED: &str = concat!("UPDATE chats SET archived = ?4", where_chat!());
 const SET_PINNED: &str = concat!("UPDATE chats SET pinned = ?4", where_chat!());
 const SET_MUTED_UNTIL: &str = concat!("UPDATE chats SET muted_until = ?4", where_chat!());
 const SET_DRAFT: &str = concat!("UPDATE chats SET draft = ?4", where_chat!());
+const HISTORY_START_REACHED: &str =
+    concat!("SELECT history_start_reached FROM chats", where_chat!());
+const SET_HISTORY_START_REACHED: &str =
+    concat!("UPDATE chats SET history_start_reached = 1", where_chat!());
+const HEAD_CURSOR: &str = concat!("SELECT head_newest, head_offset FROM chats", where_chat!());
+const SET_HEAD_CURSOR: &str = concat!(
+    "UPDATE chats SET head_newest = ?4, head_offset = ?5",
+    where_chat!()
+);
+/// The index on `(server_id, session, last_ts)` finds it from the top.
+const NEWEST_TS: &str = "SELECT max(last_ts) FROM chats \
+     WHERE server_id = ?1 AND session = ?2 AND last_msg_pk IS NOT NULL";
 
 /// Replaces every column but the server and session of the row `?1`.
 const REPLACE: &str = "UPDATE chats SET chat_id = ?2, kind = ?3, name = ?4, avatar_media = ?5, \
@@ -283,6 +337,81 @@ pub fn set_unread(
     )
 }
 
+/// Counts one more unread message in the chat, and one more unread mention
+/// when `mention` (spec M3-07, R1, R4). A count at the column's range stays
+/// there.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
+/// error.
+pub fn add_unread(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    mention: bool,
+) -> Result<(), StoreError> {
+    set(conn, ADD_UNREAD, session, chat_id, &[&i64::from(mention)])
+}
+
+/// The session's unread counts, summed over its chats (spec M3-07, R6): one
+/// query on the session's index.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn unread_totals(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+) -> Result<UnreadTotals, StoreError> {
+    let sums = conn.inner.prepare_cached(UNREAD_TOTALS)?.query_row(
+        rusqlite::params![session.server.to_string(), session.name],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    Ok(totals(sums))
+}
+
+/// [`unread_totals`] of every stored session, by server and name (spec
+/// M3-07, R7). A session without chats has zeros. What is kept apart of an
+/// earlier account ([`accounts`](crate::repo::accounts)), and chats whose
+/// session has no row, are left out.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn unread_by_session(
+    conn: &ReadConn<'_>,
+) -> Result<Vec<(SessionKey, UnreadTotals)>, StoreError> {
+    let rows = conn
+        .inner
+        .prepare_cached(UNREAD_BY_SESSION)?
+        .query_map([], |row| {
+            let server: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            Ok((server, name, (row.get(2)?, row.get(3)?, row.get(4)?)))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(server, name, sums)| {
+            let server = server
+                .parse()
+                .map_err(|_| corrupt("sessions", "server_id"))?;
+            Ok((SessionKey { server, name }, totals(sums)))
+        })
+        .collect()
+}
+
+/// Totals from SQLite's sums, which are never negative. A sum past the
+/// range of a count stays at its end.
+fn totals((chats, messages, mentions): (i64, i64, i64)) -> UnreadTotals {
+    let count = |sum: i64| u32::try_from(sum.max(0)).unwrap_or(u32::MAX);
+    UnreadTotals {
+        chats: count(chats),
+        messages: count(messages),
+        mentions: count(mentions),
+    }
+}
+
 /// Archives or unarchives the chat in the app.
 ///
 /// # Errors
@@ -341,6 +470,113 @@ pub fn set_draft(
     draft: Option<&str>,
 ) -> Result<(), StoreError> {
     set(conn, SET_DRAFT, session, chat_id, &[&draft])
+}
+
+/// Whether paging back through the chat reached its first message (spec
+/// M3-06, R6). `false` for a chat that isn't stored.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn history_start_reached(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+) -> Result<bool, StoreError> {
+    let reached: Option<bool> = conn
+        .inner
+        .prepare_cached(HISTORY_START_REACHED)?
+        .query_row(
+            rusqlite::params![
+                session.server.to_string(),
+                session.name,
+                chat_id.to_string()
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(reached.unwrap_or(false))
+}
+
+/// Marks that paging back through the chat reached its first message: WAHA
+/// sent fewer older messages than were asked for (spec M3-06, R6).
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
+/// error.
+pub fn set_history_start_reached(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+) -> Result<(), StoreError> {
+    set(conn, SET_HISTORY_START_REACHED, session, chat_id, &[])
+}
+
+/// Where the chat's head refresh goes on, if one stopped before it reached
+/// the stored messages (spec M3-06b, R1). `None` for a chat that isn't
+/// stored.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when the offset doesn't fit, or any SQLite
+/// error.
+pub fn head_cursor(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+) -> Result<Option<HeadCursor>, StoreError> {
+    let stored: Option<(Option<i64>, Option<i64>)> = conn
+        .inner
+        .prepare_cached(HEAD_CURSOR)?
+        .query_row(
+            rusqlite::params![
+                session.server.to_string(),
+                session.name,
+                chat_id.to_string()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match stored {
+        Some((Some(newest), Some(offset))) => {
+            let offset = u32::try_from(offset).map_err(|_| corrupt("chats", "head_offset"))?;
+            Ok(Some(HeadCursor { newest, offset }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Stores where the chat's head refresh goes on, or clears it with `None`
+/// (spec M3-06b, R1).
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when the chat doesn't exist, or any SQLite
+/// error.
+pub fn set_head_cursor(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    cursor: Option<HeadCursor>,
+) -> Result<(), StoreError> {
+    let newest = cursor.map(|cursor| cursor.newest);
+    let offset = cursor.map(|cursor| i64::from(cursor.offset));
+    set(conn, SET_HEAD_CURSOR, session, chat_id, &[&newest, &offset])
+}
+
+/// The time of the newest message of the session's chats, in Unix seconds:
+/// the highest `last_ts` of a chat that has a last message. `None` when no
+/// chat has one.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn newest_ts(conn: &ReadConn<'_>, session: &SessionKey) -> Result<Option<i64>, StoreError> {
+    Ok(conn.inner.prepare_cached(NEWEST_TS)?.query_row(
+        rusqlite::params![session.server.to_string(), session.name],
+        |row| row.get(0),
+    )?)
 }
 
 /// Runs a setter: `?1` to `?3` are the chat's key, then `values` from `?4`.
@@ -544,6 +780,101 @@ mod tests {
                 None => return out,
             }
         }
+    }
+
+    /// Spec M3-06, R6: a chat reaches the start of its history once, and an
+    /// upsert of its synced columns keeps the mark.
+    #[test]
+    fn a_chat_keeps_the_mark_that_its_history_started() {
+        let dir = TempDir::new("chat-history-start");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let friend = support::chat_id("22222222222");
+        let w = WriteConn::new(&conn);
+        let reached =
+            || history_start_reached(&ReadConn::new(&conn), &key, &friend).expect("reads");
+        assert!(!reached(), "no chat");
+        assert!(matches!(
+            set_history_start_reached(&w, &key, &friend),
+            Err(StoreError::NotFound)
+        ));
+        upsert(&w, &support::chat(&key, &friend, 10)).expect("stores");
+        assert!(!reached(), "a new chat");
+        set_history_start_reached(&w, &key, &friend).expect("marks");
+        assert!(reached());
+        let renamed = Chat {
+            name: Some("Friend".to_owned()),
+            ..support::chat(&key, &friend, 20)
+        };
+        upsert(&w, &renamed).expect("stores");
+        assert!(reached(), "an upsert keeps it");
+    }
+
+    /// Spec M3-06b, R1: where a chat's head refresh goes on is kept until it
+    /// is cleared, also over an upsert of the chat's synced columns. A chat
+    /// that isn't stored has none, and can't get one.
+    #[test]
+    fn a_chat_keeps_where_its_head_refresh_goes_on() {
+        let dir = TempDir::new("chat-head-cursor");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let friend = support::chat_id("22222222222");
+        let other = support::chat_id("33333333333");
+        let w = WriteConn::new(&conn);
+        let cursor = |chat| head_cursor(&ReadConn::new(&conn), &key, chat).expect("reads");
+        let at = HeadCursor {
+            newest: 1_767_139_200,
+            offset: 450,
+        };
+        assert_eq!(cursor(&friend), None, "no chat");
+        assert!(matches!(
+            set_head_cursor(&w, &key, &friend, Some(at)),
+            Err(StoreError::NotFound)
+        ));
+        upsert(&w, &support::chat(&key, &friend, 10)).expect("stores");
+        upsert(&w, &support::chat(&key, &other, 10)).expect("stores");
+        assert_eq!(cursor(&friend), None, "a new chat");
+        set_head_cursor(&w, &key, &friend, Some(at)).expect("keeps");
+        assert_eq!(cursor(&friend), Some(at));
+        assert_eq!(cursor(&other), None, "one chat's");
+        let renamed = Chat {
+            name: Some("Friend".to_owned()),
+            ..support::chat(&key, &friend, 20)
+        };
+        upsert(&w, &renamed).expect("stores");
+        assert_eq!(cursor(&friend), Some(at), "an upsert keeps it");
+        set_head_cursor(&w, &key, &friend, None).expect("clears");
+        assert_eq!(cursor(&friend), None);
+    }
+
+    /// Spec M3-06, R5: the newest message time of a session is the highest
+    /// `last_ts` of its chats that have a last message.
+    #[test]
+    fn the_newest_message_time_of_a_session() {
+        let dir = TempDir::new("chat-newest-ts");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let w = WriteConn::new(&conn);
+        let newest = || newest_ts(&ReadConn::new(&conn), &key).expect("reads");
+        assert_eq!(newest(), None);
+        upsert(&w, &support::chat(&key, &support::chat_id("2"), 0)).expect("stores");
+        assert_eq!(newest(), None, "a chat without a message");
+        for (n, ts) in [("3", 300), ("4", 400)] {
+            let friend = support::chat_id(n);
+            let message = support::message(&key, &friend, "AAAA", ts);
+            let pk = crate::repo::messages::upsert(&w, &message).expect("stores");
+            let chat = Chat {
+                last_msg_pk: Some(pk),
+                ..support::chat(&key, &friend, ts)
+            };
+            upsert(&w, &chat).expect("stores");
+        }
+        assert_eq!(newest(), Some(400));
+        let other = support::session_key(key.server, "other");
+        assert_eq!(
+            newest_ts(&ReadConn::new(&conn), &other).expect("reads"),
+            None
+        );
     }
 
     #[test]
@@ -871,8 +1202,150 @@ mod tests {
             ),
             (PAGE_SESSION_FIRST, format!("{SESSION})")),
             (PAGE_SESSION_AFTER, format!("{SESSION} AND last_ts<?)")),
+            (ADD_UNREAD, "SEARCH chats USING INDEX sqlite_autoindex_chats_1 (server_id=? AND session=? AND chat_id=?)".to_owned()),
+            // Spec M3-07, design notes: the totals are one query on the
+            // session's index, never a scan of every chat.
+            (UNREAD_TOTALS, format!("{SESSION})")),
+            (
+                UNREAD_BY_SESSION,
+                "SCAN s USING COVERING INDEX sqlite_autoindex_sessions_1\n\
+                 SEARCH c USING INDEX chats_by_session_last_ts (server_id=? AND session=?) LEFT-JOIN"
+                    .to_owned(),
+            ),
         ] {
             assert_eq!(support::query_plan(&conn, sql), expected);
         }
+    }
+
+    /// The counts of `id`: unread messages and mentions.
+    fn unread_of(conn: &Connection, key: &SessionKey, id: &ChatId) -> (u32, u32) {
+        let chat = get(&ReadConn::new(conn), key, id)
+            .expect("reads")
+            .expect("exists")
+            .chat;
+        (chat.unread, chat.unread_mentions)
+    }
+
+    /// Spec M3-07, R1, R4: each call counts one message, and a mention with
+    /// it when there is one. Only that chat changes; one that isn't there
+    /// gives `NotFound`.
+    #[test]
+    fn add_unread_counts_one_message_and_its_mention() {
+        let dir = TempDir::new("chat-add-unread");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let (id, other) = (
+            support::chat_id("15550001111"),
+            support::chat_id("15550002222"),
+        );
+        for chat in [&id, &other] {
+            upsert(&WriteConn::new(&conn), &support::chat(&key, chat, 10)).expect("inserts");
+        }
+        let w = WriteConn::new(&conn);
+        add_unread(&w, &key, &id, false).expect("counts");
+        assert_eq!(unread_of(&conn, &key, &id), (1, 0));
+        add_unread(&w, &key, &id, true).expect("counts");
+        add_unread(&w, &key, &id, false).expect("counts");
+        assert_eq!(unread_of(&conn, &key, &id), (3, 1));
+        assert_eq!(unread_of(&conn, &key, &other), (0, 0));
+
+        let missing = support::chat_id("15550009999");
+        let elsewhere = support::session_key(key.server, "other");
+        for (session, chat) in [(&key, &missing), (&elsewhere, &id)] {
+            let result = add_unread(&w, session, chat, true);
+            assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
+        }
+    }
+
+    /// A count at the column's range stays there instead of failing the
+    /// write, like a merge's sum.
+    #[test]
+    fn add_unread_stops_at_the_columns_range() {
+        let dir = TempDir::new("chat-add-unread-cap");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let id = support::chat_id("15550001111");
+        let w = WriteConn::new(&conn);
+        upsert(&w, &support::chat(&key, &id, 10)).expect("inserts");
+        set_unread(&w, &key, &id, u32::MAX, u32::MAX).expect("sets");
+        add_unread(&w, &key, &id, true).expect("counts");
+        assert_eq!(unread_of(&conn, &key, &id), (u32::MAX, u32::MAX));
+    }
+
+    /// Spec M3-07, R6: one session's totals: how many chats have unread
+    /// messages, and the sums. Another session's chats don't count.
+    #[test]
+    fn unread_totals_sum_one_sessions_chats() {
+        let dir = TempDir::new("chat-unread-totals");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let other = support::session_key(key.server, "work");
+        let w = WriteConn::new(&conn);
+        crate::repo::sessions::upsert(&w, &support::session(other.clone())).expect("inserts");
+        for (session, number, unread, mentions) in [
+            (&key, "15550000001", 3, 1),
+            (&key, "15550000002", 0, 0),
+            (&key, "15550000003", 2, 0),
+            (&other, "15550000001", 5, 2),
+        ] {
+            let id = support::chat_id(number);
+            upsert(&w, &support::chat(session, &id, 10)).expect("inserts");
+            set_unread(&w, session, &id, unread, mentions).expect("sets");
+        }
+        let r = ReadConn::new(&conn);
+        let totals = |session| unread_totals(&r, session).expect("sums");
+        assert_eq!(
+            totals(&key),
+            UnreadTotals {
+                chats: 2,
+                messages: 5,
+                mentions: 1
+            }
+        );
+        assert_eq!(
+            totals(&other),
+            UnreadTotals {
+                chats: 1,
+                messages: 5,
+                mentions: 2
+            }
+        );
+        let empty = support::session_key(key.server, "empty");
+        assert_eq!(totals(&empty), UnreadTotals::default());
+    }
+
+    /// Spec M3-07, R7: every session has its totals, zeros too. Rows kept
+    /// apart for an earlier account and chats of a session without a row
+    /// count for nobody.
+    #[test]
+    fn unread_by_session_lists_every_session_and_only_its_chats() {
+        let dir = TempDir::new("chat-unread-by-session");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let quiet = support::session_key(key.server, "quiet");
+        let w = WriteConn::new(&conn);
+        crate::repo::sessions::upsert(&w, &support::session(quiet.clone())).expect("inserts");
+        let apart = support::session_key(key.server, "\u{1}7");
+        let gone = support::session_key(key.server, "gone");
+        for (session, unread, mentions) in [(&key, 4, 1), (&apart, 9, 9), (&gone, 6, 6)] {
+            let id = support::chat_id("15550000001");
+            upsert(&w, &support::chat(session, &id, 10)).expect("inserts");
+            set_unread(&w, session, &id, unread, mentions).expect("sets");
+        }
+        let listed = unread_by_session(&ReadConn::new(&conn)).expect("sums");
+        assert_eq!(
+            listed,
+            [
+                (
+                    key,
+                    UnreadTotals {
+                        chats: 1,
+                        messages: 4,
+                        mentions: 1
+                    }
+                ),
+                (quiet, UnreadTotals::default()),
+            ]
+        );
     }
 }

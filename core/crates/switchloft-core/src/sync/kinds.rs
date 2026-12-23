@@ -20,7 +20,7 @@
 //! mimetype says.
 
 use serde_json::Value;
-use waha_types::{Engine, WaMedia, WaMessage};
+use waha_types::{ChatId, Engine, WaMedia, WaMessage};
 
 /// What a message is. Stored in `messages.kind` as [`MessageKind::as_str`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -160,6 +160,16 @@ fn is_opus<'a>(mut parameters: impl Iterator<Item = &'a str>) -> bool {
 /// captures show.
 fn engine_kind(_engine: Engine, _data: &Value) -> Option<MessageKind> {
     None
+}
+
+/// The ids a message of `engine` mentions, as its `_data` lists them, for
+/// unread mentions (spec M3-07, R4). WAHA's message has no `mentionedIds`
+/// of its own (research receiving §4.2), and neither `docs/research/` nor
+/// the #64 fixtures show where any engine puts them in `_data`: none is
+/// read yet, and the body's `@number` is all there is. #210 adds one adapter
+/// per engine here, for the path the real captures show.
+pub fn mentioned_ids(_engine: Engine, _data: &Value) -> Vec<ChatId> {
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -306,6 +316,25 @@ mod tests {
                 MessageKind::Unknown,
                 "{data}"
             );
+        }
+    }
+
+    /// Spec M3-07, R4: no engine's `_data` path for mentioned ids is
+    /// documented, so none is read: a guess would count mentions that aren't
+    /// there, or read another field's ids. The body's `@number` still
+    /// counts (see `unread`).
+    #[test]
+    fn undocumented_mentioned_ids_are_not_read() {
+        let me = "11111111111@c.us";
+        for data in [
+            json!({ "mentionedIds": [me] }),
+            json!({ "mentionedJidList": [me] }),
+            json!({ "Message": { "extendedTextMessage": { "contextInfo": { "mentionedJID": [me] } } } }),
+            json!({ "message": { "extendedTextMessage": { "contextInfo": { "mentionedJid": [me] } } } }),
+        ] {
+            for engine in ENGINES {
+                assert_eq!(mentioned_ids(engine, &data), [], "{engine:?}: {data}");
+            }
         }
     }
 

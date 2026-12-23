@@ -1,12 +1,17 @@
 // The app's language (spec M1-18, R3 and AC2): localeProvider drives
 // MaterialApp.locale. With "system", an Arabic OS locale selects Arabic and
 // any other locale English.
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:switchloft/core/bridge/core_api.dart';
+import 'package:switchloft/core/bridge/core_providers.dart';
+import 'package:switchloft/core/bridge/fake_core_api.dart';
 import 'package:switchloft/core/l10n/l10n.dart';
 import 'package:switchloft/core/shell/app_shell.dart';
 import 'package:switchloft/features/inbox/ui/inbox_screen.dart';
 import 'package:switchloft/features/settings/state/locale.dart';
+import 'package:switchloft/features/settings/state/startup_settings.dart';
 
 import '../../support/switchloft_app.dart';
 
@@ -48,6 +53,48 @@ void main() {
     expect(AppLanguage.system.locale, isNull);
     expect(AppLanguage.en.locale, _en);
     expect(AppLanguage.ar.locale, _ar);
+  });
+
+  test('starts with the stored language (M1-19, R4)', () {
+    final container = ProviderContainer(
+      overrides: [
+        startupSettingsProvider.overrideWithValue(
+          const StartupSettings(language: AppLanguage.ar),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    expect(container.read(localeProvider), AppLanguage.ar);
+  });
+
+  test('choose switches at once, then stores the choice (M1-19, R3)', () async {
+    final core = FakeCoreApi();
+    final container = ProviderContainer(
+      overrides: [coreApiProvider.overrideWithValue(core)],
+    );
+    addTearDown(container.dispose);
+    final stored = container
+        .read(localeProvider.notifier)
+        .choose(AppLanguage.ar);
+    expect(container.read(localeProvider), AppLanguage.ar);
+    await stored;
+    expect(core.settings, {'language': '"ar"'});
+  });
+
+  test('choose throws when the choice can\'t be stored, and keeps it '
+      '(M1-19, R3)', () async {
+    final core = FakeCoreApi()
+      ..nextError = const BridgeError(code: ErrorCode.store, message: 'x');
+    final container = ProviderContainer(
+      overrides: [coreApiProvider.overrideWithValue(core)],
+    );
+    addTearDown(container.dispose);
+    await expectLater(
+      container.read(localeProvider.notifier).choose(AppLanguage.en),
+      throwsA(isA<BridgeError>()),
+    );
+    expect(container.read(localeProvider), AppLanguage.en);
+    expect(core.settings, isEmpty);
   });
 
   testWidgets('the app starts with the system language (R3)', (tester) async {

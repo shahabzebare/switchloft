@@ -197,7 +197,7 @@ ServerDto fakeServer({
   sessionCount: sessionCount,
 );
 
-/// A session for a test: it works.
+/// A session for a test: it works, and has nothing unread.
 SessionDto fakeSession({
   String serverId = 'server-1',
   String name = 'default',
@@ -210,4 +210,7 @@ SessionDto fakeSession({
   status: status,
   statusData: statusData,
   color: color,
+  unreadChats: 0,
+  unreadMessages: 0,
+  unreadMentions: 0,
 );
