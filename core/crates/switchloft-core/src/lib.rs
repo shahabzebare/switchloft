@@ -15,11 +15,13 @@
 //!
 //! [`sync`] gets messages into the store: [`sync::ingest`] is the one way in
 //! (Plan §6.4). [`unread`] counts each chat's unread messages and mentions as
-//! they come (Plan §4.9).
+//! they come (Plan §4.9). [`inbox`] reads the chats and their threads for the
+//! UI (Plan §4.10).
 
 pub mod app;
 pub mod caps;
 pub mod events;
+pub mod inbox;
 pub mod normalize;
 pub(crate) mod presence;
 pub mod servers;

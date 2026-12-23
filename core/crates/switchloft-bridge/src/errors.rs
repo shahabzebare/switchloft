@@ -12,10 +12,13 @@ use std::error::Error as _;
 use switchloft_core::StoreError;
 use switchloft_core::app::SettingError;
 use switchloft_core::caps::Reason;
+use switchloft_core::inbox::InboxError;
 use switchloft_core::servers::{
     AddServerError, ApiError, NetworkKind, ProbeStep, ServersError, UpdateServerError,
 };
 use switchloft_core::sessions::ActionError;
+use switchloft_core::sync::ingest::IngestError;
+use switchloft_core::sync::{RemoteError, SyncError};
 
 use crate::dto::{BridgeError, ErrorCode};
 
@@ -137,6 +140,52 @@ impl From<ActionError> for BridgeError {
         Self {
             trace_id,
             ..Self::new(code, error)
+        }
+    }
+}
+
+impl From<InboxError> for BridgeError {
+    fn from(error: InboxError) -> Self {
+        let code = match error {
+            InboxError::NotCached => ErrorCode::NotCached,
+            InboxError::Cancelled => ErrorCode::Cancelled,
+            InboxError::Store(error) => return error.into(),
+            InboxError::Sync(error) => return error.into(),
+            InboxError::Remote(error) => return error.into(),
+            // `InboxError` can get more cases.
+            _ => ErrorCode::Internal,
+        };
+        Self::new(code, error)
+    }
+}
+
+impl From<SyncError> for BridgeError {
+    fn from(error: SyncError) -> Self {
+        let code = match error {
+            SyncError::UnknownSession => ErrorCode::NotFound,
+            SyncError::Unavailable(_) => ErrorCode::Unsupported,
+            SyncError::Store(error) => return error.into(),
+            SyncError::Ingest(IngestError::Store(error)) => {
+                return Self::new(ErrorCode::Store, error);
+            }
+            SyncError::Remote(error) => return error.into(),
+            // The pages stopped moving on: what the server sent makes no
+            // sense here.
+            SyncError::Stalled => ErrorCode::Server,
+            // Ingest stopped with the app, or `SyncError` got more cases.
+            _ => ErrorCode::Internal,
+        };
+        Self::new(code, error)
+    }
+}
+
+impl From<RemoteError> for BridgeError {
+    fn from(error: RemoteError) -> Self {
+        match error {
+            RemoteError::NotConnected => Self::new(ErrorCode::Unreachable, error),
+            RemoteError::Api(error) => error.into(),
+            // `RemoteError` can get more cases.
+            error => Self::new(ErrorCode::Internal, error),
         }
     }
 }

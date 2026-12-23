@@ -1147,3 +1147,78 @@ fn both_watchers_hear_each_event_in_order() {
         ["presence", "sync", "presence", "sync"]
     );
 }
+
+/// Spec M3-08: the running core reads the inbox and a thread from what its
+/// first sync stored, and marks a chat read on its server.
+#[tokio::test]
+async fn the_inbox_and_its_threads_read_what_the_first_sync_stored() {
+    use waha_mock::seed::ENGLISH_CHAT;
+
+    use crate::inbox::{Direction, InboxQuery};
+    use crate::sync::SyncPhase;
+
+    let dir = TempDir::new();
+    let (app, mut events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |_| {}).await;
+    let key = SessionKey {
+        server,
+        name: SESSION.to_owned(),
+    };
+    within("the first sync", async {
+        loop {
+            if let UiEvent::SyncProgress {
+                session,
+                chat: None,
+                phase: SyncPhase::Live,
+                ..
+            } = events.recv().await.expect("the core runs")
+                && session == key
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    let english = ChatRef {
+        session: key.clone(),
+        chat_id: ENGLISH_CHAT.parse().expect("a chat id"),
+    };
+
+    let inbox = app
+        .inbox(InboxQuery {
+            limit: 10,
+            ..InboxQuery::default()
+        })
+        .await
+        .expect("a page");
+    let row = inbox
+        .items
+        .iter()
+        .find(|row| row.chat == english)
+        .expect("the English chat");
+    assert_eq!(row.display_name, "Alex Rivera");
+
+    let page = app
+        .messages(english.clone(), None, Direction::Older, 3)
+        .await
+        .expect("a page");
+    assert_eq!(page.items.len(), 3);
+    let last = page.items.last().expect("a message");
+    let around = app
+        .messages_around(english.clone(), last.id.clone(), 1)
+        .await
+        .expect("a page");
+    assert_eq!(around.items.len(), 2, "one before it, none after");
+    let found = app
+        .message_at_or_after(english.clone(), last.ts)
+        .await
+        .expect("a jump");
+    assert!(found.is_some());
+
+    app.mark_read(english).await.expect("marks");
+    let read = mock
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "POST" && request.path.ends_with("/messages/read"))
+        .count();
+    assert_eq!(read, 1);
+}
