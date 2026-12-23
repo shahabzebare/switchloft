@@ -152,14 +152,14 @@ fn cursor_parts<'c>(
 /// chat's id, then the session, whose name can hold anything. A server id
 /// has no `:`. A chat id has exactly one `@`: its user part may hold `:`
 /// but never `@`, and its suffix is one of a fixed set without `:`. So the
-/// first `@` after the server, then the next `:`, end the chat id, the text
-/// splits one way only, and no two chats have the same text.
+/// chat id ends at the first `:` after its `@`, the text splits one way
+/// only, and no two chats have the same text.
 ///
 /// It is of the chat as Dart names it, parsed but not resolved through the
 /// alias table: the same id in another form, such as `@s.whatsapp.net`,
 /// has the same text, but the `@lid` and `@c.us` ids of one person don't.
-/// A thread whose chat Dart names the other way starts again from its
-/// newest page.
+/// With the chat named the other way, the cursor is `InvalidInput`, and
+/// Dart starts again from the newest page.
 fn chat_scope(chat: &core::ChatRef) -> String {
     let core::ChatRef { session, chat_id } = chat;
     format!("{}:{chat_id}:{}", session.server, session.name)

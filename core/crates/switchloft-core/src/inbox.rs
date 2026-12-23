@@ -602,11 +602,11 @@ impl Inbox {
     /// to show. When a head refresh stopped short, a page from above where
     /// it stopped that the store can't fill above the hole first lets that
     /// refresh finish, so it doesn't page across the hole. The rows are
-    /// checked again once read, with where the refresh goes on, read in the
-    /// same store call: a refresh that runs meanwhile, such as the one this page
-    /// started, can leave that hole just then, and the page then waits for
-    /// it and reads again. A page waits for one refresh at most: when it
-    /// fails, the page has what the store has.
+    /// checked again once read, with where the refresh goes on, read in
+    /// the same store call: a refresh that runs meanwhile, such as the one
+    /// this page started, can leave that hole just then, and the page then
+    /// waits for it and reads again. A page waits for one refresh at most:
+    /// when it fails, the page has what the store has.
     /// [`Direction::Newer`] reads the store only: what is newer comes from
     /// the head refresh and the socket. A newer page from under that hole
     /// that would reach above it lets the refresh finish first too, and

@@ -1173,7 +1173,8 @@ async fn the_newest_page_read_while_its_refresh_leaves_a_hole_waits_for_it() {
 /// leaves a hole under its first page before the page reads its rows, then
 /// fills the hole and ends after the rows are read, where the page used to
 /// read the head cursor on its own. The page doesn't skip the hole: it reads
-/// the rows and the head cursor at once, so it sees the hole its rows cross.
+/// the head cursor right after the rows, in one store call, so it sees the
+/// hole its rows cross.
 #[tokio::test]
 async fn the_newest_page_read_while_its_refresh_ends_does_not_skip_the_hole() {
     let h = Harness::start(Seed::Builtin).await;
