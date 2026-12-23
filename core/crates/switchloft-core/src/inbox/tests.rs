@@ -21,7 +21,7 @@ use tokio::time::timeout;
 use waha_api::{ApiKey, ClientConfig, MessagesQuery, RateLimit, RetryPolicy, Url, WahaClient};
 use waha_mock::fixtures::tenk;
 use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, GROUP_CHAT, ME, ME_LID, SESSION};
-use waha_mock::{CLOCK_START_MS, DEFAULT_API_KEY, MockConfig, MockHandle, MockServer, Seed};
+use waha_mock::{CLOCK_START_MS, DEFAULT_API_KEY, Fault, MockConfig, MockHandle, MockServer, Seed};
 use waha_types::{Engine, ServerId, SessionStatus, Tier, WaMessage, WahaVersion};
 
 use super::*;
@@ -1000,6 +1000,47 @@ async fn messages_around_above_a_hole_waits_for_the_refresh() {
     .expect("a page");
     let expected: Vec<String> = (145..166).map(|n| format!("M{n:04}")).collect();
     assert_eq!(bares(&page), expected);
+}
+
+/// A page that waited for a head refresh that failed doesn't wait for
+/// another: it has what the store has, across the hole, after one failed
+/// request, not two. WAHA answers 503 to every request of the chat.
+#[tokio::test]
+async fn a_page_waits_once_for_a_refresh_that_fails() {
+    let h = Harness::start(Seed::Builtin).await;
+    h.store_with_hole().await;
+    h.mock
+        .fault(
+            "/api/{session}/chats/{chat_id}/messages",
+            Fault::status(503).times(100),
+        )
+        .expect("a fault");
+    let above = h.stored(&format!("false_{CHAT}_M0150")).await;
+    let heads = |h: &Harness| {
+        let asked = h.probe.asked();
+        asked
+            .iter()
+            .filter(|asked| matches!(asked, Asked::Chat { chat, query } if chat == CHAT && query.timestamp_lte.is_none()))
+            .count()
+    };
+
+    let page = within(
+        "the older page",
+        h.inbox.messages(
+            h.chat(CHAT),
+            Some(MessageCursor {
+                ts: above.message.ts,
+                pk: above.pk,
+            }),
+            Direction::Older,
+            20,
+        ),
+    )
+    .await
+    .expect("a page");
+    let expected: Vec<String> = (30..50).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&page), expected, "what the store has");
+    assert_eq!(heads(&h), 1, "one refresh, which failed");
 }
 
 /// R3: the head refresh stays off the caller's path while the store fills
