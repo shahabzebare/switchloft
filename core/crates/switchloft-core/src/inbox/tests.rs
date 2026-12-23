@@ -1551,3 +1551,48 @@ async fn mark_read_resets_and_sends_receipts_only_when_the_setting_is_on() {
     assert_eq!(h.unread(&chat).await, (0, 0));
     assert_eq!(receipts(&h).len(), before, "a stopped session sends none");
 }
+
+/// R8 and the capability registry (plan §7): a NOWEB session without its
+/// store can't serve chats, `messages/read` among them (research receiving
+/// §5.1). Marking a chat read there resets its counts and sends nothing,
+/// with the setting on; with the store on, it sends the receipts.
+#[tokio::test]
+async fn mark_read_on_noweb_without_its_store_resets_and_sends_nothing() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let chat = h.chat(ENGLISH_CHAT);
+    let receipts = |h: &Harness| {
+        h.mock
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "POST" && request.path.ends_with("/messages/read"))
+            .count()
+    };
+    let noweb = async |h: &Harness, store: bool| {
+        let (key, id) = (h.session.clone(), chat.chat_id.clone());
+        h.store
+            .write(move |conn| {
+                let mut server = servers_repo::get(conn, key.server)?.expect("stored");
+                server.engine = Engine::Noweb;
+                servers_repo::update(conn, &server)?;
+                let mut row = sessions_repo::get(conn, &key)?.expect("stored");
+                row.config_json =
+                    Some(json!({ "noweb": { "store": { "enabled": store } } }).to_string());
+                sessions_repo::upsert(conn, &row)?;
+                chats::set_unread(conn, &key, &id, 4, 2)
+            })
+            .await
+            .expect("a NOWEB session with unread messages");
+    };
+
+    noweb(&h, false).await;
+    let before = receipts(&h);
+    h.inbox.mark_read(chat.clone()).await.expect("marks");
+    assert_eq!(h.unread(&chat).await, (0, 0), "the counts reset");
+    assert_eq!(receipts(&h), before, "no store, no receipts");
+
+    noweb(&h, true).await;
+    h.inbox.mark_read(chat.clone()).await.expect("marks");
+    assert_eq!(h.unread(&chat).await, (0, 0));
+    assert_eq!(receipts(&h), before + 1, "with its store it sends them");
+}
