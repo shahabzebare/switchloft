@@ -475,6 +475,16 @@ struct Jump {
     cancelled: watch::Receiver<bool>,
 }
 
+/// What a jump reads of the store at once (R5).
+struct JumpRead {
+    /// The chat's first stored message at or after the jump's time.
+    found: Option<StoredMessage>,
+    /// The chat's oldest stored message.
+    oldest: Option<MessageCursor>,
+    /// Whether the chat's history reached its start.
+    at_start: bool,
+}
+
 /// How far one jump paged (R5): the messages so far, and when that was last
 /// told.
 #[derive(Default)]
@@ -695,7 +705,9 @@ impl Inbox {
     /// messages at a time, telling how far it got, until the store reaches
     /// `ts` or the history starts. History stays contiguous: no island is
     /// fetched around the date. When a page brings nothing more, as when
-    /// WAHA can't be reached, it answers with what the store has.
+    /// WAHA can't be reached, it answers with what the store has then: when
+    /// something else stored older messages meanwhile, such as the head
+    /// refresh of a chat with nothing stored, it pages on from them.
     ///
     /// A newer call for the same chat cancels this one: it returns
     /// [`InboxError::Cancelled`].
@@ -797,16 +809,13 @@ impl Inbox {
         progress: &mut JumpProgress,
     ) -> Result<Option<MessageRef>, InboxError> {
         self.settle_head(chat, ts).await?;
+        let mut read = self.jump_read(chat, ts).await?;
         let found = loop {
-            let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
-            let read = self.changes.store.read(move |conn| {
-                Ok((
-                    messages::at_or_after(conn, &session, &chat_id, ts)?,
-                    messages::oldest(conn, &session, &chat_id)?,
-                    chats::history_start_reached(conn, &session, &chat_id)?,
-                ))
-            });
-            let (found, oldest, at_start) = read.await?;
+            let JumpRead {
+                found,
+                oldest,
+                at_start,
+            } = read;
             if at_start || oldest.is_some_and(|oldest| oldest.ts <= ts) {
                 break found;
             }
@@ -814,10 +823,20 @@ impl Inbox {
                 .sync
                 .history_page(chat.clone(), oldest, JUMP_PAGE)
                 .await?;
+            // What the store has now: the page's rows were read before its
+            // request, and something else may have stored the chat's
+            // messages since, such as its head refresh (spec M3-08b, R3).
+            read = self.jump_read(chat, ts).await?;
             if page.messages.is_empty() && !page.at_start {
-                // Nothing older came: WAHA failed, or the session can't
-                // serve chats. The store's answer is the best there is.
-                break found;
+                if read.oldest == oldest {
+                    // Nothing older came: WAHA failed, or the session can't
+                    // serve chats. The store's answer is the best there is.
+                    break read.found;
+                }
+                // Others stored older messages meanwhile, as the head
+                // refresh of a chat with nothing stored does: the request
+                // brought what they did. Page on from them.
+                continue;
             }
             progress.done += page.messages.len();
             self.sync
@@ -828,6 +847,21 @@ impl Inbox {
             session: chat.session.clone(),
             id: row.message.id,
         }))
+    }
+
+    /// What a jump to `ts` reads of the store at once: see [`JumpRead`].
+    async fn jump_read(&self, chat: &ChatRef, ts: i64) -> Result<JumpRead, StoreError> {
+        let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
+        self.changes
+            .store
+            .read(move |conn| {
+                Ok(JumpRead {
+                    found: messages::at_or_after(conn, &session, &chat_id, ts)?,
+                    oldest: messages::oldest(conn, &session, &chat_id)?,
+                    at_start: chats::history_start_reached(conn, &session, &chat_id)?,
+                })
+            })
+            .await
     }
 
     /// Takes the place of the chat's running jump, and cancels it.
