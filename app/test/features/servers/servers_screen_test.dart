@@ -227,6 +227,9 @@ void main() {
       statusData: const StatusDataDto.none(),
       meId: meId,
       mePushname: pushName,
+      unreadChats: 0,
+      unreadMessages: 0,
+      unreadMentions: 0,
     );
 
     Finder row(String name) =>

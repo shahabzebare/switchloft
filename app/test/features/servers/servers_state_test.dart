@@ -303,6 +303,39 @@ void main() {
       },
     );
 
+    test("a status change keeps the session's unread counts", () async {
+      final fake = _CountingCore(
+        servers: [fakeServer()],
+        sessions: [
+          const SessionDto(
+            serverId: 'server-1',
+            name: 'sales',
+            status: SessionStatusDto.working(),
+            statusData: StatusDataDto.none(),
+            unreadChats: 2,
+            unreadMessages: 5,
+            unreadMentions: 1,
+          ),
+        ],
+      );
+      final container = _container(fake);
+      final provider = sessionsByServerProvider('server-1');
+      await _sessions(container, 'server-1');
+      fake.push([
+        UiEvent.sessionStatus(
+          session: ref('sales'),
+          status: const SessionStatusDto.stopped(),
+          statusData: const StatusDataDto.none(),
+        ),
+      ]);
+      final sales = container.read(provider).byName['sales'];
+      expect(sales?.status, const SessionStatusDto.stopped());
+      expect(
+        (sales?.unreadChats, sales?.unreadMessages, sales?.unreadMentions),
+        (2, 5, 1),
+      );
+    });
+
     test('events that come before the list win over it', () async {
       final fake = core();
       fake.whileListing = () => fake.push([

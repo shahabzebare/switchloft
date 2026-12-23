@@ -68,6 +68,9 @@ SessionDto _withStatus(SessionDto session, UiEvent_SessionStatus event) =>
       metadata: session.metadata,
       color: session.color,
       lastActivityAt: session.lastActivityAt,
+      unreadChats: 0,
+      unreadMessages: 0,
+      unreadMentions: 0,
     );
 
 /// The sessions of one server (`sessionsByServerProvider(serverId)`): the
