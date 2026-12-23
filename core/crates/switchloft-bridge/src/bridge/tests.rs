@@ -982,3 +982,137 @@ async fn a_deleted_session_has_no_detail_and_goes_once() {
     let error = core.session_detail(nobody).await.expect_err("not an id");
     assert_eq!(error.code, ErrorCode::InvalidInput);
 }
+
+// ---- The inbox and its threads (spec M3-08) -------------------------------------------
+
+/// A DTO as JSON.
+fn json_of(dto: &impl serde::Serialize) -> serde_json::Value {
+    serde_json::to_value(dto).expect("plain data")
+}
+
+/// AC5 (R1, R6, R7, R9): every inbox and thread function against the mock
+/// with the 10k chat, whose messages have media on the mock's own URLs. The
+/// pages go on by their cursors, and a jump finds its message. Nothing they
+/// return, serialized, holds the API key, the server's URL or a media URL.
+#[tokio::test]
+async fn no_inbox_or_thread_dto_holds_the_key_or_a_server_url() {
+    use waha_mock::fixtures::tenk;
+    use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, GROUP_CHAT};
+
+    let config = MockConfig {
+        seed: waha_mock::Seed::TenK,
+        ..MockConfig::default()
+    };
+    let mock = MockServer::start(config).await.expect("the mock starts");
+    let dir = TempDir::new();
+    let (bridge, _stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let chat = |id: &str| ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: id.to_owned(),
+    };
+    let msg = |msg_id: &str| MsgRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        msg_id: msg_id.to_owned(),
+    };
+    let mut told = Vec::new();
+
+    for id in [tenk::CHAT_ID, GROUP_CHAT, ENGLISH_CHAT, ARABIC_CHAT] {
+        let newest = within(
+            "the newest page",
+            core.messages(chat(id), None, Direction::Older, 20),
+        )
+        .await
+        .expect("a page");
+        assert!(!newest.items.is_empty(), "{id}");
+        if let Some(older) = newest.older.clone() {
+            let page = core.messages(chat(id), Some(older), Direction::Older, 20);
+            let page = within("an older page", page).await.expect("a page");
+            assert!(page.items.iter().all(|item| item.ts <= newest.items[0].ts));
+            if let Some(newer) = page.newer.clone() {
+                let back = core.messages(chat(id), Some(newer), Direction::Newer, 20);
+                let back = within("a newer page", back).await.expect("a page");
+                assert_eq!(
+                    back.items.first().map(|item| item.pk),
+                    Some(newest.items[0].pk)
+                );
+                told.push(json_of(&back));
+            }
+            told.push(json_of(&page));
+        }
+        let middle = &newest.items[newest.items.len() / 2];
+        let around = core.messages_around(chat(id), msg(&middle.msg_id), 3);
+        let around = within("around", around).await.expect("a page");
+        assert!(around.items.iter().any(|item| item.pk == middle.pk), "{id}");
+        let found = core.message_at_or_after(chat(id), middle.ts);
+        let found = within("a jump", found).await.expect("a jump");
+        let jumped = found.as_ref().map(|found| found.session.clone());
+        assert_eq!(jumped, Some(session.name.clone()));
+        told.extend([json_of(&newest), json_of(&around), json_of(&found)]);
+    }
+
+    let mut cursor = None;
+    let mut listed = Vec::new();
+    loop {
+        let query = InboxQuery {
+            sessions: Vec::new(),
+            unread_only: false,
+            groups_only: false,
+            label_id: None,
+            archived: false,
+            cursor,
+            limit: 2,
+        };
+        let page = within("an inbox page", core.inbox(query))
+            .await
+            .expect("a page");
+        listed.extend(page.items.iter().map(|row| row.chat.chat_id.clone()));
+        told.push(json_of(&page));
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert!(listed.contains(&tenk::CHAT_ID.to_owned()), "{listed:?}");
+    let once: HashSet<&String> = listed.iter().collect();
+    assert_eq!(once.len(), listed.len(), "each chat once");
+
+    let missing = core.messages_around(chat(ENGLISH_CHAT), msg("false_22222222222@c.us_NOPE"), 3);
+    let error = missing.await.expect_err("not stored");
+    assert_eq!(error.code, ErrorCode::NotCached);
+    let garbage = Cursor {
+        value: "garbage".to_owned(),
+    };
+    let error = core
+        .messages(chat(ENGLISH_CHAT), Some(garbage), Direction::Older, 5)
+        .await
+        .expect_err("not a cursor");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    within("mark read", core.mark_read(chat(ENGLISH_CHAT)))
+        .await
+        .expect("marks");
+    let receipts = mock
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "POST" && request.path.ends_with("/messages/read"))
+        .count();
+    assert_eq!(receipts, 1);
+
+    let text = serde_json::to_string(&told).expect("serializes");
+    assert!(
+        text.contains(r#""mime":"image/jpeg""#),
+        "the media is there"
+    );
+    let host = mock.addr().to_string();
+    for secret in [
+        DEFAULT_API_KEY,
+        mock.base_url(),
+        host.as_str(),
+        "/api/files/",
+        "x-api-key",
+    ] {
+        assert!(!text.contains(secret), "{secret} reached Dart");
+    }
+}

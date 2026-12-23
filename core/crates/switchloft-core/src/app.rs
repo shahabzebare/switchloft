@@ -7,8 +7,9 @@
 //! the messages that patches wait for (spec M3-05). Ingest counts unread
 //! messages as it stores them, by what the window shows (spec M3-07). The
 //! sync engine hears every socket's signals and each resync, and fills each
-//! session's history through ingest (spec M3-06). It returns the one channel
-//! that says what changed ([`UiEvent`]).
+//! session's history through ingest (spec M3-06). The inbox reads the chats
+//! and their threads, and pages history through sync (spec M3-08). It
+//! returns the one channel that says what changed ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
 //! gives one back. A session's stored config, which can hold a proxy password,
@@ -27,11 +28,12 @@ use switchloft_store::{Store, StoreError};
 use switchloft_sys::secrets::{KeyRef, Secret, SecretError, SecretStore};
 use tokio::sync::{mpsc, watch};
 use tracing::Instrument;
-use waha_types::{ServerId, SessionKey};
+use waha_types::{MessageId, ServerId, SessionKey};
 use waha_ws::WsOutput;
 
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
 use crate::events::{Changes, ChatRef, SessionView, UiEvent};
+use crate::inbox::{ChatPage, Direction, Inbox, InboxError, InboxQuery, MessagePage, MessageRef};
 use crate::normalize::Normalizer;
 use crate::servers::{ServerOutput, Servers};
 use crate::sessions::{
@@ -190,6 +192,7 @@ pub struct App {
     caps: Arc<Caps>,
     window: watch::Sender<WindowState>,
     sync: SyncEngine,
+    inbox: Inbox,
 }
 
 impl Drop for App {
@@ -257,6 +260,13 @@ impl App {
             changes.clone(),
             ingest.clone(),
             Arc::clone(&caps),
+            Arc::clone(&remote),
+            Arc::new(SystemClock),
+        );
+        let inbox = Inbox::new(
+            changes.clone(),
+            sync.clone(),
+            Arc::clone(&caps),
             remote,
             Arc::new(SystemClock),
         );
@@ -272,6 +282,7 @@ impl App {
             caps,
             window,
             sync,
+            inbox,
         };
         Ok((app, events))
     }
@@ -439,6 +450,79 @@ impl App {
     /// call goes on after them.
     pub async fn refresh_head(&self, chat: ChatRef) -> Result<bool, SyncError> {
         self.sync.refresh_head(chat).await
+    }
+
+    /// One page of the inbox, newest first, as the store has it (spec
+    /// M3-08, R2, R6): see [`InboxQuery`].
+    ///
+    /// # Errors
+    ///
+    /// [`InboxError`] when the database can't be read.
+    pub async fn inbox(&self, query: InboxQuery) -> Result<ChatPage, InboxError> {
+        self.inbox.inbox(query).await
+    }
+
+    /// One page of a chat's messages, oldest first (spec M3-08, R3): older
+    /// than `cursor`, or newer, from the store. An older page that the store
+    /// has only part of asks WAHA for history first. The newest page, older
+    /// without a cursor, also starts bringing the chat's newest messages in
+    /// the background: they come as events. `limit` is 1 to 500.
+    ///
+    /// # Errors
+    ///
+    /// [`InboxError`]: the session isn't stored, or the database failed. A
+    /// call to WAHA that fails is no error: the page has what the store has.
+    pub async fn messages(
+        &self,
+        chat: ChatRef,
+        cursor: Option<crate::inbox::MessageCursor>,
+        direction: Direction,
+        limit: u32,
+    ) -> Result<MessagePage, InboxError> {
+        self.inbox.messages(chat, cursor, direction, limit).await
+    }
+
+    /// Up to `radius` stored messages on each side of `id`, and the message
+    /// itself, oldest first (spec M3-08, R4). `radius` is capped at
+    /// [`MAX_RADIUS`](crate::inbox::MAX_RADIUS).
+    ///
+    /// # Errors
+    ///
+    /// [`InboxError::NotCached`] when the chat has no such stored message.
+    pub async fn messages_around(
+        &self,
+        chat: ChatRef,
+        id: MessageId,
+        radius: u32,
+    ) -> Result<MessagePage, InboxError> {
+        self.inbox.messages_around(chat, id, radius).await
+    }
+
+    /// The chat's first message sent at or after `ts`, in Unix seconds
+    /// (spec M3-08, R5). When the store doesn't reach back that far, it
+    /// pages the chat's history back first, telling how far it got.
+    ///
+    /// # Errors
+    ///
+    /// [`InboxError::Cancelled`] when a newer call for the same chat took
+    /// over, or another [`InboxError`].
+    pub async fn message_at_or_after(
+        &self,
+        chat: ChatRef,
+        ts: i64,
+    ) -> Result<Option<MessageRef>, InboxError> {
+        self.inbox.message_at_or_after(chat, ts).await
+    }
+
+    /// Marks a chat read (spec M3-08, R8): its counts go to 0, and read
+    /// receipts go to WhatsApp when the user lets them and the session is
+    /// `WORKING`.
+    ///
+    /// # Errors
+    ///
+    /// [`InboxError`]. The counts were reset unless the database failed.
+    pub async fn mark_read(&self, chat: ChatRef) -> Result<(), InboxError> {
+        self.inbox.mark_read(chat).await
     }
 
     /// Says what the window shows now.

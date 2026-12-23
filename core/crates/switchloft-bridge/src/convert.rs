@@ -7,23 +7,30 @@ mod tests;
 
 use switchloft_core::caps::{Action, Capability, Reason};
 use switchloft_core::events::{self as core, Server, ServerView, SessionView};
+use switchloft_core::inbox::{
+    self, ChatCursor, ChatKind, ChatRow, MediaInfo, MediaState, MessageCursor, MessageRef,
+    MessageView, Person, Preview, Quoted, ReactionCount,
+};
 use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
 use switchloft_core::sessions::{HistoryItem, Me, SessionAction, SessionDetail};
+use switchloft_core::sync::kinds::MessageKind;
 use switchloft_core::unread::UnreadSummary;
 use waha_types::{
-    CappingStatus, ChatId, Engine, FailedEvent, FailedReason, MessageCapping, ReachoutTimelock,
-    ServerId, SessionKey, SessionStatus, StatusData, Tier,
+    Ack, CappingStatus, ChatId, Engine, FailedEvent, FailedReason, MessageCapping, MessageId,
+    ReachoutTimelock, ServerId, SessionKey, SessionStatus, StatusData, Tier,
 };
 
 use crate::dto::{
-    ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatRef, ConnectionDto,
-    DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto,
-    KeyProblemDto, KeyScopeDto, MeDto, MessageCappingDto, ProbeStateDto, ProbeStepDto,
-    ReachoutTimelockDto, ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef,
-    SessionStatusDto, SessionUnreadDto, StatusChangeDto, StatusDataDto, SupportDto, TierDto,
-    TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
+    AckDto, ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatKindDto,
+    ChatPage, ChatRef, ChatRowDto, ConnectionDto, Cursor, Direction, DisconnectReasonDto,
+    EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto, InboxQuery, KeyProblemDto,
+    KeyScopeDto, MeDto, MediaDto, MediaStateDto, MessageCappingDto, MessageDto, MessageKindDto,
+    MessagePage, MsgRef, PersonDto, PreviewDto, ProbeStateDto, ProbeStepDto, QuotedDto,
+    ReachoutTimelockDto, ReactionDto, ServerDto, SessionActionDto, SessionDetailDto, SessionDto,
+    SessionRef, SessionStatusDto, SessionUnreadDto, StatusChangeDto, StatusDataDto, SupportDto,
+    TierDto, TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -70,6 +77,355 @@ pub(crate) fn chat_ref(chat: ChatRef) -> Result<core::ChatRef, BridgeError> {
     })
 }
 
+// ---- The inbox and its threads (spec M3-08) -------------------------------------
+
+/// What an inbox cursor starts with: its list, and the version of its text.
+const CHAT_CURSOR: &str = "c1";
+
+/// What a thread cursor starts with.
+const MESSAGE_CURSOR: &str = "m1";
+
+/// The core's query for the one Dart sends.
+pub(crate) fn inbox_query(query: InboxQuery) -> Result<inbox::InboxQuery, BridgeError> {
+    let InboxQuery {
+        sessions,
+        unread_only,
+        groups_only,
+        label_id,
+        archived,
+        cursor,
+        limit,
+    } = query;
+    Ok(inbox::InboxQuery {
+        sessions: sessions
+            .into_iter()
+            .map(session_key)
+            .collect::<Result<_, _>>()?,
+        unread_only,
+        groups_only,
+        label_id,
+        archived,
+        cursor: cursor.map(chat_cursor).transpose()?,
+        limit,
+    })
+}
+
+/// A cursor's text: its kind, then the two numbers of its keyset. Dart
+/// never reads it (design notes), so the keyset can change later with the
+/// version in the kind.
+fn cursor_text(kind: &str, ts: i64, pk: i64) -> Cursor {
+    Cursor {
+        value: format!("{kind}:{ts}:{pk}"),
+    }
+}
+
+/// The two numbers of a cursor of `kind`.
+fn cursor_parts(kind: &str, cursor: &Cursor) -> Result<(i64, i64), BridgeError> {
+    let invalid = || BridgeError::new(ErrorCode::InvalidInput, "not a cursor of this list");
+    let mut parts = cursor.value.split(':');
+    if parts.next() != Some(kind) {
+        return Err(invalid());
+    }
+    let mut number = || {
+        parts
+            .next()
+            .and_then(|part| part.parse().ok())
+            .ok_or_else(invalid)
+    };
+    let (ts, pk) = (number()?, number()?);
+    if parts.next().is_some() {
+        return Err(invalid());
+    }
+    Ok((ts, pk))
+}
+
+/// Where an inbox page goes on, for Dart.
+pub(crate) fn chat_cursor_dto(cursor: ChatCursor) -> Cursor {
+    let ChatCursor { last_ts, pk } = cursor;
+    cursor_text(CHAT_CURSOR, last_ts, pk.get())
+}
+
+/// The core's inbox cursor for the one Dart sends back.
+pub(crate) fn chat_cursor(cursor: Cursor) -> Result<ChatCursor, BridgeError> {
+    let (last_ts, pk) = cursor_parts(CHAT_CURSOR, &cursor)?;
+    Ok(ChatCursor {
+        last_ts,
+        pk: inbox::ChatPk::new(pk),
+    })
+}
+
+/// Where a thread page goes on, for Dart.
+pub(crate) fn message_cursor_dto(cursor: MessageCursor) -> Cursor {
+    let MessageCursor { ts, pk } = cursor;
+    cursor_text(MESSAGE_CURSOR, ts, pk.get())
+}
+
+/// The core's thread cursor for the one Dart sends back.
+pub(crate) fn message_cursor(cursor: Cursor) -> Result<MessageCursor, BridgeError> {
+    let (ts, pk) = cursor_parts(MESSAGE_CURSOR, &cursor)?;
+    Ok(MessageCursor {
+        ts,
+        pk: inbox::MessagePk::new(pk),
+    })
+}
+
+/// The core's direction for the one Dart names.
+pub(crate) fn direction(direction: Direction) -> inbox::Direction {
+    match direction {
+        Direction::Older => inbox::Direction::Older,
+        Direction::Newer => inbox::Direction::Newer,
+    }
+}
+
+/// The message Dart names, in `chat`'s session.
+pub(crate) fn message_id(msg: MsgRef, chat: &core::ChatRef) -> Result<MessageId, BridgeError> {
+    let MsgRef {
+        server_id,
+        session: name,
+        msg_id,
+    } = msg;
+    let session = session_key(SessionRef { server_id, name })?;
+    if session != chat.session {
+        return Err(BridgeError::new(
+            ErrorCode::InvalidInput,
+            "the message isn't of the chat's session",
+        ));
+    }
+    // The error doesn't repeat the id: it holds a phone number.
+    MessageId::parse(&msg_id)
+        .map_err(|_| BridgeError::new(ErrorCode::InvalidInput, "not a message id"))
+}
+
+/// A stored message, for Dart.
+pub(crate) fn msg_ref(msg: MessageRef) -> MsgRef {
+    let MessageRef { session, id } = msg;
+    let SessionRef { server_id, name } = session_ref(session);
+    MsgRef {
+        server_id,
+        session: name,
+        msg_id: id.canonical_string(),
+    }
+}
+
+/// An inbox page.
+pub(crate) fn chat_page(page: inbox::ChatPage) -> ChatPage {
+    let inbox::ChatPage { items, next } = page;
+    ChatPage {
+        items: items.into_iter().map(chat_row).collect(),
+        next: next.map(chat_cursor_dto),
+    }
+}
+
+fn chat_row(row: ChatRow) -> ChatRowDto {
+    let ChatRow {
+        chat,
+        kind,
+        display_name,
+        avatar_path,
+        session_color,
+        last_ts,
+        preview,
+        unread,
+        unread_mentions,
+        archived,
+        muted,
+    } = row;
+    let core::ChatRef { session, chat_id } = chat;
+    let SessionRef { server_id, name } = session_ref(session);
+    ChatRowDto {
+        chat: ChatRef {
+            server_id,
+            session: name.clone(),
+            chat_id: chat_id.to_string(),
+        },
+        kind: chat_kind(kind),
+        display_name,
+        avatar_path,
+        session_name: name,
+        session_color,
+        last_ts,
+        preview: preview.map(self::preview),
+        unread,
+        unread_mentions,
+        archived,
+        muted,
+    }
+}
+
+fn preview(preview: Preview) -> PreviewDto {
+    let Preview {
+        kind,
+        text,
+        from_me,
+        sender_name,
+        ack,
+        revoked,
+    } = preview;
+    PreviewDto {
+        kind: message_kind(kind),
+        text,
+        from_me,
+        sender_name,
+        ack: ack.map(self::ack),
+        revoked,
+    }
+}
+
+/// A thread page.
+pub(crate) fn message_page(page: inbox::MessagePage) -> MessagePage {
+    let inbox::MessagePage {
+        items,
+        older,
+        newer,
+    } = page;
+    MessagePage {
+        items: items.into_iter().map(message).collect(),
+        older: older.map(message_cursor_dto),
+        newer: newer.map(message_cursor_dto),
+    }
+}
+
+fn message(view: MessageView) -> MessageDto {
+    let MessageView {
+        pk,
+        id,
+        from_me,
+        sender,
+        ts,
+        kind,
+        body,
+        mentions,
+        ack,
+        failed,
+        edited,
+        revoked,
+        quoted,
+        reactions,
+        media,
+    } = view;
+    MessageDto {
+        pk: pk.get(),
+        msg_id: id.canonical_string(),
+        from_me,
+        sender: sender.map(person),
+        ts,
+        kind: message_kind(kind),
+        body,
+        mentions: mentions.into_iter().map(person).collect(),
+        ack: ack.map(self::ack),
+        failed,
+        edited,
+        revoked,
+        quoted: quoted.map(self::quoted),
+        reactions: reactions.into_iter().map(reaction).collect(),
+        media: media.map(self::media),
+        // Later tasks read these (spec M3-08, R7).
+        location: None,
+        vcards: None,
+        poll: None,
+        system: None,
+    }
+}
+
+fn person(person: Person) -> PersonDto {
+    let Person { id, display_name } = person;
+    PersonDto {
+        id: id.to_string(),
+        display_name,
+    }
+}
+
+fn quoted(quoted: Quoted) -> QuotedDto {
+    let Quoted {
+        msg,
+        sender_name,
+        body,
+        kind,
+    } = quoted;
+    QuotedDto {
+        msg: msg.map(msg_ref),
+        sender_name,
+        body,
+        kind: message_kind(kind),
+    }
+}
+
+fn reaction(reaction: ReactionCount) -> ReactionDto {
+    let ReactionCount { emoji, count, mine } = reaction;
+    ReactionDto { emoji, count, mine }
+}
+
+fn media(media: MediaInfo) -> MediaDto {
+    let MediaInfo {
+        mime,
+        filename,
+        size,
+        width,
+        height,
+        duration_ms,
+        state,
+        path,
+        thumb_path,
+    } = media;
+    MediaDto {
+        mime,
+        filename,
+        size,
+        width,
+        height,
+        duration_ms,
+        state: media_state(state),
+        path,
+        thumb_path,
+    }
+}
+
+fn message_kind(kind: MessageKind) -> MessageKindDto {
+    match kind {
+        MessageKind::Text => MessageKindDto::Text,
+        MessageKind::Image => MessageKindDto::Image,
+        MessageKind::Video => MessageKindDto::Video,
+        MessageKind::Voice => MessageKindDto::Voice,
+        MessageKind::Audio => MessageKindDto::Audio,
+        MessageKind::Document => MessageKindDto::Document,
+        MessageKind::Sticker => MessageKindDto::Sticker,
+        MessageKind::Location => MessageKindDto::Location,
+        MessageKind::VCard => MessageKindDto::VCard,
+        MessageKind::Poll => MessageKindDto::Poll,
+        MessageKind::System => MessageKindDto::System,
+        MessageKind::Unknown => MessageKindDto::Unknown,
+    }
+}
+
+fn ack(ack: Ack) -> AckDto {
+    match ack {
+        Ack::Error => AckDto::Error,
+        Ack::Pending => AckDto::Pending,
+        Ack::Server => AckDto::Server,
+        Ack::Device => AckDto::Device,
+        Ack::Read => AckDto::Read,
+        Ack::Played => AckDto::Played,
+    }
+}
+
+fn chat_kind(kind: ChatKind) -> ChatKindDto {
+    match kind {
+        ChatKind::Direct => ChatKindDto::Direct,
+        ChatKind::Group => ChatKindDto::Group,
+        ChatKind::Channel => ChatKindDto::Channel,
+        ChatKind::Broadcast => ChatKindDto::Broadcast,
+        ChatKind::Status => ChatKindDto::Status,
+    }
+}
+
+fn media_state(state: MediaState) -> MediaStateDto {
+    match state {
+        MediaState::NotDownloaded => MediaStateDto::NotDownloaded,
+        MediaState::Ready => MediaStateDto::Ready,
+        MediaState::Failed => MediaStateDto::Failed,
+    }
+}
+
 // ---- Events --------------------------------------------------------------------
 
 /// The event for Dart, or `None` for one that no screen shows yet.
@@ -89,16 +445,17 @@ pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
             status_at,
         },
         core::UiEvent::SessionRemoved { session } => UiEvent::SessionRemoved(session_ref(session)),
-        // Their variants come with the inbox (#71), and no function returns a
-        // chat before that. Until then nothing is lost: the chats are stored.
-        // Dart gets chats and messages with the inbox (#71) and the thread
-        // views, which bring their DTOs. A message's patches (spec M3-05) wait
-        // for the same views.
+        // Dart reads chats and messages with `inbox` and `messages` (#71),
+        // whose DTOs need the store: a row's name, colour and preview, and a
+        // message's sender and quote. Their events come with the views that
+        // keep a list up to date (#72, #73), and so do a message's patches
+        // (spec M3-05). Until then nothing is lost: everything is stored.
         core::UiEvent::ChatsUpsert { .. }
         | core::UiEvent::ChatRemoved { .. }
         | core::UiEvent::MessagesUpsert { .. }
         | core::UiEvent::MessagePatch { .. } => return None,
-        // The sync progress UI brings its DTO (#72).
+        // The sync progress UI brings its DTO (#72), also for a jump's
+        // progress in a chat (#71).
         core::UiEvent::SyncProgress { .. } => return None,
     })
 }

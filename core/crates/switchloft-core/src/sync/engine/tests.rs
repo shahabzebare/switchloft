@@ -251,6 +251,15 @@ impl Remote for Probe {
             Ok(client.all_messages(&name, gte, limit, offset).await?)
         })
     }
+
+    /// Sync never marks a chat read: the inbox does (spec M3-08).
+    fn read_chat(&self, session: &SessionKey, chat: &ChatId) -> Call<()> {
+        let (client, name, chat) = (self.client.clone(), session.name.clone(), chat.clone());
+        Box::pin(async move {
+            client.read_chat(&name, &chat, None, None).await?;
+            Ok(())
+        })
+    }
 }
 
 // ---- The harness -------------------------------------------------------------
@@ -452,6 +461,7 @@ impl Harness {
                 self.note(&event);
                 if let UiEvent::SyncProgress {
                     session,
+                    chat: None,
                     phase: now,
                     done,
                     total,
@@ -490,6 +500,7 @@ impl Harness {
             self.note(&event);
             if let UiEvent::SyncProgress {
                 session,
+                chat: None,
                 phase,
                 done,
                 total,

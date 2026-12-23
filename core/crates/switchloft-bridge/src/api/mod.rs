@@ -6,11 +6,13 @@
 //! finished. `ui_events` says it in its stream.
 
 pub mod caps;
+pub mod inbox;
 pub mod lifecycle;
 pub mod servers;
 pub mod sessions;
 pub mod settings;
 pub mod spike;
+pub mod thread;
 
 use std::sync::LazyLock;
 

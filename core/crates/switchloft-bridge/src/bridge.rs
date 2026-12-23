@@ -15,9 +15,10 @@ use tokio::sync::OnceCell;
 use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
-    AddServerInput, AppInfo, BridgeError, CapsDto, ChatRef, ErrorCode, InitConfig, ServerDto,
-    ServerPatchInput, SessionActionDto, SessionDetailDto, SessionDto, SessionFilter, SessionRef,
-    SettingDto, UiEvent, UiEventBatch, UnreadSummaryDto,
+    AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, Cursor, Direction, ErrorCode,
+    InboxQuery, InitConfig, MessagePage, MsgRef, ServerDto, ServerPatchInput, SessionActionDto,
+    SessionDetailDto, SessionDto, SessionFilter, SessionRef, SettingDto, UiEvent, UiEventBatch,
+    UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -222,6 +223,53 @@ impl Core {
         Ok(CapsDto {
             capabilities: answers.into_iter().map(convert::capability).collect(),
         })
+    }
+
+    pub(crate) async fn inbox(&self, query: InboxQuery) -> Result<ChatPage, BridgeError> {
+        let query = convert::inbox_query(query)?;
+        let page = self.app.inbox(query).await?;
+        Ok(convert::chat_page(page))
+    }
+
+    pub(crate) async fn messages(
+        &self,
+        chat: ChatRef,
+        cursor: Option<Cursor>,
+        direction: Direction,
+        limit: u32,
+    ) -> Result<MessagePage, BridgeError> {
+        let chat = convert::chat_ref(chat)?;
+        let cursor = cursor.map(convert::message_cursor).transpose()?;
+        let direction = convert::direction(direction);
+        let page = self.app.messages(chat, cursor, direction, limit).await?;
+        Ok(convert::message_page(page))
+    }
+
+    pub(crate) async fn messages_around(
+        &self,
+        chat: ChatRef,
+        msg: MsgRef,
+        radius: u32,
+    ) -> Result<MessagePage, BridgeError> {
+        let chat = convert::chat_ref(chat)?;
+        let id = convert::message_id(msg, &chat)?;
+        let page = self.app.messages_around(chat, id, radius).await?;
+        Ok(convert::message_page(page))
+    }
+
+    pub(crate) async fn message_at_or_after(
+        &self,
+        chat: ChatRef,
+        ts: i64,
+    ) -> Result<Option<MsgRef>, BridgeError> {
+        let chat = convert::chat_ref(chat)?;
+        let found = self.app.message_at_or_after(chat, ts).await?;
+        Ok(found.map(convert::msg_ref))
+    }
+
+    pub(crate) async fn mark_read(&self, chat: ChatRef) -> Result<(), BridgeError> {
+        let chat = convert::chat_ref(chat)?;
+        Ok(self.app.mark_read(chat).await?)
     }
 
     pub(crate) async fn get_settings(&self) -> Result<Vec<SettingDto>, BridgeError> {

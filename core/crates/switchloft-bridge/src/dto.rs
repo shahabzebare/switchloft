@@ -107,6 +107,10 @@ pub enum ErrorCode {
     ReachoutTimelock,
     /// The quota for new contacts is used up (475). The same holds.
     MessageCapped,
+    /// The message isn't stored here, so nothing can be read around it.
+    NotCached,
+    /// A newer call for the same chat took over. Nothing to show.
+    Cancelled,
 }
 
 // ---- Servers ---------------------------------------------------------------------
@@ -336,6 +340,8 @@ pub enum SessionActionDto {
 }
 
 /// Names a chat.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub struct ChatRef {
     /// The server's id.
     pub server_id: String,
@@ -807,6 +813,354 @@ pub enum ActionDto {
     /// Not an action to offer: whether the server has the routes of each
     /// session. Without them, start and stop still work.
     LifecycleRoutes,
+}
+
+// ---- The inbox and its threads (spec M3-08) -----------------------------------------
+
+/// Where the next page of a list starts. Pass it back as it came: what it
+/// holds is the core's, and can change in a later version.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct Cursor {
+    /// The place, as text only the core reads.
+    pub value: String,
+}
+
+/// Which chats an `inbox` page lists, and from where. Status updates and
+/// channels are never in it.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct InboxQuery {
+    /// Only these sessions' chats; every session's when empty.
+    pub sessions: Vec<SessionRef>,
+    /// Only chats with unread messages.
+    pub unread_only: bool,
+    /// Only groups.
+    pub groups_only: bool,
+    /// Only chats with the label of this WAHA id, in their own session.
+    pub label_id: Option<String>,
+    /// `true` lists only archived chats; `false` leaves them out.
+    pub archived: bool,
+    /// [`ChatPage::next`] of the page before; none for the first page.
+    pub cursor: Option<Cursor>,
+    /// How many chats, at most 200. 0 counts as 1.
+    pub limit: u32,
+}
+
+/// One page of the inbox.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct ChatPage {
+    /// The chats, newest last message first.
+    pub items: Vec<ChatRowDto>,
+    /// Where the next page starts: none when this is the last. A chat that
+    /// gets a new message moves above it, and comes as an event.
+    pub next: Option<Cursor>,
+}
+
+/// What a chat is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum ChatKindDto {
+    /// One person.
+    Direct,
+    /// A group.
+    Group,
+    /// A channel.
+    Channel,
+    /// A broadcast list.
+    Broadcast,
+    /// Status updates.
+    Status,
+}
+
+/// One row of the inbox.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct ChatRowDto {
+    /// The chat.
+    pub chat: ChatRef,
+    /// What it is.
+    pub kind: ChatKindDto,
+    /// Its name: the chat's own, else the phone number, else the LID's
+    /// number. "Switchloft" and every other text are the app's to translate.
+    pub display_name: String,
+    /// The avatar's file on this computer. None until the avatar cache
+    /// stores one.
+    pub avatar_path: Option<String>,
+    /// The session's name.
+    pub session_name: String,
+    /// The session's color: an index into the six session colors.
+    pub session_color: Option<u8>,
+    /// The last message's time; 0 without one.
+    pub last_ts: i64,
+    /// The last message, when one is known.
+    pub preview: Option<PreviewDto>,
+    /// Unread messages, counted on this computer.
+    pub unread: u32,
+    /// Unread mentions of the account.
+    pub unread_mentions: u32,
+    /// Archived in the app.
+    pub archived: bool,
+    /// Muted now.
+    pub muted: bool,
+}
+
+/// A chat's last message, as its inbox row shows it.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct PreviewDto {
+    /// What it is.
+    pub kind: MessageKindDto,
+    /// Its text or caption.
+    pub text: Option<String>,
+    /// Whether the account sent it.
+    pub from_me: bool,
+    /// Who sent it, in a group, when it isn't the account.
+    pub sender_name: Option<String>,
+    /// Its ticks.
+    pub ack: Option<AckDto>,
+    /// Whether it was deleted for everyone.
+    pub revoked: bool,
+}
+
+/// What a message is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum MessageKindDto {
+    /// Text without media.
+    Text,
+    /// An image.
+    Image,
+    /// A video.
+    Video,
+    /// A voice note.
+    Voice,
+    /// Any other audio.
+    Audio,
+    /// A file of any other type.
+    Document,
+    /// A sticker.
+    Sticker,
+    /// A shared location.
+    Location,
+    /// Shared contacts.
+    VCard,
+    /// A poll.
+    Poll,
+    /// A line the app writes itself, such as a member who joined a group.
+    System,
+    /// A message this build can't show.
+    Unknown,
+}
+
+/// A message's ticks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum AckDto {
+    /// Sending failed.
+    Error,
+    /// Not on the server yet: a clock.
+    Pending,
+    /// On WhatsApp's server: one grey tick.
+    Server,
+    /// On the recipient's device: two grey ticks.
+    Device,
+    /// Read: two blue ticks.
+    Read,
+    /// A voice note or video played.
+    Played,
+}
+
+/// Which way a thread page reads from its cursor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum Direction {
+    /// Older messages, from [`MessagePage::older`]. Without a cursor: the
+    /// newest page.
+    Older,
+    /// Newer messages, from [`MessagePage::newer`]. Without a cursor: the
+    /// oldest stored page.
+    Newer,
+}
+
+/// Names a stored message.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct MsgRef {
+    /// The server's id.
+    pub server_id: String,
+    /// The session's name.
+    pub session: String,
+    /// The message's WhatsApp id, `{fromMe}_{chat}_{id}[_{participant}]`.
+    pub msg_id: String,
+}
+
+/// One page of a thread, oldest first.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct MessagePage {
+    /// The messages, oldest first.
+    pub items: Vec<MessageDto>,
+    /// Where to page back from with [`Direction::Older`]: none when the
+    /// chat's history starts here.
+    pub older: Option<Cursor>,
+    /// Where to page on from with [`Direction::Newer`]: none at the newest
+    /// stored message. Newer ones come as events.
+    pub newer: Option<Cursor>,
+}
+
+/// A message.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct MessageDto {
+    /// The local row id: the key of its bubble.
+    pub pk: i64,
+    /// Its WhatsApp id, for [`MsgRef::msg_id`].
+    pub msg_id: String,
+    /// Whether the account sent it.
+    pub from_me: bool,
+    /// Who sent it, when that is known: also the account, for its own.
+    pub sender: Option<PersonDto>,
+    /// When it was sent.
+    pub ts: i64,
+    /// What it is.
+    pub kind: MessageKindDto,
+    /// Its text or caption.
+    pub body: Option<String>,
+    /// Whom it mentions. Empty until the engines' mentions are read.
+    pub mentions: Vec<PersonDto>,
+    /// Its ticks.
+    pub ack: Option<AckDto>,
+    /// Whether sending it failed.
+    pub failed: bool,
+    /// Whether it was edited.
+    pub edited: bool,
+    /// Whether it was deleted for everyone.
+    pub revoked: bool,
+    /// The message it answers.
+    pub quoted: Option<QuotedDto>,
+    /// Its reactions, one per emoji.
+    pub reactions: Vec<ReactionDto>,
+    /// Its media, when it has some.
+    pub media: Option<MediaDto>,
+    /// A shared location. A later task fills it.
+    pub location: Option<LocationDto>,
+    /// Shared contacts, as vCard text. A later task fills it.
+    pub vcards: Option<Vec<String>>,
+    /// A poll. A later task fills it.
+    pub poll: Option<PollDto>,
+    /// What a system line says. A later task fills it.
+    pub system: Option<SystemDto>,
+}
+
+/// A person, with the name to show.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct PersonDto {
+    /// Their WhatsApp id.
+    pub id: String,
+    /// Their name: see [`ChatRowDto::display_name`].
+    pub display_name: String,
+}
+
+/// The message a message answers.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct QuotedDto {
+    /// The quoted message, when it is stored in the same chat: jump to it
+    /// with `messages_around`.
+    pub msg: Option<MsgRef>,
+    /// Who sent it, when that is known.
+    pub sender_name: Option<String>,
+    /// Its text.
+    pub body: Option<String>,
+    /// What it is.
+    pub kind: MessageKindDto,
+}
+
+/// One emoji's reactions.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct ReactionDto {
+    /// The emoji.
+    pub emoji: String,
+    /// How many reacted with it.
+    pub count: u32,
+    /// Whether the account is one of them.
+    pub mine: bool,
+}
+
+/// A message's media. Files are on this computer: never a URL.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct MediaDto {
+    /// The MIME type.
+    pub mime: Option<String>,
+    /// The file name, for documents.
+    pub filename: Option<String>,
+    /// The size in bytes, once the file is here.
+    pub size: Option<i64>,
+    /// The width in pixels, once the file is here.
+    pub width: Option<u32>,
+    /// The height in pixels, once the file is here.
+    pub height: Option<u32>,
+    /// How long it plays, in milliseconds, once the file is here.
+    pub duration_ms: Option<i64>,
+    /// Whether the file is here.
+    pub state: MediaStateDto,
+    /// The file.
+    pub path: Option<String>,
+    /// Its thumbnail's file.
+    pub thumb_path: Option<String>,
+}
+
+/// Whether a message's media file is here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum MediaStateDto {
+    /// Not downloaded yet.
+    NotDownloaded,
+    /// Here: see [`MediaDto::path`].
+    Ready,
+    /// The server couldn't download it.
+    Failed,
+}
+
+/// A shared location.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct LocationDto {
+    /// Degrees north.
+    pub latitude: f64,
+    /// Degrees east.
+    pub longitude: f64,
+    /// The place's name.
+    pub name: Option<String>,
+    /// Its address.
+    pub address: Option<String>,
+    /// Whether it is a live location.
+    pub live: bool,
+}
+
+/// A poll.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct PollDto {
+    /// The question.
+    pub question: String,
+    /// The answers to pick from.
+    pub options: Vec<String>,
+}
+
+/// What a system line says.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct SystemDto {
+    /// What happened, for example `join`.
+    pub action: String,
+    /// Whom it happened to.
+    pub participants: Vec<PersonDto>,
 }
 
 // ---- Settings -------------------------------------------------------------------------

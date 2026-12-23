@@ -1,0 +1,50 @@
+//! A chat's messages: paging, and jumping to a message or a date (spec
+//! M3-08).
+
+use crate::bridge::BRIDGE;
+use crate::dto::{BridgeError, ChatRef, Cursor, Direction, MessagePage, MsgRef};
+
+/// One page of a chat's messages, oldest first. Without a cursor, `Older`
+/// is the newest page, read from the database at once, and the chat's
+/// newest messages are fetched behind it: they come as events. An older
+/// page that the database has only part of is fetched from the server
+/// first. `limit` is 1 to 500.
+///
+/// # Errors
+/// `InvalidInput` for a chat or cursor that isn't one, `NotFound` for a
+/// session that isn't stored, and `Store`. A server that can't be reached
+/// is no error: the page has what is stored.
+pub async fn messages(
+    chat: ChatRef,
+    cursor: Option<Cursor>,
+    dir: Direction,
+    limit: u32,
+) -> Result<MessagePage, BridgeError> {
+    BRIDGE.core()?.messages(chat, cursor, dir, limit).await
+}
+
+/// Up to `radius` stored messages on each side of `msg`, and `msg` itself,
+/// oldest first, with cursors both ways: for a jump to a message. `radius`
+/// is at most 250.
+///
+/// # Errors
+/// `NotCached` when the chat has no such stored message, and `InvalidInput`
+/// for a chat or message that isn't one, or a message of another session.
+pub async fn messages_around(
+    chat: ChatRef,
+    msg: MsgRef,
+    radius: u32,
+) -> Result<MessagePage, BridgeError> {
+    BRIDGE.core()?.messages_around(chat, msg, radius).await
+}
+
+/// The chat's first message sent at or after `ts`, for a jump to a date.
+/// When the database doesn't reach back that far, the chat's history is
+/// fetched back to it first. None when no message is that new.
+///
+/// # Errors
+/// `Cancelled` when a newer call for the same chat took over, and the
+/// errors of [`messages`].
+pub async fn message_at_or_after(chat: ChatRef, ts: i64) -> Result<Option<MsgRef>, BridgeError> {
+    BRIDGE.core()?.message_at_or_after(chat, ts).await
+}
