@@ -947,6 +947,33 @@ fn arb_neighbours() -> impl Strategy<Value = (core::ChatRef, core::ChatRef)> {
     })
 }
 
+/// Two chats whose user part and session name, joined by `:`, are one text
+/// split at another `:`: the session `n` with the chat `a:b@s`, and the
+/// session `n:a` with the chat `b@s`, either way round. Put the session
+/// name before the chat id, and both would be `<server>:n:a:b@s`.
+fn arb_shifted() -> impl Strategy<Value = (core::ChatRef, core::ChatRef)> {
+    let suffix = prop_oneof![Just("c.us"), Just("lid"), Just("g.us")];
+    (
+        "[0-9:]{1,2}",
+        "[0-9]{1,2}",
+        "[0-9a-z:@.]{0,3}",
+        suffix,
+        any::<bool>(),
+    )
+        .prop_map(|(a, b, n, suffix, swap)| {
+            let chat = |name: String, id: String| core::ChatRef {
+                session: SessionKey {
+                    server: SERVER.parse().expect("a ULID"),
+                    name,
+                },
+                chat_id: ChatId::parse(&id).expect("an id"),
+            };
+            let one = chat(n.clone(), format!("{a}:{b}@{suffix}"));
+            let two = chat(format!("{n}:{a}"), format!("{b}@{suffix}"));
+            if swap { (two, one) } else { (one, two) }
+        })
+}
+
 proptest! {
     /// Spec M3-08b, R2: any text sent back as a thread cursor is a cursor or
     /// `InvalidInput`, never a panic.
@@ -960,22 +987,54 @@ proptest! {
         }
     }
 
+    /// Spec M3-08b, R2: text with this chat's scope is a cursor only when
+    /// both numbers parse and nothing follows the scope.
+    #[test]
+    fn a_cursor_with_its_chats_scope_is_taken_only_whole(
+        ts in "-?[0-9]{0,3}",
+        pk in "-?[0-9]{0,3}",
+        tail in prop_oneof![Just(String::new()), "\\PC{1,10}"],
+        chat in arb_chat(),
+    ) {
+        let text = format!("m2:{ts}:{pk}:{}{tail}", chat_scope(&chat));
+        let whole = tail.is_empty() && ts.parse::<i64>().is_ok() && pk.parse::<i64>().is_ok();
+        let result = message_cursor(Cursor { value: text }, &chat);
+        if whole {
+            let at = MessageCursor {
+                ts: ts.parse().expect("parsed above"),
+                pk: MessagePk::new(pk.parse().expect("parsed above")),
+            };
+            prop_assert_eq!(result, Ok(at));
+        } else {
+            prop_assert_eq!(result.map_err(|error| error.code), Err(ErrorCode::InvalidInput));
+        }
+    }
+
     /// Spec M3-08b, R2: a thread cursor comes back as it went with its own
-    /// chat, and is `InvalidInput` with any other. So no two chats share a
-    /// cursor's text, even when a user part holds `:` and a session name
-    /// holds `:` and `@`.
+    /// chat, and is `InvalidInput` with any other, whose id the error
+    /// doesn't repeat. The other chat differs in one part, in both its chat
+    /// id and its session name, or is the same text split at another `:`
+    /// ([`arb_shifted`]). So no two chats share a cursor's text, even when a
+    /// user part holds `:` and a session name holds `:` and `@`.
     #[test]
     fn a_thread_cursor_is_for_its_own_chat_only(
         ts in any::<i64>(),
         pk in any::<i64>(),
-        (mine, other) in arb_neighbours(),
+        (mine, other) in prop_oneof![arb_neighbours(), arb_shifted()],
     ) {
         let at = MessageCursor { ts, pk: MessagePk::new(pk) };
         let cursor = message_cursor_dto(at, &mine);
         prop_assert_eq!(message_cursor(cursor.clone(), &mine), Ok(at));
         if other != mine {
-            let error = message_cursor(cursor, &other).map(|_| ()).unwrap_err();
-            prop_assert_eq!(error.code, ErrorCode::InvalidInput);
+            let result = message_cursor(cursor, &other);
+            prop_assert!(
+                matches!(
+                    &result,
+                    Err(error) if error.code == ErrorCode::InvalidInput && !error.message.contains('@')
+                ),
+                "{:?}",
+                result
+            );
         }
     }
 }
