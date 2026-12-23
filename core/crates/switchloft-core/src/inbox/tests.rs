@@ -1219,6 +1219,92 @@ async fn a_newer_jump_in_the_chat_cancels_the_older_one() {
     release.notify_one();
 }
 
+/// [`CHAT`] with 500 texts on WAHA, one a second, of which the store has
+/// the newest 50; and a hold on the history page a jump to the first asks
+/// for after its first 100. Returns the time of the first text.
+async fn a_jump_that_pages_once(h: &Harness) -> (i64, oneshot::Receiver<()>, Arc<Notify>) {
+    let first = START_S - 10_000;
+    let all = texts(CHAT, "M", 500, first);
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    h.store_history(&all[450..]).await;
+    // The first 100 come from two requests, from M0450 and from M0351.
+    let deep = first + 300;
+    let (held, release) = h.probe.hold(move |asked| {
+        matches!(asked, Asked::Chat { chat, query }
+            if chat == CHAT && query.timestamp_lte.is_some_and(|lte| lte <= deep))
+    });
+    (first, held, release)
+}
+
+/// R5 and the timing of a phase (M3-06b R3): a jump that paged, then was
+/// cancelled by a newer one that the store answers, tells that it is over:
+/// the chat's last progress event has `done == total`.
+#[tokio::test]
+async fn a_cancelled_jump_that_paged_tells_it_is_over() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    let (first, held, _release) = a_jump_that_pages_once(&h).await;
+    let chat = h.chat(CHAT);
+    let _ = h.jump_progress(&chat);
+
+    let older = {
+        let older = h.inbox.message_at_or_after(chat.clone(), first);
+        tokio::pin!(older);
+        within("the older jump pages once", async {
+            tokio::select! {
+                found = &mut older => panic!("it waits for its next page: {found:?}"),
+                reached = held => reached.expect("held"),
+            }
+        })
+        .await;
+        let newer = within(
+            "the newer jump",
+            h.inbox.message_at_or_after(chat.clone(), first + 460),
+        )
+        .await
+        .expect("a jump");
+        assert!(newer.is_some(), "the store has it");
+        within("the older jump", older).await
+    };
+    assert!(matches!(older, Err(InboxError::Cancelled)), "{older:?}");
+    let progress = h.jump_progress(&chat);
+    let (done, total) = *progress.last().expect("progress");
+    assert!(done >= 100 && done == total, "{progress:?}");
+}
+
+/// R5 and the timing of a phase (M3-06b R3): a jump that paged, then failed
+/// (its session went), tells that it is over: the chat's last progress
+/// event has `done == total`.
+#[tokio::test]
+async fn a_jump_that_fails_after_a_page_tells_it_is_over() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    let (first, held, release) = a_jump_that_pages_once(&h).await;
+    let chat = h.chat(CHAT);
+    let _ = h.jump_progress(&chat);
+
+    let jump = {
+        let jump = h.inbox.message_at_or_after(chat.clone(), first);
+        tokio::pin!(jump);
+        within("the jump pages once", async {
+            tokio::select! {
+                found = &mut jump => panic!("it waits for its next page: {found:?}"),
+                reached = held => reached.expect("held"),
+            }
+        })
+        .await;
+        let key = h.session.clone();
+        h.store
+            .write(move |conn| sessions_repo::delete(conn, &key))
+            .await
+            .expect("removes the session");
+        release.notify_one();
+        within("the jump", jump).await
+    };
+    assert!(jump.is_err(), "{jump:?}");
+    let progress = h.jump_progress(&chat);
+    let (done, total) = *progress.last().expect("progress");
+    assert!(done >= 100 && done == total, "{progress:?}");
+}
+
 // ---- A message (R7) ----------------------------------------------------------
 
 /// R7: a message's sender, quote, reactions and media, as stored: the
