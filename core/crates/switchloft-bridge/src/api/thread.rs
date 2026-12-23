@@ -11,9 +11,9 @@ use crate::dto::{BridgeError, ChatRef, Cursor, Direction, MessagePage, MsgRef};
 /// first. `limit` is 1 to 500.
 ///
 /// # Errors
-/// `InvalidInput` for a chat or cursor that isn't one, `NotFound` for a
-/// session that isn't stored, and `Store`. A server that can't be reached
-/// is no error: the page has what is stored.
+/// `InvalidInput` for a chat or cursor that isn't one, or a cursor of
+/// another chat, `NotFound` for a session that isn't stored, and `Store`. A
+/// server that can't be reached is no error: the page has what is stored.
 pub async fn messages(
     chat: ChatRef,
     cursor: Option<Cursor>,

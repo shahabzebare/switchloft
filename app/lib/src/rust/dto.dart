@@ -554,7 +554,8 @@ sealed class ConnectionDto with _$ConnectionDto {
 }
 
 /// Where the next page of a list starts. Pass it back as it came: what it
-/// holds is the core's, and can change in a later version.
+/// holds is the core's, and can change in a later version. A thread's
+/// cursor is for its own chat only.
 class Cursor {
   /// The place, as text only the core reads.
   final String value;

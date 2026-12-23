@@ -818,7 +818,8 @@ pub enum ActionDto {
 // ---- The inbox and its threads (spec M3-08) -----------------------------------------
 
 /// Where the next page of a list starts. Pass it back as it came: what it
-/// holds is the core's, and can change in a later version.
+/// holds is the core's, and can change in a later version. A thread's
+/// cursor is for its own chat only.
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub struct Cursor {

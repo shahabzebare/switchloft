@@ -82,8 +82,9 @@ pub(crate) fn chat_ref(chat: ChatRef) -> Result<core::ChatRef, BridgeError> {
 /// What an inbox cursor starts with: its list, and the version of its text.
 const CHAT_CURSOR: &str = "c1";
 
-/// What a thread cursor starts with.
-const MESSAGE_CURSOR: &str = "m1";
+/// What a thread cursor starts with. `m2` names its chat after its keyset
+/// (spec M3-08b, R2); `m1`, from before, didn't, so it is refused.
+const MESSAGE_CURSOR: &str = "m2";
 
 /// The core's query for the one Dart sends.
 pub(crate) fn inbox_query(query: InboxQuery) -> Result<inbox::InboxQuery, BridgeError> {
@@ -110,62 +111,99 @@ pub(crate) fn inbox_query(query: InboxQuery) -> Result<inbox::InboxQuery, Bridge
     })
 }
 
-/// A cursor's text: its kind, then the two numbers of its keyset. Dart
-/// never reads it (design notes), so the keyset can change later with the
-/// version in the kind.
-fn cursor_text(kind: &str, ts: i64, pk: i64) -> Cursor {
-    Cursor {
-        value: format!("{kind}:{ts}:{pk}"),
-    }
+/// A cursor's text: its kind, then the two numbers of its keyset, then
+/// what it is for, when it is for one chat only. Dart never reads it
+/// (design notes), so the keyset can change later with the version in the
+/// kind.
+fn cursor_text(kind: &str, ts: i64, pk: i64, scope: Option<&str>) -> Cursor {
+    let value = match scope {
+        Some(scope) => format!("{kind}:{ts}:{pk}:{scope}"),
+        None => format!("{kind}:{ts}:{pk}"),
+    };
+    Cursor { value }
 }
 
-/// The two numbers of a cursor of `kind`.
-fn cursor_parts(kind: &str, cursor: &Cursor) -> Result<(i64, i64), BridgeError> {
-    let invalid = || BridgeError::new(ErrorCode::InvalidInput, "not a cursor of this list");
-    let mut parts = cursor.value.split(':');
+/// A cursor of `kind` that isn't one.
+fn not_a_cursor() -> BridgeError {
+    BridgeError::new(ErrorCode::InvalidInput, "not a cursor of this list")
+}
+
+/// The two numbers of a cursor of `kind`, and what it is for: the rest of
+/// its text, if there is any.
+fn cursor_parts<'c>(
+    kind: &str,
+    cursor: &'c Cursor,
+) -> Result<(i64, i64, Option<&'c str>), BridgeError> {
+    let mut parts = cursor.value.splitn(4, ':');
     if parts.next() != Some(kind) {
-        return Err(invalid());
+        return Err(not_a_cursor());
     }
     let mut number = || {
         parts
             .next()
             .and_then(|part| part.parse().ok())
-            .ok_or_else(invalid)
+            .ok_or_else(not_a_cursor)
     };
     let (ts, pk) = (number()?, number()?);
-    if parts.next().is_some() {
-        return Err(invalid());
-    }
-    Ok((ts, pk))
+    Ok((ts, pk, parts.next()))
+}
+
+/// The text that names `chat` in its thread's cursors: the server, the
+/// chat's id, then the session, whose name can hold anything. A server id
+/// has no `:`. A chat id has one `@`, none before it, and no `:` after it.
+/// So the text splits one way only, and no two chats have the same text.
+/// It is of the chat as Dart names it, parsed: the same chat in another
+/// form of its id, such as `@s.whatsapp.net`, has the same text.
+fn chat_scope(chat: &core::ChatRef) -> String {
+    let core::ChatRef { session, chat_id } = chat;
+    format!("{}:{chat_id}:{}", session.server, session.name)
 }
 
 /// Where an inbox page goes on, for Dart.
 pub(crate) fn chat_cursor_dto(cursor: ChatCursor) -> Cursor {
     let ChatCursor { last_ts, pk } = cursor;
-    cursor_text(CHAT_CURSOR, last_ts, pk.get())
+    cursor_text(CHAT_CURSOR, last_ts, pk.get(), None)
 }
 
 /// The core's inbox cursor for the one Dart sends back.
 pub(crate) fn chat_cursor(cursor: Cursor) -> Result<ChatCursor, BridgeError> {
-    let (last_ts, pk) = cursor_parts(CHAT_CURSOR, &cursor)?;
+    let (last_ts, pk, scope) = cursor_parts(CHAT_CURSOR, &cursor)?;
+    if scope.is_some() {
+        return Err(not_a_cursor());
+    }
     Ok(ChatCursor {
         last_ts,
         pk: inbox::ChatPk::new(pk),
     })
 }
 
-/// Where a thread page of `_chat` goes on, for Dart.
-pub(crate) fn message_cursor_dto(cursor: MessageCursor, _chat: &core::ChatRef) -> Cursor {
+/// Where a thread page of `chat` goes on, for Dart. The cursor names the
+/// chat (spec M3-08b, R2).
+pub(crate) fn message_cursor_dto(cursor: MessageCursor, chat: &core::ChatRef) -> Cursor {
     let MessageCursor { ts, pk } = cursor;
-    cursor_text(MESSAGE_CURSOR, ts, pk.get())
+    cursor_text(MESSAGE_CURSOR, ts, pk.get(), Some(&chat_scope(chat)))
 }
 
-/// The core's thread cursor for the one Dart sends back with `_chat`.
+/// The core's thread cursor for the one Dart sends back with `chat`. One
+/// of another chat is `InvalidInput`, like one of the wrong kind (spec
+/// M3-08b, R2): its keyset would page `chat` from a place in another.
 pub(crate) fn message_cursor(
     cursor: Cursor,
-    _chat: &core::ChatRef,
+    chat: &core::ChatRef,
 ) -> Result<MessageCursor, BridgeError> {
-    let (ts, pk) = cursor_parts(MESSAGE_CURSOR, &cursor)?;
+    let (ts, pk, scope) = cursor_parts(MESSAGE_CURSOR, &cursor)?;
+    match scope {
+        None => return Err(not_a_cursor()),
+        // The error doesn't repeat either chat: their ids can be phone
+        // numbers.
+        Some(scope) if scope != chat_scope(chat) => {
+            return Err(BridgeError::new(
+                ErrorCode::InvalidInput,
+                "a cursor of another chat",
+            ));
+        }
+        Some(_) => {}
+    }
     Ok(MessageCursor {
         ts,
         pk: inbox::MessagePk::new(pk),
