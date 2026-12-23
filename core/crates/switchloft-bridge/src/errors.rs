@@ -34,17 +34,23 @@ impl BridgeError {
 }
 
 impl From<StoreError> for BridgeError {
-    /// With the cause, which the error's own text leaves out: a disk that is
-    /// full, or a database from a newer app. Neither repeats a stored value.
+    /// See [`store_error`].
     fn from(error: StoreError) -> Self {
-        let mut message = error.to_string();
-        let mut cause = error.source();
-        while let Some(error) = cause {
-            message = format!("{message}: {error}");
-            cause = error.source();
-        }
-        Self::new(ErrorCode::Store, message)
+        store_error(&error)
     }
+}
+
+/// A store error, with its cause, which the error's own text leaves out: a
+/// disk that is full, or a database from a newer app. Neither repeats a
+/// stored value.
+fn store_error(error: &StoreError) -> BridgeError {
+    let mut message = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        message = format!("{message}: {error}");
+        cause = error.source();
+    }
+    BridgeError::new(ErrorCode::Store, message)
 }
 
 impl From<SettingError> for BridgeError {
@@ -165,9 +171,8 @@ impl From<SyncError> for BridgeError {
             SyncError::UnknownSession => ErrorCode::NotFound,
             SyncError::Unavailable(_) => ErrorCode::Unsupported,
             SyncError::Store(error) => return error.into(),
-            SyncError::Ingest(IngestError::Store(error)) => {
-                return Self::new(ErrorCode::Store, error);
-            }
+            // With its cause, as every store error (spec M3-08b, R4).
+            SyncError::Ingest(IngestError::Store(error)) => return store_error(&error),
             SyncError::Remote(error) => return error.into(),
             // The pages stopped moving on: what the server sent makes no
             // sense here.
