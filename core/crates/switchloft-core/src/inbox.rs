@@ -575,7 +575,8 @@ impl Inbox {
     /// refresh finish, so it doesn't page across the hole. The rows are
     /// checked again once read: a refresh that runs meanwhile, such as the
     /// one this page started, can leave that hole just then, and the page
-    /// then waits for it and reads again.
+    /// then waits for it and reads again. A page waits for one refresh at
+    /// most: when it fails, the page has what the store has.
     /// [`Direction::Newer`] reads the store only: what is newer comes from
     /// the head refresh and the socket. A newer page from under that hole
     /// that would reach above it lets the refresh finish first too, and
@@ -592,8 +593,12 @@ impl Inbox {
         let rows = match direction {
             Direction::Older => {
                 let refresh = cursor.is_none().then(|| self.start_head(&chat));
+                // Once a refresh ran to its end, the page doesn't wait for
+                // another: one that failed would fail again.
+                let mut waited = false;
                 if self.crosses_hole(&chat, cursor, limit).await? {
                     self.head_over(&chat).await;
+                    waited = true;
                 }
                 if let Some(mut over) = refresh
                     && self.has_none(&chat).await?
@@ -603,6 +608,7 @@ impl Inbox {
                     // the refresh, and a page whose messages the refresh
                     // stored first adds nothing and ends empty.
                     let _ = over.wait_for(|over| *over).await;
+                    waited = true;
                 }
                 #[cfg(test)]
                 {
@@ -616,7 +622,7 @@ impl Inbox {
                 // stored messages since the check, and left the hole under
                 // it: the rows tell. The newest page starts above them all.
                 let from = cursor.map_or(i64::MAX, |cursor| cursor.ts);
-                if spans_hole(self.head(&chat).await?, Some(from), &page.messages) {
+                if !waited && spans_hole(self.head(&chat).await?, Some(from), &page.messages) {
                     self.head_over(&chat).await;
                     page = self.sync.history_page(chat.clone(), cursor, limit).await?;
                 }
