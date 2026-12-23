@@ -41,6 +41,8 @@ switchloft-core = { workspace = true, features = ["test-util"] }
 # The whole bridge against a server (spec M1-16). A dev-only edge: see
 # tools/checks/check-deps.sh.
 waha-mock = { path = "../waha-mock" }
+# The thread cursor's text, as a parser (spec M3-08b, R2).
+proptest.workspace = true
 # A second connection to store.db, to damage it.
 rusqlite.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "test-util"] }
