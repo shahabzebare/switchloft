@@ -43,6 +43,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use serde_json::Value;
 use switchloft_store::repo::chats::{self, Chat, HeadCursor, InboxFilter, StoredChat};
@@ -457,6 +458,14 @@ struct Jump {
     cancelled: watch::Receiver<bool>,
 }
 
+/// How far one jump paged (R5): the messages so far, and when that was last
+/// told.
+#[derive(Default)]
+struct JumpProgress {
+    done: usize,
+    told: Option<SystemTime>,
+}
+
 impl Jump {
     /// Ends once a newer jump in the same chat took over.
     async fn cancelled(&mut self) {
@@ -664,6 +673,10 @@ impl Inbox {
     ///
     /// A newer call for the same chat cancels this one: it returns
     /// [`InboxError::Cancelled`].
+    ///
+    /// A jump that paged tells that it is over, `done == total`, however it
+    /// ends: found, cancelled or failed. Like a phase, whose last event
+    /// always comes (spec M3-06b, R3).
     pub(crate) async fn message_at_or_after(
         &self,
         chat: ChatRef,
@@ -671,11 +684,20 @@ impl Inbox {
     ) -> Result<Option<MessageRef>, InboxError> {
         let chat = self.canonical(chat).await?;
         let mut jump = self.begin_jump(&chat);
-        tokio::select! {
+        // Outside the jump: it is still here once a cancel drops the jump.
+        let mut progress = JumpProgress::default();
+        let found = tokio::select! {
             biased;
             () = jump.cancelled() => Err(InboxError::Cancelled),
-            found = self.jump(&chat, ts) => found,
+            found = self.jump(&chat, ts, &mut progress) => found,
+        };
+        let JumpProgress { done, mut told } = progress;
+        if done > 0 {
+            self.sync
+                .history_progress(&chat, done, done, &mut told)
+                .await;
         }
+        found
     }
 
     /// Marks a chat read (R8): its counts go to 0, always. When the user's
@@ -732,11 +754,16 @@ impl Inbox {
         }
     }
 
-    /// See [`Inbox::message_at_or_after`].
-    async fn jump(&self, chat: &ChatRef, ts: i64) -> Result<Option<MessageRef>, InboxError> {
+    /// See [`Inbox::message_at_or_after`]. Counts what it paged in
+    /// `progress`, and tells how far it got while it runs; the caller tells
+    /// that it is over.
+    async fn jump(
+        &self,
+        chat: &ChatRef,
+        ts: i64,
+        progress: &mut JumpProgress,
+    ) -> Result<Option<MessageRef>, InboxError> {
         self.settle_head(chat, ts).await?;
-        let mut done = 0;
-        let mut told = None;
         let found = loop {
             let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
             let read = self.changes.store.read(move |conn| {
@@ -759,14 +786,11 @@ impl Inbox {
                 // serve chats. The store's answer is the best there is.
                 break found;
             }
-            done += page.messages.len();
-            self.sync.history_progress(chat, done, 0, &mut told).await;
-        };
-        if done > 0 {
+            progress.done += page.messages.len();
             self.sync
-                .history_progress(chat, done, done, &mut told)
+                .history_progress(chat, progress.done, 0, &mut progress.told)
                 .await;
-        }
+        };
         Ok(found.map(|row| MessageRef {
             session: chat.session.clone(),
             id: row.message.id,
