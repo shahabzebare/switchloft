@@ -420,7 +420,24 @@ pub(crate) struct Inbox {
     /// What the next older page waits for after its check for a hole,
     /// before its read: a test's race.
     #[cfg(test)]
-    pause_before_read: Mutex<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>,
+    pause_before_read: Pause,
+    /// What the next older page waits for after it read its rows, before it
+    /// checks them for a hole: a test's race.
+    #[cfg(test)]
+    pause_after_read: Pause,
+}
+
+/// What a test makes a page wait for, once.
+#[cfg(test)]
+type Pause = Mutex<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>;
+
+/// Waits for what a test set in `pause`, if it set something.
+#[cfg(test)]
+async fn paused(pause: &Pause) {
+    let pause = lock(pause).take();
+    if let Some(pause) = pause {
+        pause.await;
+    }
 }
 
 /// The head refreshes that run, by chat.
@@ -524,6 +541,8 @@ impl Inbox {
             jumps: Arc::default(),
             #[cfg(test)]
             pause_before_read: Mutex::default(),
+            #[cfg(test)]
+            pause_after_read: Mutex::default(),
         }
     }
 
@@ -611,13 +630,10 @@ impl Inbox {
                     waited = true;
                 }
                 #[cfg(test)]
-                {
-                    let pause = lock(&self.pause_before_read).take();
-                    if let Some(pause) = pause {
-                        pause.await;
-                    }
-                }
+                paused(&self.pause_before_read).await;
                 let mut page = self.sync.history_page(chat.clone(), cursor, limit).await?;
+                #[cfg(test)]
+                paused(&self.pause_after_read).await;
                 // A refresh that runs can have stored a page above the
                 // stored messages since the check, and left the hole under
                 // it: the rows tell. The newest page starts above them all.
@@ -746,6 +762,13 @@ impl Inbox {
     #[cfg(test)]
     pub(crate) fn pause_before_read(&self, pause: impl Future<Output = ()> + Send + 'static) {
         *lock(&self.pause_before_read) = Some(Box::pin(pause));
+    }
+
+    /// Makes the next older page wait for `pause` after it read its rows,
+    /// before it checks them for a hole.
+    #[cfg(test)]
+    pub(crate) fn pause_after_read(&self, pause: impl Future<Output = ()> + Send + 'static) {
+        *lock(&self.pause_after_read) = Some(Box::pin(pause));
     }
 
     /// Returns once no head refresh of `chat` runs.

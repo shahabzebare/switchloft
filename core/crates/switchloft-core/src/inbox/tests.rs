@@ -716,6 +716,24 @@ async fn the_inbox_pages_by_its_query() {
     assert_eq!(kinds, BTreeSet::from([ChatKind::Group as u8]));
 }
 
+/// Spec M3-08b, AC3: an inbox limit of 0 counts as 1: the page has the
+/// newest chat, and a cursor to the rest.
+#[tokio::test]
+async fn an_inbox_limit_of_0_counts_as_1() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let query = |limit| InboxQuery {
+        limit,
+        ..InboxQuery::default()
+    };
+    let all = h.inbox.inbox(query(50)).await.expect("a page");
+    assert!(all.items.len() >= 2, "{:?}", all.items);
+
+    let one = h.inbox.inbox(query(0)).await.expect("a page");
+    assert_eq!(one.items, all.items[..1]);
+    assert!(one.next.is_some(), "more to come");
+}
+
 // ---- A thread (R3) -----------------------------------------------------------
 
 /// AC2 (R3): paging the 10k chat back to its start, then forward to its
@@ -1151,6 +1169,107 @@ async fn the_newest_page_read_while_its_refresh_leaves_a_hole_waits_for_it() {
     assert_eq!(bares(&page), expected);
 }
 
+/// Spec M3-08b, AC1 (R1): the head refresh that the newest page starts
+/// leaves a hole under its first page before the page reads its rows, then
+/// fills the hole and ends after the rows are read, where the page used to
+/// read the head cursor on its own. The page doesn't skip the hole: it reads
+/// the rows and the head cursor at once, so it sees the hole its rows cross.
+#[tokio::test]
+async fn the_newest_page_read_while_its_refresh_ends_does_not_skip_the_hole() {
+    let h = Harness::start(Seed::Builtin).await;
+    let all = texts(CHAT, "M", 300, START_S - 1_000);
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    // The oldest 200 are stored: the newest 100 are two pages of the head.
+    h.store_history(&all[..200]).await;
+    let head_page = |offset: Option<u32>| {
+        move |asked: &Asked| {
+            matches!(asked, Asked::Chat { chat, query }
+                if chat == CHAT && query.timestamp_lte.is_none() && query.offset == offset)
+        }
+    };
+    let (first_held, first_release) = h.probe.hold(head_page(None));
+    let (checked, before_read) = oneshot::channel();
+    let read = Arc::new(Notify::new());
+    {
+        let read = Arc::clone(&read);
+        h.inbox.pause_before_read(async move {
+            let _ = checked.send(());
+            read.notified().await;
+        });
+    }
+    let (rows_read, after_read) = oneshot::channel();
+    let go_on = Arc::new(Notify::new());
+    {
+        let go_on = Arc::clone(&go_on);
+        h.inbox.pause_after_read(async move {
+            let _ = rows_read.send(());
+            go_on.notified().await;
+        });
+    }
+    let chat = h.chat(CHAT);
+    let h = Arc::new(h);
+    let page = {
+        let (h, chat) = (Arc::clone(&h), chat.clone());
+        tokio::spawn(async move { h.inbox.messages(chat, None, Direction::Older, 100).await })
+    };
+    // The page checked for a hole while the refresh waited for its first
+    // page: there was none.
+    within("the refresh asks", first_held).await.expect("held");
+    within("the page checks", before_read)
+        .await
+        .expect("paused");
+    // The refresh stores its first page, and leaves the hole under it.
+    let (second_held, second_release) = h.probe.hold(head_page(Some(50)));
+    first_release.notify_one();
+    within("the refresh asks again", second_held)
+        .await
+        .expect("held");
+    // The page reads 50 rows above the hole and 50 under it.
+    read.notify_one();
+    within("the page reads", after_read).await.expect("paused");
+    // The refresh fills the hole and ends: its head cursor is gone.
+    second_release.notify_one();
+    within("the refresh", h.inbox.head_settled(&chat)).await;
+    go_on.notify_one();
+
+    let page = within("the newest page", page)
+        .await
+        .expect("ran")
+        .expect("a page");
+    let expected: Vec<String> = (200..300).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&page), expected);
+}
+
+/// Spec M3-08b, AC3: a thread page has at most 500 messages, however many
+/// are asked for, both ways.
+#[tokio::test]
+async fn a_thread_page_has_at_most_500_messages() {
+    let h = Harness::start(Seed::Builtin).await;
+    let all = texts(CHAT, "M", 600, START_S - 1_000);
+    for part in all.chunks(200) {
+        h.store_history(part).await;
+    }
+    let chat = h.chat(CHAT);
+    for limit in [501, 1_000, u32::MAX] {
+        let newest = within(
+            "the newest page",
+            h.inbox
+                .messages(chat.clone(), None, Direction::Older, limit),
+        )
+        .await
+        .expect("a page");
+        let expected: Vec<String> = (100..600).map(|n| format!("M{n:04}")).collect();
+        assert_eq!(bares(&newest), expected, "older, {limit}");
+        let oldest = h
+            .inbox
+            .messages(chat.clone(), None, Direction::Newer, limit)
+            .await
+            .expect("a page");
+        let expected: Vec<String> = (0..500).map(|n| format!("M{n:04}")).collect();
+        assert_eq!(bares(&oldest), expected, "newer, {limit}");
+    }
+}
+
 // ---- Jumps (R4, R5) ----------------------------------------------------------
 
 /// AC3 (R4): around a middle message, `radius` on each side and the message
@@ -1189,6 +1308,31 @@ async fn messages_around_a_middle_message_has_two_radius_and_one_items() {
     assert_eq!(wide.items.len(), 101, "what is stored");
     assert!(wide.older.is_some(), "WAHA may have older ones");
     assert_eq!(wide.newer, None, "nothing newer is stored");
+}
+
+/// Spec M3-08b, AC3 (R4): a radius over 250 counts as 250: 250 messages on
+/// each side and the message itself, when more are stored both ways.
+#[tokio::test]
+async fn messages_around_has_at_most_250_on_each_side() {
+    let h = Harness::start(Seed::Builtin).await;
+    let all = texts(CHAT, "M", 601, START_S - 1_000);
+    for part in all.chunks(200) {
+        h.store_history(part).await;
+    }
+    let middle = MessageId::parse(&format!("false_{CHAT}_M0300")).expect("an id");
+    for radius in [251, 1_000, u32::MAX] {
+        let page = h
+            .inbox
+            .messages_around(h.chat(CHAT), middle.clone(), radius)
+            .await
+            .expect("a page");
+        let expected: Vec<String> = (50..=550).map(|n| format!("M{n:04}")).collect();
+        assert_eq!(bares(&page), expected, "{radius}");
+        assert!(
+            page.older.is_some() && page.newer.is_some(),
+            "more both ways"
+        );
+    }
 }
 
 /// R4: a message that isn't stored, or is stored in another chat, is
@@ -1302,6 +1446,48 @@ async fn a_newer_jump_in_the_chat_cancels_the_older_one() {
     assert!(matches!(older, Err(InboxError::Cancelled)), "{older:?}");
     assert!(newer.is_some());
     release.notify_one();
+}
+
+/// Spec M3-08b, AC4 (R3): a jump in a chat with nothing stored asks WAHA for
+/// the chat's newest messages. Meanwhile the chat opens: its head refresh
+/// stores the newest page, and the newest page of 100 the rest, so the
+/// jump's request brings nothing new. The jump still answers with the
+/// message at its time, which is stored now, not `None`.
+#[tokio::test]
+async fn a_jump_in_an_empty_chat_whose_head_is_stored_meanwhile_finds_the_message() {
+    let h = Harness::start(Seed::Builtin).await;
+    let first = START_S - 1_000;
+    h.mock
+        .store_messages(SESSION, texts(CHAT, "M", 300, first))
+        .expect("stores");
+    let (held, release) = h.probe.hold(|asked| {
+        matches!(asked, Asked::Chat { chat, query }
+            if chat == CHAT && query.limit == JUMP_PAGE && query.timestamp_lte.is_none())
+    });
+    let chat = h.chat(CHAT);
+    let h = Arc::new(h);
+    let jump = {
+        let (h, chat) = (Arc::clone(&h), chat.clone());
+        tokio::spawn(async move { h.inbox.message_at_or_after(chat, first + 290).await })
+    };
+    within("the jump asks", held).await.expect("held");
+
+    let newest = within(
+        "the newest page",
+        h.inbox.messages(chat.clone(), None, Direction::Older, 100),
+    )
+    .await
+    .expect("a page");
+    let expected: Vec<String> = (200..300).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&newest), expected, "the chat's newest 100 are stored");
+    release.notify_one();
+
+    let found = within("the jump", jump)
+        .await
+        .expect("ran")
+        .expect("a jump")
+        .expect("the message");
+    assert_eq!(found.id.bare(), "M0290");
 }
 
 /// [`CHAT`] with 500 texts on WAHA, one a second, of which the store has
