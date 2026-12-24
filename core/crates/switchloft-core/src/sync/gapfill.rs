@@ -51,10 +51,11 @@
 //! that fails leaves the gap open and goes `Idle` (spec M3-06b, R4), and a
 //! `WORKING` status doesn't make the session `Live` till a gap-fill fills
 //! it: the next gap-fill, after a reconnect or a wake, goes on from the
-//! cursor. One that stalled is `Idle` too, but doesn't hold the session
-//! (spec M3-06c, R1): every gap-fill from that second would stall the same
-//! way, so `WORKING` makes it `Live`, as with a gap that only a socket
-//! opened.
+//! cursor. One that stalled leaves the gap open too, but goes `Live` at
+//! once (spec M3-06c, R1): every gap-fill from that second would stall the
+//! same way, and a session that waited `Idle` for `WORKING` could wait for
+//! the rest of the run. A `WORKING` session hears it again only when its
+//! timelock or capping changes (research receiving, gotcha 25).
 //!
 //! [`Action::GapFillAllMessages`]: crate::caps::Action::GapFillAllMessages
 
@@ -81,9 +82,9 @@ pub(super) const CROWDED_CALLS: u32 = 10;
 impl Shared {
     /// Fills the session's gap, then goes `Live`. The gap closes, unless the
     /// fill failed or another gap opened meanwhile: then the next gap-fill
-    /// goes on from the cursor. One that failed goes `Idle`, not `Live`
-    /// (spec M3-06b, R4), and one that failed but for a stall holds the
-    /// session there (spec M3-06c, R1).
+    /// goes on from the cursor. One that failed goes `Idle`, not `Live`, and
+    /// holds the session there (spec M3-06b, R4). One that stalled goes
+    /// `Live`, its gap open at the second it stalled on (spec M3-06c, R1).
     pub(super) async fn gap_fill(
         &self,
         session: &SessionKey,
@@ -136,14 +137,14 @@ impl Shared {
             Ok(())
         };
         let ended = filled.and(closed);
+        // Every gap-fill from the second it stalled on would stall the same
+        // way, and `WORKING` may not come again in this run: the session
+        // goes `Live`, its gap open there (spec M3-06c, R1).
+        let stalled = matches!(ended, Err(SyncError::Stalled));
         if let Some(machine) = self.machines().get_mut(session) {
-            // Every gap-fill from the second it stalled on would stall the
-            // same way: that doesn't hold the session (R1).
-            machine.gap_failed = ended
-                .as_ref()
-                .is_err_and(|error| !matches!(error, SyncError::Stalled));
+            machine.gap_failed = ended.is_err() && !stalled;
         }
-        let phase = if ended.is_ok() {
+        let phase = if ended.is_ok() || stalled {
             SyncPhase::Live
         } else {
             SyncPhase::Idle

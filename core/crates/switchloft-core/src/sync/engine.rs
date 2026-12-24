@@ -111,8 +111,8 @@ pub enum SyncPhase {
     Initial,
     /// Up to date: the socket brings what is new. A session whose gap-fill
     /// failed is never `Live` until a gap-fill fills its gap (spec M3-06b,
-    /// R4): it is `Idle` till then. One whose gap-fill only stalled is held
-    /// by nothing (spec M3-06c, R1).
+    /// R4): it is `Idle` till then. One whose gap-fill stalled is `Live` at
+    /// once, its gap open at the second it stalled on (spec M3-06c, R1).
     Live,
     /// Filling what the socket missed while it was closed.
     GapFill,
@@ -177,7 +177,7 @@ pub enum SyncError {
     /// A gap-fill's pages didn't get past one second: the most calls it
     /// makes from one second, each of [`PAGES_PER_CALL`] pages, had only
     /// messages of that second (spec M3-06b, R1; spec M3-06c, R1). The gap
-    /// stays open there, but the session isn't held `Idle` for it.
+    /// stays open there, and the session goes `Live`.
     #[error("the pages didn't get past one second")]
     Stalled,
 }
@@ -725,7 +725,7 @@ impl Shared {
                     // gap-fill: the session isn't up to date (spec M3-06b,
                     // R4). A gap that only a socket opened doesn't hold it
                     // (open question 3), nor does one whose gap-fill
-                    // stalled (spec M3-06c, R1).
+                    // stalled: that gap-fill went `Live` (spec M3-06c, R1).
                     let next = if gap_failed {
                         SyncPhase::Idle
                     } else {
