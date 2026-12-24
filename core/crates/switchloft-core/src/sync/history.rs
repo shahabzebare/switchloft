@@ -26,11 +26,19 @@
 //! past them: offsets hold within one filter, since what arrives is newer
 //! than the bound. It does so while the store has at least as many messages
 //! of that second as were paged through; else WAHA's order isn't the
-//! store's, and the call ends as above. These pages don't count towards the
-//! four, but have a cap of their own, [`MAX_CROWDED_FETCHES`] a call (spec
-//! M3-06c, R2): a call that reaches it ends with what the store has, as
-//! above, so one call sends a bounded number of requests whatever its
-//! `limit`.
+//! store's, and the call ends as above. These pages don't count towards
+//! [`MAX_FETCHES`], but have a cap of their own, [`MAX_CROWDED_FETCHES`] a
+//! call (spec M3-06c, R2): a call that reaches it ends with what the store
+//! has, as above, so one call sends a bounded number of requests whatever
+//! its `limit`.
+//!
+//! Every page of one filter after its first goes on through the bound's
+//! second: the page before it brought the chat nothing older, or the bound
+//! would have moved. So it asks for [`CROWDED_PAGE`] rows, not `limit` (spec
+//! M3-06c, R2): with pages of a small `limit`, every call would stop at the
+//! same depth into the second, and a second the store lacks more of than
+//! that could never be paged past. What such a page brings is stored, and
+//! the page the call returns is still the store's page for `limit`.
 //!
 //! **The head** of a chat that opens comes newest first, by offset, until a
 //! page reaches the newest stored message, at most [`PAGES_PER_CALL`] pages
@@ -62,12 +70,17 @@ use crate::events::{ChatRef, StoredMessage};
 /// Only a backstop: a page that adds nothing to the chat ends the call first.
 pub(super) const MAX_FETCHES: usize = 4;
 
-/// The most pages one history call asks WAHA for to page through crowded
-/// seconds, on top of [`MAX_FETCHES`] (spec M3-06c, R2). With it, one call
-/// sends at most 24 requests, whatever its `limit`: 20 pages of a crowded
-/// second are 10,000 messages at the most `limit`, and 400 at a `limit` of
-/// 20.
+/// The most pages one history call asks WAHA for to page on past what the
+/// store has of a crowded second, on top of [`MAX_FETCHES`] (spec M3-06c,
+/// R2). Each asks for [`CROWDED_PAGE`] rows. With it, one call sends at
+/// most `MAX_FETCHES + MAX_CROWDED_FETCHES` requests, whatever its `limit`.
 pub(super) const MAX_CROWDED_FETCHES: usize = MAX_FETCHES * 5;
+
+/// How many rows a page that goes on through a crowded second asks WAHA
+/// for, whatever the call's `limit` (spec M3-06c, R2): as many as a page
+/// from the store may hold, [`MAX_PAGE_LIMIT`].
+const CROWDED_PAGE: u32 = MAX_PAGE_LIMIT as u32;
+const _: () = assert!(CROWDED_PAGE as usize == MAX_PAGE_LIMIT);
 
 /// What the store has of a chat, for one page.
 struct Cached {
@@ -102,7 +115,7 @@ impl Shared {
         let session = chat.session.clone();
         let chat_id = self.canonical(&chat).await?;
         // The fetches that count towards MAX_FETCHES, and the ones that
-        // paged through a crowded second (R2).
+        // paged on past what the store has of a crowded second (R2).
         let (mut fetches, mut crowded_fetches) = (0, 0);
         // The bound of the last fetch, and the offset of its next page:
         // offsets hold only within one filter.
@@ -165,11 +178,15 @@ impl Shared {
                 }
                 fetches += 1;
             }
+            // A page of the same filter as the last goes on through the
+            // bound's second, as the bound didn't move: it asks for
+            // CROWDED_PAGE rows, whatever `limit` is (spec M3-06c, R2).
+            let asked = if offset > 0 { CROWDED_PAGE } else { page_size };
             let query = MessagesQuery {
                 offset: (offset > 0).then_some(offset),
                 sort_order: Some(SortOrder::Desc),
                 timestamp_lte: bound,
-                ..MessagesQuery::new(page_size)
+                ..MessagesQuery::new(asked)
             };
             let fetched = match self.remote.chat_messages(&session, &chat_id, query).await {
                 Ok(fetched) => fetched,
@@ -178,8 +195,10 @@ impl Shared {
                     return Ok(incomplete);
                 }
             };
-            let is_last = fetched.len() < limit;
-            let next = offset.saturating_add(page_size);
+            // Fewer than the page asked for, which isn't always `limit`: the
+            // chat's history reached its start.
+            let is_last = usize::try_from(asked).is_ok_and(|asked| fetched.len() < asked);
+            let next = offset.saturating_add(asked);
             last = Some((bound, next));
             let fresh = self.without_stored(&session, bound, fetched).await?;
             // Every message of a whole page was of the bound's second, and

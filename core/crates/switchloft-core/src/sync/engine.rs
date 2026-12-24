@@ -144,9 +144,9 @@ pub struct HistoryPage {
     pub at_start: bool,
     /// Whether older messages may exist that the page doesn't have: the call
     /// to WAHA failed, the session can't serve chats, a page from WAHA added
-    /// nothing to the chat, four pages didn't fill it, or twenty didn't get
-    /// past a crowded second (spec M3-06c, R2). The page has what the store
-    /// has.
+    /// nothing to the chat, the most pages a call asks for didn't fill it,
+    /// or the most it asks for to page through a crowded second didn't get
+    /// past it (spec M3-06c, R2). The page has what the store has.
     pub incomplete: bool,
     /// Where the chat's head refresh goes on, read with the messages
     /// ([`chats::head_cursor`]): while it is `Some`, the store has a hole
@@ -482,8 +482,12 @@ impl SyncEngine {
     /// answers first. Only when it has fewer than `limit` messages, or its
     /// oldest one is in the page, WAHA is asked for older ones, which are
     /// stored, and the page is read again. `limit` is capped at 500, and so
-    /// is the page (spec M3-06b, R2). One call asks WAHA at most 24 times,
-    /// whatever `limit` is (spec M3-06c, R2).
+    /// is the page (spec M3-06b, R2). One call asks WAHA at most
+    /// [`MAX_FETCHES`] + [`MAX_CROWDED_FETCHES`] times, whatever `limit` is
+    /// (spec M3-06c, R2).
+    ///
+    /// [`MAX_FETCHES`]: super::history::MAX_FETCHES
+    /// [`MAX_CROWDED_FETCHES`]: super::history::MAX_CROWDED_FETCHES
     ///
     /// # Errors
     ///
