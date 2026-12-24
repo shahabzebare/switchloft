@@ -13,6 +13,7 @@ pub mod sessions;
 pub mod settings;
 pub mod spike;
 pub mod thread;
+pub mod window;
 
 use std::sync::LazyLock;
 

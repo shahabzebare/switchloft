@@ -14,6 +14,7 @@ import 'api/sessions.dart';
 import 'api/settings.dart';
 import 'api/spike.dart';
 import 'api/thread.dart';
+import 'api/window.dart';
 
 import 'dart:async';
 import 'dart:convert';

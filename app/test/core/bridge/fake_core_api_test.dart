@@ -71,6 +71,33 @@ void main() {
     const chat = ChatRef(serverId: 'a', session: 'b', chatId: 'c@c.us');
     await core.setWindowState(visible: false, focusedChat: chat);
     expect(core.windowStates, [(visible: false, focusedChat: chat)]);
+    await core.setWindowFocus(false);
+    await core.setWindowFocus(true);
+    expect(core.windowFocus, [false, true]);
+    await core.noteUserInput();
+    expect(core.userInputs, 1);
+  });
+
+  test('the window calls have their own next error, so input from a click '
+      "doesn't use up the one a test is about", () async {
+    final core = FakeCoreApi();
+    const error = BridgeError(code: ErrorCode.store, message: 'disk full');
+    core.nextError = error;
+    await core.noteUserInput();
+    await core.setWindowFocus(true);
+    expect(core.userInputs, 1);
+    expect(core.windowFocus, [true]);
+    await expectLater(core.getSettings(), throwsA(error));
+
+    for (final call in <Future<void> Function()>[
+      () => core.setWindowFocus(false),
+      core.noteUserInput,
+    ]) {
+      core.nextWindowError = error;
+      await expectLater(call(), throwsA(error));
+    }
+    expect(core.userInputs, 1);
+    expect(core.windowFocus, [true]);
   });
 
   test('throws the next error once', () async {

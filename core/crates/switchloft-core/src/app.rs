@@ -8,8 +8,10 @@
 //! messages as it stores them, by what the window shows (spec M3-07). The
 //! sync engine hears every socket's signals and each resync, and fills each
 //! session's history through ingest (spec M3-06). The inbox reads the chats
-//! and their threads, and pages history through sync (spec M3-08). It
-//! returns the one channel that says what changed ([`UiEvent`]).
+//! and their threads, and pages history through sync (spec M3-08). The
+//! presence policy keeps the user's phone notifying while the app isn't
+//! used (spec M3-19). It returns the one channel that says what changed
+//! ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
 //! gives one back. A session's stored config, which can hold a proxy password,
@@ -32,10 +34,11 @@ use waha_types::{MessageId, ServerId, SessionKey};
 use waha_ws::WsOutput;
 
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
-use crate::events::{Changes, ChatRef, SessionView, UiEvent};
+use crate::events::{Changes, ChatRef, SessionView, UiEvent, Watcher};
 use crate::inbox::{ChatPage, Direction, Inbox, InboxError, InboxQuery, MessagePage, MessageRef};
 use crate::normalize::Normalizer;
-use crate::servers::{ServerOutput, Servers};
+use crate::presence::{PresencePolicy, Signals};
+use crate::servers::{ServerOutput, Servers, Taps};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
 };
@@ -191,6 +194,7 @@ pub struct App {
     servers: Servers,
     caps: Arc<Caps>,
     window: watch::Sender<WindowState>,
+    presence: PresencePolicy,
     sync: SyncEngine,
     inbox: Inbox,
 }
@@ -223,22 +227,32 @@ impl App {
         tracing::debug!(forgotten, "the marks of deleted sessions are forgotten");
         let caps = Arc::new(Caps::new());
         let (sender, events) = mpsc::channel(EVENT_CAPACITY);
+        // The presence policy hears which sessions are WORKING from the
+        // events, and each request that reaches WhatsApp from the clients'
+        // taps (spec M3-19).
+        let signals = Signals::new();
         // Sync stops the work of each session the UI hears was removed (spec
         // M3-06b, R4). It starts below, after the `Changes` that tell.
         let sync_slot = Arc::new(OnceLock::new());
         // One order for the events of every writer (see `Changes`): ingest
-        // and the resets, merges, and the sessions of every server.
+        // and the resets, merges, and the sessions of every server. Each
+        // event goes to the presence policy, then to sync, before the UI.
         let changes = Changes::watched(
             store.clone(),
             sender,
-            forget_removed(Arc::clone(&sync_slot)),
+            both(signals.watcher(), forget_removed(Arc::clone(&sync_slot))),
         );
         let normalizer = Normalizer::with_changes(changes.clone());
+        let taps: Taps = {
+            let signals = Arc::clone(&signals);
+            Arc::new(move |server| signals.tap(server))
+        };
         let (servers, outputs) = Servers::sharing(
             changes.clone(),
             keys.0,
             Arc::clone(&caps),
             normalizer.clone(),
+            taps,
         );
         // The counters go by what the window shows (spec M3-07). Ingest asks
         // the servers for the messages that patches wait for (spec M3-05).
@@ -275,12 +289,14 @@ impl App {
         tokio::spawn(sync.clone().listen(servers.resynced()).in_current_span());
         tokio::spawn(feed(outputs, ingest, sync.clone()).in_current_span());
         servers.load_caps().await;
+        let presence = PresencePolicy::start(signals, store.clone(), servers.downgrade());
         let app = Self {
             store,
             changes,
             servers,
             caps,
             window,
+            presence,
             sync,
             inbox,
         };
@@ -536,6 +552,25 @@ impl App {
         self.window.subscribe()
     }
 
+    /// Says that the window got (`true`) or lost the keyboard focus, for the
+    /// presence policy (spec M3-19, R1).
+    pub fn set_window_focus(&self, focused: bool) {
+        self.presence.focus(focused);
+    }
+
+    /// Says that the user typed, clicked or scrolled in the window, for the
+    /// presence policy (spec M3-19, R1). The app calls it at most once every
+    /// 5 s.
+    pub fn note_user_input(&self) {
+        self.presence.input();
+    }
+
+    /// The presence policy.
+    #[cfg(test)]
+    pub(crate) fn presence(&self) -> &PresencePolicy {
+        &self.presence
+    }
+
     /// The sync engine.
     #[cfg(test)]
     pub(crate) fn sync(&self) -> &SyncEngine {
@@ -554,6 +589,16 @@ async fn feed(mut outputs: mpsc::Receiver<ServerOutput>, ingest: Ingest, sync: S
             ingest.event(server, *envelope).await;
         }
     }
+}
+
+/// One watcher that hands each event to `first`, then to `second`.
+/// [`Changes`] has room for one, and both the presence policy (spec M3-19,
+/// R3) and sync (spec M3-06b, R4) watch it.
+fn both(first: Watcher, second: Watcher) -> Watcher {
+    Arc::new(move |event| {
+        first(event);
+        second(event);
+    })
 }
 
 /// Whether the core keeps a value of its own under `key`.

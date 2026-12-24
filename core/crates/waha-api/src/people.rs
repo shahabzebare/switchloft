@@ -13,10 +13,14 @@ use crate::sessions::session_scope;
 use crate::{ApiError, EndpointSpec, SortOrder, WahaClient};
 
 // WAHA's document gives contacts, groups and contact pictures no schema.
+// Whether a number is on WhatsApp is asked of WhatsApp, and so is a picture
+// the user refreshes: those reach it (spec M3-19, R3). The rest is answered
+// from what WAHA has stored (M3-19, open question).
 endpoints! {
     CHECK_EXISTS = EndpointSpec::new(Method::GET, "/api/contacts/check-exists")
         .query(&["phone", "session"])
-        .response::<NumberStatus>();
+        .response::<NumberStatus>()
+        .reaches_whatsapp();
     CONTACTS = EndpointSpec::new(Method::GET, "/api/contacts/all")
         .query(&["session", "limit", "offset", "sortBy", "sortOrder"])
         .response::<Vec<Value>>();
@@ -35,13 +39,16 @@ endpoints! {
         .response::<Vec<GroupParticipant>>();
     CHAT_PICTURE = EndpointSpec::new(Method::GET, "/api/{session}/chats/{chatId}/picture")
         .query(&["refresh"])
-        .response::<Picture>();
+        .response::<Picture>()
+        .reaches_whatsapp_with("refresh", "true");
     CONTACT_PICTURE = EndpointSpec::new(Method::GET, "/api/contacts/profile-picture")
         .query(&["contactId", "session", "refresh"])
-        .response::<ContactPicture>();
+        .response::<ContactPicture>()
+        .reaches_whatsapp_with("refresh", "true");
     GROUP_PICTURE = EndpointSpec::new(Method::GET, "/api/{session}/groups/{id}/picture")
         .query(&["refresh"])
-        .response::<Picture>();
+        .response::<Picture>()
+        .reaches_whatsapp_with("refresh", "true");
 }
 
 /// The query of one page.

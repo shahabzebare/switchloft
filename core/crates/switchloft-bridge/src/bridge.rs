@@ -131,6 +131,14 @@ impl Core {
         Ok(())
     }
 
+    pub(crate) fn set_window_focus(&self, focused: bool) {
+        self.app.set_window_focus(focused);
+    }
+
+    pub(crate) fn note_user_input(&self) {
+        self.app.note_user_input();
+    }
+
     pub(crate) async fn add_server(&self, input: AddServerInput) -> Result<ServerDto, BridgeError> {
         let AddServerInput {
             request_id,

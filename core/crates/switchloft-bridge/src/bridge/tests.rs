@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use serde_json::json;
@@ -633,6 +634,91 @@ async fn the_window_state_reaches_the_core() {
     assert_eq!(chat.chat_id.to_string(), "15550001111@c.us");
     core.set_window_state(true, None).expect("sets");
     assert!(core.app.window().borrow().focused_chat.is_none());
+}
+
+/// The presence calls the mock got, as `(session, presence)`, oldest first.
+fn presence_calls(mock: &MockHandle) -> Vec<(String, String)> {
+    mock.requests()
+        .into_iter()
+        .filter(|request| request.method == "POST")
+        .filter_map(|request| {
+            let session = request
+                .path
+                .strip_prefix("/api/")?
+                .strip_suffix("/presence")?;
+            let presence = request.body?.get("presence")?.as_str()?.to_owned();
+            Some((session.to_owned(), presence))
+        })
+        .collect()
+}
+
+/// Drives `future` to its end while the runtime never parks, so that a
+/// paused clock stays where it is: tokio moves a paused clock to the next
+/// timer whenever the runtime has nothing to run, also while a socket waits.
+async fn spin<T>(what: &str, future: impl Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    let started = std::time::Instant::now();
+    loop {
+        let polled = std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await;
+        if let Poll::Ready(value) = polled {
+            return value;
+        }
+        assert!(started.elapsed() < WAIT, "timed out: {what}");
+        tokio::task::yield_now().await;
+    }
+}
+
+/// [`spin`] until `done` holds.
+async fn spin_until(what: &str, mut done: impl FnMut() -> bool) {
+    spin(what, async {
+        while !done() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+/// Spec M3-19, R1: what Dart says about the window's focus and the user's
+/// input reaches the presence policy. The blur does: input from a blurred
+/// window doesn't start the minute again, so the offline goes a minute after
+/// the start, when the window was blurred. The focus and the input do: after
+/// idle, with `privacy.online_on_focus` on, each of them sends online.
+///
+/// The clock is paused from the start, and the test never lets the runtime
+/// park, so only `advance` moves it.
+#[tokio::test(start_paused = true)]
+async fn the_window_focus_and_input_reach_the_presence_policy() {
+    let dir = TempDir::new();
+    let mock = spin("the mock", mock()).await;
+    let bridge = Bridge::new();
+    let init = bridge.init(dir.config(), Keys::in_memory(), no_logs);
+    spin("init", init).await.expect("starts");
+    let core = bridge.core().expect("runs");
+    spin("the add", core.add_server(add(&mock)))
+        .await
+        .expect("adds");
+    let on = core.set_setting("privacy.online_on_focus".to_owned(), "true".to_owned());
+    spin("the setting", on).await.expect("stores");
+    let offline = (SESSION.to_owned(), "offline".to_owned());
+    let online = (SESSION.to_owned(), "online".to_owned());
+
+    core.set_window_focus(false);
+    tokio::time::advance(Duration::from_secs(59)).await;
+    core.note_user_input();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    spin_until("the offline", || presence_calls(&mock).len() == 1).await;
+
+    core.set_window_focus(true);
+    spin_until("the online", || presence_calls(&mock).len() == 2).await;
+
+    tokio::time::advance(Duration::from_secs(60)).await;
+    spin_until("the offline", || presence_calls(&mock).len() == 3).await;
+    core.note_user_input();
+    spin_until("the online", || presence_calls(&mock).len() == 4).await;
+    assert_eq!(
+        presence_calls(&mock),
+        [offline.clone(), online.clone(), offline, online]
+    );
 }
 
 // ---- Unread counts (spec M3-07) ------------------------------------------------------

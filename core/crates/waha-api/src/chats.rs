@@ -35,9 +35,12 @@ endpoints! {
     MESSAGE = EndpointSpec::new(Method::GET, "/api/{session}/chats/{chatId}/messages/{messageId}")
         .query(&["downloadMedia", "merge"])
         .response::<WaMessage>();
+    // Marking a chat read reaches WhatsApp (spec M3-19, R3). The reads above
+    // are answered from what WAHA has stored (M3-19, open question).
     READ = EndpointSpec::new(Method::POST, "/api/{session}/chats/{chatId}/messages/read")
         .query(&["messages", "days"])
-        .response::<ReadMessages>();
+        .response::<ReadMessages>()
+        .reaches_whatsapp();
 }
 
 /// The chat id that stands for every chat of the session.

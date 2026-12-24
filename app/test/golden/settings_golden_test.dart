@@ -16,11 +16,12 @@ import 'package:switchloft/features/settings/ui/settings_section.dart';
 
 import 'golden_harness.dart';
 
-// The Settings screen (spec M1-19, AC4): Appearance and About, at the size
-// they have in a new window (the window less the rail and the line about
-// the core), light and dark, English left to right and Arabic right to
-// left. Made and compared on Linux only: CI's Linux job compares them, and
-// CI's manual run with update_goldens makes them.
+// The Settings screen (spec M1-19, AC4): Appearance, Privacy (spec M3-19,
+// AC6: its two switches as they are when nothing is stored) and About, at
+// the size they have in a new window (the window less the rail and the line
+// about the core), light and dark, English left to right and Arabic right
+// to left. Made and compared on Linux only: CI's Linux job compares them,
+// and CI's manual run with update_goldens makes them.
 
 /// The size of the shell's content in a new window.
 final _contentSize = Size(
@@ -48,6 +49,12 @@ void main() {
   goldenMatrix(
     'settings_appearance',
     (_) => _settings(SettingsSection.appearance),
+    size: _contentSize,
+  );
+
+  goldenMatrix(
+    'settings_privacy',
+    (_) => _settings(SettingsSection.privacy),
     size: _contentSize,
   );
 

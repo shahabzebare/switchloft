@@ -383,14 +383,14 @@ void main() {
   });
 
   group('the placeholders (R5, AC3)', () {
+    // Privacy has its switches since M3-19 (#82).
     final placeholders = [
       SettingsSection.notifications,
-      SettingsSection.privacy,
       SettingsSection.storage,
       SettingsSection.shortcuts,
     ];
 
-    test('exactly four sections are placeholders', () {
+    test('exactly three sections are placeholders', () {
       expect(
         SettingsSection.values.where((section) => section.isPlaceholder),
         placeholders,
@@ -412,12 +412,12 @@ void main() {
       });
     }
 
-    testWidgets('Appearance, Language and About are not placeholders', (
-      tester,
-    ) async {
+    testWidgets('Appearance, Language, Privacy and About are not '
+        'placeholders', (tester) async {
       for (final section in [
         SettingsSection.appearance,
         SettingsSection.language,
+        SettingsSection.privacy,
         SettingsSection.about,
       ]) {
         await _open(tester, section.path);

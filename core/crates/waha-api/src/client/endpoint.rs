@@ -17,7 +17,7 @@ use waha_types::{Shape, WireType};
 
 use super::ResponseRule;
 use crate::path::segment;
-use crate::{ApiError, Scope, WahaClient};
+use crate::{ApiError, Scope, WahaClient, WhatsAppTap};
 
 /// A query param. Names can repeat.
 pub(crate) type Param = (&'static str, String);
@@ -39,10 +39,37 @@ pub struct EndpointSpec {
     /// The model of a successful answer. `None` when this crate keeps the
     /// answer untyped or doesn't read it.
     pub response: Option<fn() -> Shape>,
+    /// Whether a request makes WAHA talk to WhatsApp.
+    pub reaches_whatsapp: ReachesWhatsApp,
+}
+
+/// Whether a request makes WAHA talk to WhatsApp. Each one that does shows
+/// the account online for 90 s by default, and while it is online, WhatsApp
+/// sends the user's phone no notifications (research receiving §5.3,
+/// gotcha 19). A [`WhatsAppTap`](crate::WhatsAppTap) hears about each of
+/// them (spec M3-19, R3).
+///
+/// A read that WAHA answers from what it has stored doesn't count (spec
+/// M3-19, open question).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReachesWhatsApp {
+    /// No request does.
+    Never,
+    /// Every request does.
+    Always,
+    /// Only a request whose query sets `param` to `value`, such as a picture
+    /// with `refresh=true`.
+    WithQuery {
+        /// The query param.
+        param: &'static str,
+        /// Its value.
+        value: &'static str,
+    },
 }
 
 impl EndpointSpec {
-    /// An endpoint without query params, request body or response model.
+    /// An endpoint without query params, request body or response model,
+    /// whose requests don't reach WhatsApp.
     pub(crate) const fn new(method: Method, path_template: &'static str) -> Self {
         Self {
             method,
@@ -50,7 +77,25 @@ impl EndpointSpec {
             query: &[],
             request: None,
             response: None,
+            reaches_whatsapp: ReachesWhatsApp::Never,
         }
+    }
+
+    /// Every request makes WAHA talk to WhatsApp.
+    pub(crate) const fn reaches_whatsapp(mut self) -> Self {
+        self.reaches_whatsapp = ReachesWhatsApp::Always;
+        self
+    }
+
+    /// A request makes WAHA talk to WhatsApp when its query sets `param` to
+    /// `value`.
+    pub(crate) const fn reaches_whatsapp_with(
+        mut self,
+        param: &'static str,
+        value: &'static str,
+    ) -> Self {
+        self.reaches_whatsapp = ReachesWhatsApp::WithQuery { param, value };
+        self
     }
 
     /// The query params that a request can have.
@@ -69,6 +114,17 @@ impl EndpointSpec {
     pub(crate) const fn response<T: WireType>(mut self) -> Self {
         self.response = Some(T::shape);
         self
+    }
+
+    /// Whether a request with `query` makes WAHA talk to WhatsApp.
+    fn reaches_whatsapp_with_query(&self, query: &[Param]) -> bool {
+        match self.reaches_whatsapp {
+            ReachesWhatsApp::Never => false,
+            ReachesWhatsApp::Always => true,
+            ReachesWhatsApp::WithQuery { param, value } => query
+                .iter()
+                .any(|(name, sent)| *name == param && sent == value),
+        }
     }
 
     /// Whether `T` is the listed model. Without one, `T` must be untyped.
@@ -195,6 +251,10 @@ impl Call<'_> {
     /// Sends the request and decodes the answer. Only a `GET` is ever
     /// retried.
     ///
+    /// A request that reaches WhatsApp is told to the client's tap once it is
+    /// over, retries and all: also when the caller stops waiting, because it
+    /// may have reached WhatsApp all the same (spec M3-19, R3).
+    ///
     /// # Panics
     ///
     /// In debug builds, when `T` isn't the model that the endpoint lists: the
@@ -209,6 +269,7 @@ impl Call<'_> {
         if let Some(reason) = self.problem {
             return Err(ApiError::InvalidRequest { reason });
         }
+        let _heard = self.heard();
         self.client
             .execute(
                 self.scope,
@@ -221,6 +282,23 @@ impl Call<'_> {
             .await
     }
 
+    /// What tells the tap about this request when it is dropped, if the
+    /// request reaches WhatsApp and the client has a tap. Only a session's
+    /// request has a session to name.
+    fn heard(&self) -> Option<Heard> {
+        let tap = self.client.tap()?.clone();
+        let Scope::Session(session) = &self.scope else {
+            return None;
+        };
+        self.endpoint
+            .reaches_whatsapp_with_query(&self.query)
+            .then(|| Heard {
+                tap,
+                session: session.clone(),
+                endpoint: self.endpoint,
+            })
+    }
+
     /// [`Self::send`] for an endpoint whose 2xx means that it worked,
     /// whatever the body: WAHA documents none, or none that this crate needs.
     pub(crate) async fn send_ignoring_body(self) -> Result<(), ApiError> {
@@ -229,6 +307,20 @@ impl Call<'_> {
             Ok(IgnoredAny) | Err(ApiError::Decode { .. }) => Ok(()),
             Err(err) => Err(err),
         }
+    }
+}
+
+/// Tells the tap about a request when it is dropped: once the request is
+/// over, or when its caller stops waiting.
+struct Heard {
+    tap: WhatsAppTap,
+    session: String,
+    endpoint: &'static EndpointSpec,
+}
+
+impl Drop for Heard {
+    fn drop(&mut self) {
+        self.tap.hear(&self.session, self.endpoint);
     }
 }
 
