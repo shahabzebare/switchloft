@@ -820,11 +820,10 @@ async fn never_asks_for(
     mock.emit(SESSION, "message.any", original(mock, bare))
         .expect("emits");
     let id = MessageId::parse(&format!("false_{ENGLISH_CHAT}_{bare}")).expect("an id");
-    // Only what came since it was sent, and of that the last row.
-    let mut since = Vec::new();
-    upserted(events, &mut since, &id).await;
+    upserted(events, &mut seen, &id).await;
     assert_eq!(asked_for(mock, bare), []);
-    let stored = since
+    // The last row for it, not the first.
+    let stored = seen
         .iter()
         .rev()
         .find(|row| row.message.id == id)
