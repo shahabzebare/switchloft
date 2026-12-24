@@ -337,6 +337,26 @@ fn told_totals(events: &[UiEvent]) -> Vec<(String, UnreadTotals)> {
         .collect()
 }
 
+/// The chat rows of the `ChatsUpsert`s in `events`, in order, as each
+/// chat's id with its unread messages and mentions.
+fn told_chats(events: &[UiEvent]) -> Vec<(String, u32, u32)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            UiEvent::ChatsUpsert { chats } => Some(chats),
+            _ => None,
+        })
+        .flatten()
+        .map(|row| {
+            (
+                row.chat.chat_id.to_string(),
+                row.chat.unread,
+                row.chat.unread_mentions,
+            )
+        })
+        .collect()
+}
+
 // ---- AC1 (R1, R2): the chat in view ------------------------------------------
 
 /// AC1 (R1, R2): an incoming message counts while its chat isn't in view: the
@@ -521,8 +541,9 @@ async fn what_is_not_new_and_incoming_leaves_the_counts_alone() {
 /// M3-07b, AC1 (R1, R3): the session's first sync stores a message before
 /// its socket copy is ingested, in batches of their own or in one. The page
 /// counts nothing; the socket copy counts it once, and the UI hears the
-/// session's totals. Another socket copy, or a gap-fill's, counts it no
-/// more.
+/// chat with its count and the session's totals (M3-07 R5, R6), also when
+/// the copy is the same as the row the page stored. Another socket copy, or
+/// a gap-fill's, counts it no more.
 #[tokio::test]
 async fn a_first_syncs_message_counts_once_when_its_socket_copy_comes_during_it() {
     for together in [false, true] {
@@ -545,8 +566,18 @@ async fn a_first_syncs_message_counts_once_when_its_socket_copy_comes_during_it(
             (1, 0),
             "its socket copy, together: {together}"
         );
+        let events = h.events();
+        // Together, the page and the copy can be one batch or two: the last
+        // row the UI hears is the counted one either way.
+        let told = told_chats(&events);
+        assert_eq!(
+            told.last(),
+            Some(&(CONTACT.to_owned(), 1, 0)),
+            "the chat told, together: {together}: {told:?}"
+        );
         if !together {
-            let told = told_totals(&h.events());
+            assert_eq!(told, [(CONTACT.to_owned(), 1, 0)], "the chat told once");
+            let told = told_totals(&events);
             assert_eq!(told, [(DEFAULT.to_owned(), totals(1, 1, 0))], "told");
         }
 
@@ -645,10 +676,11 @@ async fn a_first_syncs_message_whose_socket_copy_comes_in_view_counts_nothing() 
 /// M3-07b, AC4 (M3-07 R4): mentions follow the same rule. A first sync's
 /// message that mentions the account, by its text or by its mentioned ids,
 /// counts its mention once, with its socket copy, whichever copy came first.
+/// The UI hears each chat with its mention once the socket copy counts it.
 #[tokio::test]
 async fn a_first_syncs_mention_counts_once_with_its_socket_copy() {
     const THIRD: &str = "44444444444@c.us";
-    let h = Harness::reading(Engine::Gows, stand_in).await;
+    let mut h = Harness::reading(Engine::Gows, stand_in).await;
     let by_text = text(CONTACT, "N1", "@11111111111 look");
     let by_ids = WaMessage {
         data: json!({ "standIn": { "Gows": [ME] } }),
@@ -659,6 +691,7 @@ async fn a_first_syncs_mention_counts_once_with_its_socket_copy() {
             .await;
     }
     assert_eq!(h.totals(DEFAULT).await, totals(0, 0, 0), "the pages");
+    let _ = h.events();
     for message in [by_text, by_ids] {
         h.live(DEFAULT, message.clone()).await;
         h.live(DEFAULT, message).await;
@@ -666,6 +699,11 @@ async fn a_first_syncs_mention_counts_once_with_its_socket_copy() {
     h.settle().await;
     assert_eq!(h.counts(DEFAULT, CONTACT).await, (1, 1), "by its text");
     assert_eq!(h.counts(DEFAULT, OTHER).await, (1, 1), "by its ids");
+    assert_eq!(
+        told_chats(&h.events()),
+        [(CONTACT.to_owned(), 1, 1), (OTHER.to_owned(), 1, 1)],
+        "the chats told"
+    );
 
     let socket_first = text(THIRD, "N3", "@100000000000001 look");
     h.live(DEFAULT, socket_first.clone()).await;
