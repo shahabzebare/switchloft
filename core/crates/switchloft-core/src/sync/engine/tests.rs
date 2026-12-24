@@ -2963,16 +2963,6 @@ async fn open_gap_at(h: &Harness, at: i64) {
         .expect("stores");
 }
 
-/// The one message at `offset` of every chat from `gte`: how a gap-fill
-/// that goes on after a stall checks that the second is as it was.
-fn message_at(gte: i64, offset: u32) -> Asked {
-    Asked::All {
-        gte,
-        limit: 1,
-        offset,
-    }
-}
-
 /// A drop, a reconnect and the resync after it; returns once the gap-fill
 /// it starts has ended.
 async fn fill_the_gap(h: &mut Harness) {
@@ -3111,8 +3101,9 @@ fn stalled_pages(from: i64, at: i64) -> Vec<Asked> {
 }
 
 /// AC1 (R1): a gap-fill that stalled keeps where it stopped, for the run.
-/// The next one, from the same cursor, goes on there: it asks for no page
-/// the first asked for, gets past the crowded second to the newer
+/// The next one, from the same cursor, asks for the stall's last page
+/// again, finds it as it was, and goes on after it: it asks for no other
+/// page the first asked for, gets past the crowded second to the newer
 /// messages, stores each message once, closes the gap and goes `Live`.
 #[tokio::test]
 async fn the_gap_fill_after_a_stall_goes_on_where_it_stopped() {
@@ -3128,15 +3119,18 @@ async fn the_gap_fill_after_a_stall_goes_on_where_it_stopped() {
     fill_the_gap(&mut h).await;
 
     let resumed = h.probe.asked().split_off(before);
-    // The message it read last, still there; then the 500 left of the
+    // The stall's last page again, as it was; then the 500 left of the
     // second, the five newer, and an empty page.
     let kept = u32::try_from(read).expect("small");
-    let mut expected = vec![message_at(at, kept - 1)];
-    expected.extend(all_pages(at, kept, 7));
-    assert_eq!(resumed, expected);
-    assert!(
-        resumed.iter().all(|page| !stalled.contains(page)),
-        "no page is asked for twice"
+    assert_eq!(resumed, all_pages(at, kept - ALL_PAGE, 8));
+    let again: Vec<&Asked> = resumed
+        .iter()
+        .filter(|page| stalled.contains(page))
+        .collect();
+    assert_eq!(
+        again,
+        [&all_pages(at, kept - ALL_PAGE, 1)[0]],
+        "only that page twice"
     );
     assert_eq!(h.sync.phase(&h.session), SyncPhase::Live);
     let state = h.state().await.expect("synced");
@@ -3147,13 +3141,14 @@ async fn the_gap_fill_after_a_stall_goes_on_where_it_stopped() {
 }
 
 /// R1 (review of M3-06c, M1): a gap-fill goes on where the last one
-/// stalled only while the second is as it was up to there: the message it
-/// read last is still at the same offset. Here a message of the second
-/// goes before the next gap-fill (the mock can't delete one: it moves to a
-/// later second), so the one the stall read last is one place earlier. Going
-/// on at the kept offset would skip the first newer message, and close the
-/// gap over it. The gap-fill reads the second from its first page instead,
-/// gets past it and stores every message.
+/// stalled only while the second is as it was up to there: the stall's last
+/// page, asked for again, has the message the stall read last at the same
+/// place. Here a message of the second goes before the next gap-fill (the
+/// mock can't delete one: it moves to a later second), so the one the stall
+/// read last is one place earlier. Going on at the kept offset would skip
+/// the first newer message, and close the gap over it. The gap-fill reads
+/// the second from its first page instead, gets past it and stores every
+/// message.
 #[tokio::test]
 async fn a_gap_fill_after_a_stall_reads_a_second_that_changed_from_its_first_page() {
     let mut h = Harness::start(MockConfig::default()).await;
@@ -3179,7 +3174,7 @@ async fn a_gap_fill_after_a_stall_reads_a_second_that_changed_from_its_first_pag
     let stored = i64::try_from(read + 5).expect("small");
     assert_eq!(h.message_count(), count + stored, "each message once");
     let kept = u32::try_from(read).expect("small");
-    let mut expected = vec![message_at(at, kept - 1)];
+    let mut expected = all_pages(at, kept - ALL_PAGE, 1);
     expected.extend(all_pages(at, 0, PAGES_PER_CALL));
     expected.extend(all_pages(at + 1, 0, 2));
     assert_eq!(h.probe.asked().split_off(before), expected);
@@ -3191,9 +3186,10 @@ async fn a_gap_fill_after_a_stall_reads_a_second_that_changed_from_its_first_pag
 /// R1 (review of M3-06c, M2): a gap-fill that goes on after a stall and
 /// stalls again keeps where it got to, not where it started or how many
 /// calls it made. The first gap-fill may make one call from the second and
-/// stalls at 1,000; the second may make two, goes on at 1,000 and stalls at
-/// 3,000; the third goes on there, reaches the newer messages and closes
-/// the gap. No page is asked for twice.
+/// stalls at 1,000; the second may make two, asks for the page before 1,000
+/// again, goes on at 1,000 and stalls at 3,000; the third asks for the page
+/// before 3,000 again, goes on there, reaches the newer messages and closes
+/// the gap. Only those pages are asked for twice.
 #[tokio::test]
 async fn each_gap_fill_after_a_stall_gets_further_through_the_second() {
     let mut h = Harness::start(MockConfig::default()).await;
@@ -3211,23 +3207,142 @@ async fn each_gap_fill_after_a_stall_gets_further_through_the_second() {
         set_crowded_calls(&h, calls);
         let before = h.probe.asked().len();
         fill_the_gap(&mut h).await;
-        // Without the one-message checks.
-        let asked = h.probe.asked().split_off(before);
-        pages.push(
-            asked
-                .into_iter()
-                .filter(|page| matches!(page, Asked::All { limit, .. } if *limit == ALL_PAGE))
-                .collect::<Vec<_>>(),
-        );
+        pages.push(h.probe.asked().split_off(before));
     }
 
     let call = PAGES_PER_CALL * ALL_PAGE;
     assert_eq!(pages[0], all_pages(at, 0, PAGES_PER_CALL));
-    assert_eq!(pages[1], all_pages(at, call, 2 * PAGES_PER_CALL));
-    assert_eq!(pages[2], all_pages(at, 3 * call, 2));
+    // The stall's last page again, then two calls from where it stopped.
+    let mut second = all_pages(at, call - ALL_PAGE, 1);
+    second.extend(all_pages(at, call, 2 * PAGES_PER_CALL));
+    assert_eq!(pages[1], second);
+    // The second stall's last page again, the five newer, an empty page.
+    let mut third = all_pages(at, 3 * call - ALL_PAGE, 1);
+    third.extend(all_pages(at, 3 * call, 2));
+    assert_eq!(pages[2], third);
     let state = h.state().await.expect("synced");
     assert_eq!(state.gap_fill_cursor, None, "the gap is closed");
     let stored = i64::from(3 * PAGES_PER_CALL * ALL_PAGE + 5);
+    assert_eq!(h.message_count(), count + stored, "each message once");
+}
+
+/// R1 (review of the stall check, H1): the last page of the call that
+/// stalls can be short. Here the crowded second has 50 fewer messages than
+/// the most a gap-fill reads of it, and nothing is newer: the stall's last
+/// page has 50, and the place after its last message is empty. The next
+/// gap-fill asks for that page again, finds the message the stall read last
+/// at the same place in it, and goes on after the page: an empty page, so
+/// the gap closes. It asks for no page of the second but that one.
+#[tokio::test]
+async fn a_stall_whose_last_page_was_short_closes_its_gap_on_the_next_gap_fill() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let read = lower_crowded_calls(&h);
+    let at = START_S;
+    let count = h.message_count();
+    h.mock
+        .store_messages(SESSION, in_one_second(read - 50, at))
+        .expect("stores");
+    open_gap_at(&h, at).await;
+    fill_the_gap(&mut h).await;
+    let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
+    assert_eq!(cursor, Some(at), "it stalled at the crowded second");
+    let before = h.probe.asked().len();
+
+    fill_the_gap(&mut h).await;
+
+    let kept = u32::try_from(read).expect("small");
+    assert_eq!(
+        h.probe.asked().split_off(before),
+        all_pages(at, kept - ALL_PAGE, 2)
+    );
+    let state = h.state().await.expect("synced");
+    assert_eq!(state.gap_fill_cursor, None, "the gap is closed");
+    assert_eq!(h.sync.phase(&h.session), SyncPhase::Live);
+    let stored = i64::try_from(read - 50).expect("small");
+    assert_eq!(h.message_count(), count + stored, "each message once");
+}
+
+/// R1 (review of the stall check, H1): messages that come after a stall,
+/// in a later second, land in the place of the stall's last page that was
+/// empty. The next gap-fill stores them from that page asked for again,
+/// goes on after it and closes the gap: none is skipped.
+#[tokio::test]
+async fn messages_that_come_inside_a_stalls_last_page_are_stored() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let read = lower_crowded_calls(&h);
+    let at = START_S;
+    let count = h.message_count();
+    h.mock
+        .store_messages(SESSION, in_one_second(read - 50, at))
+        .expect("stores");
+    open_gap_at(&h, at).await;
+    fill_the_gap(&mut h).await;
+    let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
+    assert_eq!(cursor, Some(at), "it stalled at the crowded second");
+    h.mock
+        .store_messages(SESSION, missed_messages(5, at + 1))
+        .expect("stores");
+    let before = h.probe.asked().len();
+
+    fill_the_gap(&mut h).await;
+
+    let kept = u32::try_from(read).expect("small");
+    assert_eq!(
+        h.probe.asked().split_off(before),
+        all_pages(at, kept - ALL_PAGE, 2)
+    );
+    let stored = i64::try_from(read - 50 + 5).expect("small");
+    assert_eq!(h.message_count(), count + stored, "each message once");
+    let state = h.state().await.expect("synced");
+    assert_eq!(state.gap_fill_cursor, None, "the gap is closed");
+    assert_eq!(state.last_event_ts, Some(at + 5));
+}
+
+/// R1 (review of the stall check, M1): the request that goes on after a
+/// stall, the stall's last page asked for again, fails. The gap-fill fails:
+/// the session is `Idle` with `gap_failed`, its gap still open at the
+/// crowded second. Nothing was read, so where the stall stopped still
+/// holds and is kept: the next gap-fill goes on there, not from the
+/// second's first page.
+#[tokio::test]
+async fn a_failed_request_to_go_on_after_a_stall_keeps_where_it_stopped() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let read = lower_crowded_calls(&h);
+    let at = START_S;
+    let count = h.message_count();
+    stall_a_gap_fill(&mut h, read, at).await;
+    h.mock
+        .fault("/api/{session}/chats/all/messages", Fault::status(500))
+        .expect("faults");
+    let kept = u32::try_from(read).expect("small");
+    let before = h.probe.asked().len();
+
+    fill_the_gap(&mut h).await;
+
+    assert_eq!(
+        h.probe.asked().split_off(before),
+        all_pages(at, kept - ALL_PAGE, 1)
+    );
+    assert_eq!(h.sync.phase(&h.session), SyncPhase::Idle);
+    assert!(gap_failed(&h));
+    let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
+    assert_eq!(cursor, Some(at), "the gap stays open at the crowded second");
+    let before = h.probe.asked().len();
+
+    fill_the_gap(&mut h).await;
+
+    // The stall's last page again, the five newer, an empty page.
+    assert_eq!(
+        h.probe.asked().split_off(before),
+        all_pages(at, kept - ALL_PAGE, 3)
+    );
+    assert_eq!(h.sync.phase(&h.session), SyncPhase::Live);
+    let state = h.state().await.expect("synced");
+    assert_eq!(state.gap_fill_cursor, None, "the gap is closed");
+    let stored = i64::try_from(read + 5).expect("small");
     assert_eq!(h.message_count(), count + stored, "each message once");
 }
 
