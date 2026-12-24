@@ -3007,12 +3007,13 @@ async fn a_gap_fill_pages_on_through_a_crowded_second_and_goes_live() {
 
 /// AC1 (R1): a second with as many messages as [`CROWDED_CALLS`] calls
 /// read, and more after it. The gap-fill reads that many calls of that
-/// second, 100 pages, then stops `Stalled`: the gap stays open at the
-/// second, so nothing after it is lost, and the stall is logged at warn
-/// without message content. It doesn't hold the session `Idle`: a `WORKING`
-/// status makes it `Live`.
+/// second, then stops `Stalled`: the gap stays open at the second, so no
+/// message is skipped, and the stall is logged at warn without message
+/// content. The session goes `Live` at once, with no `WORKING` status: a
+/// `WORKING` status may not come again in this run, and the session would
+/// stay `Idle` till then.
 #[tokio::test]
-async fn a_gap_fill_stalls_only_at_its_cap_and_working_makes_the_session_live() {
+async fn a_gap_fill_stalls_only_at_its_cap_and_goes_live_with_its_gap_open() {
     let log = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
@@ -3040,13 +3041,16 @@ async fn a_gap_fill_stalls_only_at_its_cap_and_working_makes_the_session_live() 
 
     fill_the_gap(&mut h).await;
 
-    assert_eq!(h.sync.phase(&h.session), SyncPhase::Idle);
+    assert_eq!(h.sync.phase(&h.session), SyncPhase::Live, "not held Idle");
+    let (_, progress) = h.drain();
+    assert!(
+        !progress.iter().any(|(phase, ..)| *phase == SyncPhase::Idle),
+        "{progress:?}"
+    );
+    assert!(!gap_failed(&h));
     let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
     assert_eq!(cursor, Some(at), "the gap stays open at the crowded second");
-    h.sync.on_output(h.server(), &working()).await;
-    within("the step ends", h.sync.settle()).await;
-    assert_eq!(h.sync.phase(&h.session), SyncPhase::Live, "not held Idle");
-    let mut expected = all_pages(from, 0, 10);
+    let mut expected = all_pages(from, 0, PAGES_PER_CALL);
     expected.extend(all_pages(at, 0, pages));
     assert_eq!(h.probe.asked().split_off(before), expected);
 
