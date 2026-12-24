@@ -172,6 +172,7 @@ impl Shared {
         let (mut from, mut offset, mut done, mut first) = (from, 0, 0, true);
         // The calls so far that asked from `from`.
         let mut calls = 0;
+        let cap = self.crowded_calls();
         loop {
             let paged = self
                 .fill_all(session, facts, from, offset, &mut done, first)
@@ -181,7 +182,7 @@ impl Shared {
             match paged {
                 Paged::Done => break,
                 Paged::More(cursor) if cursor > from => (from, offset, calls) = (cursor, 0, 0),
-                Paged::More(_) if calls < CROWDED_CALLS => offset += PAGES_PER_CALL * ALL_PAGE,
+                Paged::More(_) if calls < cap => offset += PAGES_PER_CALL * ALL_PAGE,
                 Paged::More(_) => {
                     tracing::warn!(
                         server = %session.server,
@@ -256,6 +257,17 @@ impl Shared {
             self.progress(session, *done, 0).await;
         }
         Ok(Paged::More(cursor))
+    }
+
+    /// The most calls one gap-fill makes from one second: [`CROWDED_CALLS`],
+    /// but what a test set, so that a stall takes few messages.
+    fn crowded_calls(&self) -> u32 {
+        #[cfg(test)]
+        return self
+            .crowded_calls
+            .load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        CROWDED_CALLS
     }
 
     /// Records that the session's server has no `all` chat. A save that

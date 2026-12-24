@@ -2958,6 +2958,23 @@ fn all_pages(gte: i64, first: u32, pages: u32) -> Vec<Asked> {
         .collect()
 }
 
+/// The most calls the stall tests let a gap-fill make from one second, in
+/// place of [`CROWDED_CALLS`]: a stall then takes a thousand messages, not
+/// ten thousand, fast to store and to page. Going on through a second
+/// within one gap-fill, at the engine's own cap, is the test of 1,250
+/// messages.
+const TEST_CROWDED_CALLS: u32 = 1;
+
+/// Lowers the most calls a gap-fill makes from one second to
+/// [`TEST_CROWDED_CALLS`], after checking that the engine starts with
+/// [`CROWDED_CALLS`]. Returns how many messages that many calls read.
+fn lower_crowded_calls(h: &Harness) -> usize {
+    let calls = &h.sync.shared.crowded_calls;
+    assert_eq!(calls.load(Ordering::Relaxed), CROWDED_CALLS);
+    calls.store(TEST_CROWDED_CALLS, Ordering::Relaxed);
+    usize::try_from(TEST_CROWDED_CALLS * PAGES_PER_CALL * ALL_PAGE).expect("small")
+}
+
 /// A drop, a reconnect and the resync after it; returns once the gap-fill
 /// it starts has ended.
 async fn fill_the_gap(h: &mut Harness) {
@@ -3011,13 +3028,13 @@ async fn a_gap_fill_pages_on_through_a_crowded_second_and_goes_live() {
     assert_eq!(state.last_event_ts, Some(at + 30));
 }
 
-/// AC1 (R1): a second with as many messages as [`CROWDED_CALLS`] calls
-/// read, and more after it. The gap-fill reads that many calls of that
-/// second, then stops `Stalled`: the gap stays open at the second, so no
-/// message is skipped, and the stall is logged at warn without message
-/// content. The session goes `Live` at once, with no `WORKING` status: a
-/// `WORKING` status may not come again in this run, and the session would
-/// stay `Idle` till then.
+/// AC1 (R1): a second with as many messages as the most calls a gap-fill
+/// makes from one second read ([`TEST_CROWDED_CALLS`] here), and more after
+/// it. The gap-fill reads that many calls of that second, then stops
+/// `Stalled`: the gap stays open at the second, so no message is skipped,
+/// and the stall is logged at warn without message content. The session
+/// goes `Live` at once, with no `WORKING` status: a `WORKING` status may
+/// not come again in this run, and the session would stay `Idle` till then.
 #[tokio::test]
 async fn a_gap_fill_stalls_only_at_its_cap_and_goes_live_with_its_gap_open() {
     let log = LogBuffer::default();
@@ -3037,8 +3054,8 @@ async fn a_gap_fill_stalls_only_at_its_cap_and_goes_live_with_its_gap_open() {
         .and_then(|state| state.last_event_ts)
         .expect("synced");
     let at = START_S;
-    let pages = CROWDED_CALLS * PAGES_PER_CALL;
-    let read = usize::try_from(pages * ALL_PAGE).expect("small");
+    let read = lower_crowded_calls(&h);
+    let pages = TEST_CROWDED_CALLS * PAGES_PER_CALL;
     let mut missed_now = in_one_second(read, at);
     missed_now.extend(missed_messages(5, at + 1));
     h.mock.store_messages(SESSION, missed_now).expect("stores");

@@ -252,6 +252,11 @@ pub(super) struct Shared {
     /// What a test runs the next time a trigger comes.
     #[cfg(test)]
     race: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The most calls a gap-fill makes from one second, in tests: a test
+    /// lowers it from [`CROWDED_CALLS`](super::gapfill::CROWDED_CALLS), so
+    /// a stall takes few messages.
+    #[cfg(test)]
+    pub(super) crowded_calls: std::sync::atomic::AtomicU32,
 }
 
 /// The sessions' tasks.
@@ -342,6 +347,8 @@ impl SyncEngine {
             gaps: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             race: Mutex::default(),
+            #[cfg(test)]
+            crowded_calls: super::gapfill::CROWDED_CALLS.into(),
         };
         Self {
             shared: Arc::new(shared),
