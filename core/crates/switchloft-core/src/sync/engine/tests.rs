@@ -1830,6 +1830,8 @@ async fn a_message_on_the_socket_during_the_first_sync_counts_once() {
     within("the second chat is asked for", held)
         .await
         .expect("held");
+    // The premise: the page stored the message before its socket copy came.
+    assert_eq!(h.message_count(), 1, "the first chat's page is stored");
     assert_eq!(h.unread(NEW_CHAT).await, 0, "the first sync's page");
 
     h.live(&during).await;
@@ -1853,6 +1855,43 @@ async fn a_message_on_the_socket_during_the_first_sync_counts_once() {
     h.settle().await;
     assert_eq!(h.unread(ENGLISH_CHAT).await, 0, "after the first sync");
     assert_eq!(h.unread(NEW_CHAT).await, 1, "counted once");
+}
+
+/// Spec M3-07b, AC2 (R1, R3): the socket copy of a message comes before the
+/// first sync fetches its chat. The copy counts it as new; the page's copy
+/// after it is a duplicate, and so is a second socket copy.
+#[tokio::test]
+async fn a_message_on_the_socket_before_its_first_sync_page_counts_once() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    let during = missed(NEW_CHAT, "DURING", START_S + 20);
+    h.mock
+        .store_messages(SESSION, vec![during.clone()])
+        .expect("stores");
+    let (held, release) = h.probe.hold(Asked::is_chat, 1);
+    h.sync.on_resynced(h.server()).await;
+    within("the first chat is asked for", held)
+        .await
+        .expect("held");
+    // The premise: no page stored it yet.
+    assert_eq!(h.message_count(), 0, "no page is stored");
+
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "its socket copy");
+    release.notify_one();
+    h.until(SyncPhase::Live).await;
+    let pages = h
+        .probe
+        .asked()
+        .into_iter()
+        .filter(|asked| matches!(asked, Asked::Chat { chat, .. } if chat == NEW_CHAT))
+        .count();
+    assert_eq!(pages, 1, "the first sync fetched its chat");
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "the page's copy");
+
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "a second socket copy");
 }
 
 // ---- M3-06b: page caps (R1) ----------------------------------------------------

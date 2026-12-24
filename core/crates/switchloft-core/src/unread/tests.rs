@@ -470,6 +470,16 @@ async fn what_is_not_new_and_incoming_leaves_the_counts_alone() {
         (
             "a duplicate of a first sync's, after it",
             vec![
+                Feed::Page(Origin::Initial, Box::new(first.clone())),
+                Feed::FirstSyncEnds,
+                Feed::Live(Box::new(any(first.clone()))),
+                Feed::Page(Origin::GapFill, Box::new(first.clone())),
+            ],
+            0,
+        ),
+        (
+            "a first sync's page once the session has synced",
+            vec![
                 Feed::FirstSyncEnds,
                 Feed::Page(Origin::Initial, Box::new(first.clone())),
                 Feed::Live(Box::new(any(first.clone()))),
