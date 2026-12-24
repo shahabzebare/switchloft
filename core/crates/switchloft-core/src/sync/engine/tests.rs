@@ -3242,6 +3242,8 @@ async fn a_404_after_a_stalls_last_page_is_asked_again_downgrades_nothing() {
     h.mock.store_messages(SESSION, missed_now).expect("stores");
     open_gap_at(&h, at).await;
     fill_the_gap(&mut h).await;
+    let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
+    assert_eq!(cursor, Some(at), "it stalled at the crowded second");
     let first = missed(ENGLISH_CHAT, "FIRSTINSECOND", at);
     h.mock.store_messages(SESSION, vec![first]).expect("stores");
     let before = h.probe.asked().len();
@@ -3447,6 +3449,46 @@ async fn a_failed_request_to_go_on_after_a_stall_keeps_where_it_stopped() {
     assert_eq!(state.gap_fill_cursor, None, "the gap is closed");
     let stored = i64::try_from(read + 5).expect("small");
     assert_eq!(h.message_count(), count + stored, "each message once");
+}
+
+/// R1 (final review, L2): a 404 to the stall's last page, asked for again,
+/// says the `all` chat may be gone, not that the page failed. The stall is
+/// dropped, so the next gap-fill starts at the second's first page, where
+/// a 404 or 501 may still fall back to chat by chat (spec M3-06b, R1),
+/// instead of asking for that page and failing again for the rest of the
+/// run.
+#[tokio::test]
+async fn a_404_to_a_stalls_last_page_drops_where_it_stopped() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let read = lower_crowded_calls(&h);
+    let at = START_S;
+    stall_a_gap_fill(&mut h, read, at).await;
+    h.mock
+        .fault("/api/{session}/chats/all/messages", Fault::status(404))
+        .expect("faults");
+    let kept = u32::try_from(read).expect("small");
+    let before = h.probe.asked().len();
+
+    fill_the_gap(&mut h).await;
+
+    assert_eq!(
+        h.probe.asked().split_off(before),
+        all_pages(at, kept - ALL_PAGE, 1)
+    );
+    assert_eq!(h.sync.phase(&h.session), SyncPhase::Idle);
+    assert!(gap_failed(&h));
+    let before = h.probe.asked().len();
+
+    fill_the_gap(&mut h).await;
+
+    // The second from its first page, up to the cap: it stalls again.
+    assert_eq!(
+        h.probe.asked().split_off(before),
+        all_pages(at, 0, TEST_CROWDED_CALLS * PAGES_PER_CALL),
+        "from the second's first page"
+    );
+    assert_eq!(h.sync.phase(&h.session), SyncPhase::Live);
 }
 
 /// R1 (review of the stall check, L2): what a stall keeps holds a message
