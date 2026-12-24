@@ -2263,7 +2263,7 @@ async fn fill_all_stops_at_its_page_cap_and_the_next_call_goes_on_from_its_curso
     let asked = h.probe.asked().len();
     let mut done = 0;
     let first = shared
-        .fill_all(&h.session, &facts, from, &mut done, true)
+        .fill_all(&h.session, &facts, from, 0, &mut done, true)
         .await
         .expect("fills");
     // The newest message of the first sync again (the bound is
@@ -2286,7 +2286,7 @@ async fn fill_all_stops_at_its_page_cap_and_the_next_call_goes_on_from_its_curso
 
     let asked = h.probe.asked().len();
     let second = shared
-        .fill_all(&h.session, &facts, START_S + 998, &mut done, false)
+        .fill_all(&h.session, &facts, START_S + 998, 0, &mut done, false)
         .await
         .expect("fills");
     assert_eq!(second, Paged::Done);
@@ -3069,7 +3069,8 @@ async fn a_gap_fill_stalls_only_at_its_cap_and_working_makes_the_session_live() 
 /// AC2 (R2): 2,000 stored messages share one second, and a page has 20.
 /// Paging through that second has a cap of its own: the call asks WAHA for
 /// the second once, then [`MAX_CROWDED_FETCHES`] pages past what the store
-/// has of it, and ends incomplete with what the store has.
+/// has of it, and ends incomplete with what the store has: a page of 500
+/// rows, as a page ends inside a second only there.
 #[tokio::test]
 async fn paging_through_a_crowded_second_stops_at_its_own_cap() {
     let mut h = Harness::start(MockConfig::default()).await;
@@ -3113,7 +3114,7 @@ async fn paging_through_a_crowded_second_stops_at_its_own_cap() {
     assert_eq!(offsets, expected);
     assert!(page.incomplete);
     assert!(!page.at_start);
-    assert_eq!(page.messages.len(), 20);
+    assert_eq!(page.messages.len(), 500);
 }
 
 // ---- M3-06c: a new first sync clears gap_failed (R3) -------------------------------

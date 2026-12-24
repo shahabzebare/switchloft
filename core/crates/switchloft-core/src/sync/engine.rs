@@ -26,7 +26,8 @@
 //! **Bounds** (spec M3-06b, R1). A call that pages WAHA asks for at most
 //! [`PAGES_PER_CALL`] pages and stores each page as it comes, in a batch of
 //! its own. A gap-fill makes as many calls as its gap needs, each from where
-//! the last one stopped; [`SyncEngine::refresh_head`] makes one, and its next
+//! the last one stopped, but at most ten within one crowded second (spec
+//! M3-06c, R1); [`SyncEngine::refresh_head`] makes one, and its next
 //! call goes on from there, which the chat's row keeps (schema v9), so a
 //! call that is cancelled or an app that quits leaves no hole.
 //!
@@ -110,7 +111,8 @@ pub enum SyncPhase {
     Initial,
     /// Up to date: the socket brings what is new. A session whose gap-fill
     /// failed is never `Live` until a gap-fill fills its gap (spec M3-06b,
-    /// R4): it is `Idle` till then.
+    /// R4): it is `Idle` till then. One whose gap-fill only stalled is held
+    /// by nothing (spec M3-06c, R1).
     Live,
     /// Filling what the socket missed while it was closed.
     GapFill,
@@ -142,8 +144,9 @@ pub struct HistoryPage {
     pub at_start: bool,
     /// Whether older messages may exist that the page doesn't have: the call
     /// to WAHA failed, the session can't serve chats, a page from WAHA added
-    /// nothing to the chat, or four pages didn't fill it. The page has what
-    /// the store has.
+    /// nothing to the chat, four pages didn't fill it, or twenty didn't get
+    /// past a crowded second (spec M3-06c, R2). The page has what the store
+    /// has.
     pub incomplete: bool,
     /// Where the chat's head refresh goes on, read with the messages
     /// ([`chats::head_cursor`]): while it is `Some`, the store has a hole
@@ -171,10 +174,11 @@ pub enum SyncError {
     /// WAHA brought nothing.
     #[error(transparent)]
     Remote(#[from] RemoteError),
-    /// A gap-fill's pages stopped moving on: every message of a call of
-    /// [`PAGES_PER_CALL`] pages had the same time, so the next call would
-    /// ask for them again (spec M3-06b, R1). The gap stays open.
-    #[error("the pages stopped moving on")]
+    /// A gap-fill's pages didn't get past one second: the most calls it
+    /// makes from one second, each of [`PAGES_PER_CALL`] pages, had only
+    /// messages of that second (spec M3-06b, R1; spec M3-06c, R1). The gap
+    /// stays open there, but the session isn't held `Idle` for it.
+    #[error("the pages didn't get past one second")]
     Stalled,
 }
 
@@ -280,9 +284,10 @@ pub(super) struct Machine {
     task: Option<(u64, AbortHandle)>,
     /// Whether a gap opened while a gap-fill ran: its cursor stays.
     pub(super) reopened: bool,
-    /// Whether the session's last gap-fill in this run failed: its gap is
-    /// open, and the session isn't `Live` until a gap-fill fills it (spec
-    /// M3-06b, R4).
+    /// Whether the session's last gap-fill in this run failed, but for a
+    /// stall (spec M3-06c, R1): its gap is open, and the session isn't
+    /// `Live` until a gap-fill fills it (spec M3-06b, R4). A first sync
+    /// that stores the session's row clears it (spec M3-06c, R3).
     pub(super) gap_failed: bool,
     /// The session's newest message time when a gap opened during its first
     /// sync: `Some(None)` when it had none yet.
@@ -477,7 +482,8 @@ impl SyncEngine {
     /// answers first. Only when it has fewer than `limit` messages, or its
     /// oldest one is in the page, WAHA is asked for older ones, which are
     /// stored, and the page is read again. `limit` is capped at 500, and so
-    /// is the page (spec M3-06b, R2).
+    /// is the page (spec M3-06b, R2). One call asks WAHA at most 24 times,
+    /// whatever `limit` is (spec M3-06c, R2).
     ///
     /// # Errors
     ///
@@ -718,7 +724,8 @@ impl Shared {
                     // The gap of a gap-fill that failed waits for the next
                     // gap-fill: the session isn't up to date (spec M3-06b,
                     // R4). A gap that only a socket opened doesn't hold it
-                    // (open question 3).
+                    // (open question 3), nor does one whose gap-fill
+                    // stalled (spec M3-06c, R1).
                     let next = if gap_failed {
                         SyncPhase::Idle
                     } else {

@@ -27,7 +27,10 @@
 //! than the bound. It does so while the store has at least as many messages
 //! of that second as were paged through; else WAHA's order isn't the
 //! store's, and the call ends as above. These pages don't count towards the
-//! four.
+//! four, but have a cap of their own, [`MAX_CROWDED_FETCHES`] a call (spec
+//! M3-06c, R2): a call that reaches it ends with what the store has, as
+//! above, so one call sends a bounded number of requests whatever its
+//! `limit`.
 //!
 //! **The head** of a chat that opens comes newest first, by offset, until a
 //! page reaches the newest stored message, at most [`PAGES_PER_CALL`] pages
@@ -60,7 +63,10 @@ use crate::events::{ChatRef, StoredMessage};
 pub(super) const MAX_FETCHES: usize = 4;
 
 /// The most pages one history call asks WAHA for to page through crowded
-/// seconds (spec M3-06c, R2).
+/// seconds, on top of [`MAX_FETCHES`] (spec M3-06c, R2). With it, one call
+/// sends at most 24 requests, whatever its `limit`: 20 pages of a crowded
+/// second are 10,000 messages at the most `limit`, and 400 at a `limit` of
+/// 20.
 pub(super) const MAX_CROWDED_FETCHES: usize = MAX_FETCHES * 5;
 
 /// What the store has of a chat, for one page.
@@ -95,7 +101,9 @@ impl Shared {
             .ok_or(SyncError::UnknownSession)?;
         let session = chat.session.clone();
         let chat_id = self.canonical(&chat).await?;
-        let mut fetches = 0;
+        // The fetches that count towards MAX_FETCHES, and the ones that
+        // paged through a crowded second (R2).
+        let (mut fetches, mut crowded_fetches) = (0, 0);
         // The bound of the last fetch, and the offset of its next page:
         // offsets hold only within one filter.
         let mut last: Option<(Option<i64>, u32)> = None;
@@ -144,7 +152,13 @@ impl Shared {
                 Some((filter, next)) if filter == bound => next,
                 _ => 0,
             };
-            if !(crowded && offset > 0) {
+            if crowded && offset > 0 {
+                if crowded_fetches == MAX_CROWDED_FETCHES {
+                    tracing::debug!(server = %session.server, session = %session.name, "a history page stopped in a crowded second");
+                    return Ok(incomplete);
+                }
+                crowded_fetches += 1;
+            } else {
                 if fetches == MAX_FETCHES {
                     tracing::debug!(server = %session.server, session = %session.name, "a history page stopped after its last fetch");
                     return Ok(incomplete);

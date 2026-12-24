@@ -32,16 +32,29 @@
 //! [`PAGES_PER_CALL`] pages, and store each page as it comes, in a batch of
 //! its own. A call of every chat that stops at the cap leaves the cursor at
 //! its newest stored message, and the next call asks from there: its offsets
-//! start at 0 again. One whose pages all had one time would ask for them
-//! again, so the gap-fill stops there instead ([`SyncError::Stalled`]). A
-//! call of one chat that stops at the cap gives the offset of its next page,
-//! and the next call goes on there, with the same filter.
+//! start at 0 again. A call of one chat that stops at the cap gives the
+//! offset of its next page, and the next call goes on there, with the same
+//! filter.
+//!
+//! **A crowded second** (spec M3-06c, R1). A call of every chat whose pages
+//! all had one time, the second it asked from, didn't get past that second:
+//! asked from it again, the next call would bring the same pages. So the
+//! next call keeps the filter and goes on at the next offset: offsets hold
+//! while the filter stays the same, as above. Once a page reaches a later
+//! second, every message of the crowded one is in, and the call after asks
+//! from the later one as usual. A gap-fill makes at most [`CROWDED_CALLS`]
+//! calls from one second. Then it stops ([`SyncError::Stalled`]) and logs it
+//! at warn: the gap stays open at that second, so no message after it is
+//! lost, and the next gap-fill reads it again.
 //!
 //! **The end.** A gap-fill that fills its gap closes it and goes `Live`. One
 //! that fails leaves the gap open and goes `Idle` (spec M3-06b, R4), and a
 //! `WORKING` status doesn't make the session `Live` till a gap-fill fills
 //! it: the next gap-fill, after a reconnect or a wake, goes on from the
-//! cursor.
+//! cursor. One that stalled is `Idle` too, but doesn't hold the session
+//! (spec M3-06c, R1): every gap-fill from that second would stall the same
+//! way, so `WORKING` makes it `Live`, as with a gap that only a socket
+//! opened.
 //!
 //! [`Action::GapFillAllMessages`]: crate::caps::Action::GapFillAllMessages
 
@@ -58,14 +71,19 @@ use super::ingest::Origin;
 use super::remote::RemoteError;
 
 /// The most calls of [`Shared::fill_all`] one gap-fill makes from the same
-/// second (spec M3-06c, R1).
+/// second (spec M3-06c, R1): 100 pages, 10,000 messages sent in one second
+/// over every chat, far more than one second of a gap is expected to hold.
+/// The cap is there so that a second whose pages never end, whatever the
+/// cause, costs a gap-fill at most 100 requests: as many as 10 calls that
+/// move on.
 pub(super) const CROWDED_CALLS: u32 = 10;
 
 impl Shared {
     /// Fills the session's gap, then goes `Live`. The gap closes, unless the
     /// fill failed or another gap opened meanwhile: then the next gap-fill
     /// goes on from the cursor. One that failed goes `Idle`, not `Live`
-    /// (spec M3-06b, R4).
+    /// (spec M3-06b, R4), and one that failed but for a stall holds the
+    /// session there (spec M3-06c, R1).
     pub(super) async fn gap_fill(
         &self,
         session: &SessionKey,
@@ -119,7 +137,11 @@ impl Shared {
         };
         let ended = filled.and(closed);
         if let Some(machine) = self.machines().get_mut(session) {
-            machine.gap_failed = ended.is_err();
+            // Every gap-fill from the second it stalled on would stall the
+            // same way: that doesn't hold the session (R1).
+            machine.gap_failed = ended
+                .as_ref()
+                .is_err_and(|error| !matches!(error, SyncError::Stalled));
         }
         let phase = if ended.is_ok() {
             SyncPhase::Live
@@ -132,24 +154,36 @@ impl Shared {
 
     /// Every chat at once, from `from` (NOWEB, GOWS): [`Shared::fill_all`]
     /// until its pages are all in, each call from the cursor the last one
-    /// left. The last progress event says how many messages came.
+    /// left. A call that didn't get past the second it asked from is
+    /// followed by one with the same filter, at the next offset, at most
+    /// [`CROWDED_CALLS`] in all (spec M3-06c, R1). The last progress event
+    /// says how many messages came.
     async fn fill_every_chat(
         &self,
         session: &SessionKey,
         facts: &Facts,
         from: i64,
     ) -> Result<(), SyncError> {
-        let (mut from, mut done, mut first) = (from, 0, true);
+        let (mut from, mut offset, mut done, mut first) = (from, 0, 0, true);
+        // The calls so far that asked from `from`.
+        let mut calls = 0;
         loop {
             let paged = self
-                .fill_all(session, facts, from, &mut done, first)
+                .fill_all(session, facts, from, offset, &mut done, first)
                 .await?;
             first = false;
+            calls += 1;
             match paged {
                 Paged::Done => break,
-                Paged::More(cursor) if cursor > from => from = cursor,
+                Paged::More(cursor) if cursor > from => (from, offset, calls) = (cursor, 0, 0),
+                Paged::More(_) if calls < CROWDED_CALLS => offset += PAGES_PER_CALL * ALL_PAGE,
                 Paged::More(_) => {
-                    tracing::debug!(server = %session.server, session = %session.name, "a call's pages all had one time");
+                    tracing::warn!(
+                        server = %session.server,
+                        session = %session.name,
+                        pages = calls * PAGES_PER_CALL,
+                        "a gap-fill stalled: one second has more messages than it reads"
+                    );
                     return Err(SyncError::Stalled);
                 }
             }
@@ -161,22 +195,24 @@ impl Shared {
     }
 
     /// One call of [`Shared::fill_every_chat`]: at most [`PAGES_PER_CALL`]
-    /// pages of every chat from `from`, oldest first, each stored as it
-    /// comes (spec M3-06b, R1). The gap cursor moves to each stored page's
-    /// newest message. Returns that cursor when it stopped at the cap, for
-    /// the next call to ask from. `done` counts the messages that came.
-    /// Only the `first` call of a gap-fill falls back to chat by chat on a
-    /// 404 or 501 to its first page.
+    /// pages of every chat from `from`, oldest first, from the page at
+    /// `start`, each stored as it comes (spec M3-06b, R1). The gap cursor
+    /// moves to each stored page's newest message. Returns that cursor when
+    /// it stopped at the cap, for the next call to ask from; it is still
+    /// `from` when every page was of that second (spec M3-06c, R1). `done`
+    /// counts the messages that came. Only the `first` call of a gap-fill
+    /// falls back to chat by chat on a 404 or 501 to its first page.
     pub(super) async fn fill_all(
         &self,
         session: &SessionKey,
         facts: &Facts,
         from: i64,
+        start: u32,
         done: &mut usize,
         first: bool,
     ) -> Result<Paged<i64>, SyncError> {
         let mut cursor = from;
-        for offset in (0..PAGES_PER_CALL).map(|page| page * ALL_PAGE) {
+        for offset in (0..PAGES_PER_CALL).map(|page| start + page * ALL_PAGE) {
             let page = match self
                 .remote
                 .all_messages(session, from, ALL_PAGE, offset)
