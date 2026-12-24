@@ -299,9 +299,11 @@ pub(super) struct Machine {
     pub(super) gap_failed: bool,
     /// Where the session's last gap-fill stalled, in this run (spec
     /// M3-06c, R1). The next gap-fill from that second goes on there, while
-    /// the second is as it was. A gap-fill takes it, and only a stall, or a
-    /// failed request for the stall's last page, puts it back. A first sync
-    /// drops it.
+    /// the second is as it was. A gap-fill of every chat takes it as it
+    /// starts, and puts it back when it stalls, or when asking for the
+    /// stall's last page again, or storing it, fails. A gap-fill that fills
+    /// its gap drops it, and so does a first sync; one that fails before it
+    /// asks every chat, or fails chat by chat, leaves it.
     pub(super) stalled: Option<Stall>,
     /// The session's newest message time when a gap opened during its first
     /// sync: `Some(None)` when it had none yet.

@@ -19,9 +19,9 @@
 //!   answers the overview: then the route was missing, not the session. It
 //!   counts only on the first page of a gap-fill's first call, from offset
 //!   0, too: once the route has served a page, a 404 or 501 is an error
-//!   like any other, and the gap stays open (spec M3-06b, R1). So it is on a
-//!   gap-fill that goes on after a stall (below): the route served pages
-//!   earlier in the run.
+//!   like any other, and the gap stays open (spec M3-06b, R1). So it is in
+//!   a gap-fill that asked for a stall's last page again (below), even on
+//!   the second's first page after it: the route answered that request.
 //! - **WEBJS and WPP**: the first overview page, stored with its time as
 //!   `last_overview_at`, then each chat whose `lastMessage` is newer than
 //!   its newest stored message, newest first, 50 at a time by offset until
@@ -56,19 +56,26 @@
 //! it was up to there: the page is stored, with any message that came into
 //! its places since, and the gap-fill goes on at the page after it, its cap
 //! counted from there. So that page is asked for twice, and no other page
-//! of the second. Else the second changed, as when messages of it went or
-//! another account's are there: going on would skip messages, and an empty
-//! page there could close the gap over every later second, so the gap-fill
+//! of the second. Else the second changed, as when messages came into it or
+//! went, or another account's are there. Going on could skip messages: one
+//! that came into the second before that page would never be read, and
+//! more going than that page had would skip some after it; an empty page
+//! after it could close the gap over every later second. So the gap-fill
 //! reads the second from offset 0. While each stalls, the gap-fills of a
 //! run get further through the second; once a page reaches a later second,
 //! the cursor moves past it as usual. Until then a gap-fill brings nothing
-//! after that second; no message is skipped. What is kept goes when it no
-//! longer applies: the cursor moved, the gap closed, a gap-fill failed in
-//! another way, a first sync ran, or the session was forgotten. A failed
-//! request for the stall's last page read nothing, so it keeps it. A
-//! gap-fill from another cursor ignores it. Nothing is kept after the app
-//! starts again: its first gap-fill reads the second from offset 0 again
-//! up to the cap, and the one after goes on.
+//! after that second; no message is skipped.
+//!
+//! Each gap-fill of every chat takes what is kept as it starts. One from
+//! another cursor drops it. One from that second puts it back only when it
+//! stalls again, or when going on fails: when asking for the stall's last
+//! page again fails, or storing it does, nothing past the stall was read.
+//! A gap-fill that fills its gap drops it, whichever way it filled it; so
+//! does a first sync as it starts, and forgetting the session. A gap-fill
+//! that fails before it asks every chat, as when its gap can't be opened,
+//! or one that fills chat by chat and fails, leaves it as it was. Nothing
+//! is kept after the app starts again: its first gap-fill reads the second
+//! from offset 0 again up to the cap, and the one after goes on.
 //!
 //! Offsets hold only while the filter stays the same and what arrives
 //! meanwhile comes at the end, as above: within a gap-fill, and for the
@@ -225,12 +232,20 @@ impl Shared {
             .get_mut(session)
             .and_then(|machine| machine.stalled.take());
         let mut tally = Tally::default();
+        // Whether the `all` chat has yet to answer this gap-fill: only its
+        // first page may fall back to chat by chat (spec M3-06b, R1).
+        let mut first = true;
         let start = match kept {
             Some(stall) if stall.second == from => {
                 match self.resume(session, facts, &stall, &mut tally).await {
-                    Ok(start) => start,
+                    Ok(start) => {
+                        // It answered with the stall's last page.
+                        first = false;
+                        start
+                    }
                     Err(error) => {
-                        // Nothing past the stall was read: it still holds.
+                        // Nothing past the stall's last page was read: the
+                        // stall still holds.
                         if let Some(machine) = self.machines().get_mut(session) {
                             machine.stalled = Some(stall);
                         }
@@ -240,7 +255,7 @@ impl Shared {
             }
             _ => 0,
         };
-        let (mut from, mut offset, mut first) = (from, start, true);
+        let (mut from, mut offset) = (from, start);
         // The calls so far that asked from `from`.
         let mut calls = 0;
         let cap = self.crowded_calls();
