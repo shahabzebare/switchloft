@@ -316,6 +316,12 @@ struct Harness {
     /// The size of each [`UiEvent::MessagesUpsert`] the session's events
     /// brought so far: one per batch of ingest.
     batches: Vec<usize>,
+    /// Each of the session's chats a [`UiEvent::ChatsUpsert`] told so far,
+    /// with its unread messages.
+    chats_told: Vec<(String, u32)>,
+    /// The unread messages of each [`UiEvent::SessionUpsert`] of the session
+    /// told so far.
+    unread_told: Vec<u32>,
     probe: Arc<Probe>,
     dir: TempDir,
 }
@@ -428,6 +434,8 @@ impl Harness {
             sync,
             events,
             batches: Vec::new(),
+            chats_told: Vec::new(),
+            unread_told: Vec::new(),
             probe,
             dir,
         }
@@ -489,14 +497,28 @@ impl Harness {
         seen
     }
 
-    /// Notes the size of a batch of the session's messages.
+    /// Notes the size of a batch of the session's messages, the session's
+    /// chats told with their unread, and its unread totals.
     fn note(&mut self, event: &UiEvent) {
-        if let UiEvent::MessagesUpsert { messages } = event
-            && messages
-                .iter()
-                .any(|row| row.message.session == self.session)
-        {
-            self.batches.push(messages.len());
+        match event {
+            UiEvent::MessagesUpsert { messages }
+                if messages
+                    .iter()
+                    .any(|row| row.message.session == self.session) =>
+            {
+                self.batches.push(messages.len());
+            }
+            UiEvent::ChatsUpsert { chats } => {
+                let told = chats
+                    .iter()
+                    .filter(|row| row.chat.session == self.session)
+                    .map(|row| (row.chat.chat_id.to_string(), row.chat.unread));
+                self.chats_told.extend(told);
+            }
+            UiEvent::SessionUpsert { session } if session.key == self.session => {
+                self.unread_told.push(session.unread.messages);
+            }
+            _ => {}
         }
     }
 
@@ -1988,6 +2010,69 @@ async fn a_mark_outlives_a_first_sync_that_fails_partway() {
     assert_eq!(h.unread(NEW_CHAT).await, 1, "the retry's page copy");
     h.live(&during).await;
     h.settle().await;
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "counted once");
+}
+
+// ---- M3-07c: what waits in ingest when the first sync ends ----------------------
+
+/// Spec M3-07c, AC1 (R1, R2): the first sync's pages stored a message, and
+/// marked it for its socket copy. The copy reaches ingest after the last
+/// page's batch was cut, and waits there, held, while the first sync's end
+/// is written. Ingest received it before the end, so it counts the message
+/// once, and the UI hears of the chat and the session's totals with it.
+/// AC2: a socket copy that reaches ingest after the end counts nothing.
+#[tokio::test]
+async fn a_socket_copy_waiting_in_ingest_when_the_first_sync_ends_counts_once() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    let earlier = missed(ENGLISH_CHAT, "EARLIER", START_S + 10);
+    let during = missed(NEW_CHAT, "DURING", START_S + 20);
+    h.mock
+        .store_messages(SESSION, vec![earlier.clone(), during.clone()])
+        .expect("stores");
+    let (paused, is_paused) = oneshot::channel();
+    let go_on = Arc::new(Notify::new());
+    let wait = Arc::clone(&go_on);
+    h.sync.pause_before_end(async move {
+        let _ = paused.send(());
+        wait.notified().await;
+    });
+    h.sync.on_resynced(h.server()).await;
+    within("the last page is stored", is_paused)
+        .await
+        .expect("paused");
+    // The premise: a page stored the message without counting it, and the
+    // end isn't written yet.
+    let stored: BTreeSet<String> = h.ids(NEW_CHAT).await.into_iter().collect();
+    assert!(full_ids(&[during.clone()]).is_subset(&stored), "{stored:?}");
+    assert_eq!(h.unread(NEW_CHAT).await, 0, "the first sync's page");
+    assert_eq!(h.state().await, None, "the end isn't written yet");
+
+    let (held, release) = h.ingest.hold_next_batch();
+    h.live(&during).await;
+    within("the socket copy waits in ingest", held)
+        .await
+        .expect("held");
+    h.drain();
+    h.chats_told.clear();
+    h.unread_told.clear();
+    go_on.notify_one();
+    h.until(SyncPhase::Live).await;
+    let _ = release.send(());
+    h.settle().await;
+
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "it came before the end");
+    h.drain();
+    assert!(
+        h.chats_told.contains(&(NEW_CHAT.to_owned(), 1)),
+        "{:?}",
+        h.chats_told
+    );
+    assert!(h.unread_told.contains(&1), "{:?}", h.unread_told);
+
+    h.live(&earlier).await;
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(h.unread(ENGLISH_CHAT).await, 0, "after the end");
     assert_eq!(h.unread(NEW_CHAT).await, 1, "counted once");
 }
 

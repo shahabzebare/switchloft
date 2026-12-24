@@ -216,6 +216,18 @@ impl From<StoreError> for IngestError {
 pub struct Ingest {
     queue: mpsc::Sender<Item>,
     signals: broadcast::Sender<Ingested>,
+    /// A hold on the task's next batch, in tests.
+    #[cfg(test)]
+    hold: Arc<std::sync::Mutex<Option<BatchHold>>>,
+}
+
+/// A hold on the next batch, before its write ([`Ingest::hold_next_batch`]).
+#[cfg(test)]
+struct BatchHold {
+    /// Told once the batch is held.
+    held: oneshot::Sender<()>,
+    /// Lets it go, as does an item queued meanwhile.
+    release: oneshot::Receiver<()>,
 }
 
 impl Ingest {
@@ -244,6 +256,8 @@ impl Ingest {
     ) -> Self {
         let (queue, items) = mpsc::channel(QUEUE_CAPACITY);
         let (signals, _) = broadcast::channel(SIGNAL_CAPACITY);
+        #[cfg(test)]
+        let hold = Arc::default();
         let pending = Arc::new(Pending::new(clock));
         let worker = Worker {
             changes,
@@ -255,9 +269,33 @@ impl Ingest {
             turns: HashMap::new(),
             queue: queue.downgrade(),
             signals: signals.clone(),
+            #[cfg(test)]
+            hold: Arc::clone(&hold),
         };
         tokio::spawn(worker.run(items));
-        Self { queue, signals }
+        Self {
+            queue,
+            signals,
+            #[cfg(test)]
+            hold,
+        }
+    }
+
+    /// Holds the task's next batch, once it is cut, before its write: until
+    /// `release` fires or is dropped, or another item is queued, which then
+    /// goes in the batch after it. `held` fires once the batch is held.
+    #[cfg(test)]
+    pub(crate) fn hold_next_batch(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (held, is_held) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        *self
+            .hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(BatchHold {
+            held,
+            release: released,
+        });
+        (is_held, release)
     }
 
     /// Every row a batch stores new or changed, once it is committed. A
@@ -660,11 +698,23 @@ struct Worker {
     /// still stops once every [`Ingest`] is dropped.
     queue: mpsc::WeakSender<Item>,
     signals: broadcast::Sender<Ingested>,
+    /// A hold on the next batch, in tests ([`Ingest::hold_next_batch`]).
+    #[cfg(test)]
+    hold: Arc<std::sync::Mutex<Option<BatchHold>>>,
 }
 
 impl Worker {
     async fn run(mut self, mut queue: mpsc::Receiver<Item>) {
-        while let Some(first) = queue.recv().await {
+        // An item that came while a test held the batch before it.
+        let mut next: Option<Item> = None;
+        loop {
+            let first = match next.take() {
+                Some(item) => item,
+                None => match queue.recv().await {
+                    Some(item) => item,
+                    None => break,
+                },
+            };
             let mut size = first.work.size();
             let mut batch = vec![first];
             let window = sleep_until(Instant::now() + WINDOW);
@@ -682,6 +732,10 @@ impl Worker {
                     () = &mut window => break,
                 }
             }
+            #[cfg(test)]
+            {
+                next = self.held(&mut queue).await;
+            }
             self.ingest(batch).await;
             // Forget the fetches that are done.
             while let Some(done) = self.fetching.try_join_next() {
@@ -691,6 +745,23 @@ impl Worker {
                     tracing::warn!("a fetch of a message that patches wait for panicked");
                 }
             }
+        }
+    }
+
+    /// Waits while a test holds the batch that was just cut
+    /// ([`Ingest::hold_next_batch`]). Returns an item that was queued
+    /// meanwhile, for the next batch.
+    #[cfg(test)]
+    async fn held(&self, queue: &mut mpsc::Receiver<Item>) -> Option<Item> {
+        let hold = self
+            .hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()?;
+        let _ = hold.held.send(());
+        tokio::select! {
+            _ = hold.release => None,
+            item = queue.recv() => item,
         }
     }
 
@@ -787,7 +858,12 @@ impl Worker {
             let Some(queue) = queue.upgrade() else {
                 return;
             };
-            let ingest = Ingest { queue, signals };
+            let ingest = Ingest {
+                queue,
+                signals,
+                #[cfg(test)]
+                hold: Arc::default(),
+            };
             let server = session.server;
             if let Err(error) = ingest
                 .page(session, engine, Origin::History, vec![message])

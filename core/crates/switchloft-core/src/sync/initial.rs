@@ -68,6 +68,17 @@ impl Shared {
             }
             self.progress(session, done + 1, total).await;
         }
+        #[cfg(test)]
+        {
+            let pause = self
+                .before_end
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(pause) = pause {
+                pause.await;
+            }
+        }
         self.finish_initial(session, started).await
     }
 
