@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::{Value, json};
 use switchloft_store::Store;
+use switchloft_store::repo::MAX_PAGE_LIMIT;
 use switchloft_store::repo::accounts;
 use switchloft_store::repo::chats::{self as chats_repo, ChatFilter};
 use switchloft_store::repo::messages;
@@ -2491,10 +2492,10 @@ fn assert_each_once(seen: &[(i64, String)], count: usize) {
 }
 
 /// AC2 (R2): 30 stored messages share the chat's oldest stored second, more
-/// than a page of 10. WAHA's first pages of that second bring nothing new;
+/// than a page of 10. WAHA's first page of that second brings nothing new;
 /// the call pages on through the second by offset, within the same filter,
-/// to the messages before it. Paging back reaches the start, with every
-/// message once.
+/// to the messages before it, [`MAX_PAGE_LIMIT`] rows a page (spec M3-06c,
+/// R2). Paging back reaches the start, with every message once.
 #[tokio::test]
 async fn a_second_with_more_stored_messages_than_a_page_pages_back_to_the_start() {
     let mut h = Harness::start(MockConfig::default()).await;
@@ -2516,14 +2517,17 @@ async fn a_second_with_more_stored_messages_than_a_page_pages_back_to_the_start(
     assert!(at_start, "{sizes:?}");
     assert_each_once(&seen, 70);
     let after = h.probe.asked().split_off(asked);
-    let in_second: Vec<Option<u32>> = after
+    let in_second: Vec<(Option<u32>, u32)> = after
         .iter()
         .filter_map(|asked| match asked {
-            Asked::Chat { query, .. } if query.timestamp_lte == Some(at) => Some(query.offset),
+            Asked::Chat { query, .. } if query.timestamp_lte == Some(at) => {
+                Some((query.offset, query.limit))
+            }
             _ => None,
         })
         .collect();
-    assert_eq!(in_second, [None, Some(10), Some(20), Some(30)]);
+    let crowded_page = u32::try_from(MAX_PAGE_LIMIT).expect("small");
+    assert_eq!(in_second, [(None, 10), (Some(10), crowded_page)]);
 }
 
 /// AC2 (R2): 600 stored messages share one second. No page holds more than
@@ -3070,18 +3074,20 @@ async fn a_gap_fill_stalls_only_at_its_cap_and_goes_live_with_its_gap_open() {
 
 // ---- M3-06c: a crowded second in a history page (R2) -----------------------------
 
-/// AC2 (R2): 2,000 stored messages share one second, and a page has 20.
-/// Paging through that second has a cap of its own: the call asks WAHA for
-/// the second once, then [`MAX_CROWDED_FETCHES`] pages past what the store
-/// has of it, and ends incomplete with what the store has: a page of 500
-/// rows, as a page ends inside a second only there.
+/// AC2 (R2): a page has 20, and more stored messages share one second than
+/// one call pages through: its first page of the second, then
+/// [`MAX_CROWDED_FETCHES`] pages of [`MAX_PAGE_LIMIT`] past what the store
+/// has of it. Paging through that second has a cap of its own: the call
+/// asks WAHA no more, and ends incomplete with what the store has: a page
+/// of 500 rows, as a page ends inside a second only there.
 #[tokio::test]
 async fn paging_through_a_crowded_second_stops_at_its_own_cap() {
     let mut h = Harness::start(MockConfig::default()).await;
     h.first_sync().await;
     let at = START_S - 50_000;
-    let crowded: Vec<Value> = (0..2_000)
-        .map(|n| missed(CROWDED, &format!("SAME{n:04}"), at))
+    let reach = 20 + MAX_CROWDED_FETCHES * MAX_PAGE_LIMIT;
+    let crowded: Vec<Value> = (0..reach)
+        .map(|n| missed(CROWDED, &format!("SAME{n:05}"), at))
         .collect();
     h.mock
         .store_messages(SESSION, crowded.clone())
@@ -3098,27 +3104,101 @@ async fn paging_through_a_crowded_second_stops_at_its_own_cap() {
         after.len() <= MAX_FETCHES + MAX_CROWDED_FETCHES,
         "{after:?}"
     );
-    let offsets: Vec<Option<u32>> = after
+    let pages: Vec<(Option<u32>, u32)> = after
         .iter()
         .map(|asked| match asked {
             Asked::Chat { chat, query } if chat == CROWDED => {
-                assert_eq!(query.limit, 20, "{query:?}");
                 assert_eq!(query.timestamp_lte, Some(at), "{query:?}");
-                query.offset
+                (query.offset, query.limit)
             }
             other => panic!("only the chat's pages: {other:?}"),
         })
         .collect();
-    let expected: Vec<Option<u32>> = (0..=MAX_CROWDED_FETCHES)
-        .map(|page| {
-            let offset = u32::try_from(page * 20).expect("small");
-            (offset > 0).then_some(offset)
-        })
-        .collect();
-    assert_eq!(offsets, expected);
+    let crowded_page = u32::try_from(MAX_PAGE_LIMIT).expect("small");
+    let mut expected = vec![(None, 20)];
+    expected.extend((0..MAX_CROWDED_FETCHES).map(|page| {
+        let page = u32::try_from(page).expect("small");
+        (Some(20 + page * crowded_page), crowded_page)
+    }));
+    assert_eq!(pages, expected);
     assert!(page.incomplete);
     assert!(!page.at_start);
     assert_eq!(page.messages.len(), 500);
+}
+
+/// R2: a chat has 1,000 messages in one second that the store lacks, and
+/// one older. With a page of 20, the pages that go on through the second
+/// ask for [`MAX_PAGE_LIMIT`] rows, not 20: else a call would reach only so
+/// far into the second, and once the store had that much of it, every call
+/// would ask for the same pages and end incomplete. The first call pages
+/// through the second to the older message, within the cap; the next ones
+/// read the store. Paging back sees every message once, the older one last.
+#[tokio::test]
+async fn paging_back_at_a_small_limit_gets_past_a_crowded_second_the_store_lacks() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    let mut all: Vec<Value> = (0..1_000)
+        .map(|n| missed(CROWDED, &format!("SAME{n:04}"), at))
+        .collect();
+    let older = missed(CROWDED, "OLDER", at - 1);
+    all.push(older.clone());
+    h.mock.store_messages(SESSION, all).expect("stores");
+
+    let first = h.probe.asked().len();
+    let (mut seen, mut requests, mut before) = (Vec::new(), Vec::new(), None);
+    let mut at_start = false;
+    for _ in 0..10 {
+        let asked = h.probe.asked().len();
+        let page = within("a page", h.sync.history_page(h.chat(CROWDED), before, 20))
+            .await
+            .expect("a page");
+        requests.push(h.probe.asked().len() - asked);
+        seen.extend(
+            page.messages
+                .iter()
+                .map(|row| (row.message.ts, row.message.id.canonical_string())),
+        );
+        if let Some(last) = page.messages.last() {
+            before = Some(cursor_of(last));
+        }
+        if page.at_start {
+            at_start = true;
+            break;
+        }
+    }
+
+    assert!(
+        requests
+            .iter()
+            .all(|count| *count <= MAX_FETCHES + MAX_CROWDED_FETCHES),
+        "{requests:?}"
+    );
+    assert!(at_start, "the older message is reached: {requests:?}");
+    assert_eq!(requests, [4, 0, 0]);
+    let pages: Vec<(Option<i64>, Option<u32>, u32)> = h
+        .probe
+        .asked()
+        .split_off(first)
+        .into_iter()
+        .map(|asked| match asked {
+            Asked::Chat { query, .. } => (query.timestamp_lte, query.offset, query.limit),
+            other => panic!("only the chat's pages: {other:?}"),
+        })
+        .collect();
+    let crowded_page = u32::try_from(MAX_PAGE_LIMIT).expect("small");
+    // The newest page, the second from its start, then past what the
+    // store has of it.
+    let expected = [
+        (None, None, 20),
+        (Some(at), None, 20),
+        (Some(at), Some(20), crowded_page),
+        (Some(at), Some(20 + crowded_page), crowded_page),
+    ];
+    assert_eq!(pages, expected);
+    assert_each_once(&seen, 1_001);
+    let oldest = full_ids(&[older]).into_iter().next().expect("an id");
+    assert_eq!(seen.last().map(|(_, id)| id), Some(&oldest));
 }
 
 // ---- M3-06c: a new first sync clears gap_failed (R3) -------------------------------
