@@ -140,7 +140,9 @@ pub enum Unavailable {
 pub struct HistoryPage {
     /// The messages, newest first. A page can hold a few more than asked
     /// for: it ends in the middle of a second only at 500 rows (spec M3-06b,
-    /// R2). The next page starts before its oldest message.
+    /// R2). The next page starts before its oldest message. An incomplete
+    /// page can be empty short of the start: the next call goes on from the
+    /// same place.
     pub messages: Vec<StoredMessage>,
     /// Whether the page ends with the chat's first message: nothing is older.
     pub at_start: bool,
@@ -148,7 +150,13 @@ pub struct HistoryPage {
     /// to WAHA failed, the session can't serve chats, a page from WAHA added
     /// nothing to the chat, the most pages a call asks for didn't fill it,
     /// or the most it asks for to page through a crowded second didn't get
-    /// past it (spec M3-06c, R2). The page has what the store has.
+    /// past it (spec M3-06c, R2). The page has what the store has, less the
+    /// chat's oldest stored second when the most pages a call asks for
+    /// ended it: the store may lack more of that second (spec M3-06d, R1). A
+    /// newest page keeps it when it is all the page has. That page, and one
+    /// that a failed call or the crowded cap ended, can hand out a cursor
+    /// inside a second that a later call stores more of, which paging back
+    /// from it doesn't show (#235).
     pub incomplete: bool,
     /// Where the chat's head refresh goes on, read with the messages
     /// ([`chats::head_cursor`]): while it is `Some`, the store has a hole
@@ -538,7 +546,13 @@ impl SyncEngine {
     /// stored, and the page is read again. `limit` is capped at 500, and so
     /// is the page (spec M3-06b, R2). One call asks WAHA at most
     /// [`MAX_FETCHES`] + [`MAX_CROWDED_FETCHES`] times, whatever `limit` is
-    /// (spec M3-06c, R2).
+    /// (spec M3-06c, R2). A call that its last fetch ends hands out nothing
+    /// of a second that the store may lack more of, but for a newest page
+    /// that is all of it, so what later calls store of it isn't left out of
+    /// paging back (spec M3-06d, R1). Such a
+    /// page can be empty short of the start: pass the same `before` again.
+    /// For the cases that still hand out such a second, see
+    /// [`HistoryPage::incomplete`].
     ///
     /// [`MAX_FETCHES`]: super::history::MAX_FETCHES
     /// [`MAX_CROWDED_FETCHES`]: super::history::MAX_CROWDED_FETCHES

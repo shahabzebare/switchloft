@@ -207,7 +207,10 @@ pub struct MessagePage {
     /// The messages, oldest first by `(ts, pk)`.
     pub items: Vec<MessageView>,
     /// Where to page back from with [`Direction::Older`]: `None` when
-    /// nothing older is stored and the chat's history reached its start.
+    /// nothing older is stored and the chat's history reached its start. An
+    /// older page can be empty short of the start, when its history call
+    /// stopped at a second the store may lack more of (spec M3-06d, R1):
+    /// page back from here again.
     pub older: Option<MessageCursor>,
     /// Where to page on from with [`Direction::Newer`]: `None` when nothing
     /// newer is stored. Newer messages come as events too.

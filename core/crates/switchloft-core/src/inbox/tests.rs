@@ -1271,6 +1271,50 @@ async fn a_thread_page_has_at_most_500_messages() {
     }
 }
 
+/// R3 with spec M3-06d, AC3: an older page whose history call ended at its
+/// last fetch with every row in a second the store may lack more of comes
+/// back empty, with `older` the cursor it was asked from. Asked again from
+/// there, the next page has messages of that second.
+#[tokio::test]
+async fn an_older_page_can_be_empty_and_says_to_ask_again_from_its_cursor() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let chat = h.chat(CHAT);
+    let at = START_S - 50_000;
+    let newer = text(CHAT, "NEWER", at + 1);
+    let mut all: Vec<Value> = (0..2_000)
+        .map(|n| text(CHAT, &format!("SAME{n:04}"), at))
+        .collect();
+    all.push(text(CHAT, "OLDER", at - 1));
+    all.push(newer.clone());
+    h.mock.store_messages(SESSION, all).expect("stores");
+    h.store_history(&[newer]).await;
+    let newer = h.stored(&format!("false_{CHAT}_NEWER")).await;
+    let from = MessageCursor {
+        ts: newer.message.ts,
+        pk: newer.pk,
+    };
+
+    let empty = within(
+        "a page",
+        h.inbox
+            .messages(chat.clone(), Some(from), Direction::Older, 20),
+    )
+    .await
+    .expect("a page");
+
+    assert!(empty.items.is_empty(), "{:?}", bares(&empty));
+    assert_eq!(empty.older, Some(from), "ask again from here");
+    let next = within(
+        "the next page",
+        h.inbox.messages(chat, Some(from), Direction::Older, 20),
+    )
+    .await
+    .expect("a page");
+    assert!(!next.items.is_empty());
+    assert!(next.items.iter().all(|item| item.ts == at));
+}
+
 // ---- Jumps (R4, R5) ----------------------------------------------------------
 
 /// AC3 (R4): around a middle message, `radius` on each side and the message
