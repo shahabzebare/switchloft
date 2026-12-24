@@ -64,23 +64,25 @@
 //! reads the second from offset 0. While the second stays as it was, each
 //! gap-fill of a run gets further through it; one that finds it changed
 //! gets only as far as the cap from its first page. Once a page reaches a
-//! later second, the cursor moves past it as usual. Until then a gap-fill brings nothing
-//! after that second; no message is skipped.
+//! later second, the cursor moves past it as usual. Until then a gap-fill
+//! brings nothing after that second; no message is skipped.
 //!
 //! Each gap-fill of every chat takes what is kept as it starts. One from
 //! another cursor drops it. One from that second keeps where it stalls
 //! instead, if it stalls again, or puts it back when going on fails: when
 //! asking for the stall's last page again fails, or storing it does,
 //! nothing past the stall was read. A 404 or 501 to that page drops it,
-//! though: the `all` chat may be gone, and the next gap-fill starts at the
-//! second's first page, where that may fall back to chat by chat.
+//! though, whoever's 404 it is: the `all` chat may be gone, and the next
+//! gap-fill starts at the second's first page, where that may fall back
+//! to chat by chat. Any other failure after it asked for that page drops
+//! it too: a later gap-fill from that second reads it from its first page.
 //! A gap-fill that fills its gap drops it, whichever way it filled it; so
 //! does a first sync as it starts, and forgetting the session. A gap-fill
 //! that fails before it asks every chat, as when its gap can't be opened,
 //! or one of a server it fills chat by chat that fails, leaves it as it
-//! was. Nothing
-//! is kept after the app starts again: its first gap-fill reads the second
-//! from offset 0 again up to the cap, and the one after goes on.
+//! was. Nothing is kept after the app starts again: its first gap-fill
+//! reads the second from offset 0 again up to the cap, and the one after
+//! goes on.
 //!
 //! Offsets hold only while the filter stays the same and what arrives
 //! meanwhile comes at the end, as above: within a gap-fill, and for the

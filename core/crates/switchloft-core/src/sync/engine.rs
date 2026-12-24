@@ -302,9 +302,10 @@ pub(super) struct Machine {
     /// the second is as it was. A gap-fill of every chat takes it as it
     /// starts. It keeps where it stalls instead, if it stalls again, and
     /// puts it back when asking for the stall's last page again, or storing
-    /// it, fails, but not on a 404 or 501 to that page. A gap-fill that
-    /// fills its gap drops it, and so does a first sync; one that fails
-    /// before it asks every chat, or fails chat by chat, leaves it.
+    /// it, fails, but not on a 404 or 501 to that page. Any other failure
+    /// after it went on drops it. A gap-fill that fills its gap drops it,
+    /// and so does a first sync; one that fails before it asks every chat,
+    /// or fails chat by chat, leaves it.
     pub(super) stalled: Option<Stall>,
     /// The session's newest message time when a gap opened during its first
     /// sync: `Some(None)` when it had none yet.

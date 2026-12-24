@@ -3088,6 +3088,12 @@ async fn stall_a_gap_fill(h: &mut Harness, crowded: usize, at: i64) -> (i64, Vec
     fill_the_gap(h).await;
     let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
     assert_eq!(cursor, Some(at), "it stalled at the crowded second");
+    assert!(!gap_failed(h), "a stall, not a failure");
+    assert_eq!(
+        h.sync.phase(&h.session),
+        SyncPhase::Live,
+        "a stall goes live"
+    );
     (from, h.probe.asked().split_off(before))
 }
 
@@ -3165,6 +3171,12 @@ async fn a_gap_fill_after_a_stall_reads_a_second_that_changed_from_its_first_pag
     fill_the_gap(&mut h).await;
     let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
     assert_eq!(cursor, Some(at), "it stalled at the crowded second");
+    assert!(!gap_failed(&h), "a stall, not a failure");
+    assert_eq!(
+        h.sync.phase(&h.session),
+        SyncPhase::Live,
+        "a stall goes live"
+    );
     let mut moved = crowded[0].clone();
     moved["timestamp"] = json!(at + 10);
     h.mock.store_messages(SESSION, vec![moved]).expect("stores");
@@ -3206,6 +3218,12 @@ async fn a_message_that_comes_first_in_a_stalled_second_is_stored() {
     fill_the_gap(&mut h).await;
     let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
     assert_eq!(cursor, Some(at), "it stalled at the crowded second");
+    assert!(!gap_failed(&h), "a stall, not a failure");
+    assert_eq!(
+        h.sync.phase(&h.session),
+        SyncPhase::Live,
+        "a stall goes live"
+    );
     let first = missed(ENGLISH_CHAT, "FIRSTINSECOND", at);
     h.mock.store_messages(SESSION, vec![first]).expect("stores");
     // The second is one message longer: two calls get past it.
@@ -3244,6 +3262,12 @@ async fn a_404_after_a_stalls_last_page_is_asked_again_downgrades_nothing() {
     fill_the_gap(&mut h).await;
     let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
     assert_eq!(cursor, Some(at), "it stalled at the crowded second");
+    assert!(!gap_failed(&h), "a stall, not a failure");
+    assert_eq!(
+        h.sync.phase(&h.session),
+        SyncPhase::Live,
+        "a stall goes live"
+    );
     let first = missed(ENGLISH_CHAT, "FIRSTINSECOND", at);
     h.mock.store_messages(SESSION, vec![first]).expect("stores");
     let before = h.probe.asked().len();
@@ -3352,6 +3376,12 @@ async fn a_stall_whose_last_page_was_short_closes_its_gap_on_the_next_gap_fill()
     fill_the_gap(&mut h).await;
     let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
     assert_eq!(cursor, Some(at), "it stalled at the crowded second");
+    assert!(!gap_failed(&h), "a stall, not a failure");
+    assert_eq!(
+        h.sync.phase(&h.session),
+        SyncPhase::Live,
+        "a stall goes live"
+    );
     let before = h.probe.asked().len();
 
     fill_the_gap(&mut h).await;
@@ -3386,6 +3416,12 @@ async fn messages_that_come_inside_a_stalls_last_page_are_stored() {
     fill_the_gap(&mut h).await;
     let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
     assert_eq!(cursor, Some(at), "it stalled at the crowded second");
+    assert!(!gap_failed(&h), "a stall, not a failure");
+    assert_eq!(
+        h.sync.phase(&h.session),
+        SyncPhase::Live,
+        "a stall goes live"
+    );
     h.mock
         .store_messages(SESSION, missed_messages(5, at + 1))
         .expect("stores");
@@ -3451,44 +3487,47 @@ async fn a_failed_request_to_go_on_after_a_stall_keeps_where_it_stopped() {
     assert_eq!(h.message_count(), count + stored, "each message once");
 }
 
-/// R1 (final review, L2): a 404 to the stall's last page, asked for again,
-/// says the `all` chat may be gone, not that the page failed. The stall is
+/// R1 (final review, L2): a 404 or 501 to the stall's last page, asked for
+/// again, says the `all` chat may be gone, not that the page failed. The stall is
 /// dropped, so the next gap-fill starts at the second's first page, where
 /// a 404 or 501 may still fall back to chat by chat (spec M3-06b, R1),
 /// instead of asking for that page and failing again for the rest of the
 /// run.
 #[tokio::test]
-async fn a_404_to_a_stalls_last_page_drops_where_it_stopped() {
-    let mut h = Harness::start(MockConfig::default()).await;
-    h.first_sync().await;
-    let read = lower_crowded_calls(&h);
-    let at = START_S;
-    stall_a_gap_fill(&mut h, read, at).await;
-    h.mock
-        .fault("/api/{session}/chats/all/messages", Fault::status(404))
-        .expect("faults");
-    let kept = u32::try_from(read).expect("small");
-    let before = h.probe.asked().len();
+async fn a_404_or_501_to_a_stalls_last_page_drops_where_it_stopped() {
+    for status in [404, 501] {
+        let mut h = Harness::start(MockConfig::default()).await;
+        h.first_sync().await;
+        let read = lower_crowded_calls(&h);
+        let at = START_S;
+        stall_a_gap_fill(&mut h, read, at).await;
+        h.mock
+            .fault("/api/{session}/chats/all/messages", Fault::status(status))
+            .expect("faults");
+        let kept = u32::try_from(read).expect("small");
+        let before = h.probe.asked().len();
 
-    fill_the_gap(&mut h).await;
+        fill_the_gap(&mut h).await;
 
-    assert_eq!(
-        h.probe.asked().split_off(before),
-        all_pages(at, kept - ALL_PAGE, 1)
-    );
-    assert_eq!(h.sync.phase(&h.session), SyncPhase::Idle);
-    assert!(gap_failed(&h));
-    let before = h.probe.asked().len();
+        assert_eq!(
+            h.probe.asked().split_off(before),
+            all_pages(at, kept - ALL_PAGE, 1),
+            "{status}"
+        );
+        assert_eq!(h.sync.phase(&h.session), SyncPhase::Idle, "{status}");
+        assert!(gap_failed(&h), "{status}");
+        let before = h.probe.asked().len();
 
-    fill_the_gap(&mut h).await;
+        fill_the_gap(&mut h).await;
 
-    // The second from its first page, up to the cap: it stalls again.
-    assert_eq!(
-        h.probe.asked().split_off(before),
-        all_pages(at, 0, TEST_CROWDED_CALLS * PAGES_PER_CALL),
-        "from the second's first page"
-    );
-    assert_eq!(h.sync.phase(&h.session), SyncPhase::Live);
+        // The second from its first page, up to the cap: it stalls again.
+        assert_eq!(
+            h.probe.asked().split_off(before),
+            all_pages(at, 0, TEST_CROWDED_CALLS * PAGES_PER_CALL),
+            "{status}: from the second's first page"
+        );
+        assert_eq!(h.sync.phase(&h.session), SyncPhase::Live, "{status}");
+    }
 }
 
 /// R1 (review of the stall check, L2): what a stall keeps holds a message
