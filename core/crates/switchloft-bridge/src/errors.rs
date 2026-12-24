@@ -174,8 +174,8 @@ impl From<SyncError> for BridgeError {
             // With its cause, as every store error (spec M3-08b, R4).
             SyncError::Ingest(IngestError::Store(error)) => return store_error(&error),
             SyncError::Remote(error) => return error.into(),
-            // The pages stopped moving on: what the server sent makes no
-            // sense here.
+            // The server has more messages of one second than a gap-fill
+            // reads: the gap stays open there (spec M3-06c, R1).
             SyncError::Stalled => ErrorCode::Server,
             // Ingest stopped with the app, or `SyncError` got more cases.
             _ => ErrorCode::Internal,

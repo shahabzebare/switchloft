@@ -9,7 +9,10 @@
 //! starts from nothing, which would be every message the server has. The
 //! same write forgets the messages the first sync stored without counting
 //! them as unread (spec M3-07b): a socket copy that comes from then on is a
-//! duplicate, and counts nothing.
+//! duplicate, and counts nothing. A gap-fill that failed on an earlier row,
+//! as on another account's, no longer holds the session (spec M3-06c, R3).
+//! Where a gap-fill stalled is forgotten as soon as a first sync starts
+//! (spec M3-06c, R1).
 
 use switchloft_store::repo::chats;
 use switchloft_store::repo::sessions;
@@ -32,6 +35,12 @@ impl Shared {
         facts: &Facts,
     ) -> Result<(), SyncError> {
         let started = unix_s(&*self.clock);
+        // What WAHA has may not be what it was, as with another account:
+        // the next gap-fill reads a second one stalled on from its first
+        // page again (spec M3-06c, R1).
+        if let Some(machine) = self.machines().get_mut(session) {
+            machine.stalled = None;
+        }
         self.enter(session, SyncPhase::Initial).await;
         let chats = self.page_overview(session).await?;
         let newest: Vec<ChatId> = chats
@@ -87,6 +96,13 @@ impl Shared {
     /// dropped during the first sync, the row has a gap open from the newest
     /// message stored before the drop, and a gap-fill follows. Otherwise a
     /// resync that came meanwhile has nothing more to bring.
+    ///
+    /// No gap-fill failed on the new row: a gap-fill that failed on the
+    /// session's row before, as on another account's, holds the session no
+    /// more (spec M3-06c, R3). That is once the row is stored, not when the
+    /// first sync starts: one that fails partway stores no row, and the
+    /// flag still tells of the gap of the row that is stored, such as an
+    /// account's that comes back.
     async fn finish_initial(&self, session: &SessionKey, started: i64) -> Result<(), SyncError> {
         let _gaps = self.gaps.lock().await;
         let gap = self
@@ -120,6 +136,7 @@ impl Shared {
             return Ok(());
         }
         if let Some(machine) = self.machines().get_mut(session) {
+            machine.gap_failed = false;
             machine.next = match (cursor, machine.next) {
                 (Some(_), next) => next.max(Some(Trigger::Resynced)),
                 (None, Some(Trigger::Resynced)) => None,

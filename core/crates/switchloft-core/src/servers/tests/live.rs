@@ -2,10 +2,6 @@
 //! with events made by hand (spec M1-15, test plan). What a list or an event
 //! does to the table is in `sessions/tests.rs`.
 
-use std::cell::RefCell;
-use std::io;
-use std::sync::Once;
-
 use switchloft_store::repo::chats::{self, ChatFilter, UnreadTotals};
 use waha_types::{ChatId, SessionKey, WorkerInfo};
 use waha_ws::{Envelope, Event};
@@ -16,6 +12,7 @@ use crate::events::SessionView;
 use crate::servers::pump::Pump;
 use crate::sessions::tests::chat_named;
 use crate::sleep::tests::{FakeClock, Hands};
+use crate::test_log::{capture_log, captured_log};
 
 // ---- The harness -----------------------------------------------------------
 
@@ -1706,42 +1703,6 @@ async fn a_remove_does_not_wait_for_a_slow_ui() {
 }
 
 // ---- Secrets (R9) --------------------------------------------------------------------
-
-thread_local! {
-    /// What this thread has logged since [`capture_log`]. A test and the tasks
-    /// it spawns run on one thread.
-    static LOG: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
-}
-
-struct ThreadLog;
-
-impl io::Write for ThreadLog {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        LOG.with_borrow_mut(|log| log.iter_mut().for_each(|log| log.extend(bytes)));
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Keeps every line this thread logs from now on, at every level.
-fn capture_log() {
-    static SUBSCRIBER: Once = Once::new();
-    // One for all tests: `tracing` remembers process-wide who listens.
-    SUBSCRIBER.call_once(|| {
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(|| ThreadLog)
-            .init();
-    });
-    LOG.set(Some(Vec::new()));
-}
-
-fn captured_log() -> String {
-    String::from_utf8(LOG.take().expect("a capture")).expect("UTF-8")
-}
 
 /// A config holds a proxy password and webhook keys, and a status a passkey
 /// challenge. None of it is logged at any level, whatever goes wrong, and a

@@ -29,6 +29,9 @@ pub mod sleep;
 pub mod sync;
 pub mod unread;
 
+#[cfg(test)]
+mod test_log;
+
 // For the bridge, which depends on this crate only (Plan §2).
 pub use switchloft_store::{SCHEMA_VERSION, StoreError};
 pub use switchloft_sys::logging;
