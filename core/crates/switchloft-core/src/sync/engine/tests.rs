@@ -3746,6 +3746,151 @@ async fn paging_back_at_a_small_limit_gets_past_a_crowded_second_the_store_lacks
     assert_eq!(seen.last().map(|(_, id)| id), Some(&oldest));
 }
 
+// ---- M3-06d: a second more crowded than one call stores (R1, R2) ---------------
+
+/// How many messages the crowded second of the M3-06d tests has: more than
+/// one call stores of a second the store lacks (spec M3-06d, AC1).
+const TOO_CROWDED: usize = 3_000;
+
+/// The chat's [`TOO_CROWDED`] messages of the second `at`, and one older.
+fn too_crowded(at: i64) -> Vec<Value> {
+    let mut all: Vec<Value> = (0..TOO_CROWDED)
+        .map(|n| missed(CROWDED, &format!("SAME{n:04}"), at))
+        .collect();
+    all.push(missed(CROWDED, "OLDER", at - 1));
+    all
+}
+
+/// Like [`page_back`], 20 a page, but from `before`, and with how many
+/// requests each call sent instead of each page's size. A page that comes
+/// back empty short of the start is asked for again from the same place.
+async fn page_back_from(
+    h: &Harness,
+    chat: &str,
+    mut before: Option<MessageCursor>,
+    calls: usize,
+) -> (Vec<(i64, String)>, Vec<usize>, bool) {
+    let (mut seen, mut requests) = (Vec::new(), Vec::new());
+    for _ in 0..calls {
+        let asked = h.probe.asked().len();
+        let page = within("a page", h.sync.history_page(h.chat(chat), before, 20))
+            .await
+            .expect("a page");
+        requests.push(h.probe.asked().len() - asked);
+        seen.extend(
+            page.messages
+                .iter()
+                .map(|row| (row.message.ts, row.message.id.canonical_string())),
+        );
+        if let Some(last) = page.messages.last() {
+            before = Some(cursor_of(last));
+        }
+        if page.at_start {
+            return (seen, requests, true);
+        }
+    }
+    (seen, requests, false)
+}
+
+/// AC1, AC2 (R1, R2): a chat has 3,000 messages in one second that the
+/// store lacks, one older, and one newer that the store has, as a first
+/// sync leaves the chat's last message. One call stores only so much of
+/// that second, and ends at its cap. What a later call stores of the second
+/// gets higher row ids, so it sorts above a cursor that a page handed out
+/// inside the second, where paging back would never show it. Paging back
+/// sees every message once, in the store's order, the older one last, and
+/// no call sends more than its cap.
+#[tokio::test]
+async fn paging_back_sees_every_message_of_a_second_too_crowded_for_one_call() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    let newer = missed(CROWDED, "NEWER", at + 1);
+    let mut all = too_crowded(at);
+    all.push(newer.clone());
+    h.mock.store_messages(SESSION, all).expect("stores");
+    store_as_history(&h, &[newer]).await;
+
+    let (seen, requests, at_start) = page_back_from(&h, CROWDED, None, 40).await;
+
+    assert!(
+        requests
+            .iter()
+            .all(|count| *count <= MAX_FETCHES + MAX_CROWDED_FETCHES),
+        "{requests:?}"
+    );
+    assert!(at_start, "the older message is reached: {requests:?}");
+    assert_each_once(&seen, TOO_CROWDED + 2);
+    let shown: Vec<String> = seen.into_iter().map(|(_, id)| id).collect();
+    assert_eq!(shown, h.ids(CROWDED).await, "the store's order");
+    let older = missed(CROWDED, "OLDER", at - 1);
+    let oldest = full_ids(&[older]).into_iter().next().expect("an id");
+    assert_eq!(shown.last(), Some(&oldest));
+}
+
+/// R1: a newest page whose every row is of the oldest stored second keeps
+/// them when a cap ends it: an empty newest page would leave nothing to page
+/// back from. That second is then the chat's newest, so what a later call
+/// stores of it sorts above the page, as newer messages, never between the
+/// pages that paging back hands out. Here the store lacks the whole chat:
+/// paging back from the newest page shows, in the store's order, every
+/// message that isn't above that page.
+#[tokio::test]
+async fn a_newest_page_all_of_a_too_crowded_second_keeps_its_rows() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    h.mock
+        .store_messages(SESSION, too_crowded(at))
+        .expect("stores");
+
+    let first = within("a page", h.sync.history_page(h.chat(CROWDED), None, 20))
+        .await
+        .expect("a page");
+
+    assert!(first.incomplete && !first.at_start, "{first:?}");
+    let top = first.messages.first().expect("rows to page back from");
+    let top = top.message.id.canonical_string();
+    let from = first.messages.last().map(cursor_of);
+    let (rest, requests, at_start) = page_back_from(&h, CROWDED, from, 40).await;
+    assert!(at_start, "{requests:?}");
+    let stored = h.ids(CROWDED).await;
+    assert_eq!(stored.len(), TOO_CROWDED + 1);
+    let above = stored.iter().position(|id| *id == top).expect("stored");
+    let shown: Vec<String> = first
+        .messages
+        .iter()
+        .map(|row| row.message.id.canonical_string())
+        .chain(rest.into_iter().map(|(_, id)| id))
+        .collect();
+    assert_eq!(shown, stored[above..]);
+}
+
+/// R1, as the PR's deviation says: only a page that a cap ends leaves out
+/// the oldest stored second. A page that WAHA fails for keeps it, so a chat
+/// paints from the store offline (plan §2, rule 4).
+#[tokio::test]
+async fn a_page_that_waha_fails_for_keeps_the_oldest_stored_message() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let stored = h.ids(ARABIC_CHAT).await;
+    h.mock
+        .fault("/api/{session}/chats/{chat}/messages", Fault::status(500))
+        .expect("faults");
+
+    let page = within("a page", h.sync.history_page(h.chat(ARABIC_CHAT), None, 40))
+        .await
+        .expect("a page");
+
+    assert!(page.incomplete && !page.at_start, "{page:?}");
+    let shown: Vec<String> = page
+        .messages
+        .iter()
+        .map(|row| row.message.id.canonical_string())
+        .collect();
+    assert_eq!(shown, stored);
+}
+
 // ---- M3-06c: a new first sync clears gap_failed (R3) -------------------------------
 
 /// The accounts the session logs in as.
