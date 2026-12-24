@@ -38,7 +38,8 @@
 //! [`UiEvent::MessagesUpsert`], one [`UiEvent::MessagePatch`] per patched
 //! message and [`UiEvent::ChatsUpsert`], with each row once, by its pk, then
 //! what the hooks tell, and every new or changed row is published as an
-//! [`Ingested`].
+//! [`Ingested`]. A chat that a hook changed, such as by counting a message
+//! that changed nothing itself (#229), is in the `ChatsUpsert` too.
 //!
 //! **Patches whose message isn't stored** wait for it. For an edit, a revoke
 //! or a reaction, the task also asks the session's server for the message
@@ -160,6 +161,11 @@ pub trait TxHook: Send + Sync {
     /// message's chat is stored by then. An error rolls back the event or
     /// page the message came with.
     ///
+    /// Returns whether the hook changed the message's chat row. The batch's
+    /// [`UiEvent::ChatsUpsert`] then has the chat, as the batch leaves it,
+    /// also when the message itself changed nothing (#229). That holds
+    /// unless the event or page is rolled back.
+    ///
     /// # Errors
     ///
     /// Any [`StoreError`].
@@ -169,7 +175,7 @@ pub trait TxHook: Send + Sync {
         row: &StoredMessage,
         inserted: bool,
         origin: Origin,
-    ) -> Result<(), StoreError>;
+    ) -> Result<bool, StoreError>;
 
     /// Called once at the end of each batch's write, after every message and
     /// the batch's own events were read, in the same transaction: for work
@@ -1051,8 +1057,10 @@ fn new_row(
 
 /// Stores a message by its `msg_id`, with its chat's last message and its
 /// text in the search index, applies the patches that waited for it, then
-/// runs the hooks with the row as those left it. Returns its signal when the
-/// row is new or changed. A changed row takes the payload [`merge`] gives it.
+/// runs the hooks with the row as those left it. The UI hears the chat when
+/// the message or the chat changed, or a hook changed the chat. Returns its
+/// signal when the row is new or changed. A changed row takes the payload
+/// [`merge`] gives it.
 fn store_message(
     conn: &WriteConn<'_>,
     new: Message,
@@ -1100,15 +1108,16 @@ fn store_message(
     } else {
         row
     };
+    let mut hook_changed_chat = false;
     for hook in hooks {
-        hook.after_upsert(conn, &row, inserted, origin)?;
+        hook_changed_chat |= hook.after_upsert(conn, &row, inserted, origin)?;
     }
     let message = row.message;
     let chat = ChatRef {
         session: message.session.clone(),
         chat_id: message.chat_id,
     };
-    if chat_changed || changed {
+    if chat_changed || changed || hook_changed_chat {
         touched.chats.push(chat.clone());
     }
     if !changed {

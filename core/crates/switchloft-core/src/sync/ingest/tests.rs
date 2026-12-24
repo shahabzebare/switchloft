@@ -1182,7 +1182,7 @@ impl TxHook for Recorder {
         row: &StoredMessage,
         inserted: bool,
         origin: Origin,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let stored = messages::get(conn, &row.message.session, &row.message.id)?;
         assert_eq!(stored.as_ref(), Some(row), "the hook sees the stored row");
         let chat = chats::get(conn, &row.message.session, &row.message.chat_id)?;
@@ -1194,7 +1194,7 @@ impl TxHook for Recorder {
             inserted,
             origin,
         ));
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -1339,11 +1339,11 @@ impl TxHook for Refuses {
         row: &StoredMessage,
         _inserted: bool,
         _origin: Origin,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         if row.message.id.bare() == self.0 {
             return Err(StoreError::NotFound);
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -1391,11 +1391,12 @@ async fn what_a_hook_writes_is_in_the_batch() {
             _row: &StoredMessage,
             inserted: bool,
             _origin: Origin,
-        ) -> Result<(), StoreError> {
+        ) -> Result<bool, StoreError> {
             let count = settings::get(conn, "test.count")?
                 .and_then(|value| value.as_i64())
                 .unwrap_or(0);
-            settings::set(conn, "test.count", &json!(count + i64::from(inserted)))
+            settings::set(conn, "test.count", &json!(count + i64::from(inserted)))?;
+            Ok(false)
         }
     }
     let h = Harness::with_hooks(vec![Arc::new(Counts)]).await;
@@ -1424,12 +1425,12 @@ async fn a_hook_ends_each_batch_once_after_its_rows() {
             row: &StoredMessage,
             _inserted: bool,
             _origin: Origin,
-        ) -> Result<(), StoreError> {
+        ) -> Result<bool, StoreError> {
             if row.message.id.bare() == "BAD" {
                 return Err(StoreError::NotFound);
             }
             *self.upserts.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-            Ok(())
+            Ok(false)
         }
 
         fn after_batch(&self, conn: &WriteConn<'_>) -> Result<Vec<UiEvent>, StoreError> {
@@ -1485,6 +1486,73 @@ async fn a_hook_ends_each_batch_once_after_its_rows() {
     assert!(failed.is_err(), "{failed:?}");
     let ended = ends.lock().unwrap_or_else(PoisonError::into_inner).clone();
     assert_eq!(ended, [3, 3], "a batch that stored nothing ends too");
+}
+
+/// #229: a hook that changes a message's chat says so, and the batch's
+/// `ChatsUpsert` has the chat as the batch leaves it, also when the message
+/// itself changed nothing, as when a copy the same as the stored row counts
+/// as unread. A duplicate whose hooks changed no chat tells nothing, and nor
+/// does one whose event was rolled back after a hook changed its chat.
+#[tokio::test]
+async fn a_chat_a_hook_changes_is_told_when_its_message_changed_nothing() {
+    /// Adds one unread message to the chat of each copy of a stored message,
+    /// except `QUIET`'s, and fails after it for `UNDONE`.
+    struct Bumps;
+    impl TxHook for Bumps {
+        fn after_upsert(
+            &self,
+            conn: &WriteConn<'_>,
+            row: &StoredMessage,
+            inserted: bool,
+            _origin: Origin,
+        ) -> Result<bool, StoreError> {
+            let bare = row.message.id.bare();
+            if inserted || bare == "QUIET" {
+                return Ok(false);
+            }
+            chats::add_unread(conn, &row.message.session, &row.message.chat_id, false)?;
+            if bare == "UNDONE" {
+                return Err(StoreError::NotFound);
+            }
+            Ok(true)
+        }
+    }
+    let mut h = Harness::with_hooks(vec![Arc::new(Bumps)]).await;
+    let messages = [
+        text("QUIET", 1, "a"),
+        text("UNDONE", 2, "b"),
+        text("TOLD", 3, "c"),
+    ];
+    h.page(Origin::Initial, messages.to_vec()).await;
+    let _ = h.events();
+
+    let [quiet, undone, told] = messages;
+    h.live(any(quiet)).await;
+    h.live(any(undone)).await;
+    h.settle().await;
+    assert_eq!(
+        upserts(h.events()),
+        (Vec::new(), Vec::new()),
+        "nothing told"
+    );
+    let unread = h.chat(CONTACT).await.map(|row| row.chat.unread);
+    assert_eq!(unread, Some(0), "the rolled-back count");
+
+    h.live(any(told)).await;
+    h.settle().await;
+    let (chats, messages) = upserts(h.events());
+    assert_eq!(
+        messages,
+        Vec::<Vec<StoredMessage>>::new(),
+        "no message changed"
+    );
+    let chats: Vec<(ChatId, u32)> = chats
+        .into_iter()
+        .flatten()
+        .map(|row| (row.chat.chat_id, row.chat.unread))
+        .collect();
+    assert_eq!(chats, [(chat_id(CONTACT), 1)], "the chat, with its count");
+    assert_eq!(h.signals().len(), 3, "only the page's rows are published");
 }
 
 // ---- AC5 (R8): the batch window --------------------------------------------

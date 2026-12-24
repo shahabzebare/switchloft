@@ -541,9 +541,9 @@ async fn what_is_not_new_and_incoming_leaves_the_counts_alone() {
 /// M3-07b, AC1 (R1, R3): the session's first sync stores a message before
 /// its socket copy is ingested, in batches of their own or in one. The page
 /// counts nothing; the socket copy counts it once, and the UI hears the
-/// chat with its count and the session's totals (M3-07 R5, R6), also when
-/// the copy is the same as the row the page stored. Another socket copy, or
-/// a gap-fill's, counts it no more.
+/// chat with its count, as for a new message, and the session's totals
+/// (M3-07 R6), also when the copy is the same as the row the page stored.
+/// Another socket copy, or a gap-fill's, counts it no more.
 #[tokio::test]
 async fn a_first_syncs_message_counts_once_when_its_socket_copy_comes_during_it() {
     for together in [false, true] {

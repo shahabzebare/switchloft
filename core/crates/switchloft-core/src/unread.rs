@@ -23,7 +23,10 @@
 //! counts nothing. The end of the first sync forgets the marks that are
 //! left: what it stored and the socket didn't bring meanwhile counts
 //! nothing, as before (R3). A socket copy that came first counted as new,
-//! and the page's copy after it is a duplicate.
+//! and the page's copy after it is a duplicate. A socket copy that counts
+//! is often the same as the stored row, and changes no message: the
+//! counters tell ingest that they changed the chat, so the UI hears the
+//! chat with its count all the same ([`TxHook::after_upsert`]).
 //!
 //! **Mentions** (R4). A counted message mentions the account when the
 //! session's own `@c.us` or `@lid` id, or an alias of either (#66), is among
@@ -147,19 +150,23 @@ impl ChatCounters {
 }
 
 impl TxHook for ChatCounters {
+    /// Counts the message when it counts (see the module docs). Returns
+    /// whether it did: then the chat's counts changed, and the UI hears the
+    /// chat with the batch, as it does for a new message, also when this
+    /// copy changed no message (#229).
     fn after_upsert(
         &self,
         conn: &WriteConn<'_>,
         row: &StoredMessage,
         inserted: bool,
         origin: Origin,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let message = &row.message;
         if !is_incoming(message)
             || !counts_now(conn, row, inserted, origin)?
             || self.in_view(conn, message)?
         {
-            return Ok(());
+            return Ok(false);
         }
         let mentioned = self.mentioned_ids(conn, message)?;
         let mention = mentions(conn, &message.session, message.body.as_deref(), &mentioned)?;
@@ -168,7 +175,7 @@ impl TxHook for ChatCounters {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(message.session.clone());
-        Ok(())
+        Ok(true)
     }
 
     /// Tells each session whose counts the batch changed, with its totals:
