@@ -18,7 +18,8 @@
 //! oldest second has more of it to come (R2). A page from WAHA that adds no
 //! row to the chat, such as one whose messages name another chat or have no
 //! id, ends the call with what the store has: asking again would send the
-//! same query (R10). So does a fourth page in one call.
+//! same query (R10). So does a fourth page in one call, less the oldest
+//! stored second, as below.
 //!
 //! **A crowded second** (spec M3-06b, R2). When more stored messages share
 //! the bound's second than a page holds, WAHA's page of that second can be
@@ -39,6 +40,28 @@
 //! same depth into the second, and a second the store lacks more of than
 //! that could never be paged past. What such a page brings is stored, and
 //! the page the call returns is still the store's page for `limit`.
+//!
+//! **A call that [`MAX_FETCHES`] ends** hands out no row of the chat's
+//! oldest stored second (spec M3-06d, R1). That call stored some of the
+//! chat, and the store may lack more of that second: what a later call
+//! stores of it gets higher row ids, so it would sort above a cursor handed
+//! out inside that second, where paging back never shows it. The next call,
+//! from the page's last row, goes on in that second, so a page can be empty
+//! short of the start: the caller asks again from the same place. Three
+//! cases keep those rows, each at a cost that #235 takes:
+//!
+//! - A newest page whose rows are all of that second: an empty one would
+//!   leave nothing to page back from. That second is then the chat's
+//!   newest, so what later calls store of it sorts above the page, as newer
+//!   messages, and paging back from the page doesn't show it.
+//! - A call that [`MAX_CROWDED_FETCHES`] ends: it paged only through what
+//!   the store has, so every later call at the same `limit` pages through
+//!   the same to the same cap, and stores no more of that second. Cutting
+//!   would hide those rows for good. A later call at a larger `limit`
+//!   reaches a little further, and what it stores sorts above the cursor.
+//! - A page that WAHA fails for, or whose WAHA page adds nothing to the
+//!   chat: the chat paints from the store offline (plan §2, rule 4). What a
+//!   later call stores of that second sorts above the cursor.
 //!
 //! **The head** of a chat that opens comes newest first, by offset, until a
 //! page reaches the newest stored message, at most [`PAGES_PER_CALL`] pages
@@ -175,7 +198,7 @@ impl Shared {
             } else {
                 if fetches == MAX_FETCHES {
                     tracing::debug!(server = %session.server, session = %session.name, "a history page stopped after its last fetch");
-                    return Ok(incomplete);
+                    return Ok(without_oldest_second(incomplete, oldest, before));
                 }
                 fetches += 1;
             }
@@ -417,4 +440,27 @@ impl Shared {
             .await;
         Ok(marked?)
     }
+}
+
+/// `page`, which [`MAX_FETCHES`] ended, without its rows of the second
+/// `oldest`, the chat's oldest stored one (spec M3-06d, R1): see the module
+/// docs. The rows come newest first, so those are its last. The newest
+/// page, `before` none, keeps them when they are all it has.
+fn without_oldest_second(
+    mut page: HistoryPage,
+    oldest: Option<i64>,
+    before: Option<MessageCursor>,
+) -> HistoryPage {
+    let Some(oldest) = oldest else {
+        return page;
+    };
+    let newer = page
+        .messages
+        .iter()
+        .take_while(|row| row.message.ts > oldest)
+        .count();
+    if newer > 0 || before.is_some() {
+        page.messages.truncate(newer);
+    }
+    page
 }

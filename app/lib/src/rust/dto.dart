@@ -1346,7 +1346,8 @@ class MessagePage {
   final List<MessageDto> items;
 
   /// Where to page back from with [`Direction::Older`]: none when the
-  /// chat's history starts here.
+  /// chat's history starts here. An older page can be empty before that:
+  /// page back from here again.
   final Cursor? older;
 
   /// Where to page on from with [`Direction::Newer`]: none at the newest

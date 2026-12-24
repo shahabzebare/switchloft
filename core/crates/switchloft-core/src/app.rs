@@ -423,8 +423,9 @@ impl App {
     /// `before`, a message's time and row id, or the newest with `None`
     /// (spec M3-06, R6). The store answers first; WAHA is asked only for
     /// what it doesn't have, and what comes is stored. To page back, pass
-    /// the oldest message of the last page. `limit` is capped at 500, and so
-    /// is the page (spec M3-06b, R2).
+    /// the oldest message of the last page, or the same `before` again after
+    /// an empty page that isn't at the start (spec M3-06d, R1). `limit` is
+    /// capped at 500, and so is the page (spec M3-06b, R2).
     ///
     /// # Errors
     ///
