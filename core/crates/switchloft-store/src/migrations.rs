@@ -260,9 +260,9 @@ mod tests {
 
     /// AC1, R1, R3: an empty file migrates to the latest version and gets
     /// every table: v1's, v2's search tables (spec M1-11), v5's accounts
-    /// (spec M1-15b), v6's status history (spec M2-03) and v7's marks of
-    /// deleted sessions (spec M2-03b). v8 and v9 add columns only (spec M3-06,
-    /// M3-06b).
+    /// (spec M1-15b), v6's status history (spec M2-03), v7's marks of
+    /// deleted sessions (spec M2-03b) and v10's uncounted messages (spec
+    /// M3-07b). v8 and v9 add columns only (spec M3-06, M3-06b).
     #[test]
     fn empty_file_migrates_to_the_latest_version() {
         let dir = TempDir::new("empty-file");
@@ -274,7 +274,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 9);
+        assert_eq!(MIGRATION_LIST.len(), 10);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -289,6 +289,7 @@ mod tests {
                 "session_accounts",
                 "session_status_history",
                 "deleted_sessions",
+                "uncounted_messages",
             ])
             .map(str::to_owned)
             .collect();
@@ -1240,6 +1241,90 @@ mod tests {
         let dir = TempDir::new("snapshot-v9");
         let conn = migrated(&dir, 9);
         insta::assert_snapshot!("schema_v9", schema_text(&conn));
+    }
+
+    /// Spec M3-07b: schema v10 adds `uncounted_messages`, the messages a
+    /// first sync stored without counting them, one row per message by its
+    /// pk. A row goes with its message, and so with its server.
+    #[test]
+    fn migration_10_adds_the_messages_a_first_sync_did_not_count() {
+        let dir = TempDir::new("v10-uncounted");
+        let mut conn = migrated(&dir, 9);
+        let pk = insert_message(&conn, "A");
+        MIGRATIONS.to_version(&mut conn, 10).expect("migrates");
+
+        assert_eq!(columns(&conn, "uncounted_messages"), ["message_pk"]);
+        let sql = table_sql(&conn, "uncounted_messages");
+        assert!(sql.trim_end().ends_with("STRICT"), "{sql}");
+        assert_eq!(
+            keys(&conn, "uncounted_messages"),
+            Keys {
+                primary: owned(&["message_pk"]),
+                unique: BTreeSet::new(),
+                indexes: BTreeSet::new(),
+            }
+        );
+        let mut stmt = conn
+            .prepare(
+                "SELECT \"from\", \"table\", \"to\", on_delete \
+                 FROM pragma_foreign_key_list('uncounted_messages')",
+            )
+            .expect("prepares");
+        let links: Vec<(String, String, String, String)> = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .expect("queries")
+            .collect::<Result<_, _>>()
+            .expect("reads");
+        let owned = |text: &str| text.to_owned();
+        assert_eq!(
+            links,
+            [(
+                owned("message_pk"),
+                owned("messages"),
+                owned("pk"),
+                owned("CASCADE")
+            )]
+        );
+
+        let mark = |pk: i64| {
+            conn.execute(
+                "INSERT INTO uncounted_messages (message_pk) VALUES (?1)",
+                [pk],
+            )
+        };
+        let left = || -> i64 {
+            conn.query_row("SELECT count(*) FROM uncounted_messages", [], |row| {
+                row.get(0)
+            })
+            .expect("counts")
+        };
+        assert_eq!(mark(pk).expect("marks"), 1);
+        for (case, pk) in [("one mark per message", pk), ("no such message", pk + 1)] {
+            let error = mark(pk).expect_err(case);
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation),
+                "{case}: {error}"
+            );
+        }
+        conn.execute("DELETE FROM messages WHERE pk = ?1", [pk])
+            .expect("deletes");
+        assert_eq!(left(), 0, "the mark goes with its message");
+
+        let pk = insert_message(&conn, "B");
+        mark(pk).expect("marks");
+        conn.execute("DELETE FROM servers", []).expect("deletes");
+        assert_eq!(left(), 0, "and with its server");
+    }
+
+    /// Schema v10 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v10_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v10");
+        let conn = migrated(&dir, 10);
+        insta::assert_snapshot!("schema_v10", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

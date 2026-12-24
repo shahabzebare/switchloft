@@ -1,6 +1,6 @@
 //! Unread and mention counts on a real `store.db`, written by ingest as it
-//! is in the app (spec M3-07). The window is a `watch` value the tests set,
-//! as the bridge does. Nothing sleeps.
+//! is in the app (spec M3-07, M3-07b). The window is a `watch` value the
+//! tests set, as the bridge does. Nothing sleeps.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +13,8 @@ use switchloft_store::repo::aliases;
 use switchloft_store::repo::chats::{self, Chat, StoredChat};
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions::{self, Session};
+use switchloft_store::repo::sync_state::{self, SyncState};
+use switchloft_store::repo::uncounted;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use waha_types::{Engine, MeInfo, ServerId, SessionStatus, Tier, WaMessage, WahaEnvironment};
@@ -214,6 +216,28 @@ impl Harness {
         within("the page", page).await.expect("stores the page");
     }
 
+    /// Ends the session's first sync as its last write does
+    /// (`initial::finish_initial`): its `sync_state` row says it is done, and
+    /// the messages it stored without counting are forgotten. Until then, the
+    /// session has no row: its first sync runs.
+    async fn end_first_sync(&self, name: &str) {
+        let session = self.session(name);
+        self.store
+            .write(move |conn| {
+                let state = SyncState {
+                    session: session.clone(),
+                    last_event_ts: None,
+                    last_overview_at: None,
+                    gap_fill_cursor: None,
+                };
+                sync_state::upsert(conn, &state)?;
+                uncounted::forget(conn, &session)?;
+                Ok(())
+            })
+            .await
+            .expect("ends the first sync");
+    }
+
     /// Waits until everything queued so far is committed: an empty page goes
     /// after it.
     async fn settle(&self) {
@@ -376,11 +400,17 @@ async fn a_message_in_the_chat_in_view_does_not_count() {
 enum Feed {
     Page(Origin, Box<WaMessage>),
     Live(Box<Event>),
+    /// The session's first sync ends ([`Harness::end_first_sync`]).
+    FirstSyncEnds,
 }
 
 /// AC2 (R3): first syncs, older history, a duplicate, one's own message, a
 /// system line and a status change no count. A gap-fill counts like the
 /// socket (R1), and a message counted once never counts again.
+///
+/// A first sync's message whose socket copy comes while the first sync runs
+/// counts once: M3-07b R1 replaces R3 for that case. After the first sync,
+/// such a copy is a duplicate, and counts nothing.
 #[tokio::test]
 async fn what_is_not_new_and_incoming_leaves_the_counts_alone() {
     use waha_mock::builders::{self, Participant, ParticipantsChange, Role};
@@ -418,13 +448,23 @@ async fn what_is_not_new_and_incoming_leaves_the_counts_alone() {
             0,
         ),
         (
-            "a duplicate of a first sync's",
+            "a duplicate of a first sync's, after it",
             vec![
+                Feed::FirstSyncEnds,
                 Feed::Page(Origin::Initial, Box::new(first.clone())),
                 Feed::Live(Box::new(any(first.clone()))),
                 Feed::Page(Origin::GapFill, Box::new(first.clone())),
             ],
             0,
+        ),
+        (
+            "a duplicate of a first sync's, during it (M3-07b)",
+            vec![
+                Feed::Page(Origin::Initial, Box::new(first.clone())),
+                Feed::Live(Box::new(any(first.clone()))),
+                Feed::Page(Origin::GapFill, Box::new(first.clone())),
+            ],
+            1,
         ),
         (
             "from me",
@@ -468,11 +508,173 @@ async fn what_is_not_new_and_incoming_leaves_the_counts_alone() {
                     h.event(DEFAULT, *event).await;
                     h.settle().await;
                 }
+                Feed::FirstSyncEnds => h.end_first_sync(DEFAULT).await,
             }
         }
         let counted = h.totals(DEFAULT).await;
         assert_eq!(counted, totals(expected, expected, 0), "{case}");
     }
+}
+
+// ---- M3-07b: a message that comes during the first sync ----------------------
+
+/// M3-07b, AC1 (R1, R3): the session's first sync stores a message before
+/// its socket copy is ingested, in batches of their own or in one. The page
+/// counts nothing; the socket copy counts it once, and the UI hears the
+/// session's totals. Another socket copy, or a gap-fill's, counts it no
+/// more.
+#[tokio::test]
+async fn a_first_syncs_message_counts_once_when_its_socket_copy_comes_during_it() {
+    for together in [false, true] {
+        let mut h = Harness::new().await;
+        let message = text(CONTACT, "F1", "sent during the first sync");
+        if together {
+            let page = h.page(DEFAULT, Origin::Initial, vec![message.clone()]);
+            tokio::join!(page, h.live(DEFAULT, message.clone()));
+            h.settle().await;
+        } else {
+            h.page(DEFAULT, Origin::Initial, vec![message.clone()])
+                .await;
+            assert_eq!(h.counts(DEFAULT, CONTACT).await, (0, 0), "the page");
+            let _ = h.events();
+            h.live(DEFAULT, message.clone()).await;
+            h.settle().await;
+        }
+        assert_eq!(
+            h.counts(DEFAULT, CONTACT).await,
+            (1, 0),
+            "its socket copy, together: {together}"
+        );
+        if !together {
+            let told = told_totals(&h.events());
+            assert_eq!(told, [(DEFAULT.to_owned(), totals(1, 1, 0))], "told");
+        }
+
+        h.live(DEFAULT, message.clone()).await;
+        h.page(DEFAULT, Origin::GapFill, vec![message]).await;
+        assert_eq!(
+            h.counts(DEFAULT, CONTACT).await,
+            (1, 0),
+            "more copies, together: {together}"
+        );
+    }
+}
+
+/// M3-07b, AC2 (R1, R3): the socket copy comes first and counts. The first
+/// sync's page that stores the message again, in the same batch or a later
+/// one, and a second socket copy after it count it no more.
+#[tokio::test]
+async fn a_socket_message_that_a_first_sync_page_stores_again_counts_once() {
+    for together in [false, true] {
+        let h = Harness::new().await;
+        let message = text(CONTACT, "F2", "sent during the first sync");
+        if together {
+            let page = h.page(DEFAULT, Origin::Initial, vec![message.clone()]);
+            tokio::join!(h.live(DEFAULT, message.clone()), page);
+        } else {
+            h.live(DEFAULT, message.clone()).await;
+            h.settle().await;
+            assert_eq!(h.counts(DEFAULT, CONTACT).await, (1, 0), "the socket");
+            h.page(DEFAULT, Origin::Initial, vec![message.clone()])
+                .await;
+        }
+        h.live(DEFAULT, message).await;
+        h.settle().await;
+        assert_eq!(
+            h.counts(DEFAULT, CONTACT).await,
+            (1, 0),
+            "together: {together}"
+        );
+    }
+}
+
+/// M3-07b, AC3 (R2): what the first sync stores and the socket never
+/// brings during it counts nothing, as before. Nor does a socket copy that
+/// comes after the first sync ended: its end forgot what it held back. The
+/// account's own messages and statuses never count, also when their socket
+/// copies come during the first sync.
+#[tokio::test]
+async fn a_first_syncs_history_counts_nothing_without_its_socket_copy_during_it() {
+    const STATUS: &str = "status@broadcast";
+    let h = Harness::new().await;
+    let history = text(CONTACT, "H1", "history");
+    let mine = own(CONTACT, "H2");
+    let status = wa_message(json!({
+        "id": format!("false_{STATUS}_H3_{CONTACT}"), "from": STATUS,
+        "participant": CONTACT, "body": "a status",
+    }));
+    let late = text(OTHER, "H4", "on the socket after the first sync");
+    h.page(
+        DEFAULT,
+        Origin::Initial,
+        vec![history, mine.clone(), status.clone(), late.clone()],
+    )
+    .await;
+    h.live(DEFAULT, mine).await;
+    h.live(DEFAULT, status).await;
+    h.settle().await;
+    assert_eq!(h.totals(DEFAULT).await, totals(0, 0, 0), "during it");
+
+    h.end_first_sync(DEFAULT).await;
+    h.live(DEFAULT, late).await;
+    h.settle().await;
+    assert_eq!(h.totals(DEFAULT).await, totals(0, 0, 0), "after it");
+}
+
+/// M3-07b (R1; M3-07 R2): the socket copy of a first sync's message that
+/// comes while its chat is in view counts nothing, and uses up the message's
+/// one count: a later copy, with the chat no longer in view, counts nothing
+/// either.
+#[tokio::test]
+async fn a_first_syncs_message_whose_socket_copy_comes_in_view_counts_nothing() {
+    let h = Harness::new().await;
+    let message = text(CONTACT, "IV1", "seen at once");
+    h.page(DEFAULT, Origin::Initial, vec![message.clone()])
+        .await;
+    h.show(true, Some((DEFAULT, CONTACT)));
+    h.live(DEFAULT, message.clone()).await;
+    h.settle().await;
+    assert_eq!(h.counts(DEFAULT, CONTACT).await, (0, 0), "in view");
+
+    h.show(true, Some((DEFAULT, OTHER)));
+    h.live(DEFAULT, message).await;
+    h.settle().await;
+    assert_eq!(h.counts(DEFAULT, CONTACT).await, (0, 0), "seen already");
+}
+
+/// M3-07b, AC4 (M3-07 R4): mentions follow the same rule. A first sync's
+/// message that mentions the account, by its text or by its mentioned ids,
+/// counts its mention once, with its socket copy, whichever copy came first.
+#[tokio::test]
+async fn a_first_syncs_mention_counts_once_with_its_socket_copy() {
+    const THIRD: &str = "44444444444@c.us";
+    let h = Harness::reading(Engine::Gows, stand_in).await;
+    let by_text = text(CONTACT, "N1", "@11111111111 look");
+    let by_ids = WaMessage {
+        data: json!({ "standIn": { "Gows": [ME] } }),
+        ..text(OTHER, "N2", "look")
+    };
+    for message in [&by_text, &by_ids] {
+        h.page(DEFAULT, Origin::Initial, vec![message.clone()])
+            .await;
+    }
+    assert_eq!(h.totals(DEFAULT).await, totals(0, 0, 0), "the pages");
+    for message in [by_text, by_ids] {
+        h.live(DEFAULT, message.clone()).await;
+        h.live(DEFAULT, message).await;
+    }
+    h.settle().await;
+    assert_eq!(h.counts(DEFAULT, CONTACT).await, (1, 1), "by its text");
+    assert_eq!(h.counts(DEFAULT, OTHER).await, (1, 1), "by its ids");
+
+    let socket_first = text(THIRD, "N3", "@100000000000001 look");
+    h.live(DEFAULT, socket_first.clone()).await;
+    h.page(DEFAULT, Origin::Initial, vec![socket_first.clone()])
+        .await;
+    h.live(DEFAULT, socket_first).await;
+    h.settle().await;
+    assert_eq!(h.counts(DEFAULT, THIRD).await, (1, 1), "the socket first");
+    assert_eq!(h.totals(DEFAULT).await, totals(3, 3, 3));
 }
 
 // ---- AC3 (R4): mentions ------------------------------------------------------
