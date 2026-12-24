@@ -3056,7 +3056,7 @@ async fn a_gap_fill_stalls_only_at_its_cap_and_goes_live_with_its_gap_open() {
 }
 
 /// A session whose gap-fill stalled: the mock has `crowded` missed messages
-/// in the second `at`, the most a gap-fill reads of it and more, and five
+/// in the second `at`, at least as many as a gap-fill reads of it, and five
 /// newer ones; the first gap-fill stalled at that second. Returns the
 /// session's last event before it, and what that gap-fill asked for.
 async fn stall_a_gap_fill(h: &mut Harness, crowded: usize, at: i64) -> (i64, Vec<Asked>) {
@@ -3119,33 +3119,36 @@ async fn the_gap_fill_after_a_stall_goes_on_where_it_stopped() {
 }
 
 /// R1: where a stalled gap-fill stopped holds only for its cursor. A gap
-/// whose cursor is another time, here the session's last event before the
-/// stall, is filled from the first page: the gap-fill asks for the same
-/// pages as the one that stalled, and stalls the same way.
+/// whose cursor is another time, here the second after the one it stalled
+/// on, is filled from its first page: the five newer messages, then an
+/// empty page. The gap closes.
 #[tokio::test]
 async fn a_gap_fill_from_another_cursor_starts_at_its_first_page() {
     let mut h = Harness::start(MockConfig::default()).await;
     h.first_sync().await;
     let read = lower_crowded_calls(&h);
     let at = START_S;
-    let (from, _) = stall_a_gap_fill(&mut h, read + 500, at).await;
+    stall_a_gap_fill(&mut h, read, at).await;
     let key = h.session.clone();
     h.store
-        .write(move |conn| sync_state::set_gap_fill_cursor(conn, &key, Some(from)))
+        .write(move |conn| sync_state::set_gap_fill_cursor(conn, &key, Some(at + 1)))
         .await
         .expect("stores");
     let before = h.probe.asked().len();
 
     fill_the_gap(&mut h).await;
 
-    assert_eq!(h.probe.asked().split_off(before), stalled_pages(from, at));
+    assert_eq!(h.probe.asked().split_off(before), all_pages(at + 1, 0, 2));
     assert_eq!(h.sync.phase(&h.session), SyncPhase::Live);
+    let cursor = h.state().await.and_then(|state| state.gap_fill_cursor);
+    assert_eq!(cursor, None, "the gap is closed");
 }
 
-/// R1: a first sync forgets where a stalled gap-fill stopped. Account A's
-/// gap-fill stalled, then B logs in and gets its first sync, then A logs in
-/// again, its gap open at the crowded second. What WAHA has may not be what
-/// it was, so A's next gap-fill reads that second from its first page.
+/// R1: a first sync forgets where a stalled gap-fill stopped, as soon as it
+/// starts. Account A's gap-fill stalled, then B logs in and its first sync
+/// starts (and fails on its first page, which is enough here), then A logs
+/// in again, its gap open at the crowded second. What WAHA has may not be
+/// what it was, so A's next gap-fill reads that second from its first page.
 #[tokio::test]
 async fn a_first_sync_forgets_where_a_stall_stopped() {
     let mut h = Harness::start(MockConfig::default()).await;
@@ -3153,11 +3156,14 @@ async fn a_first_sync_forgets_where_a_stall_stopped() {
     h.first_sync().await;
     let read = lower_crowded_calls(&h);
     let at = START_S;
-    stall_a_gap_fill(&mut h, read + 500, at).await;
+    stall_a_gap_fill(&mut h, read, at).await;
     log_in_as(&h, ACCOUNT_B).await;
+    h.mock
+        .fault("/api/{session}/chats/overview", Fault::status(500))
+        .expect("faults");
     h.sync.on_output(h.server(), &working()).await;
     h.until(SyncPhase::Initial).await;
-    h.until(SyncPhase::Live).await;
+    h.until(SyncPhase::Idle).await;
     within("the first sync ends", h.sync.settle()).await;
     log_in_as(&h, ACCOUNT_A).await;
     let back = h.state().await.and_then(|state| state.gap_fill_cursor);
