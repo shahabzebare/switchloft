@@ -2926,9 +2926,9 @@ async fn the_debug_lines_of_history_name_the_session() {
 
 // ---- M3-06c: a crowded second in a gap-fill (R1) ---------------------------------
 
-/// How many chats [`in_one_second`] spreads its messages over: the mock
-/// stores a message in time with the messages of its chat, so each holds a
-/// few.
+/// How many chats [`in_one_second`] spreads its messages over. The mock
+/// files each message among the messages of its chat, one by one, so 100 a
+/// chat keep 10,000 messages fast to store.
 const CROWD_CHATS: usize = 100;
 
 /// `count` messages the socket never brought, all sent in the second `at`,
