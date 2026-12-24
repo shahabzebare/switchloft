@@ -195,7 +195,7 @@ fn is_incoming(message: &Message) -> bool {
 /// Whether this copy of an incoming message counts it (R1, R3): a new row
 /// from the socket or a gap-fill, or the socket copy of a row the session's
 /// first sync stored without counting it (spec M3-07b, R1), whose mark it
-/// takes. A new row of a first sync that runs still is marked for its
+/// takes. A new row of a first sync that hasn't ended is marked for its
 /// socket copy, and counts nothing yet.
 ///
 /// # Errors
