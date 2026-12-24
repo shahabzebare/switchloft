@@ -36,7 +36,8 @@ const FORGET: &str = "DELETE FROM uncounted_messages WHERE EXISTS \
 /// # Errors
 ///
 /// A foreign key violation when no message has `pk`, or any SQLite error.
-pub fn mark(_conn: &WriteConn<'_>, _pk: MessagePk) -> Result<(), StoreError> {
+pub fn mark(conn: &WriteConn<'_>, pk: MessagePk) -> Result<(), StoreError> {
+    conn.inner.prepare_cached(MARK)?.execute([pk.get()])?;
     Ok(())
 }
 
@@ -46,8 +47,9 @@ pub fn mark(_conn: &WriteConn<'_>, _pk: MessagePk) -> Result<(), StoreError> {
 /// # Errors
 ///
 /// Any SQLite error.
-pub fn take(_conn: &WriteConn<'_>, _pk: MessagePk) -> Result<bool, StoreError> {
-    Ok(false)
+pub fn take(conn: &WriteConn<'_>, pk: MessagePk) -> Result<bool, StoreError> {
+    let taken = conn.inner.prepare_cached(TAKE)?.execute([pk.get()])?;
+    Ok(taken > 0)
 }
 
 /// Forgets the marks of the session's messages, and says how many there
@@ -57,8 +59,12 @@ pub fn take(_conn: &WriteConn<'_>, _pk: MessagePk) -> Result<bool, StoreError> {
 /// # Errors
 ///
 /// Any SQLite error.
-pub fn forget(_conn: &WriteConn<'_>, _session: &SessionKey) -> Result<usize, StoreError> {
-    Ok(0)
+pub fn forget(conn: &WriteConn<'_>, session: &SessionKey) -> Result<usize, StoreError> {
+    let forgotten = conn
+        .inner
+        .prepare_cached(FORGET)?
+        .execute(rusqlite::params![session.server.to_string(), session.name])?;
+    Ok(forgotten)
 }
 
 #[cfg(test)]

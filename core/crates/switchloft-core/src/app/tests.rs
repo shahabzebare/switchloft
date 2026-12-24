@@ -1009,8 +1009,10 @@ async fn unread_counts_follow_the_chat_in_view() {
         server,
         name: SESSION.to_owned(),
     };
-    // Each message comes from the socket first: a page of the first sync
-    // that stored it before would leave it uncounted (spec M3-05b, AC3).
+    // The first sync is over before each message comes: `emit` waits for
+    // the message's `MessagesUpsert`, and a page of the first sync that
+    // stored it first would bring that before its socket copy counts it
+    // (spec M3-05b, AC3; M3-07b).
     let mut events = after_first_sync(&app, events, &key).await;
     let chat = |id: &str| ChatRef {
         session: key.clone(),

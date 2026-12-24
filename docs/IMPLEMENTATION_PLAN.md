@@ -242,6 +242,7 @@ Crate naming: `waha-*` crates model the WAHA protocol (`waha-types`, `waha-api`,
 | `media` | hash, mime, bytes, path, width, height, duration_ms, waveform (blob), source_url, last_access_at |
 | `outbox` | temp_id, server_id, session, chat_id, kind, payload_json, file_path, state, attempts, last_error, server_msg_id, created_at |
 | `sync_state` | server_id, session, last_event_ts, last_overview_at, gap_fill_cursor |
+| `uncounted_messages` | message_pk: the messages a session's first sync stored without counting them as unread, while it runs (schema v10, M3-07b). The message's socket copy deletes its row and counts it once; the end of the first sync deletes the rest. A row goes with its message |
 | `settings` | key, value_json |
 | `events_log` (v1.0) | ring buffer: id, server_id, session, event, ts, summary, payload_json (capped by age/size) |
 
