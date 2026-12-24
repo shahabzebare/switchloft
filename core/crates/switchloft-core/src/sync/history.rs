@@ -57,7 +57,11 @@ use crate::events::{ChatRef, StoredMessage};
 /// through a crowded second. Two are usual: the page the store lacks, then
 /// the one before it, so the page doesn't end at the oldest stored message.
 /// Only a backstop: a page that adds nothing to the chat ends the call first.
-const MAX_FETCHES: usize = 4;
+pub(super) const MAX_FETCHES: usize = 4;
+
+/// The most pages one history call asks WAHA for to page through crowded
+/// seconds (spec M3-06c, R2).
+pub(super) const MAX_CROWDED_FETCHES: usize = MAX_FETCHES * 5;
 
 /// What the store has of a chat, for one page.
 struct Cached {

@@ -57,6 +57,10 @@ use super::engine::{
 use super::ingest::Origin;
 use super::remote::RemoteError;
 
+/// The most calls of [`Shared::fill_all`] one gap-fill makes from the same
+/// second (spec M3-06c, R1).
+pub(super) const CROWDED_CALLS: u32 = 10;
+
 impl Shared {
     /// Fills the session's gap, then goes `Live`. The gap closes, unless the
     /// fill failed or another gap opened meanwhile: then the next gap-fill
