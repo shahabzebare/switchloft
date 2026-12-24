@@ -44,8 +44,10 @@
 //! second, every message of the crowded one is in, and the call after asks
 //! from the later one as usual. A gap-fill makes at most [`CROWDED_CALLS`]
 //! calls from one second. Then it stops ([`SyncError::Stalled`]) and logs it
-//! at warn: the gap stays open at that second, so no message after it is
-//! lost, and the next gap-fill reads it again.
+//! at warn. The gap stays open at that second: every later gap-fill reads
+//! that second again from offset 0, and stalls again for as long as the
+//! second has more messages than it reads, so a gap-fill brings nothing
+//! after it. No message is skipped.
 //!
 //! **The end.** A gap-fill that fills its gap closes it and goes `Live`. One
 //! that fails leaves the gap open and goes `Idle` (spec M3-06b, R4), and a
@@ -72,12 +74,13 @@ use super::ingest::Origin;
 use super::remote::RemoteError;
 
 /// The most calls of [`Shared::fill_all`] one gap-fill makes from the same
-/// second (spec M3-06c, R1): 100 pages, 10,000 messages sent in one second
-/// over every chat, far more than one second of a gap is expected to hold.
-/// The cap is there so that a second whose pages never end, whatever the
-/// cause, costs a gap-fill at most 100 requests: as many as 10 calls that
-/// move on.
+/// second (spec M3-06c, R1). Those calls, of [`PAGES_PER_CALL`] pages of
+/// [`ALL_PAGE`] each, read 10,000 messages sent in one second over every
+/// chat, far more than one second of a gap is expected to hold. The cap is
+/// there so that a second whose pages never end, whatever the cause, costs
+/// a gap-fill no more requests than `CROWDED_CALLS` calls that move on.
 pub(super) const CROWDED_CALLS: u32 = 10;
+const _: () = assert!(CROWDED_CALLS * PAGES_PER_CALL * ALL_PAGE == 10_000);
 
 impl Shared {
     /// Fills the session's gap, then goes `Live`. The gap closes, unless the

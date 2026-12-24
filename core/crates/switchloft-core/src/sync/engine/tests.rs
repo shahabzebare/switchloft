@@ -2931,8 +2931,8 @@ async fn the_debug_lines_of_history_name_the_session() {
 // ---- M3-06c: a crowded second in a gap-fill (R1) ---------------------------------
 
 /// How many chats [`in_one_second`] spreads its messages over. The mock
-/// files each message among the messages of its chat, one by one, so 100 a
-/// chat keep 10,000 messages fast to store.
+/// files each message among the messages of its chat, one by one, so the
+/// stall test's messages, spread this way, are fast to store.
 const CROWD_CHATS: usize = 100;
 
 /// `count` messages the socket never brought, all sent in the second `at`,
@@ -2946,14 +2946,14 @@ fn in_one_second(count: usize, at: i64) -> Vec<Value> {
         .collect()
 }
 
-/// `pages` pages of every chat from `gte`, of 100 each, from the offset
-/// `first`.
+/// `pages` pages of every chat from `gte`, of [`ALL_PAGE`] each, from the
+/// offset `first`.
 fn all_pages(gte: i64, first: u32, pages: u32) -> Vec<Asked> {
     (0..pages)
         .map(|page| Asked::All {
             gte,
-            limit: 100,
-            offset: first + page * 100,
+            limit: ALL_PAGE,
+            offset: first + page * ALL_PAGE,
         })
         .collect()
 }
@@ -2967,13 +2967,15 @@ async fn fill_the_gap(h: &mut Harness) {
     within("the gap-fill ends", h.sync.settle()).await;
 }
 
-/// AC1 (R1): 1,250 missed messages share one second, more than a call of 10
-/// pages of every chat holds. The call that asks from that second reads only
-/// it, so the gap-fill goes on with the same filter at the next offset, past
-/// the second, instead of stopping. Every message is stored once, the gap
-/// closes and the session goes `Live`.
+/// AC1 (R1): 1,250 missed messages share one second, more than a call of
+/// [`PAGES_PER_CALL`] pages of every chat holds. The call that asks from
+/// that second reads only it, so the gap-fill goes on with the same filter
+/// at the next offset, past the second, instead of stopping. Every message
+/// is stored once, the gap closes and the session goes `Live`.
 #[tokio::test]
 async fn a_gap_fill_pages_on_through_a_crowded_second_and_goes_live() {
+    // The pages below: a call holds 1,000.
+    const _: () = assert!(PAGES_PER_CALL * ALL_PAGE == 1_000);
     let mut h = Harness::start(MockConfig::default()).await;
     h.first_sync().await;
     let from = h
@@ -2997,10 +2999,10 @@ async fn a_gap_fill_pages_on_through_a_crowded_second_and_goes_live() {
     );
     assert_eq!(h.sync.phase(&h.session), SyncPhase::Live);
     // The first call reaches the crowded second: the next asks from it, and
-    // its 10 pages are all of that second. The one after goes on with the
-    // same filter, at the next offset, until a page is empty.
-    let mut expected = all_pages(from, 0, 10);
-    expected.extend(all_pages(at, 0, 10));
+    // its pages are all of that second. The one after goes on with the same
+    // filter, at the next offset, until a page is empty.
+    let mut expected = all_pages(from, 0, PAGES_PER_CALL);
+    expected.extend(all_pages(at, 0, PAGES_PER_CALL));
     expected.extend(all_pages(at, 1_000, 4));
     assert_eq!(h.probe.asked().split_off(before), expected);
     assert_eq!(h.message_count(), count + 1_280, "each once");
@@ -3079,7 +3081,7 @@ async fn a_gap_fill_stalls_only_at_its_cap_and_goes_live_with_its_gap_open() {
 /// [`MAX_CROWDED_FETCHES`] pages of [`MAX_PAGE_LIMIT`] past what the store
 /// has of it. Paging through that second has a cap of its own: the call
 /// asks WAHA no more, and ends incomplete with what the store has: a page
-/// of 500 rows, as a page ends inside a second only there.
+/// of [`MAX_PAGE_LIMIT`] rows, as a page ends inside a second only there.
 #[tokio::test]
 async fn paging_through_a_crowded_second_stops_at_its_own_cap() {
     let mut h = Harness::start(MockConfig::default()).await;
@@ -3123,7 +3125,7 @@ async fn paging_through_a_crowded_second_stops_at_its_own_cap() {
     assert_eq!(pages, expected);
     assert!(page.incomplete);
     assert!(!page.at_start);
-    assert_eq!(page.messages.len(), 500);
+    assert_eq!(page.messages.len(), MAX_PAGE_LIMIT);
 }
 
 /// R2: a chat has 1,000 messages in one second that the store lacks, and

@@ -26,10 +26,10 @@
 //! **Bounds** (spec M3-06b, R1). A call that pages WAHA asks for at most
 //! [`PAGES_PER_CALL`] pages and stores each page as it comes, in a batch of
 //! its own. A gap-fill makes as many calls as its gap needs, each from where
-//! the last one stopped, but at most ten within one crowded second (spec
-//! M3-06c, R1); [`SyncEngine::refresh_head`] makes one, and its next
-//! call goes on from there, which the chat's row keeps (schema v9), so a
-//! call that is cancelled or an app that quits leaves no hole.
+//! the last one stopped, but at most [`CROWDED_CALLS`] within one crowded
+//! second (spec M3-06c, R1); [`SyncEngine::refresh_head`] makes one, and
+//! its next call goes on from there, which the chat's row keeps (schema
+//! v9), so a call that is cancelled or an app that quits leaves no hole.
 //!
 //! **Progress** goes to the UI as [`UiEvent::SyncProgress`]: on every phase
 //! change, and within a phase at most every 250 ms, by the engine's clock
@@ -42,6 +42,7 @@
 //! every session, and no trigger starts anything after it.
 //!
 //! [`Initial`]: SyncPhase::Initial
+//! [`CROWDED_CALLS`]: super::gapfill::CROWDED_CALLS
 
 #[cfg(test)]
 mod tests;
