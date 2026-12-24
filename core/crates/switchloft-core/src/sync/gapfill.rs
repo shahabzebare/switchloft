@@ -48,33 +48,39 @@
 //! calls from one second. Then it stops ([`SyncError::Stalled`]) and logs it
 //! at warn. The gap stays open at that second, and the session's machine
 //! keeps where the gap-fill stopped, for the run ([`Stall`]): the second,
-//! the offset of its next page, and the id of the last message it read.
-//! The next gap-fill whose cursor is still that second first asks WAHA for
-//! the one message just before that offset. If it is the one the stall read
-//! last, the second is as it was up to there, and the gap-fill goes on at
-//! the offset, its cap counted from there. Else the second changed, as when
-//! messages of it went, or another account's are there: going on would skip
-//! messages, and an empty page there would close the gap over every later
-//! second, so the gap-fill reads the second from offset 0. While each
-//! stalls, the gap-fills of a run get further through the second and ask
-//! for no page twice; once a page reaches a later second, the cursor moves
-//! past it as usual. Until then a gap-fill brings nothing after that
-//! second; no message is skipped. What is kept goes when it no longer
-//! applies: the cursor moved, the gap closed, a gap-fill failed in another
-//! way, a first sync ran, or the session was forgotten. A gap-fill from
-//! another cursor ignores it. Nothing is kept after the app starts again:
-//! its first gap-fill reads the second from offset 0 again up to the cap,
-//! and the one after goes on.
+//! and the last page its last call read, with how many messages that page
+//! had and the id of its last one. That page can be short: a call goes on
+//! until a page is empty. The next gap-fill whose cursor is still that
+//! second asks for that page again, with the same filter and offset. If the
+//! message the stall read last is at the same place in it, the second is as
+//! it was up to there: the page is stored, with any message that came into
+//! its places since, and the gap-fill goes on at the page after it, its cap
+//! counted from there. So that page is asked for twice, and no other page
+//! of the second. Else the second changed, as when messages of it went or
+//! another account's are there: going on would skip messages, and an empty
+//! page there could close the gap over every later second, so the gap-fill
+//! reads the second from offset 0. While each stalls, the gap-fills of a
+//! run get further through the second; once a page reaches a later second,
+//! the cursor moves past it as usual. Until then a gap-fill brings nothing
+//! after that second; no message is skipped. What is kept goes when it no
+//! longer applies: the cursor moved, the gap closed, a gap-fill failed in
+//! another way, a first sync ran, or the session was forgotten. A failed
+//! request for the stall's last page read nothing, so it keeps it. A
+//! gap-fill from another cursor ignores it. Nothing is kept after the app
+//! starts again: its first gap-fill reads the second from offset 0 again
+//! up to the cap, and the one after goes on.
 //!
 //! Offsets hold only while the filter stays the same and what arrives
 //! meanwhile comes at the end, as above: within a gap-fill, and for the
 //! second a gap-fill stalled on, across the gap-fills of one run. That also
 //! needs WAHA to keep one second's messages in the same order from one
 //! query to the next, which isn't confirmed yet (#223, open question 7,
-//! waiting on the #207 captures). The message checked before going on
-//! catches an order that changed before it, or a second that lost
-//! messages: then the gap-fill reads the second again, as it did before it
-//! kept where a stall stopped.
+//! waiting on the #207 captures). The page asked for again catches a second
+//! that lost or gained messages before the one the stall read last: then
+//! the gap-fill reads the second again, as it did before it kept where a
+//! stall stopped. It doesn't catch as many messages going as coming before
+//! it, or an order that changed but left that message in its place: those
+//! are still the open question.
 //!
 //! **The end.** A gap-fill that fills its gap closes it and goes `Live`. One
 //! that fails leaves the gap open and goes `Idle` (spec M3-06b, R4), and a
@@ -91,12 +97,13 @@
 
 use switchloft_store::repo::sync_state;
 use waha_api::{ApiError, ChatSummary, MessagesQuery, SortOrder};
-use waha_types::{ChatId, Engine, SessionKey};
+use waha_types::{ChatId, Engine, SessionKey, WaMessage};
 
 use crate::caps::{Action, Learned, SettingsLearnedStore};
 
 use super::engine::{
-    ALL_PAGE, Facts, PAGE, PAGES_PER_CALL, Paged, Shared, Stall, SyncError, SyncPhase, unix_s,
+    ALL_PAGE, Facts, LastPage, PAGE, PAGES_PER_CALL, Paged, Shared, Stall, SyncError, SyncPhase,
+    unix_s,
 };
 use super::ingest::Origin;
 use super::remote::RemoteError;
@@ -115,8 +122,8 @@ const _: () = assert!(CROWDED_CALLS * PAGES_PER_CALL * ALL_PAGE == 10_000);
 pub(super) struct Tally {
     /// How many messages came.
     pub(super) done: usize,
-    /// The id of the last message of the last page, as WAHA sent it.
-    pub(super) last: Option<String>,
+    /// The last page that had messages.
+    pub(super) last: Option<LastPage>,
 }
 
 impl Shared {
@@ -184,8 +191,8 @@ impl Shared {
         let stalled = matches!(ended, Err(SyncError::Stalled));
         if let Some(machine) = self.machines().get_mut(session) {
             machine.gap_failed = ended.is_err() && !stalled;
-            // Where a gap-fill stalled is kept only by that stall.
-            if !stalled {
+            // A gap that is filled has no second to go on in.
+            if ended.is_ok() {
                 machine.stalled = None;
             }
         }
@@ -217,12 +224,23 @@ impl Shared {
             .machines()
             .get_mut(session)
             .and_then(|machine| machine.stalled.take());
+        let mut tally = Tally::default();
         let start = match kept {
-            Some(stall) if stall.second == from => self.resume_at(session, stall).await?,
+            Some(stall) if stall.second == from => {
+                match self.resume(session, facts, &stall, &mut tally).await {
+                    Ok(start) => start,
+                    Err(error) => {
+                        // Nothing past the stall was read: it still holds.
+                        if let Some(machine) = self.machines().get_mut(session) {
+                            machine.stalled = Some(stall);
+                        }
+                        return Err(error);
+                    }
+                }
+            }
             _ => 0,
         };
         let (mut from, mut offset, mut first) = (from, start, true);
-        let mut tally = Tally::default();
         // The calls so far that asked from `from`.
         let mut calls = 0;
         let cap = self.crowded_calls();
@@ -239,15 +257,12 @@ impl Shared {
                 Paged::More(_) if calls < cap => offset = offset.saturating_add(call),
                 Paged::More(_) => {
                     let next = offset.saturating_add(call);
-                    // A call that stopped at its cap read full pages.
-                    if let Some(last) = tally.last.take()
+                    // A call that stopped at its cap read pages with
+                    // messages, its last perhaps short.
+                    if let Some(page) = tally.last.take()
                         && let Some(machine) = self.machines().get_mut(session)
                     {
-                        machine.stalled = Some(Stall {
-                            second: from,
-                            next,
-                            last,
-                        });
+                        machine.stalled = Some(Stall { second: from, page });
                     }
                     tracing::warn!(
                         server = %session.server,
@@ -266,26 +281,41 @@ impl Shared {
         Ok(())
     }
 
-    /// Where a gap-fill from the second `stall` stopped on starts: at the
-    /// offset it stopped at, while WAHA still has there, one place before
-    /// it, the message the stall read last. Else at 0: the second changed,
-    /// as when messages of it went or another account's are there, and
-    /// going on would skip messages (spec M3-06c, R1).
-    async fn resume_at(&self, session: &SessionKey, stall: Stall) -> Result<u32, SyncError> {
-        let Some(before) = stall.next.checked_sub(1) else {
-            return Ok(0);
-        };
+    /// Goes on after `stall`, in a gap-fill from its second: asks for the
+    /// stall's last page again. If the message the stall read last is at
+    /// the same place in it, the second is as it was up to there: the page
+    /// is stored, with any message that came into its places since, and
+    /// the gap-fill goes on at the page after it. Else the second changed,
+    /// and going on would skip messages: the gap-fill reads it from its
+    /// first page (spec M3-06c, R1). Returns the offset to go on at.
+    async fn resume(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+        stall: &Stall,
+        tally: &mut Tally,
+    ) -> Result<u32, SyncError> {
+        let offset = stall.page.offset;
         let page = self
             .remote
-            .all_messages(session, stall.second, 1, before)
+            .all_messages(session, stall.second, ALL_PAGE, offset)
             .await?;
-        if page.first().is_some_and(|message| message.id == stall.last) {
-            tracing::debug!(server = %session.server, session = %session.name, offset = stall.next, "a gap-fill goes on where the last one stalled");
-            Ok(stall.next)
-        } else {
+        let same = stall
+            .page
+            .rows
+            .checked_sub(1)
+            .and_then(|place| page.get(place))
+            .is_some_and(|message| message.id == stall.page.last);
+        if !same {
             tracing::debug!(server = %session.server, session = %session.name, "the second a gap-fill stalled on changed: it is read from its first page");
-            Ok(0)
+            return Ok(0);
         }
+        let next = offset.saturating_add(ALL_PAGE);
+        tracing::debug!(server = %session.server, session = %session.name, offset = next, "a gap-fill goes on where the last one stalled");
+        let mut cursor = stall.second;
+        self.take_page(session, facts, offset, page, &mut cursor, tally)
+            .await?;
+        Ok(next)
     }
 
     /// One call of [`Shared::fill_every_chat`]: at most [`PAGES_PER_CALL`]
@@ -294,9 +324,9 @@ impl Shared {
     /// moves to each stored page's newest message. Returns that cursor when
     /// it stopped at the cap, for the next call to ask from; it is still
     /// `from` when every page was of that second (spec M3-06c, R1). `tally`
-    /// counts the messages that came, and keeps the last one's id. Only the
-    /// `first` call of a gap-fill falls back to chat by chat on a 404 or 501
-    /// to its first page, from offset 0.
+    /// counts the messages that came, and keeps the last page that had any.
+    /// Only the `first` call of a gap-fill falls back to chat by chat on a
+    /// 404 or 501 to its first page, from offset 0.
     pub(super) async fn fill_all(
         &self,
         session: &SessionKey,
@@ -328,25 +358,51 @@ impl Shared {
                 }
                 Err(error) => return Err(error.into()),
             };
-            let Some(reached) = page.iter().map(|message| message.timestamp).max() else {
+            let had_messages = self
+                .take_page(session, facts, offset, page, &mut cursor, tally)
+                .await?;
+            if !had_messages {
                 return Ok(Paged::Done);
-            };
-            tally.done += page.len();
-            tally.last = page.last().map(|message| message.id.clone());
-            self.ingest
-                .page(session.clone(), facts.engine, Origin::GapFill, page)
-                .await?;
-            cursor = cursor.max(reached);
-            let (key, stored) = (session.clone(), cursor);
-            self.changes
-                .write(move |conn| {
-                    sync_state::set_gap_fill_cursor(conn, &key, Some(stored))?;
-                    Ok(((), Vec::new()))
-                })
-                .await?;
-            self.progress(session, tally.done, 0).await;
+            }
         }
         Ok(Paged::More(cursor))
+    }
+
+    /// Stores a page of every chat read at `offset`, each in a batch of its
+    /// own, and moves the gap cursor, `cursor`, to its newest message.
+    /// `tally` counts it. Returns whether it had messages: an empty one
+    /// stores nothing.
+    async fn take_page(
+        &self,
+        session: &SessionKey,
+        facts: &Facts,
+        offset: u32,
+        page: Vec<WaMessage>,
+        cursor: &mut i64,
+        tally: &mut Tally,
+    ) -> Result<bool, SyncError> {
+        let Some(reached) = page.iter().map(|message| message.timestamp).max() else {
+            return Ok(false);
+        };
+        tally.done += page.len();
+        tally.last = page.last().map(|message| LastPage {
+            offset,
+            rows: page.len(),
+            last: message.id.clone(),
+        });
+        self.ingest
+            .page(session.clone(), facts.engine, Origin::GapFill, page)
+            .await?;
+        *cursor = (*cursor).max(reached);
+        let (key, stored) = (session.clone(), *cursor);
+        self.changes
+            .write(move |conn| {
+                sync_state::set_gap_fill_cursor(conn, &key, Some(stored))?;
+                Ok(((), Vec::new()))
+            })
+            .await?;
+        self.progress(session, tally.done, 0).await;
+        Ok(true)
     }
 
     /// The most calls one gap-fill makes from one second: [`CROWDED_CALLS`],

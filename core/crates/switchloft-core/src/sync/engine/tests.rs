@@ -3346,6 +3346,39 @@ async fn a_failed_request_to_go_on_after_a_stall_keeps_where_it_stopped() {
     assert_eq!(h.message_count(), count + stored, "each message once");
 }
 
+/// R1 (review of the stall check, L2): what a stall keeps holds a message
+/// id, which names a chat and so can hold a phone number. Its `Debug`, and
+/// so a machine's and a tally's, prints `***` for it.
+#[test]
+fn a_stall_never_shows_its_message_id() {
+    let id = "false_15550001234@c.us_ABCDEF";
+    let page = LastPage {
+        offset: 900,
+        rows: 50,
+        last: id.to_owned(),
+    };
+    let stall = Stall {
+        second: START_S,
+        page: page.clone(),
+    };
+    let machine = Machine {
+        stalled: Some(stall.clone()),
+        ..Machine::default()
+    };
+    let tally = Tally {
+        done: 1,
+        last: Some(page),
+    };
+    for shown in [
+        format!("{stall:?}"),
+        format!("{machine:?}"),
+        format!("{tally:?}"),
+    ] {
+        assert!(!shown.contains("15550001234"), "{shown}");
+        assert!(shown.contains("***"), "{shown}");
+    }
+}
+
 /// R1: where a stalled gap-fill stopped holds only for its cursor. A gap
 /// whose cursor is another time, here the second after the one it stalled
 /// on, is filled from its first page: the five newer messages, then an

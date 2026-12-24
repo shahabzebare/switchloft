@@ -299,8 +299,9 @@ pub(super) struct Machine {
     pub(super) gap_failed: bool,
     /// Where the session's last gap-fill stalled, in this run (spec
     /// M3-06c, R1). The next gap-fill from that second goes on there, while
-    /// the second is as it was. Any other end of a gap-fill, and a first
-    /// sync, drops it.
+    /// the second is as it was. A gap-fill takes it, and only a stall, or a
+    /// failed request for the stall's last page, puts it back. A first sync
+    /// drops it.
     pub(super) stalled: Option<Stall>,
     /// The session's newest message time when a gap opened during its first
     /// sync: `Some(None)` when it had none yet.
@@ -314,11 +315,33 @@ pub(super) struct Machine {
 pub(super) struct Stall {
     /// The second it stalled on: the cursor its last calls asked from.
     pub(super) second: i64,
-    /// The offset of its next page.
-    pub(super) next: u32,
-    /// The id of the last message it read, the one at `next - 1`, as WAHA
-    /// sent it.
+    /// The last page its last call read, which the next gap-fill from that
+    /// second asks for again.
+    pub(super) page: LastPage,
+}
+
+/// A page of every chat that had messages, read by a gap-fill (spec
+/// M3-06c, R1).
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct LastPage {
+    /// Its offset.
+    pub(super) offset: u32,
+    /// How many messages it had: it can be short, as a call goes on until a
+    /// page is empty.
+    pub(super) rows: usize,
+    /// Its last message's id, as WAHA sent it. The id names a chat, so it
+    /// can hold a phone number: `Debug` prints `***` for it.
     pub(super) last: String,
+}
+
+impl std::fmt::Debug for LastPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LastPage")
+            .field("offset", &self.offset)
+            .field("rows", &self.rows)
+            .field("last", &format_args!("***"))
+            .finish()
+    }
 }
 
 /// What the store says about a session, for one step.
