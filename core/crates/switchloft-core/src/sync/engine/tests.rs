@@ -1858,8 +1858,11 @@ async fn a_message_on_the_socket_during_the_first_sync_counts_once() {
 }
 
 /// Spec M3-07b, AC2 (R1, R3): the socket copy of a message comes before the
-/// first sync fetches its chat. The copy counts it as new; the page's copy
-/// after it is a duplicate, and so is a second socket copy.
+/// first sync fetches its chat. The copy counts it as new, and the page's
+/// copy after it is a duplicate. A second socket copy that comes while the
+/// first sync still runs (the next chat's fetch is held, so its marks are
+/// still kept) is a duplicate too, and the count stays 1 once the session
+/// is live.
 #[tokio::test]
 async fn a_message_on_the_socket_before_its_first_sync_page_counts_once() {
     let mut h = Harness::start(MockConfig::default()).await;
@@ -1878,20 +1881,39 @@ async fn a_message_on_the_socket_before_its_first_sync_page_counts_once() {
     h.live(&during).await;
     h.settle().await;
     assert_eq!(h.unread(NEW_CHAT).await, 1, "its socket copy");
+    // Hold the next chat, so the first sync still runs after the page.
+    let (next, go_on) = h.probe.hold(Asked::is_chat, 1);
     release.notify_one();
-    h.until(SyncPhase::Live).await;
-    let pages = h
-        .probe
-        .asked()
+    within("the next chat is asked for", next)
+        .await
+        .expect("held");
+    // The raw path has the chat id's `@` encoded: match on its number.
+    let number = NEW_CHAT.trim_end_matches("@c.us");
+    let pages: Vec<Option<u16>> = h
+        .mock
+        .requests()
         .into_iter()
-        .filter(|asked| matches!(asked, Asked::Chat { chat, .. } if chat == NEW_CHAT))
-        .count();
-    assert_eq!(pages, 1, "the first sync fetched its chat");
+        .filter(|record| {
+            record.method == "GET"
+                && record
+                    .path
+                    .ends_with(&format!("/chats/{number}%40c.us/messages"))
+        })
+        .map(|record| record.status)
+        .collect();
+    assert_eq!(pages, [Some(200)], "the first sync fetched its chat");
     assert_eq!(h.unread(NEW_CHAT).await, 1, "the page's copy");
 
     h.live(&during).await;
     h.settle().await;
-    assert_eq!(h.unread(NEW_CHAT).await, 1, "a second socket copy");
+    assert_eq!(
+        h.unread(NEW_CHAT).await,
+        1,
+        "a second socket copy, during it"
+    );
+    go_on.notify_one();
+    h.until(SyncPhase::Live).await;
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "once the session is live");
 }
 
 // ---- M3-06b: page caps (R1) ----------------------------------------------------
