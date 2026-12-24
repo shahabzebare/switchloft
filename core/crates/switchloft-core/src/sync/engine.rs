@@ -257,11 +257,17 @@ pub(super) struct Shared {
     /// The task of each session that has work, until it is done.
     tasks: Mutex<Tasks>,
     /// Orders opening gaps with the end of a gap-fill or a first sync, so a
-    /// gap that opens meanwhile is never closed with it.
+    /// gap that opens meanwhile is never closed with it. The end of a first
+    /// sync holds it across ingest's queue (spec M3-07c): nothing that
+    /// ingest's task awaits may take it.
     pub(super) gaps: tokio::sync::Mutex<()>,
     /// What a test runs the next time a trigger comes.
     #[cfg(test)]
     race: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// What the next first sync awaits after its last page, before its end
+    /// is written, in tests.
+    #[cfg(test)]
+    pub(super) before_end: Mutex<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>,
     /// The most calls a gap-fill makes from one second, in tests: a test
     /// lowers it from [`CROWDED_CALLS`](super::gapfill::CROWDED_CALLS), so
     /// a stall takes few messages.
@@ -402,6 +408,8 @@ impl SyncEngine {
             #[cfg(test)]
             race: Mutex::default(),
             #[cfg(test)]
+            before_end: Mutex::default(),
+            #[cfg(test)]
             crowded_calls: super::gapfill::CROWDED_CALLS.into(),
         };
         Self {
@@ -450,6 +458,17 @@ impl SyncEngine {
     pub(crate) async fn settle(&self) {
         let mut set = std::mem::take(&mut self.shared.tasks().set);
         while set.join_next().await.is_some() {}
+    }
+
+    /// Makes the next first sync await `pause` after its last page, before
+    /// its end is written.
+    #[cfg(test)]
+    pub(crate) fn pause_before_end(&self, pause: impl Future<Output = ()> + Send + 'static) {
+        *self
+            .shared
+            .before_end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::pin(pause));
     }
 
     /// Runs `race` once, the next time a trigger comes, before it is looked

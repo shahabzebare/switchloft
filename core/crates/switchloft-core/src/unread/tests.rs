@@ -217,7 +217,8 @@ impl Harness {
     }
 
     /// Ends the session's first sync as its last write does
-    /// (`initial::finish_initial`): its `sync_state` row says it is done, and
+    /// (`initial::finish_initial`, which queues it in ingest; these tests
+    /// settle ingest first): its `sync_state` row says it is done, and
     /// the messages it stored without counting are forgotten. Until then, the
     /// session has no row: its first sync runs.
     async fn end_first_sync(&self, name: &str) {
