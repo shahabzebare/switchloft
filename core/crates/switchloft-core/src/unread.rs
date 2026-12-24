@@ -12,6 +12,22 @@
 //! counts nothing: those messages were most likely read on the phone, and
 //! the spec starts every count at 0 (open question on #70).
 //!
+//! **During a first sync** (spec M3-07b). The first sync runs while the
+//! socket is open, so a message that comes meanwhile can be stored first by
+//! a first-sync page, and its socket copy then finds the row stored. So each
+//! row the first sync stores while it runs (the session has no `sync_state`
+//! row yet) that would count if it came from the socket is marked
+//! ([`uncounted`]). The socket copy of a marked row takes the mark and
+//! counts the message, unless its chat is in view: then it counts nothing,
+//! as a new message in view. Either way the mark is gone, and a later copy
+//! counts nothing. The end of the first sync forgets the marks that are
+//! left: what it stored and the socket didn't bring meanwhile counts
+//! nothing, as before (R3). A socket copy that came first counted as new,
+//! and the page's copy after it is a duplicate. A socket copy that counts
+//! is often the same as the stored row, and changes no message: the
+//! counters tell ingest that they changed the chat, so the UI hears the
+//! chat with its count all the same ([`TxHook::after_upsert`]).
+//!
 //! **Mentions** (R4). A counted message mentions the account when the
 //! session's own `@c.us` or `@lid` id, or an alias of either (#66), is among
 //! its mentioned ids, or its text has `@` and the digits of either id as a
@@ -40,7 +56,7 @@ use std::sync::{Mutex, PoisonError};
 use serde_json::Value;
 use switchloft_store::repo::chats::{self, Chat, StoredChat};
 use switchloft_store::repo::messages::Message;
-use switchloft_store::repo::{aliases, servers, sessions};
+use switchloft_store::repo::{aliases, servers, sessions, sync_state, uncounted};
 use switchloft_store::{ReadConn, StoreError, WriteConn};
 use tokio::sync::watch;
 use waha_types::{ChatId, Engine, SessionKey};
@@ -134,16 +150,23 @@ impl ChatCounters {
 }
 
 impl TxHook for ChatCounters {
+    /// Counts the message when it counts (see the module docs). Returns
+    /// whether it did: then the chat's counts changed, and the UI hears the
+    /// chat with the batch, as it does for a new message, also when this
+    /// copy changed no message (#229).
     fn after_upsert(
         &self,
         conn: &WriteConn<'_>,
         row: &StoredMessage,
         inserted: bool,
         origin: Origin,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let message = &row.message;
-        if !inserted || !counts(message, origin) || self.in_view(conn, message)? {
-            return Ok(());
+        if !is_incoming(message)
+            || !counts_now(conn, row, inserted, origin)?
+            || self.in_view(conn, message)?
+        {
+            return Ok(false);
         }
         let mentioned = self.mentioned_ids(conn, message)?;
         let mention = mentions(conn, &message.session, message.body.as_deref(), &mentioned)?;
@@ -152,7 +175,7 @@ impl TxHook for ChatCounters {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(message.session.clone());
-        Ok(())
+        Ok(true)
     }
 
     /// Tells each session whose counts the batch changed, with its totals:
@@ -168,14 +191,41 @@ impl TxHook for ChatCounters {
     }
 }
 
-/// Whether a new row of this origin counts as unread (R1, R3): it came from
-/// the socket or a gap-fill, and isn't the account's own, a system line or a
-/// status.
-fn counts(message: &Message, origin: Origin) -> bool {
-    matches!(origin, Origin::Live | Origin::GapFill)
-        && !message.id.from_me()
+/// Whether the message is one that can count as unread (R1, R3): it isn't
+/// the account's own, a system line or a status.
+fn is_incoming(message: &Message) -> bool {
+    !message.id.from_me()
         && message.chat_id != ChatId::Status
         && MessageKind::from_stored(&message.kind) != MessageKind::System
+}
+
+/// Whether this copy of an incoming message counts it (R1, R3): a new row
+/// from the socket or a gap-fill, or the socket copy of a row the session's
+/// first sync stored without counting it (spec M3-07b, R1), whose mark it
+/// takes. A new row of a first sync that hasn't ended is marked for its
+/// socket copy, and counts nothing yet.
+///
+/// # Errors
+///
+/// [`StoreError`] when the session's sync state or the mark can't be read
+/// or written.
+fn counts_now(
+    conn: &WriteConn<'_>,
+    row: &StoredMessage,
+    inserted: bool,
+    origin: Origin,
+) -> Result<bool, StoreError> {
+    match (origin, inserted) {
+        (Origin::Live | Origin::GapFill, true) => Ok(true),
+        (Origin::Live, false) => uncounted::take(conn, row.pk),
+        (Origin::Initial, true) => {
+            if sync_state::get(conn, &row.message.session)?.is_none() {
+                uncounted::mark(conn, row.pk)?;
+            }
+            Ok(false)
+        }
+        (Origin::GapFill | Origin::Initial | Origin::History, _) => Ok(false),
+    }
 }
 
 /// Whether a message with this text and these mentioned ids mentions the

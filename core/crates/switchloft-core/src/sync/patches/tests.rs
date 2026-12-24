@@ -956,11 +956,11 @@ impl TxHook for Refuses {
         row: &StoredMessage,
         _inserted: bool,
         _origin: Origin,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         if row.message.id.bare() == self.0 {
             return Err(StoreError::NotFound);
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -985,10 +985,10 @@ impl TxHook for Sees {
         row: &StoredMessage,
         _inserted: bool,
         _origin: Origin,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let mut rows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         rows.push(row.clone());
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -1057,11 +1057,11 @@ impl TxHook for Breaks {
         row: &StoredMessage,
         _inserted: bool,
         _origin: Origin,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         if row.message.id.bare() == self.0 {
             panic!("the batch's write breaks here (a test hook)");
         }
-        Ok(())
+        Ok(false)
     }
 }
 

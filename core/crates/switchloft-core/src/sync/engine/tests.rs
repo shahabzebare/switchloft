@@ -18,7 +18,7 @@ use switchloft_store::repo::messages;
 use switchloft_store::repo::servers as servers_repo;
 use switchloft_store::repo::sessions as sessions_repo;
 use switchloft_store::repo::sync_state;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::timeout;
 use waha_api::{
     ApiKey, ClientConfig, MessagesQuery, RateLimit, RetryPolicy, SortOrder, Url, WahaClient,
@@ -31,9 +31,11 @@ use waha_mock::{
 use waha_types::{MessageId, SessionStatusBody, Tier, WaMessage, WahaVersion};
 
 use super::*;
+use crate::app::WindowState;
 use crate::caps::{Learned, MemoryLearnedStore};
 use crate::normalize::Normalizer;
 use crate::sync::remote::Call;
+use crate::unread::ChatCounters;
 
 /// Upper bound for one wait, so a bug fails the test instead of hanging it.
 const WAIT: Duration = Duration::from_secs(30);
@@ -393,7 +395,10 @@ impl Harness {
         let engine = Arc::new(OnceLock::new());
         let changes = Changes::watched(store.clone(), sender, forget_removed(Arc::clone(&engine)));
         let normalizer = Normalizer::with_changes(changes.clone());
-        let hooks: Vec<Arc<dyn TxHook>> = vec![Arc::new(LastEventTs)];
+        // As in the app: the unread counters (spec M3-07), with no chat in
+        // view, and the last event time.
+        let counters = ChatCounters::new(watch::channel(WindowState::default()).1);
+        let hooks: Vec<Arc<dyn TxHook>> = vec![Arc::new(counters), Arc::new(LastEventTs)];
         let ingest = Ingest::start_with(
             changes.clone(),
             normalizer,
@@ -574,6 +579,46 @@ impl Harness {
             })
             .await
             .expect("reads")
+    }
+
+    /// Queues `message` as the session's socket brings it: `message.any`.
+    async fn live(&self, message: &Value) {
+        let payload: WaMessage = serde_json::from_value(message.clone()).expect("a message");
+        let envelope = waha_ws::Envelope {
+            id: "evt_01kdvdpqwrhfh8nqntnn13rf98".to_owned(),
+            timestamp: CLOCK_START_MS,
+            event: "message.any".to_owned(),
+            session: SESSION.to_owned(),
+            metadata: None,
+            me: None,
+            engine: Some(Engine::Gows),
+            environment: None,
+            payload: Event::MessageAny(Box::new(payload)),
+        };
+        self.ingest.event(self.server(), envelope).await;
+    }
+
+    /// Waits until everything queued for ingest so far is committed: an
+    /// empty page goes after it.
+    async fn settle(&self) {
+        let page = self.ingest.page(
+            self.session.clone(),
+            Engine::Gows,
+            Origin::History,
+            Vec::new(),
+        );
+        within("the empty page", page).await.expect("stores");
+    }
+
+    /// The chat's unread messages: 0 when it isn't stored.
+    async fn unread(&self, chat: &str) -> u32 {
+        let chat = self.chat(chat);
+        let row = self
+            .store
+            .read(move |conn| chats_repo::get(conn, &chat.session, &chat.chat_id))
+            .await
+            .expect("reads");
+        row.map_or(0, |row| row.chat.unread)
     }
 
     /// How many messages the session has stored.
@@ -1762,6 +1807,165 @@ async fn only_live_and_gap_fill_messages_move_the_last_event_time() {
         h.state().await.and_then(|state| state.last_event_ts),
         Some(START_S + 700)
     );
+}
+
+// ---- M3-07b: a message that comes during the first sync ------------------------
+
+/// Spec M3-07b, AC1 (R1, R2): the first sync stores a message of its first
+/// chat, and the message's socket copy comes while the second chat is
+/// fetched. The page counts nothing; the copy counts the message once, and
+/// so it stays once the session is live. A message of the second chat whose
+/// socket copy comes only after the first sync ended counts nothing: the
+/// first sync's end forgot what it held back.
+#[tokio::test]
+async fn a_message_on_the_socket_during_the_first_sync_counts_once() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    let earlier = missed(ENGLISH_CHAT, "EARLIER", START_S + 10);
+    let during = missed(NEW_CHAT, "DURING", START_S + 20);
+    h.mock
+        .store_messages(SESSION, vec![earlier.clone(), during.clone()])
+        .expect("stores");
+    let (held, release) = h.probe.hold(Asked::is_chat, 2);
+    h.sync.on_resynced(h.server()).await;
+    within("the second chat is asked for", held)
+        .await
+        .expect("held");
+    // The premise: the page stored the message before its socket copy came.
+    assert_eq!(h.message_count(), 1, "the first chat's page is stored");
+    assert_eq!(h.unread(NEW_CHAT).await, 0, "the first sync's page");
+
+    h.live(&during).await;
+    release.notify_one();
+    h.until(SyncPhase::Live).await;
+    let chats: Vec<String> = h
+        .probe
+        .asked()
+        .into_iter()
+        .filter_map(|asked| match asked {
+            Asked::Chat { chat, .. } => Some(chat),
+            _ => None,
+        })
+        .take(2)
+        .collect();
+    assert_eq!(chats, [NEW_CHAT, ENGLISH_CHAT], "the newest chats first");
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "its socket copy");
+
+    h.live(&earlier).await;
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(h.unread(ENGLISH_CHAT).await, 0, "after the first sync");
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "counted once");
+}
+
+/// Spec M3-07b, AC2 (R1, R3): the socket copy of a message comes before the
+/// first sync fetches its chat. The copy counts it as new, and the page's
+/// copy after it is a duplicate. A second socket copy that comes while the
+/// first sync still runs (the next chat's fetch is held, so its marks are
+/// still kept) is a duplicate too, and the count stays 1 once the session
+/// is live.
+#[tokio::test]
+async fn a_message_on_the_socket_before_its_first_sync_page_counts_once() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    let during = missed(NEW_CHAT, "DURING", START_S + 20);
+    h.mock
+        .store_messages(SESSION, vec![during.clone()])
+        .expect("stores");
+    let (held, release) = h.probe.hold(Asked::is_chat, 1);
+    h.sync.on_resynced(h.server()).await;
+    within("the first chat is asked for", held)
+        .await
+        .expect("held");
+    // The premise: no page stored it yet.
+    assert_eq!(h.message_count(), 0, "no page is stored");
+
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "its socket copy");
+    // Hold the next chat, so the first sync still runs after the page.
+    let (next, go_on) = h.probe.hold(Asked::is_chat, 1);
+    release.notify_one();
+    within("the next chat is asked for", next)
+        .await
+        .expect("held");
+    // The raw path has the chat id's `@` encoded: match on its number.
+    let number = NEW_CHAT.trim_end_matches("@c.us");
+    let pages: Vec<Option<u16>> = h
+        .mock
+        .requests()
+        .into_iter()
+        .filter(|record| {
+            record.method == "GET"
+                && record
+                    .path
+                    .ends_with(&format!("/chats/{number}%40c.us/messages"))
+        })
+        .map(|record| record.status)
+        .collect();
+    assert_eq!(pages, [Some(200)], "the first sync fetched its chat");
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "the page's copy");
+
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(
+        h.unread(NEW_CHAT).await,
+        1,
+        "a second socket copy, during it"
+    );
+    go_on.notify_one();
+    h.until(SyncPhase::Live).await;
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "once the session is live");
+}
+
+/// Spec M3-07b, R1 (#231, deviation 2: the first sync runs until the session
+/// has a `sync_state` row): a first sync that fails partway keeps the marks
+/// of what it stored. A socket copy that comes before the retry counts the
+/// message once; a second one, the retry's page copy and a socket copy after
+/// the retry count nothing.
+#[tokio::test]
+async fn a_mark_outlives_a_first_sync_that_fails_partway() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    let during = missed(NEW_CHAT, "DURING", START_S + 20);
+    h.mock
+        .store_messages(SESSION, vec![during.clone()])
+        .expect("stores");
+    let (held, release) = h.probe.hold(Asked::is_chat, 2);
+    h.sync.on_resynced(h.server()).await;
+    within("the second chat is asked for", held)
+        .await
+        .expect("held");
+    assert_eq!(h.message_count(), 1, "the first chat's page is stored");
+    assert_eq!(h.ids(NEW_CHAT).await.len(), 1, "the new chat's page");
+    h.mock
+        .fault("/api/{session}/chats/{chat}/messages", Fault::status(500))
+        .expect("faults");
+    release.notify_one();
+    h.until(SyncPhase::Idle).await;
+    assert_eq!(h.state().await, None, "not synced");
+    assert_eq!(h.unread(NEW_CHAT).await, 0, "the failed first sync's page");
+
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(
+        h.unread(NEW_CHAT).await,
+        1,
+        "its socket copy, before the retry"
+    );
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(
+        h.unread(NEW_CHAT).await,
+        1,
+        "a second socket copy, before the retry"
+    );
+
+    h.sync.on_resynced(h.server()).await;
+    h.until(SyncPhase::Initial).await;
+    h.until(SyncPhase::Live).await;
+    assert!(h.state().await.is_some(), "synced");
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "the retry's page copy");
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "counted once");
 }
 
 // ---- M3-06b: page caps (R1) ----------------------------------------------------

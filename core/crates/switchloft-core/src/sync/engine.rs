@@ -215,11 +215,11 @@ impl TxHook for LastEventTs {
         row: &StoredMessage,
         _inserted: bool,
         origin: Origin,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         if matches!(origin, Origin::Live | Origin::GapFill) {
             sync_state::raise_last_event_ts(conn, &row.message.session, row.message.ts)?;
         }
-        Ok(())
+        Ok(false)
     }
 }
 

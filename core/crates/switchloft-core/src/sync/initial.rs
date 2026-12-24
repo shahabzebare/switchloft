@@ -6,11 +6,15 @@
 //! wait until the user opens them. Last, the session's `sync_state` row says
 //! that it is synced, with the newest stored message as its last event, or
 //! the time the first sync started when it stored none: a gap-fill never
-//! starts from nothing, which would be every message the server has.
+//! starts from nothing, which would be every message the server has. The
+//! same write forgets the messages the first sync stored without counting
+//! them as unread (spec M3-07b): a socket copy that comes from then on is a
+//! duplicate, and counts nothing.
 
 use switchloft_store::repo::chats;
 use switchloft_store::repo::sessions;
 use switchloft_store::repo::sync_state::{self, SyncState};
+use switchloft_store::repo::uncounted;
 use waha_api::{ApiError, MessagesQuery, SortOrder};
 use waha_types::{ChatId, SessionKey};
 
@@ -76,7 +80,8 @@ impl Shared {
         }
     }
 
-    /// Stores the session's `sync_state` row, then goes `Live`. Its last
+    /// Stores the session's `sync_state` row, and forgets the messages the
+    /// first sync didn't count (spec M3-07b), then goes `Live`. Its last
     /// event is the newest stored message, or `started`, the time the first
     /// sync started, in Unix seconds, when there is none. When its socket
     /// dropped during the first sync, the row has a gap open from the newest
@@ -106,6 +111,7 @@ impl Shared {
                     session: key,
                 };
                 sync_state::upsert(conn, &state)?;
+                uncounted::forget(conn, &state.session)?;
                 Ok((true, Vec::new()))
             })
             .await?;
