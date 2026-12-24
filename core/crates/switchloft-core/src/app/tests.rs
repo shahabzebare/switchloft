@@ -494,7 +494,10 @@ async fn a_message_from_the_socket_lands_in_the_store() {
 
 /// The core with a server added on a mock that runs `engine`, once the
 /// server's socket is open. `before` runs on the mock before the server is
-/// added: what it sends then reaches no socket.
+/// added: what it sends then reaches no socket, but the session's first
+/// sync pages what it stores, unless the session can't serve chats. A
+/// message the core must never have stored goes in after
+/// [`after_first_sync`] (spec M3-05b, R1).
 async fn connected_to(
     dir: &TempDir,
     engine: waha_mock::Engine,
@@ -524,6 +527,52 @@ async fn connected_to(
     (app, events, mock, added.id)
 }
 
+/// Returns once the session's first sync is `Live` and no sync task runs:
+/// while the socket stays open, no sync step pages what the mock gets from
+/// then on (spec M3-05b, R1). The events it read meanwhile are put back:
+/// the receiver it returns has them first, in order, then whatever comes
+/// after. So the test also reads the first sync's `MessagesUpsert`s after
+/// it goes on, as on a machine where they reach the channel late (AC1).
+async fn after_first_sync(
+    app: &App,
+    mut events: mpsc::Receiver<UiEvent>,
+    session: &SessionKey,
+) -> mpsc::Receiver<UiEvent> {
+    use crate::sync::SyncPhase;
+
+    let mut held = Vec::new();
+    within("the first sync", async {
+        loop {
+            let event = events.recv().await.expect("the core runs");
+            let is_live = matches!(&event, UiEvent::SyncProgress {
+                session: synced, chat: None, phase: SyncPhase::Live, ..
+            } if synced == session);
+            held.push(event);
+            if is_live {
+                return;
+            }
+        }
+    })
+    .await;
+    // A gap that a socket opened during the first sync is filled after it,
+    // by the same task.
+    within("the sync's tasks", app.sync().settle()).await;
+    let (replay, replayed) = mpsc::channel(held.len() + 64);
+    for event in held {
+        replay
+            .try_send(event)
+            .expect("the channel has room for each");
+    }
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if replay.send(event).await.is_err() {
+                return;
+            }
+        }
+    });
+    replayed
+}
+
 /// The edit of a message the core never stored: `editedMessageId` is
 /// `bare`, and the edit's own id is the action's.
 fn edit_of(mock: &MockHandle, bare: &str, body: &str) -> Value {
@@ -543,6 +592,29 @@ fn original(mock: &MockHandle, bare: &str) -> Value {
         "from": ENGLISH_CHAT, "fromMe": false, "to": ME, "body": "as first sent",
         "hasMedia": false, "_data": {},
     })
+}
+
+/// Puts the message `bare` in the mock's English chat, as a message that
+/// came while no socket was open: no event tells of it. Call it after
+/// [`after_first_sync`], so nothing pages it (spec M3-05b, R1).
+fn only_the_mock_has(mock: &MockHandle, bare: &str) {
+    mock.store_messages(SESSION, vec![original(mock, bare)])
+        .expect("the mock stores the message");
+}
+
+/// Whether the core stored the message `bare` of the mock's English chat.
+async fn is_stored(app: &App, key: &SessionKey, bare: &str) -> bool {
+    use switchloft_store::repo::messages;
+    use waha_mock::seed::ENGLISH_CHAT;
+    use waha_types::MessageId;
+
+    let id = MessageId::parse(&format!("false_{ENGLISH_CHAT}_{bare}")).expect("an id");
+    let key = key.clone();
+    app.store
+        .read(move |conn| messages::get(conn, &key, &id))
+        .await
+        .expect("reads")
+        .is_some()
 }
 
 /// A request's method, path and query.
@@ -568,11 +640,17 @@ async fn on_gows_an_uncached_edit_fetches_its_message_once_and_applies() {
 
     let bare = "3EB0UNCACHED01";
     let dir = TempDir::new();
-    let (app, mut events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |mock| {
-        mock.emit(SESSION, "message.any", original(mock, bare))
-            .expect("the mock stores the message");
-    })
-    .await;
+    let (app, events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |_| {}).await;
+    let key = SessionKey {
+        server,
+        name: SESSION.to_owned(),
+    };
+    let mut events = after_first_sync(&app, events, &key).await;
+    only_the_mock_has(&mock, bare);
+    assert!(
+        !is_stored(&app, &key, bare).await,
+        "the core never stored it"
+    );
     let id = format!("false_{ENGLISH_CHAT}_{bare}");
     mock.emit(
         SESSION,
@@ -605,10 +683,6 @@ async fn on_gows_an_uncached_edit_fetches_its_message_once_and_applies() {
         }
     })
     .await;
-    let key = SessionKey {
-        server,
-        name: SESSION.to_owned(),
-    };
     let (stored, reactions) = app
         .store
         .read(move |conn| {
@@ -643,8 +717,13 @@ async fn on_webjs_an_uncached_edit_waits_for_its_message_without_a_call() {
 
     let bare = "3EB0UNCACHED02";
     let dir = TempDir::new();
-    let (app, mut events, mock, server) =
-        connected_to(&dir, waha_mock::Engine::Webjs, |_| {}).await;
+    let (app, events, mock, server) = connected_to(&dir, waha_mock::Engine::Webjs, |_| {}).await;
+    let key = SessionKey {
+        server,
+        name: SESSION.to_owned(),
+    };
+    // The message comes after the edit: no page of the first sync has it.
+    let mut events = after_first_sync(&app, events, &key).await;
     mock.emit(
         SESSION,
         "message.edited",
@@ -666,10 +745,6 @@ async fn on_webjs_an_uncached_edit_waits_for_its_message_without_a_call() {
         }
     })
     .await;
-    let key = SessionKey {
-        server,
-        name: SESSION.to_owned(),
-    };
     let stored = app
         .store
         .read(move |conn| messages::get(conn, &key, &id))
@@ -702,7 +777,8 @@ async fn upserted(
 /// Checks that the core never asks the mock for the message `bare`, which
 /// the mock has and the core never stored: first by the servers' own fetch,
 /// awaited, which is what ingest calls; then end to end, where an edit of
-/// it waits for it and applies when it comes.
+/// it waits for it and applies when it comes: the last row the events
+/// showed for it (spec M3-05b, R2), and the row the store has, are edited.
 async fn never_asks_for(
     app: &App,
     events: &mut mpsc::Receiver<UiEvent>,
@@ -710,15 +786,20 @@ async fn never_asks_for(
     key: SessionKey,
     bare: &str,
 ) {
+    use switchloft_store::repo::messages;
     use waha_mock::seed::ENGLISH_CHAT;
     use waha_types::MessageId;
 
     use crate::sync::patches::{Fetch, Route};
 
+    assert!(
+        !is_stored(app, &key, bare).await,
+        "the core never stored it"
+    );
     let fetched = app
         .servers()
         .downgrade()
-        .message(key, Route::BareId(bare.to_owned()))
+        .message(key.clone(), Route::BareId(bare.to_owned()))
         .await;
     assert!(fetched.is_none(), "the registry says no");
     assert_eq!(asked_for(mock, bare), []);
@@ -742,7 +823,20 @@ async fn never_asks_for(
     let id = MessageId::parse(&format!("false_{ENGLISH_CHAT}_{bare}")).expect("an id");
     upserted(events, &mut seen, &id).await;
     assert_eq!(asked_for(mock, bare), []);
-    let stored = seen.iter().find(|row| row.message.id == id).expect("seen");
+    // The last row for it, not the first.
+    let stored = seen
+        .iter()
+        .rev()
+        .find(|row| row.message.id == id)
+        .expect("seen");
+    assert_eq!(stored.message.body.as_deref(), Some("edited on the phone"));
+    // And as the store has it.
+    let stored = app
+        .store
+        .read(move |conn| messages::get(conn, &key, &id))
+        .await
+        .expect("reads")
+        .expect("stored");
     assert_eq!(stored.message.body.as_deref(), Some("edited on the phone"));
 }
 
@@ -791,15 +885,13 @@ async fn on_gows_without_the_bare_id_lookup_an_uncached_edit_makes_no_call() {
 
     let bare = "3EB0UNCACHED05";
     let dir = TempDir::new();
-    let (app, mut events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |mock| {
-        mock.emit(SESSION, "message.any", original(mock, bare))
-            .expect("the mock stores the message");
-    })
-    .await;
+    let (app, events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |_| {}).await;
     let key = SessionKey {
         server,
         name: SESSION.to_owned(),
     };
+    let mut events = after_first_sync(&app, events, &key).await;
+    only_the_mock_has(&mock, bare);
     let (server_facts, session_facts) = app
         .servers()
         .facts(key.clone())
@@ -836,11 +928,17 @@ async fn on_webjs_an_uncached_reaction_fetches_its_message_by_full_id() {
 
     let bare = "3EB0UNCACHED04";
     let dir = TempDir::new();
-    let (app, mut events, mock, _) = connected_to(&dir, waha_mock::Engine::Webjs, |mock| {
-        mock.emit(SESSION, "message.any", original(mock, bare))
-            .expect("the mock stores the message");
-    })
-    .await;
+    let (app, events, mock, server) = connected_to(&dir, waha_mock::Engine::Webjs, |_| {}).await;
+    let key = SessionKey {
+        server,
+        name: SESSION.to_owned(),
+    };
+    let mut events = after_first_sync(&app, events, &key).await;
+    only_the_mock_has(&mock, bare);
+    assert!(
+        !is_stored(&app, &key, bare).await,
+        "the core never stored it"
+    );
     let id = format!("false_{ENGLISH_CHAT}_{bare}");
     mock.emit(
         SESSION,
@@ -906,11 +1004,14 @@ async fn unread_counts_follow_the_chat_in_view() {
     use crate::unread::UnreadTotals;
 
     let dir = TempDir::new();
-    let (app, mut events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |_| {}).await;
+    let (app, events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |_| {}).await;
     let key = SessionKey {
         server,
         name: SESSION.to_owned(),
     };
+    // Each message comes from the socket first: a page of the first sync
+    // that stored it before would leave it uncounted (spec M3-05b, AC3).
+    let mut events = after_first_sync(&app, events, &key).await;
     let chat = |id: &str| ChatRef {
         session: key.clone(),
         chat_id: id.parse().expect("a chat id"),
