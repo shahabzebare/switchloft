@@ -257,7 +257,9 @@ pub(super) struct Shared {
     /// The task of each session that has work, until it is done.
     tasks: Mutex<Tasks>,
     /// Orders opening gaps with the end of a gap-fill or a first sync, so a
-    /// gap that opens meanwhile is never closed with it.
+    /// gap that opens meanwhile is never closed with it. The end of a first
+    /// sync holds it across ingest's queue (spec M3-07c): nothing that
+    /// ingest's task awaits may take it.
     pub(super) gaps: tokio::sync::Mutex<()>,
     /// What a test runs the next time a trigger comes.
     #[cfg(test)]

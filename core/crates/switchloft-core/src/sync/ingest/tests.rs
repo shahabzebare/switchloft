@@ -1687,6 +1687,106 @@ async fn rest_pages_from_the_mock_are_stored_with_their_origin() {
     assert_eq!(published, returned);
 }
 
+// ---- M3-07c: a write in order with the queue ------------------------------
+
+/// Spec M3-07c, R1: a write in order with the queue runs after the events
+/// queued before it, and sees their rows.
+#[tokio::test]
+async fn a_write_in_order_runs_after_the_events_queued_before_it() {
+    let h = Harness::new().await;
+    h.live(any(text("BEFORE", 100, "before"))).await;
+    let (session, id) = (h.session(), message_id(&format!("false_{CONTACT}_BEFORE")));
+    let saw = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&saw);
+
+    let write = h.ingest.write_in_order(h.session(), move |conn| {
+        let stored = messages::get(conn, &session, &id)?.is_some();
+        *seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(stored);
+        Ok(())
+    });
+    let ran = within("the write", write).await.expect("runs");
+
+    assert!(ran);
+    let saw = *saw.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(saw, Some(true), "the event before it is stored");
+}
+
+/// Spec M3-07c, R1: a write in order with the queue runs before the events
+/// queued after it: it doesn't see their rows. The write is queued first, as
+/// `join!` polls it first and the queue has room; both usually share a
+/// batch.
+#[tokio::test]
+async fn a_write_in_order_runs_before_the_events_queued_after_it() {
+    let h = Harness::new().await;
+    let (session, id) = (h.session(), message_id(&format!("false_{CONTACT}_AFTER")));
+    let saw = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&saw);
+
+    let write = h.ingest.write_in_order(h.session(), move |conn| {
+        let stored = messages::get(conn, &session, &id)?.is_some();
+        *seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(stored);
+        Ok(())
+    });
+    let (ran, ()) = within("the write and the event", async {
+        tokio::join!(write, h.live(any(text("AFTER", 101, "after"))))
+    })
+    .await;
+    h.settle().await;
+
+    assert!(ran.expect("runs"));
+    let saw = *saw.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(saw, Some(false), "the event after it isn't stored yet");
+    let id = format!("false_{CONTACT}_AFTER");
+    assert!(h.message(&id).await.is_some(), "then it is");
+}
+
+/// Spec M3-07c: a write in order that fails is rolled back alone, and its
+/// caller hears of it. The events around it are stored.
+#[tokio::test]
+async fn a_write_in_order_that_fails_is_rolled_back_alone() {
+    let h = Harness::new().await;
+    h.live(any(text("BEFORE", 100, "before"))).await;
+
+    let write = h.ingest.write_in_order(h.session(), |conn| {
+        settings::set(conn, "m3-07c", &json!(true))?;
+        Err(StoreError::NotFound)
+    });
+    let failed = within("the write", write).await;
+    h.live(any(text("AFTER", 101, "after"))).await;
+    h.settle().await;
+
+    assert!(matches!(failed, Err(IngestError::Store(_))), "{failed:?}");
+    let kept = h.read(|conn| settings::get(conn, "m3-07c")).await;
+    assert_eq!(kept, None, "rolled back");
+    for bare in ["BEFORE", "AFTER"] {
+        let id = format!("false_{CONTACT}_{bare}");
+        assert!(h.message(&id).await.is_some(), "{bare}");
+    }
+}
+
+/// Spec M3-07c, with spec M2-03b: a write in order for a session that was
+/// deleted doesn't run, and says so.
+#[tokio::test]
+async fn a_write_in_order_for_a_deleted_session_does_not_run() {
+    let h = Harness::new().await;
+    let key = h.session();
+    h.store
+        .write(move |conn| sessions_repo::mark_deleted(conn, &key, 1))
+        .await
+        .expect("marks it deleted");
+    let called = Arc::new(Mutex::new(false));
+    let call = Arc::clone(&called);
+
+    let write = h.ingest.write_in_order(h.session(), move |_| {
+        *call.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        Ok(())
+    });
+    let ran = within("the write", write).await.expect("answers");
+
+    assert!(!ran);
+    assert!(!*called.lock().unwrap_or_else(PoisonError::into_inner));
+}
+
 // ---- Late events after a Delete (spec M2-03b) ------------------------------
 
 impl Harness {

@@ -9,13 +9,16 @@
 //! starts from nothing, which would be every message the server has. The
 //! same write forgets the messages the first sync stored without counting
 //! them as unread (spec M3-07b): a socket copy that comes from then on is a
-//! duplicate, and counts nothing. A gap-fill that failed on an earlier row,
-//! as on another account's, no longer holds the session (spec M3-06c, R3).
+//! duplicate, and counts nothing. That write is an item in ingest's queue:
+//! every event queued there before it is written first, so a socket copy
+//! that waits in ingest when the first sync ends still takes its mark, and
+//! one queued after it counts nothing (spec M3-07c, R1). A gap-fill that
+//! failed on an earlier row, as on another account's, no longer holds the
+//! session (spec M3-06c, R3).
 //! Where a gap-fill stalled is forgotten as soon as a first sync starts
 //! (spec M3-06c, R1).
 
 use switchloft_store::repo::chats;
-use switchloft_store::repo::sessions;
 use switchloft_store::repo::sync_state::{self, SyncState};
 use switchloft_store::repo::uncounted;
 use waha_api::{ApiError, MessagesQuery, SortOrder};
@@ -101,12 +104,15 @@ impl Shared {
     }
 
     /// Stores the session's `sync_state` row, and forgets the messages the
-    /// first sync didn't count (spec M3-07b), then goes `Live`. Its last
-    /// event is the newest stored message, or `started`, the time the first
-    /// sync started, in Unix seconds, when there is none. When its socket
-    /// dropped during the first sync, the row has a gap open from the newest
-    /// message stored before the drop, and a gap-fill follows. Otherwise a
-    /// resync that came meanwhile has nothing more to bring.
+    /// first sync didn't count (spec M3-07b), then goes `Live`. The write is
+    /// an item in ingest's queue: what was queued there before it is written
+    /// first, as during the first sync, and what is queued after it is
+    /// written after it (spec M3-07c, R1). Its last event is the newest
+    /// stored message, or `started`, the time the first sync started, in
+    /// Unix seconds, when there is none. When its socket dropped during the
+    /// first sync, the row has a gap open from the newest message stored
+    /// before the drop, and a gap-fill follows. Otherwise a resync that came
+    /// meanwhile has nothing more to bring.
     ///
     /// No gap-fill failed on the new row: a gap-fill that failed on the
     /// session's row before, as on another account's, holds the session no
@@ -125,12 +131,10 @@ impl Shared {
         let cursor = gap.flatten();
         let key = session.clone();
         let now = unix_s(&*self.clock);
+        // Ingest leaves it out for a session that was deleted meanwhile.
         let stored = self
-            .changes
-            .write(move |conn| {
-                if sessions::is_deleted(conn, &key)? {
-                    return Ok((false, Vec::new()));
-                }
+            .ingest
+            .write_in_order(session.clone(), move |conn| {
                 let state = SyncState {
                     last_event_ts: chats::newest_ts(conn, &key)?.or(Some(started)),
                     last_overview_at: Some(now),
@@ -139,7 +143,7 @@ impl Shared {
                 };
                 sync_state::upsert(conn, &state)?;
                 uncounted::forget(conn, &state.session)?;
-                Ok((true, Vec::new()))
+                Ok(())
             })
             .await?;
         if !stored {

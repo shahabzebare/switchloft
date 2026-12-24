@@ -41,6 +41,11 @@
 //! [`Ingested`]. A chat that a hook changed, such as by counting a message
 //! that changed nothing itself (#229), is in the `ChatsUpsert` too.
 //!
+//! **A caller's write** can go through the queue too
+//! ([`Ingest::write_in_order`]): it runs in a batch's transaction, in a
+//! savepoint, after every event and page queued before it and before every
+//! one queued after. The end of a first sync is one (spec M3-07c, R1).
+//!
 //! **Patches whose message isn't stored** wait for it. For an edit, a revoke
 //! or a reaction, the task also asks the session's server for the message
 //! once per bare id, and stores what comes as a page of
@@ -70,6 +75,7 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::json;
@@ -110,8 +116,8 @@ pub const WINDOW: Duration = Duration::from_millis(16);
 /// of its messages, and is never split.
 pub const MAX_MESSAGES: usize = 500;
 
-/// How many items may wait for the task. With more, [`Ingest::event`] and
-/// [`Ingest::page`] wait too.
+/// How many items may wait for the task. With more, [`Ingest::event`],
+/// [`Ingest::page`] and [`Ingest::write_in_order`] wait too.
 const QUEUE_CAPACITY: usize = 1024;
 
 /// How many [`Ingested`] signals a slow receiver may miss before it lags.
@@ -192,7 +198,7 @@ pub trait TxHook: Send + Sync {
     }
 }
 
-/// Why a page wasn't stored.
+/// Why a page, or a write in order with the queue, wasn't stored.
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum IngestError {
@@ -283,7 +289,8 @@ impl Ingest {
 
     /// Holds the task's next batch, once it is cut, before its write: until
     /// `release` fires or is dropped, or another item is queued, which then
-    /// goes in the batch after it. `held` fires once the batch is held.
+    /// goes in the batch after it. `held` fires once the batch is held. A
+    /// hold that no batch used yet is replaced, and its `held` then errs.
     #[cfg(test)]
     pub(crate) fn hold_next_batch(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (held, is_held) = oneshot::channel();
@@ -389,6 +396,50 @@ impl Ingest {
         let _ = self.queue.send(Item { work, reply: None }).await;
     }
 
+    /// Runs `write` in a batch's transaction, in order with the queue: after
+    /// every event and page queued before it, and before every one queued
+    /// after (spec M3-07c, R1). Returns whether it ran: not for a session
+    /// that was deleted meanwhile, as for a page (spec M2-03b). Once queued,
+    /// it runs even when the caller stops waiting. The UI hears nothing of
+    /// it.
+    ///
+    /// `write` must not panic, which would fail the whole batch, nor change
+    /// a session's deleted mark or account: the batch reads each once. Never
+    /// call it from ingest's task or a hook, which would wait for itself.
+    ///
+    /// # Errors
+    ///
+    /// [`IngestError`]. Nothing of it is stored then.
+    pub(crate) async fn write_in_order(
+        &self,
+        session: SessionKey,
+        write: impl FnOnce(&WriteConn<'_>) -> Result<(), StoreError> + Send + Sync + 'static,
+    ) -> Result<bool, IngestError> {
+        let ran = Arc::new(AtomicBool::new(false));
+        let work = Work {
+            session,
+            // Never read outside `What::Messages`.
+            origin: Origin::Initial,
+            account: None,
+            what: What::Write {
+                write: Box::new(write),
+                ran: Arc::clone(&ran),
+            },
+        };
+        let (reply, answer) = oneshot::channel();
+        let item = Item {
+            work,
+            reply: Some(reply),
+        };
+        self.queue
+            .send(item)
+            .await
+            .map_err(|_| IngestError::Stopped)?;
+        answer.await.unwrap_or(Err(IngestError::Stopped))?;
+        // Set in the transaction, which is committed once the answer is Ok.
+        Ok(ran.load(Ordering::Acquire))
+    }
+
     /// Stores a page of messages from REST, and returns the rows that are new
     /// or changed once it is committed. A message without an id that can name
     /// it is left out; an empty page waits for what was queued before it.
@@ -438,16 +489,16 @@ fn engine_of(engine: Option<Engine>, environment: Option<&WahaEnvironment>) -> E
 
 // ---- What is queued ------------------------------------------------------------
 
-/// What [`Ingest::page`] waits for.
+/// What [`Ingest::page`] and [`Ingest::write_in_order`] wait for.
 type Reply = oneshot::Sender<Result<Vec<Ingested>, IngestError>>;
 
-/// One event or page, and who waits for it.
+/// One event, page or write, and who waits for it.
 struct Item {
     work: Work,
     reply: Option<Reply>,
 }
 
-/// One event or page, read and ready for the writer.
+/// One event, page or write, read and ready for the writer.
 struct Work {
     session: SessionKey,
     origin: Origin,
@@ -461,7 +512,7 @@ impl Work {
     fn size(&self) -> usize {
         match &self.what {
             What::Messages(messages) => messages.len().max(1),
-            What::Group { .. } | What::Patch { .. } => 1,
+            What::Group { .. } | What::Patch { .. } | What::Write { .. } => 1,
         }
     }
 }
@@ -473,7 +524,17 @@ enum What {
     Group { id: ChatId, subject: Option<String> },
     /// A change to a stored message, from a server of `engine`.
     Patch { patch: Patch, engine: Engine },
+    /// A caller's write ([`Ingest::write_in_order`]), and where to say that
+    /// it ran.
+    Write {
+        write: OrderedWrite,
+        ran: Arc<AtomicBool>,
+    },
 }
+
+/// A caller's write that runs in order with the queue. `Sync`, as a batch
+/// is borrowed across an await before its write.
+type OrderedWrite = Box<dyn FnOnce(&WriteConn<'_>) -> Result<(), StoreError> + Send + Sync>;
 
 /// A message that patches wait for, to ask the session's server for once
 /// the batch's write is done (spec M3-05, R9).
@@ -912,13 +973,13 @@ impl Worker {
 
 // ---- The write -----------------------------------------------------------------
 
-/// What one event or page stored.
+/// What one event, page or write stored.
 type Stored = Result<Vec<Ingested>, StoreError>;
 
-/// Stores a batch, each event or page in a savepoint of its own, and returns
-/// what each stored, with the UI's events: the batch's own, then the hooks'
-/// ([`TxHook::after_batch`]). What the waiting patches did in a savepoint
-/// that is rolled back is undone with it. When the whole write fails,
+/// Stores a batch, each event, page or write in a savepoint of its own, and
+/// returns what each stored, with the UI's events: the batch's own, then the
+/// hooks' ([`TxHook::after_batch`]). What the waiting patches did in a
+/// savepoint that is rolled back is undone with it. When the whole write fails,
 /// [`Worker::ingest`] undoes what they did in all of it.
 fn write_batch(
     conn: &WriteConn<'_>,
@@ -1064,6 +1125,11 @@ impl Batch {
             }
             What::Patch { patch, engine } => {
                 store_patch(conn, session, patch, engine, pending, touched)?;
+                Ok(Vec::new())
+            }
+            What::Write { write, ran } => {
+                write(conn)?;
+                ran.store(true, Ordering::Release);
                 Ok(Vec::new())
             }
         }

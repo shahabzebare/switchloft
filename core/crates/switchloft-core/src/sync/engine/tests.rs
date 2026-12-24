@@ -2017,10 +2017,12 @@ async fn a_mark_outlives_a_first_sync_that_fails_partway() {
 
 /// Spec M3-07c, AC1 (R1, R2): the first sync's pages stored a message, and
 /// marked it for its socket copy. The copy reaches ingest after the last
-/// page's batch was cut, and waits there, held, while the first sync's end
-/// is written. Ingest received it before the end, so it counts the message
+/// page's batch was cut, and waits there, held, until the first sync ends.
+/// Ingest received it before the end, so it counts the message
 /// once, and the UI hears of the chat and the session's totals with it.
-/// AC2: a socket copy that reaches ingest after the end counts nothing.
+/// (Before M3-07c the end was written past the held copy; now it is queued
+/// behind it, which lets the hold go.) AC2: a socket copy that reaches ingest
+/// after the end counts nothing.
 #[tokio::test]
 async fn a_socket_copy_waiting_in_ingest_when_the_first_sync_ends_counts_once() {
     let mut h = Harness::start(MockConfig::default()).await;
@@ -2043,7 +2045,8 @@ async fn a_socket_copy_waiting_in_ingest_when_the_first_sync_ends_counts_once() 
     // The premise: a page stored the message without counting it, and the
     // end isn't written yet.
     let stored: BTreeSet<String> = h.ids(NEW_CHAT).await.into_iter().collect();
-    assert!(full_ids(&[during.clone()]).is_subset(&stored), "{stored:?}");
+    let during_id = full_ids(std::slice::from_ref(&during));
+    assert!(during_id.is_subset(&stored), "{stored:?}");
     assert_eq!(h.unread(NEW_CHAT).await, 0, "the first sync's page");
     assert_eq!(h.state().await, None, "the end isn't written yet");
 
@@ -2074,6 +2077,47 @@ async fn a_socket_copy_waiting_in_ingest_when_the_first_sync_ends_counts_once() 
     h.settle().await;
     assert_eq!(h.unread(ENGLISH_CHAT).await, 0, "after the end");
     assert_eq!(h.unread(NEW_CHAT).await, 1, "counted once");
+}
+
+/// Spec M3-07c, R2, with spec M2-03b: a session that its server deleted
+/// while its first sync ran gets no `sync_state` row when the first sync
+/// ends. The end goes through ingest, which leaves out what comes for a
+/// deleted session, as the end's own check did before: a skip, not a
+/// failure. The session goes `Idle`.
+#[tokio::test]
+async fn a_first_sync_whose_session_was_deleted_meanwhile_writes_no_end() {
+    capture_log();
+    let mut h = Harness::start(MockConfig::default()).await;
+    let (paused, is_paused) = oneshot::channel();
+    let go_on = Arc::new(Notify::new());
+    let wait = Arc::clone(&go_on);
+    h.sync.pause_before_end(async move {
+        let _ = paused.send(());
+        wait.notified().await;
+    });
+    h.sync.on_resynced(h.server()).await;
+    within("the last page is stored", is_paused)
+        .await
+        .expect("paused");
+    let key = h.session.clone();
+    h.changes
+        .write(move |conn| {
+            sessions_repo::mark_deleted(conn, &key, CLOCK_START_MS)?;
+            Ok(((), Vec::new()))
+        })
+        .await
+        .expect("marks it deleted");
+
+    go_on.notify_one();
+    h.until(SyncPhase::Idle).await;
+
+    assert_eq!(h.state().await, None, "no end is written");
+    // A failed step logs after `Idle`: wait for the step to end. The test's
+    // runtime is current-thread, so the engine's task logs on this thread;
+    // the store's writer, where ingest skips the write, doesn't.
+    within("the step ends", h.sync.settle()).await;
+    let log = captured_log();
+    assert!(!log.contains("a sync step failed"), "{log}");
 }
 
 // ---- M3-06b: page caps (R1) ----------------------------------------------------
