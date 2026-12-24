@@ -56,8 +56,9 @@
 //! cursor. One that stalled leaves the gap open too, but goes `Live` at
 //! once (spec M3-06c, R1): every gap-fill from that second would stall the
 //! same way, and a session that waited `Idle` for `WORKING` could wait for
-//! the rest of the run. A `WORKING` session hears it again only when its
-//! timelock or capping changes (research receiving, gotcha 25).
+//! the rest of the run: a `WORKING` session hears it again when its
+//! timelock or capping changes (research receiving, gotcha 25), which may
+//! not happen in this run.
 //!
 //! [`Action::GapFillAllMessages`]: crate::caps::Action::GapFillAllMessages
 

@@ -65,7 +65,8 @@ use super::ingest::{Origin, full_id};
 use crate::events::{ChatRef, StoredMessage};
 
 /// The most pages one history call asks WAHA for, but for those that page
-/// through a crowded second. Two are usual: the page the store lacks, then
+/// on past what the store has of a crowded second
+/// ([`MAX_CROWDED_FETCHES`]). Two are usual: the page the store lacks, then
 /// the one before it, so the page doesn't end at the oldest stored message.
 /// Only a backstop: a page that adds nothing to the chat ends the call first.
 pub(super) const MAX_FETCHES: usize = 4;
