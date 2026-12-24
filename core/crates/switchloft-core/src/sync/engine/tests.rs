@@ -5,7 +5,6 @@
 //! are at the end.
 
 use std::collections::{BTreeSet, HashSet};
-use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,6 +38,7 @@ use crate::normalize::Normalizer;
 use crate::sync::gapfill::CROWDED_CALLS;
 use crate::sync::history::{MAX_CROWDED_FETCHES, MAX_FETCHES};
 use crate::sync::remote::Call;
+use crate::test_log::{capture_log, captured_log};
 use crate::unread::ChatCounters;
 
 /// Upper bound for one wait, so a bug fails the test instead of hanging it.
@@ -2844,24 +2844,6 @@ async fn a_first_sync_that_fails_partway_runs_again_from_the_start() {
 
 // ---- M3-06b: logging (R6) --------------------------------------------------------
 
-/// What a test's subscriber writes.
-#[derive(Clone, Default)]
-struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for LogBuffer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 /// R6: history runs outside the session's span, so each of its debug lines
 /// names the session as well as the server: a failed call to WAHA, a page
 /// that adds nothing to the chat, and a call that stops after its last
@@ -2871,15 +2853,7 @@ async fn the_debug_lines_of_history_name_the_session() {
     const SPARSE: &str = "55555550002@c.us";
     const EMPTY: &str = "55555550004@c.us";
     const OTHER: &str = "55555550099@c.us";
-    let log = LogBuffer::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer({
-            let log = log.clone();
-            move || log.clone()
-        })
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    capture_log();
     let mut h = Harness::start(MockConfig::default()).await;
     h.first_sync().await;
     let before_all = START_S - 10 * 180;
@@ -2912,8 +2886,7 @@ async fn the_debug_lines_of_history_name_the_session() {
         assert!(page.incomplete, "{chat}");
     }
 
-    let log = String::from_utf8(log.0.lock().unwrap_or_else(PoisonError::into_inner).clone())
-        .expect("UTF-8");
+    let log = captured_log();
     for message in [
         "older messages were not fetched",
         "a history page stopped after its last fetch",
@@ -3037,15 +3010,7 @@ async fn a_gap_fill_pages_on_through_a_crowded_second_and_goes_live() {
 /// not come again in this run, and the session would stay `Idle` till then.
 #[tokio::test]
 async fn a_gap_fill_stalls_only_at_its_cap_and_goes_live_with_its_gap_open() {
-    let log = LogBuffer::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
-        .with_writer({
-            let log = log.clone();
-            move || log.clone()
-        })
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    capture_log();
     let mut h = Harness::start(MockConfig::default()).await;
     h.first_sync().await;
     let from = h
@@ -3077,8 +3042,7 @@ async fn a_gap_fill_stalls_only_at_its_cap_and_goes_live_with_its_gap_open() {
     expected.extend(all_pages(at, 0, pages));
     assert_eq!(h.probe.asked().split_off(before), expected);
 
-    let log = String::from_utf8(log.0.lock().unwrap_or_else(PoisonError::into_inner).clone())
-        .expect("UTF-8");
+    let log = captured_log();
     let line = log
         .lines()
         .find(|line| line.contains("a gap-fill stalled"))
