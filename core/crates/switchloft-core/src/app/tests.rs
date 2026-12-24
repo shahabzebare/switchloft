@@ -524,6 +524,51 @@ async fn connected_to(
     (app, events, mock, added.id)
 }
 
+/// Returns once the session's first sync is `Live` and no sync task runs,
+/// with the events it read meanwhile put back: the receiver it returns has
+/// them first, in order, then whatever comes after. So the test reads the
+/// first sync's `MessagesUpsert`s after it goes on, as on a machine where
+/// they reach the channel late (spec M3-05b, AC1).
+async fn after_first_sync(
+    app: &App,
+    mut events: mpsc::Receiver<UiEvent>,
+    session: &SessionKey,
+) -> mpsc::Receiver<UiEvent> {
+    use crate::sync::SyncPhase;
+
+    let mut held = Vec::new();
+    within("the first sync", async {
+        loop {
+            let event = events.recv().await.expect("the core runs");
+            let is_live = matches!(&event, UiEvent::SyncProgress {
+                session: synced, chat: None, phase: SyncPhase::Live, ..
+            } if synced == session);
+            held.push(event);
+            if is_live {
+                return;
+            }
+        }
+    })
+    .await;
+    // A gap that a socket opened during the first sync is filled after it,
+    // by the same task.
+    within("the sync's tasks", app.sync().settle()).await;
+    let (replay, replayed) = mpsc::channel(held.len() + 64);
+    for event in held {
+        replay
+            .try_send(event)
+            .expect("the channel has room for each");
+    }
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if replay.send(event).await.is_err() {
+                return;
+            }
+        }
+    });
+    replayed
+}
+
 /// The edit of a message the core never stored: `editedMessageId` is
 /// `bare`, and the edit's own id is the action's.
 fn edit_of(mock: &MockHandle, bare: &str, body: &str) -> Value {
@@ -568,11 +613,16 @@ async fn on_gows_an_uncached_edit_fetches_its_message_once_and_applies() {
 
     let bare = "3EB0UNCACHED01";
     let dir = TempDir::new();
-    let (app, mut events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |mock| {
+    let (app, events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |mock| {
         mock.emit(SESSION, "message.any", original(mock, bare))
             .expect("the mock stores the message");
     })
     .await;
+    let key = SessionKey {
+        server,
+        name: SESSION.to_owned(),
+    };
+    let mut events = after_first_sync(&app, events, &key).await;
     let id = format!("false_{ENGLISH_CHAT}_{bare}");
     mock.emit(
         SESSION,
@@ -605,10 +655,6 @@ async fn on_gows_an_uncached_edit_fetches_its_message_once_and_applies() {
         }
     })
     .await;
-    let key = SessionKey {
-        server,
-        name: SESSION.to_owned(),
-    };
     let (stored, reactions) = app
         .store
         .read(move |conn| {
@@ -791,7 +837,7 @@ async fn on_gows_without_the_bare_id_lookup_an_uncached_edit_makes_no_call() {
 
     let bare = "3EB0UNCACHED05";
     let dir = TempDir::new();
-    let (app, mut events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |mock| {
+    let (app, events, mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |mock| {
         mock.emit(SESSION, "message.any", original(mock, bare))
             .expect("the mock stores the message");
     })
@@ -800,6 +846,7 @@ async fn on_gows_without_the_bare_id_lookup_an_uncached_edit_makes_no_call() {
         server,
         name: SESSION.to_owned(),
     };
+    let mut events = after_first_sync(&app, events, &key).await;
     let (server_facts, session_facts) = app
         .servers()
         .facts(key.clone())
@@ -836,11 +883,16 @@ async fn on_webjs_an_uncached_reaction_fetches_its_message_by_full_id() {
 
     let bare = "3EB0UNCACHED04";
     let dir = TempDir::new();
-    let (app, mut events, mock, _) = connected_to(&dir, waha_mock::Engine::Webjs, |mock| {
+    let (app, events, mock, server) = connected_to(&dir, waha_mock::Engine::Webjs, |mock| {
         mock.emit(SESSION, "message.any", original(mock, bare))
             .expect("the mock stores the message");
     })
     .await;
+    let key = SessionKey {
+        server,
+        name: SESSION.to_owned(),
+    };
+    let mut events = after_first_sync(&app, events, &key).await;
     let id = format!("false_{ENGLISH_CHAT}_{bare}");
     mock.emit(
         SESSION,
