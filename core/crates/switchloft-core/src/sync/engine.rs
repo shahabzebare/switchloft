@@ -297,16 +297,28 @@ pub(super) struct Machine {
     /// `Live` until a gap-fill fills it (spec M3-06b, R4). A first sync
     /// that stores the session's row clears it (spec M3-06c, R3).
     pub(super) gap_failed: bool,
-    /// Where the session's last gap-fill stalled, in this run: the cursor
-    /// it asked from, and the offset of its next page (spec M3-06c, R1).
-    /// The next gap-fill from that cursor starts there. Any other end of a
-    /// gap-fill, and a first sync, drops it.
-    pub(super) stalled: Option<(i64, u32)>,
+    /// Where the session's last gap-fill stalled, in this run (spec
+    /// M3-06c, R1). The next gap-fill from that second goes on there, while
+    /// the second is as it was. Any other end of a gap-fill, and a first
+    /// sync, drops it.
+    pub(super) stalled: Option<Stall>,
     /// The session's newest message time when a gap opened during its first
     /// sync: `Some(None)` when it had none yet.
     pub(super) gap_from: Option<Option<i64>>,
     /// When progress was last told, by the engine's clock.
     told: Option<SystemTime>,
+}
+
+/// Where a gap-fill of every chat stalled (spec M3-06c, R1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Stall {
+    /// The second it stalled on: the cursor its last calls asked from.
+    pub(super) second: i64,
+    /// The offset of its next page.
+    pub(super) next: u32,
+    /// The id of the last message it read, the one at `next - 1`, as WAHA
+    /// sent it.
+    pub(super) last: String,
 }
 
 /// What the store says about a session, for one step.

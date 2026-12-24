@@ -35,7 +35,7 @@ use super::*;
 use crate::app::WindowState;
 use crate::caps::{Learned, MemoryLearnedStore};
 use crate::normalize::Normalizer;
-use crate::sync::gapfill::CROWDED_CALLS;
+use crate::sync::gapfill::{CROWDED_CALLS, Tally};
 use crate::sync::history::{MAX_CROWDED_FETCHES, MAX_FETCHES};
 use crate::sync::remote::Call;
 use crate::test_log::{capture_log, captured_log};
@@ -2262,15 +2262,15 @@ async fn fill_all_stops_at_its_page_cap_and_the_next_call_goes_on_from_its_curso
         .expect("synced");
 
     let asked = h.probe.asked().len();
-    let mut done = 0;
+    let mut tally = Tally::default();
     let first = shared
-        .fill_all(&h.session, &facts, from, 0, &mut done, true)
+        .fill_all(&h.session, &facts, from, 0, &mut tally, true)
         .await
         .expect("fills");
     // The newest message of the first sync again (the bound is
     // inclusive), then 999 of the missed ones.
     assert_eq!(first, Paged::More(START_S + 998));
-    assert_eq!(done, 1_000);
+    assert_eq!(tally.done, 1_000);
     let pages = h.probe.asked().split_off(asked);
     let expected: Vec<Asked> = (0..10)
         .map(|page| Asked::All {
@@ -2287,7 +2287,7 @@ async fn fill_all_stops_at_its_page_cap_and_the_next_call_goes_on_from_its_curso
 
     let asked = h.probe.asked().len();
     let second = shared
-        .fill_all(&h.session, &facts, START_S + 998, 0, &mut done, false)
+        .fill_all(&h.session, &facts, START_S + 998, 0, &mut tally, false)
         .await
         .expect("fills");
     assert_eq!(second, Paged::Done);
