@@ -777,8 +777,8 @@ async fn upserted(
 /// Checks that the core never asks the mock for the message `bare`, which
 /// the mock has and the core never stored: first by the servers' own fetch,
 /// awaited, which is what ingest calls; then end to end, where an edit of
-/// it waits for it and applies when it comes. The message's last row is
-/// how the core stored it (spec M3-05b, R2).
+/// it waits for it and applies when it comes: the last row the events
+/// showed for it (spec M3-05b, R2), and the row the store has, are edited.
 async fn never_asks_for(
     app: &App,
     events: &mut mpsc::Receiver<UiEvent>,
@@ -786,6 +786,7 @@ async fn never_asks_for(
     key: SessionKey,
     bare: &str,
 ) {
+    use switchloft_store::repo::messages;
     use waha_mock::seed::ENGLISH_CHAT;
     use waha_types::MessageId;
 
@@ -798,7 +799,7 @@ async fn never_asks_for(
     let fetched = app
         .servers()
         .downgrade()
-        .message(key, Route::BareId(bare.to_owned()))
+        .message(key.clone(), Route::BareId(bare.to_owned()))
         .await;
     assert!(fetched.is_none(), "the registry says no");
     assert_eq!(asked_for(mock, bare), []);
@@ -828,6 +829,14 @@ async fn never_asks_for(
         .rev()
         .find(|row| row.message.id == id)
         .expect("seen");
+    assert_eq!(stored.message.body.as_deref(), Some("edited on the phone"));
+    // And as the store has it.
+    let stored = app
+        .store
+        .read(move |conn| messages::get(conn, &key, &id))
+        .await
+        .expect("reads")
+        .expect("stored");
     assert_eq!(stored.message.body.as_deref(), Some("edited on the phone"));
 }
 
