@@ -420,7 +420,24 @@ pub(crate) struct Inbox {
     /// What the next older page waits for after its check for a hole,
     /// before its read: a test's race.
     #[cfg(test)]
-    pause_before_read: Mutex<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>,
+    pause_before_read: Pause,
+    /// What the next older page waits for after it read its rows, before it
+    /// checks them for a hole: a test's race.
+    #[cfg(test)]
+    pause_after_read: Pause,
+}
+
+/// What a test makes a page wait for, once.
+#[cfg(test)]
+type Pause = Mutex<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>;
+
+/// Waits for what a test set in `pause`, if it set something.
+#[cfg(test)]
+async fn paused(pause: &Pause) {
+    let pause = lock(pause).take();
+    if let Some(pause) = pause {
+        pause.await;
+    }
 }
 
 /// The head refreshes that run, by chat.
@@ -456,6 +473,16 @@ struct Jump {
     chat: ChatRef,
     id: u64,
     cancelled: watch::Receiver<bool>,
+}
+
+/// What a jump reads of the store in one store call (R5).
+struct JumpRead {
+    /// The chat's first stored message at or after the jump's time.
+    found: Option<StoredMessage>,
+    /// The chat's oldest stored message.
+    oldest: Option<MessageCursor>,
+    /// Whether the chat's history reached its start.
+    at_start: bool,
 }
 
 /// How far one jump paged (R5): the messages so far, and when that was last
@@ -524,6 +551,8 @@ impl Inbox {
             jumps: Arc::default(),
             #[cfg(test)]
             pause_before_read: Mutex::default(),
+            #[cfg(test)]
+            pause_after_read: Mutex::default(),
         }
     }
 
@@ -573,10 +602,11 @@ impl Inbox {
     /// to show. When a head refresh stopped short, a page from above where
     /// it stopped that the store can't fill above the hole first lets that
     /// refresh finish, so it doesn't page across the hole. The rows are
-    /// checked again once read: a refresh that runs meanwhile, such as the
-    /// one this page started, can leave that hole just then, and the page
-    /// then waits for it and reads again. A page waits for one refresh at
-    /// most: when it fails, the page has what the store has.
+    /// checked again once read, with where the refresh goes on, read in
+    /// the same store call: a refresh that runs meanwhile, such as the one
+    /// this page started, can leave that hole just then, and the page then
+    /// waits for it and reads again. A page waits for one refresh at most:
+    /// when it fails, the page has what the store has.
     /// [`Direction::Newer`] reads the store only: what is newer comes from
     /// the head refresh and the socket. A newer page from under that hole
     /// that would reach above it lets the refresh finish first too, and
@@ -611,18 +641,22 @@ impl Inbox {
                     waited = true;
                 }
                 #[cfg(test)]
-                {
-                    let pause = lock(&self.pause_before_read).take();
-                    if let Some(pause) = pause {
-                        pause.await;
-                    }
-                }
+                paused(&self.pause_before_read).await;
                 let mut page = self.sync.history_page(chat.clone(), cursor, limit).await?;
+                #[cfg(test)]
+                paused(&self.pause_after_read).await;
                 // A refresh that runs can have stored a page above the
                 // stored messages since the check, and left the hole under
-                // it: the rows tell. The newest page starts above them all.
+                // it: the rows tell, with the head cursor read right after
+                // them in the same store call (spec M3-08b, R1). Read after
+                // the page's await, a refresh that ended in between would
+                // hide the hole the rows cross. Each statement still has
+                // its own read transaction, so a refresh that ends between
+                // the two can hide it yet, as in `newer_rows` and `around`:
+                // a much smaller window. The newest page starts above them
+                // all.
                 let from = cursor.map_or(i64::MAX, |cursor| cursor.ts);
-                if !waited && spans_hole(self.head(&chat).await?, Some(from), &page.messages) {
+                if !waited && spans_hole(page.head, Some(from), &page.messages) {
                     self.head_over(&chat).await;
                     page = self.sync.history_page(chat.clone(), cursor, limit).await?;
                 }
@@ -675,7 +709,9 @@ impl Inbox {
     /// messages at a time, telling how far it got, until the store reaches
     /// `ts` or the history starts. History stays contiguous: no island is
     /// fetched around the date. When a page brings nothing more, as when
-    /// WAHA can't be reached, it answers with what the store has.
+    /// WAHA can't be reached, it answers with what the store has then: when
+    /// something else stored older messages meanwhile, such as the head
+    /// refresh of a chat with nothing stored, it pages on from them.
     ///
     /// A newer call for the same chat cancels this one: it returns
     /// [`InboxError::Cancelled`].
@@ -748,6 +784,13 @@ impl Inbox {
         *lock(&self.pause_before_read) = Some(Box::pin(pause));
     }
 
+    /// Makes the next older page wait for `pause` after it read its rows,
+    /// before it checks them for a hole.
+    #[cfg(test)]
+    pub(crate) fn pause_after_read(&self, pause: impl Future<Output = ()> + Send + 'static) {
+        *lock(&self.pause_after_read) = Some(Box::pin(pause));
+    }
+
     /// Returns once no head refresh of `chat` runs.
     #[cfg(test)]
     pub(crate) async fn head_settled(&self, chat: &ChatRef) {
@@ -770,16 +813,13 @@ impl Inbox {
         progress: &mut JumpProgress,
     ) -> Result<Option<MessageRef>, InboxError> {
         self.settle_head(chat, ts).await?;
+        let mut read = self.jump_read(chat, ts).await?;
         let found = loop {
-            let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
-            let read = self.changes.store.read(move |conn| {
-                Ok((
-                    messages::at_or_after(conn, &session, &chat_id, ts)?,
-                    messages::oldest(conn, &session, &chat_id)?,
-                    chats::history_start_reached(conn, &session, &chat_id)?,
-                ))
-            });
-            let (found, oldest, at_start) = read.await?;
+            let JumpRead {
+                found,
+                oldest,
+                at_start,
+            } = read;
             if at_start || oldest.is_some_and(|oldest| oldest.ts <= ts) {
                 break found;
             }
@@ -787,10 +827,20 @@ impl Inbox {
                 .sync
                 .history_page(chat.clone(), oldest, JUMP_PAGE)
                 .await?;
+            // What the store has now: the page's rows were read before its
+            // request, and something else may have stored the chat's
+            // messages since, such as its head refresh (spec M3-08b, R3).
+            read = self.jump_read(chat, ts).await?;
             if page.messages.is_empty() && !page.at_start {
-                // Nothing older came: WAHA failed, or the session can't
-                // serve chats. The store's answer is the best there is.
-                break found;
+                if read.oldest == oldest {
+                    // Nothing older came: WAHA failed, or the session can't
+                    // serve chats. The store's answer is the best there is.
+                    break read.found;
+                }
+                // Others stored older messages meanwhile, as the head
+                // refresh of a chat with nothing stored does: the request
+                // brought what they did. Page on from them.
+                continue;
             }
             progress.done += page.messages.len();
             self.sync
@@ -801,6 +851,22 @@ impl Inbox {
             session: chat.session.clone(),
             id: row.message.id,
         }))
+    }
+
+    /// What a jump to `ts` reads of the store in one store call: see
+    /// [`JumpRead`].
+    async fn jump_read(&self, chat: &ChatRef, ts: i64) -> Result<JumpRead, StoreError> {
+        let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
+        self.changes
+            .store
+            .read(move |conn| {
+                Ok(JumpRead {
+                    found: messages::at_or_after(conn, &session, &chat_id, ts)?,
+                    oldest: messages::oldest(conn, &session, &chat_id)?,
+                    at_start: chats::history_start_reached(conn, &session, &chat_id)?,
+                })
+            })
+            .await
     }
 
     /// Takes the place of the chat's running jump, and cancels it.

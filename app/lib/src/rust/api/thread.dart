@@ -15,9 +15,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 /// first. `limit` is 1 to 500.
 ///
 /// # Errors
-/// `InvalidInput` for a chat or cursor that isn't one, `NotFound` for a
-/// session that isn't stored, and `Store`. A server that can't be reached
-/// is no error: the page has what is stored.
+/// `InvalidInput` for a chat or cursor that isn't one, or a cursor of
+/// another chat (or of this chat named another way: see [`Cursor`]),
+/// `NotFound` for a session that isn't stored, and `Store`. A
+/// server that can't be reached is no error: the page has what is stored.
 Future<MessagePage> messages({
   required ChatRef chat,
   Cursor? cursor,

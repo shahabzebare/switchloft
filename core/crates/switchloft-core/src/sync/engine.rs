@@ -51,7 +51,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use switchloft_store::repo::aliases;
-use switchloft_store::repo::chats::{self, Chat};
+use switchloft_store::repo::chats::{self, Chat, HeadCursor};
 use switchloft_store::repo::messages::MessageCursor;
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions::{self, Session};
@@ -145,6 +145,11 @@ pub struct HistoryPage {
     /// nothing to the chat, or four pages didn't fill it. The page has what
     /// the store has.
     pub incomplete: bool,
+    /// Where the chat's head refresh goes on, read with the messages
+    /// ([`chats::head_cursor`]): while it is `Some`, the store has a hole
+    /// under the newest pages, which a page with messages on both sides of
+    /// it crosses (spec M3-08b, R1).
+    pub(crate) head: Option<HeadCursor>,
 }
 
 /// Why a sync step or a history call didn't finish.

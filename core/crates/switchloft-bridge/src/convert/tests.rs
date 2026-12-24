@@ -506,6 +506,7 @@ fn an_id_from_dart_that_is_not_one_is_invalid_input() {
 
 // ---- The inbox and its threads (spec M3-08) -----------------------------------------
 
+use proptest::prelude::*;
 use switchloft_core::inbox::{
     ChatKind, ChatRow, MediaInfo, MediaState, MessagePk, MessageView, Person, Preview, Quoted,
     ReactionCount,
@@ -546,6 +547,14 @@ fn chat_row() -> ChatRow {
         unread_mentions: 1,
         archived: true,
         muted: true,
+    }
+}
+
+/// The chat of [`message_view`].
+fn thread() -> core::ChatRef {
+    core::ChatRef {
+        session: key(),
+        chat_id: ChatId::parse("120363000000000001@g.us").expect("an id"),
     }
 }
 
@@ -657,11 +666,14 @@ fn a_message_keeps_every_field() {
         ts: 1_767_139_200,
         pk: MessagePk::new(pk),
     };
-    let page = message_page(inbox::MessagePage {
-        items: vec![message_view()],
-        older: Some(cursor(42)),
-        newer: None,
-    });
+    let page = message_page(
+        inbox::MessagePage {
+            items: vec![message_view()],
+            older: Some(cursor(42)),
+            newer: None,
+        },
+        &thread(),
+    );
     let person = |id: &str, name: &str| PersonDto {
         id: id.to_owned(),
         display_name: name.to_owned(),
@@ -714,7 +726,8 @@ fn a_message_keeps_every_field() {
         }]
     );
     assert_eq!(page.newer, None);
-    assert_eq!(page.older.map(message_cursor), Some(Ok(cursor(42))));
+    let older = page.older.map(|older| message_cursor(older, &thread()));
+    assert_eq!(older, Some(Ok(cursor(42))));
 }
 
 /// The kinds, ticks, chat kinds, media states and directions have their
@@ -781,7 +794,8 @@ fn a_cursor_comes_back_as_it_went() {
             ts,
             pk: MessagePk::new(pk),
         };
-        assert_eq!(message_cursor(message_cursor_dto(message)), Ok(message));
+        let dto = message_cursor_dto(message, &thread());
+        assert_eq!(message_cursor(dto, &thread()), Ok(message));
     }
 }
 
@@ -794,10 +808,13 @@ fn a_cursor_that_is_not_one_is_invalid_input() {
         last_ts: 1,
         pk: ChatPk::new(2),
     });
-    let message = message_cursor_dto(MessageCursor {
-        ts: 1,
-        pk: MessagePk::new(2),
-    });
+    let message = message_cursor_dto(
+        MessageCursor {
+            ts: 1,
+            pk: MessagePk::new(2),
+        },
+        &thread(),
+    );
     assert_ne!(chat.value, message.value);
     let text = |value: &str| Cursor {
         value: value.to_owned(),
@@ -813,9 +830,212 @@ fn a_cursor_that_is_not_one_is_invalid_input() {
         let error = chat_cursor(bad.clone()).expect_err("not a chat cursor");
         assert_eq!(error.code, ErrorCode::InvalidInput, "{bad:?}");
     }
-    for bad in [text("m1:1:x"), text("m2:1:2"), chat] {
-        let error = message_cursor(bad.clone()).expect_err("not a message cursor");
+    // `m1:` is the format before a cursor named its chat (spec M3-08b, R2).
+    let scope = chat_scope(&thread());
+    for bad in [
+        text(""),
+        text("m1:1:x"),
+        text("m1:1:2"),
+        text("m2:1:2"),
+        text("m2:1:2:"),
+        text(&format!("m2:x:2:{scope}")),
+        text(&format!("m2::2:{scope}")),
+        text(&format!("m2:1::{scope}")),
+        chat,
+    ] {
+        let error = message_cursor(bad.clone(), &thread()).expect_err("not a message cursor");
         assert_eq!(error.code, ErrorCode::InvalidInput, "{bad:?}");
+    }
+}
+
+/// Spec M3-08b, AC2 (R2): a thread cursor names its chat. With another
+/// chat, the same chat of another session, or of another server, it is
+/// `InvalidInput`, like a cursor of the wrong kind. With its own chat it
+/// comes back as it went, also when Dart names the chat in another form of
+/// the same id.
+#[test]
+fn a_message_cursor_of_another_chat_is_invalid_input() {
+    let chat = |server: &str, session: &str, id: &str| core::ChatRef {
+        session: SessionKey {
+            server: server.parse().expect("a ULID"),
+            name: session.to_owned(),
+        },
+        chat_id: ChatId::parse(id).expect("an id"),
+    };
+    let mine = chat(SERVER, "default", "15550001111@c.us");
+    let at = MessageCursor {
+        ts: 1_767_139_200,
+        pk: MessagePk::new(42),
+    };
+    let cursor = message_cursor_dto(at, &mine);
+    assert_eq!(message_cursor(cursor.clone(), &mine), Ok(at));
+    let same = chat(SERVER, "default", "15550001111@s.whatsapp.net");
+    assert_eq!(message_cursor(cursor.clone(), &same), Ok(at));
+
+    for other in [
+        chat(SERVER, "default", "15550002222@c.us"),
+        chat(SERVER, "default", "15550001111@lid"),
+        chat(SERVER, "work", "15550001111@c.us"),
+        chat("01JD2V6Q9ZKX3Y8B5N7M4P1R0V", "default", "15550001111@c.us"),
+    ] {
+        let error = message_cursor(cursor.clone(), &other).expect_err("of another chat");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{other:?}");
+        assert!(!error.message.contains("15550001111"), "{error:?}");
+    }
+}
+
+/// Spec M3-08b, R2: where a device's `:` in a chat id meets a `:` in a
+/// session name, two chats still have different cursors. The chat id comes
+/// before the session name in the text for this: the other way round, both
+/// of these would be `x:1:2@lid`.
+#[test]
+fn a_device_and_a_session_name_never_run_together() {
+    let chat = |name: &str, id: &str| core::ChatRef {
+        session: SessionKey {
+            server: SERVER.parse().expect("a ULID"),
+            name: name.to_owned(),
+        },
+        chat_id: ChatId::parse(id).expect("an id"),
+    };
+    let (one, two) = (chat("x", "1:2@lid"), chat("x:1", "2@lid"));
+    assert_ne!(chat_scope(&one), chat_scope(&two));
+    let at = MessageCursor {
+        ts: 1,
+        pk: MessagePk::new(2),
+    };
+    let error = message_cursor(message_cursor_dto(at, &one), &two).expect_err("another chat");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+}
+
+/// A chat of a session, from few letters, so that two chats often share
+/// parts: a user part that can hold `:`, as a device's does, and a session
+/// name that can hold `:` and `@`.
+fn arb_chat() -> impl Strategy<Value = core::ChatRef> {
+    let server = prop_oneof![Just(SERVER), Just("01JD2V6Q9ZKX3Y8B5N7M4P1R0V")];
+    let suffix = prop_oneof![
+        Just("c.us"),
+        Just("s.whatsapp.net"),
+        Just("lid"),
+        Just("g.us")
+    ];
+    (server, "[0-9:]{1,4}", suffix, "[0-9a-z:@.]{0,5}").prop_map(|(server, user, suffix, name)| {
+        core::ChatRef {
+            session: SessionKey {
+                server: server.parse().expect("a ULID"),
+                name,
+            },
+            chat_id: ChatId::parse(&format!("{user}@{suffix}")).expect("an id"),
+        }
+    })
+}
+
+/// A chat, and one that differs from it in one part only, or in both its
+/// chat id and its session name, where the text between them could move.
+fn arb_neighbours() -> impl Strategy<Value = (core::ChatRef, core::ChatRef)> {
+    (arb_chat(), arb_chat(), 0..4_u8).prop_map(|(mine, other, part)| {
+        let mut near = mine.clone();
+        match part {
+            0 => near.session.server = other.session.server,
+            1 => near.session.name = other.session.name,
+            2 => near.chat_id = other.chat_id,
+            _ => {
+                near.session.name = other.session.name;
+                near.chat_id = other.chat_id;
+            }
+        }
+        (mine, near)
+    })
+}
+
+/// Two chats whose user part and session name, joined by `:`, are one text
+/// split at another `:`: the session `n` with the chat `a:b@s`, and the
+/// session `n:a` with the chat `b@s`, either way round. Put the session
+/// name before the chat id, and both would be `<server>:n:a:b@s`.
+fn arb_shifted() -> impl Strategy<Value = (core::ChatRef, core::ChatRef)> {
+    let suffix = prop_oneof![Just("c.us"), Just("lid"), Just("g.us")];
+    (
+        "[0-9:]{1,2}",
+        "[0-9]{1,2}",
+        "[0-9a-z:@.]{0,3}",
+        suffix,
+        any::<bool>(),
+    )
+        .prop_map(|(a, b, n, suffix, swap)| {
+            let chat = |name: String, id: String| core::ChatRef {
+                session: SessionKey {
+                    server: SERVER.parse().expect("a ULID"),
+                    name,
+                },
+                chat_id: ChatId::parse(&id).expect("an id"),
+            };
+            let one = chat(n.clone(), format!("{a}:{b}@{suffix}"));
+            let two = chat(format!("{n}:{a}"), format!("{b}@{suffix}"));
+            if swap { (two, one) } else { (one, two) }
+        })
+}
+
+proptest! {
+    /// Spec M3-08b, R2: any text sent back as a thread cursor is a cursor or
+    /// `InvalidInput`, never a panic.
+    #[test]
+    fn any_text_is_a_thread_cursor_or_invalid_input(
+        text in "\\PC{0,40}|m2:-?[0-9]{0,3}:[0-9]{0,3}:[0-9A-Z]{0,26}:\\PC{0,20}",
+        chat in arb_chat(),
+    ) {
+        if let Err(error) = message_cursor(Cursor { value: text }, &chat) {
+            prop_assert_eq!(error.code, ErrorCode::InvalidInput);
+        }
+    }
+
+    /// Spec M3-08b, R2: text with this chat's scope is a cursor only when
+    /// both numbers parse and nothing follows the scope.
+    #[test]
+    fn a_cursor_with_its_chats_scope_is_taken_only_whole(
+        ts in "-?[0-9]{0,3}",
+        pk in "-?[0-9]{0,3}",
+        tail in prop_oneof![Just(String::new()), "\\PC{1,10}"],
+        chat in arb_chat(),
+    ) {
+        let text = format!("m2:{ts}:{pk}:{}{tail}", chat_scope(&chat));
+        let whole = tail.is_empty() && ts.parse::<i64>().is_ok() && pk.parse::<i64>().is_ok();
+        let result = message_cursor(Cursor { value: text }, &chat);
+        if whole {
+            let at = MessageCursor {
+                ts: ts.parse().expect("parsed above"),
+                pk: MessagePk::new(pk.parse().expect("parsed above")),
+            };
+            prop_assert_eq!(result, Ok(at));
+        } else {
+            prop_assert_eq!(result.map_err(|error| error.code), Err(ErrorCode::InvalidInput));
+        }
+    }
+
+    /// Spec M3-08b, R2: a thread cursor comes back as it went with its own
+    /// chat, and is `InvalidInput` with any other, whose id the error
+    /// doesn't repeat. The other chat differs in one part, in both its chat
+    /// id and its session name, or is the same text split at another `:`
+    /// ([`arb_shifted`]). So no two chats share a cursor's text, even when a
+    /// user part holds `:` and a session name holds `:` and `@`.
+    #[test]
+    fn a_thread_cursor_is_for_its_own_chat_only(
+        ts in any::<i64>(),
+        pk in any::<i64>(),
+        (mine, other) in prop_oneof![arb_neighbours(), arb_shifted()],
+    ) {
+        let at = MessageCursor { ts, pk: MessagePk::new(pk) };
+        let cursor = message_cursor_dto(at, &mine);
+        prop_assert_eq!(message_cursor(cursor.clone(), &mine), Ok(at));
+        if other != mine {
+            let result = message_cursor(cursor, &other);
+            prop_assert!(
+                matches!(
+                    &result,
+                    Err(error) if error.code == ErrorCode::InvalidInput && !error.message.contains('@')
+                ),
+                "{:?}",
+                result
+            );
+        }
     }
 }
 
@@ -970,11 +1190,14 @@ fn nothing_that_goes_to_dart_has_a_field_for_a_key() {
             items: vec![chat_row()],
             next: None,
         })),
-        json_of(&message_page(inbox::MessagePage {
-            items: vec![message_view()],
-            older: None,
-            newer: None,
-        })),
+        json_of(&message_page(
+            inbox::MessagePage {
+                items: vec![message_view()],
+                older: None,
+                newer: None,
+            },
+            &thread(),
+        )),
         json_of(&UiEventBatch {
             events: vec![
                 UiEvent::ServerChanged(server(server_view(None))),

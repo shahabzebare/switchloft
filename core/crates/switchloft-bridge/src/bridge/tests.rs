@@ -1116,3 +1116,58 @@ async fn no_inbox_or_thread_dto_holds_the_key_or_a_server_url() {
         assert!(!text.contains(secret), "{secret} reached Dart");
     }
 }
+
+/// Spec M3-08b, AC2 (R2): a thread's cursors are its chat's. Passed with
+/// another chat, either way, one is `InvalidInput`, like a cursor of the
+/// wrong kind. With its own chat it pages on as before.
+#[tokio::test]
+async fn a_cursor_of_another_chat_is_invalid_input() {
+    use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT};
+
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, _stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let chat = |id: &str| ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: id.to_owned(),
+    };
+    let newest = core.messages(chat(ENGLISH_CHAT), None, Direction::Older, 1);
+    let newest = within("the newest page", newest).await.expect("a page");
+    let last = newest.items.last().expect("a message").clone();
+    let msg = MsgRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        msg_id: last.msg_id.clone(),
+    };
+    let around = within("around", core.messages_around(chat(ENGLISH_CHAT), msg, 1))
+        .await
+        .expect("a page");
+    let older = newest.older.clone().expect("an older cursor");
+    let up = around.older.clone().expect("an older cursor");
+
+    for (cursor, direction) in [
+        (older.clone(), Direction::Older),
+        (older.clone(), Direction::Newer),
+        (up, Direction::Newer),
+    ] {
+        let page = core.messages(chat(ARABIC_CHAT), Some(cursor), direction, 5);
+        let error = page.await.expect_err("a cursor of another chat");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{direction:?}");
+    }
+
+    let page = core.messages(chat(ENGLISH_CHAT), Some(older), Direction::Older, 5);
+    let page = within("an older page", page).await.expect("a page");
+    assert!(!page.items.is_empty());
+    assert!(
+        page.items
+            .iter()
+            .all(|item| (item.ts, item.pk) < (last.ts, last.pk)),
+        "older than the newest"
+    );
+    let back = page.newer.clone().expect("a newer cursor");
+    let back = core.messages(chat(ENGLISH_CHAT), Some(back), Direction::Newer, 5);
+    let back = within("a newer page", back).await.expect("a page");
+    assert_eq!(back.items.last().map(|item| item.pk), Some(last.pk));
+}

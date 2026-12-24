@@ -298,3 +298,27 @@ fn every_inbox_error_has_its_code() {
         assert!(!error.message.contains("hunter2"), "{error:?}");
     }
 }
+
+/// Spec M3-08b, AC5 (R4): a store failure inside a sync call, also one that
+/// ingest shares with its whole batch, keeps the store error's cause in the
+/// message, as a store failure of its own does.
+#[test]
+fn a_store_failure_inside_a_sync_call_keeps_its_cause() {
+    use std::sync::Arc;
+
+    use switchloft_core::inbox::InboxError;
+
+    let failed = || StoreError::Io(std::io::Error::other("the disk is full"));
+    let own = BridgeError::from(failed());
+    assert!(own.message.contains("the disk is full"), "{own:?}");
+
+    for error in [
+        BridgeError::from(SyncError::Store(failed())),
+        BridgeError::from(SyncError::Ingest(IngestError::Store(Arc::new(failed())))),
+        BridgeError::from(InboxError::Sync(SyncError::Ingest(IngestError::Store(
+            Arc::new(failed()),
+        )))),
+    ] {
+        assert_eq!(error, own);
+    }
+}
