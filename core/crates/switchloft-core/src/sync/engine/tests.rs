@@ -1916,6 +1916,58 @@ async fn a_message_on_the_socket_before_its_first_sync_page_counts_once() {
     assert_eq!(h.unread(NEW_CHAT).await, 1, "once the session is live");
 }
 
+/// Spec M3-07b, R1 (#231, deviation 2: the first sync runs until the session
+/// has a `sync_state` row): a first sync that fails partway keeps the marks
+/// of what it stored. A socket copy that comes before the retry counts the
+/// message once; a second one, the retry's page copy and a socket copy after
+/// the retry count nothing.
+#[tokio::test]
+async fn a_mark_outlives_a_first_sync_that_fails_partway() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    let during = missed(NEW_CHAT, "DURING", START_S + 20);
+    h.mock
+        .store_messages(SESSION, vec![during.clone()])
+        .expect("stores");
+    let (held, release) = h.probe.hold(Asked::is_chat, 2);
+    h.sync.on_resynced(h.server()).await;
+    within("the second chat is asked for", held)
+        .await
+        .expect("held");
+    assert_eq!(h.message_count(), 1, "the first chat's page is stored");
+    assert_eq!(h.ids(NEW_CHAT).await.len(), 1, "the new chat's page");
+    h.mock
+        .fault("/api/{session}/chats/{chat}/messages", Fault::status(500))
+        .expect("faults");
+    release.notify_one();
+    h.until(SyncPhase::Idle).await;
+    assert_eq!(h.state().await, None, "not synced");
+    assert_eq!(h.unread(NEW_CHAT).await, 0, "the failed first sync's page");
+
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(
+        h.unread(NEW_CHAT).await,
+        1,
+        "its socket copy, before the retry"
+    );
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(
+        h.unread(NEW_CHAT).await,
+        1,
+        "a second socket copy, before the retry"
+    );
+
+    h.sync.on_resynced(h.server()).await;
+    h.until(SyncPhase::Initial).await;
+    h.until(SyncPhase::Live).await;
+    assert!(h.state().await.is_some(), "synced");
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "the retry's page copy");
+    h.live(&during).await;
+    h.settle().await;
+    assert_eq!(h.unread(NEW_CHAT).await, 1, "counted once");
+}
+
 // ---- M3-06b: page caps (R1) ----------------------------------------------------
 
 /// `count` messages in the group, one a second from `from`, newest last.
