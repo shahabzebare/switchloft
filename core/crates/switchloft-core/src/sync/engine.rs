@@ -297,13 +297,14 @@ pub(super) struct Machine {
     /// `Live` until a gap-fill fills it (spec M3-06b, R4). A first sync
     /// that stores the session's row clears it (spec M3-06c, R3).
     pub(super) gap_failed: bool,
-    /// Where the session's last gap-fill stalled, in this run (spec
+    /// Where a gap-fill of the session last stalled, in this run (spec
     /// M3-06c, R1). The next gap-fill from that second goes on there, while
     /// the second is as it was. A gap-fill of every chat takes it as it
-    /// starts, and puts it back when it stalls, or when asking for the
-    /// stall's last page again, or storing it, fails. A gap-fill that fills
-    /// its gap drops it, and so does a first sync; one that fails before it
-    /// asks every chat, or fails chat by chat, leaves it.
+    /// starts. It keeps where it stalls instead, if it stalls again, and
+    /// puts it back when asking for the stall's last page again, or storing
+    /// it, fails, but not on a 404 or 501 to that page. A gap-fill that
+    /// fills its gap drops it, and so does a first sync; one that fails
+    /// before it asks every chat, or fails chat by chat, leaves it.
     pub(super) stalled: Option<Stall>,
     /// The session's newest message time when a gap opened during its first
     /// sync: `Some(None)` when it had none yet.

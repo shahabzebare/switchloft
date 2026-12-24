@@ -61,19 +61,24 @@
 //! that came into the second before that page would never be read, and
 //! more going than that page had would skip some after it; an empty page
 //! after it could close the gap over every later second. So the gap-fill
-//! reads the second from offset 0. While each stalls, the gap-fills of a
-//! run get further through the second; once a page reaches a later second,
-//! the cursor moves past it as usual. Until then a gap-fill brings nothing
+//! reads the second from offset 0. While the second stays as it was, each
+//! gap-fill of a run gets further through it; one that finds it changed
+//! gets only as far as the cap from its first page. Once a page reaches a
+//! later second, the cursor moves past it as usual. Until then a gap-fill brings nothing
 //! after that second; no message is skipped.
 //!
 //! Each gap-fill of every chat takes what is kept as it starts. One from
-//! another cursor drops it. One from that second puts it back only when it
-//! stalls again, or when going on fails: when asking for the stall's last
-//! page again fails, or storing it does, nothing past the stall was read.
+//! another cursor drops it. One from that second keeps where it stalls
+//! instead, if it stalls again, or puts it back when going on fails: when
+//! asking for the stall's last page again fails, or storing it does,
+//! nothing past the stall was read. A 404 or 501 to that page drops it,
+//! though: the `all` chat may be gone, and the next gap-fill starts at the
+//! second's first page, where that may fall back to chat by chat.
 //! A gap-fill that fills its gap drops it, whichever way it filled it; so
 //! does a first sync as it starts, and forgetting the session. A gap-fill
 //! that fails before it asks every chat, as when its gap can't be opened,
-//! or one that fills chat by chat and fails, leaves it as it was. Nothing
+//! or one of a server it fills chat by chat that fails, leaves it as it
+//! was. Nothing
 //! is kept after the app starts again: its first gap-fill reads the second
 //! from offset 0 again up to the cap, and the one after goes on.
 //!
@@ -245,8 +250,18 @@ impl Shared {
                     }
                     Err(error) => {
                         // Nothing past the stall's last page was read: the
-                        // stall still holds.
-                        if let Some(machine) = self.machines().get_mut(session) {
+                        // stall still holds. Unless the `all` chat answered
+                        // 404 or 501: then it may be gone, and the next
+                        // gap-fill starts at the second's first page, where
+                        // that may fall back to chat by chat (spec M3-06b,
+                        // R1).
+                        let gone = matches!(
+                            error,
+                            SyncError::Remote(RemoteError::Api(
+                                ApiError::NotFound { .. } | ApiError::Unsupported { .. }
+                            ))
+                        );
+                        if !gone && let Some(machine) = self.machines().get_mut(session) {
                             machine.stalled = Some(stall);
                         }
                         return Err(error);
@@ -340,8 +355,9 @@ impl Shared {
     /// it stopped at the cap, for the next call to ask from; it is still
     /// `from` when every page was of that second (spec M3-06c, R1). `tally`
     /// counts the messages that came, and keeps the last page that had any.
-    /// Only the `first` call of a gap-fill falls back to chat by chat on a
-    /// 404 or 501 to its first page, from offset 0.
+    /// Only a call with `first` set falls back to chat by chat on a 404 or
+    /// 501 to its first page, from offset 0: one before the `all` chat
+    /// answered any request of the gap-fill.
     pub(super) async fn fill_all(
         &self,
         session: &SessionKey,
