@@ -44,21 +44,36 @@
 //! second, every message of the crowded one is in, and the call after asks
 //! from the later one as usual. A gap-fill makes at most [`CROWDED_CALLS`]
 //! calls from one second. Then it stops ([`SyncError::Stalled`]) and logs it
-//! at warn. The gap stays open at that second: every later gap-fill reads
-//! that second again from offset 0, and stalls again for as long as the
-//! second has more messages than it reads, so a gap-fill brings nothing
-//! after it. No message is skipped.
+//! at warn. The gap stays open at that second, and the session's machine
+//! keeps where the gap-fill stopped, for the run: the cursor it asked from,
+//! and the offset of its next page. The next gap-fill whose cursor is still
+//! that second starts there, its cap counted from there, so each gap-fill
+//! of a run gets further through the second and asks for no page twice.
+//! Once a page reaches a later second, the cursor moves past it as usual.
+//! Until then a gap-fill brings nothing after that second; no message is
+//! skipped. What is kept goes when it no longer applies: the cursor moved,
+//! the gap closed, a gap-fill failed in another way, a first sync ran, or
+//! the session was forgotten. A gap-fill from another cursor ignores it.
+//! Nothing is kept after the app starts again: its first gap-fill reads the
+//! second from offset 0 again up to the cap, and the one after goes on.
+//!
+//! Offsets hold only while the filter stays the same and what arrives
+//! meanwhile comes at the end, as above: within a gap-fill, and for the
+//! second a gap-fill stalled on, across the gap-fills of one run. That also
+//! needs WAHA to keep one second's messages in the same order from one
+//! query to the next, which isn't confirmed yet (#223, open question 7,
+//! waiting on the #207 captures).
 //!
 //! **The end.** A gap-fill that fills its gap closes it and goes `Live`. One
 //! that fails leaves the gap open and goes `Idle` (spec M3-06b, R4), and a
 //! `WORKING` status doesn't make the session `Live` till a gap-fill fills
 //! it: the next gap-fill, after a reconnect or a wake, goes on from the
 //! cursor. One that stalled leaves the gap open too, but goes `Live` at
-//! once (spec M3-06c, R1): every gap-fill from that second would stall the
-//! same way, and a session that waited `Idle` for `WORKING` could wait for
-//! the rest of the run: a `WORKING` session hears it again when its
-//! timelock or capping changes (research receiving, gotcha 25), which may
-//! not happen in this run.
+//! once (spec M3-06c, R1): the next gap-fill goes on where it stopped, and
+//! a session that waited `Idle` for `WORKING` could wait for the rest of
+//! the run: a `WORKING` session hears it again when its timelock or capping
+//! changes (research receiving, gotcha 25), which may not happen in this
+//! run.
 //!
 //! [`Action::GapFillAllMessages`]: crate::caps::Action::GapFillAllMessages
 
@@ -88,7 +103,8 @@ impl Shared {
     /// fill failed or another gap opened meanwhile: then the next gap-fill
     /// goes on from the cursor. One that failed goes `Idle`, not `Live`, and
     /// holds the session there (spec M3-06b, R4). One that stalled goes
-    /// `Live`, its gap open at the second it stalled on (spec M3-06c, R1).
+    /// `Live`, its gap open at the second it stalled on, and the next one
+    /// goes on where it stopped (spec M3-06c, R1).
     pub(super) async fn gap_fill(
         &self,
         session: &SessionKey,
@@ -141,12 +157,16 @@ impl Shared {
             Ok(())
         };
         let ended = filled.and(closed);
-        // Every gap-fill from the second it stalled on would stall the same
-        // way, and `WORKING` may not come again in this run: the session
-        // goes `Live`, its gap open there (spec M3-06c, R1).
+        // The next gap-fill goes on where this one stalled, and `WORKING`
+        // may not come again in this run: the session goes `Live`, its gap
+        // open there (spec M3-06c, R1).
         let stalled = matches!(ended, Err(SyncError::Stalled));
         if let Some(machine) = self.machines().get_mut(session) {
             machine.gap_failed = ended.is_err() && !stalled;
+            // Where a gap-fill stalled is kept only by that stall.
+            if !stalled {
+                machine.stalled = None;
+            }
         }
         let phase = if ended.is_ok() || stalled {
             SyncPhase::Live
@@ -161,18 +181,28 @@ impl Shared {
     /// until its pages are all in, each call from the cursor the last one
     /// left. A call that didn't get past the second it asked from is
     /// followed by one with the same filter, at the next offset, at most
-    /// [`CROWDED_CALLS`] in all (spec M3-06c, R1). The last progress event
-    /// says how many messages came.
+    /// [`CROWDED_CALLS`] in all (spec M3-06c, R1). Then it stops, and the
+    /// session's machine keeps where: the next gap-fill from `from` starts
+    /// there. The last progress event says how many messages came.
     async fn fill_every_chat(
         &self,
         session: &SessionKey,
         facts: &Facts,
         from: i64,
     ) -> Result<(), SyncError> {
-        let (mut from, mut offset, mut done, mut first) = (from, 0, 0, true);
+        // Where the last gap-fill stalled, if it asked from this cursor.
+        let kept = self
+            .machines()
+            .get_mut(session)
+            .and_then(|machine| machine.stalled.take());
+        let start = kept
+            .filter(|(stalled, _)| *stalled == from)
+            .map_or(0, |(_, offset)| offset);
+        let (mut from, mut offset, mut done, mut first) = (from, start, 0, true);
         // The calls so far that asked from `from`.
         let mut calls = 0;
         let cap = self.crowded_calls();
+        let call = PAGES_PER_CALL * ALL_PAGE;
         loop {
             let paged = self
                 .fill_all(session, facts, from, offset, &mut done, first)
@@ -182,8 +212,11 @@ impl Shared {
             match paged {
                 Paged::Done => break,
                 Paged::More(cursor) if cursor > from => (from, offset, calls) = (cursor, 0, 0),
-                Paged::More(_) if calls < cap => offset += PAGES_PER_CALL * ALL_PAGE,
+                Paged::More(_) if calls < cap => offset = offset.saturating_add(call),
                 Paged::More(_) => {
+                    if let Some(machine) = self.machines().get_mut(session) {
+                        machine.stalled = Some((from, offset.saturating_add(call)));
+                    }
                     tracing::warn!(
                         server = %session.server,
                         session = %session.name,
@@ -218,7 +251,7 @@ impl Shared {
         first: bool,
     ) -> Result<Paged<i64>, SyncError> {
         let mut cursor = from;
-        for offset in (0..PAGES_PER_CALL).map(|page| start + page * ALL_PAGE) {
+        for offset in (0..PAGES_PER_CALL).map(|page| start.saturating_add(page * ALL_PAGE)) {
             let page = match self
                 .remote
                 .all_messages(session, from, ALL_PAGE, offset)

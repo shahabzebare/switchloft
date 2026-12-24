@@ -27,9 +27,10 @@
 //! [`PAGES_PER_CALL`] pages and stores each page as it comes, in a batch of
 //! its own. A gap-fill makes as many calls as its gap needs, each from where
 //! the last one stopped, but at most [`CROWDED_CALLS`] within one crowded
-//! second (spec M3-06c, R1); [`SyncEngine::refresh_head`] makes one, and
-//! its next call goes on from there, which the chat's row keeps (schema
-//! v9), so a call that is cancelled or an app that quits leaves no hole.
+//! second, where the next gap-fill of the run goes on (spec M3-06c, R1);
+//! [`SyncEngine::refresh_head`] makes one, and its next call goes on from
+//! there, which the chat's row keeps (schema v9), so a call that is
+//! cancelled or an app that quits leaves no hole.
 //!
 //! **Progress** goes to the UI as [`UiEvent::SyncProgress`]: on every phase
 //! change, and within a phase at most every 250 ms, by the engine's clock
@@ -178,7 +179,8 @@ pub enum SyncError {
     /// A gap-fill's pages didn't get past one second: the most calls it
     /// makes from one second, each of [`PAGES_PER_CALL`] pages, had only
     /// messages of that second (spec M3-06b, R1; spec M3-06c, R1). The gap
-    /// stays open there, and the session goes `Live`.
+    /// stays open there, and the session goes `Live`; the next gap-fill of
+    /// the run goes on where this one stopped.
     #[error("the pages didn't get past one second")]
     Stalled,
 }
@@ -295,6 +297,11 @@ pub(super) struct Machine {
     /// `Live` until a gap-fill fills it (spec M3-06b, R4). A first sync
     /// that stores the session's row clears it (spec M3-06c, R3).
     pub(super) gap_failed: bool,
+    /// Where the session's last gap-fill stalled, in this run: the cursor
+    /// it asked from, and the offset of its next page (spec M3-06c, R1).
+    /// The next gap-fill from that cursor starts there. Any other end of a
+    /// gap-fill, and a first sync, drops it.
+    pub(super) stalled: Option<(i64, u32)>,
     /// The session's newest message time when a gap opened during its first
     /// sync: `Some(None)` when it had none yet.
     pub(super) gap_from: Option<Option<i64>>,
