@@ -148,7 +148,8 @@ proptest! {
     /// under its subpath, with its path and query.
     #[test]
     fn a_loopback_api_link_lands_on_the_base(
-        segment in "[a-zA-Z0-9_.-]{1,20}",
+        // Not `.` or `..`, which a URL takes as a step up.
+        segment in "[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,19}",
         query in proptest::option::of("[a-z]{1,5}=[a-z0-9]{1,8}"),
         port in 1u16..,
         subpath in proptest::option::of("[a-z]{1,8}"),

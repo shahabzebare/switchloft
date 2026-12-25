@@ -41,8 +41,21 @@ pub enum Eager {
 /// Whether media of `kind` and `mime` downloads as soon as it comes, with
 /// `auto_video` the user's setting for video.
 pub fn eager(kind: MediaKind, mime: Option<&str>, auto_video: bool) -> Eager {
-    let _ = (kind, mime, auto_video);
-    Eager::No
+    match kind {
+        MediaKind::Image | MediaKind::Sticker | MediaKind::Voice | MediaKind::Document => {
+            Eager::Capped(EAGER_LIMIT)
+        }
+        // A voice note is `audio/ogg`, whatever the codec says.
+        MediaKind::Audio if is_ogg(mime) => Eager::Capped(EAGER_LIMIT),
+        MediaKind::Video if auto_video => Eager::Uncapped,
+        MediaKind::Audio | MediaKind::Video | MediaKind::Other => Eager::No,
+    }
+}
+
+/// Whether `mime` is `audio/ogg`, in any case, with any parameters.
+fn is_ogg(mime: Option<&str>) -> bool {
+    mime.and_then(|mime| mime.split(';').next())
+        .is_some_and(|essence| essence.trim().eq_ignore_ascii_case("audio/ogg"))
 }
 
 #[cfg(test)]

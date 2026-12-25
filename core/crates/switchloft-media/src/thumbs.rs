@@ -10,8 +10,14 @@
 //!
 //! Everything here blocks: the core runs it in `spawn_blocking`.
 
-use std::io;
-use std::path::Path;
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
+use image::{DynamicImage, ImageEncoder, ImageReader, RgbImage, RgbaImage};
 
 use crate::cache::Variant;
 
@@ -82,8 +88,19 @@ pub fn edge(variant: Variant) -> u32 {
 /// The size of an image of `width` × `height` scaled to `edge` pixels on its
 /// long edge, at least 1 × 1, and never larger than it is.
 pub fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
-    let _ = edge;
-    (width, height)
+    let long = width.max(height);
+    if long <= edge || long == 0 {
+        return (width, height);
+    }
+    let scale = |side: u32| {
+        let scaled = (u64::from(side) * u64::from(edge) + u64::from(long) / 2) / u64::from(long);
+        u32::try_from(scaled).unwrap_or(edge).clamp(1, edge)
+    };
+    if width >= height {
+        (edge, scale(height))
+    } else {
+        (scale(width), edge)
+    }
 }
 
 /// The width and height of the image at `path`, from its header.
@@ -92,8 +109,17 @@ pub fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
 ///
 /// [`ThumbError`] when it can't be read or isn't an image.
 pub fn dimensions(path: &Path) -> Result<(u32, u32), ThumbError> {
-    let _ = path;
-    Err(ThumbError::Decode)
+    reader(path)?
+        .into_dimensions()
+        .map_err(|_| ThumbError::Decode)
+}
+
+/// A reader of the image at `path`, its format told by its content.
+fn reader(path: &Path) -> Result<ImageReader<BufReader<File>>, ThumbError> {
+    let file = File::open(path).map_err(ThumbError::Io)?;
+    ImageReader::new(BufReader::new(file))
+        .with_guessed_format()
+        .map_err(ThumbError::Io)
 }
 
 /// Makes `variant` of the image at `source`, at `dest`: written next to it
@@ -104,8 +130,83 @@ pub fn dimensions(path: &Path) -> Result<(u32, u32), ThumbError> {
 /// [`ThumbError`] when the source can't be read or decoded, or the variant
 /// can't be made or written.
 pub fn make(source: &Path, dest: &Path, variant: Variant) -> Result<Made, ThumbError> {
-    let _ = (source, dest, variant);
-    Err(ThumbError::Decode)
+    let original = reader(source)?.decode().map_err(|_| ThumbError::Decode)?;
+    let (width, height) = (original.width(), original.height());
+    let (to_width, to_height) = fit(width, height, edge(variant));
+    let format = if original.color().has_alpha() {
+        Format::Png
+    } else {
+        Format::Jpeg
+    };
+    // 8 bits per channel: what JPEG takes, and plenty for a small copy.
+    let source_image = match format {
+        Format::Png => DynamicImage::ImageRgba8(original.into_rgba8()),
+        Format::Jpeg => DynamicImage::ImageRgb8(original.into_rgb8()),
+    };
+    let resized = if (to_width, to_height) == (width, height) {
+        source_image
+    } else {
+        let mut target = match format {
+            Format::Png => DynamicImage::ImageRgba8(RgbaImage::new(to_width, to_height)),
+            Format::Jpeg => DynamicImage::ImageRgb8(RgbImage::new(to_width, to_height)),
+        };
+        let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3));
+        Resizer::new()
+            .resize(&source_image, &mut target, &options)
+            .map_err(|_| ThumbError::Encode)?;
+        target
+    };
+    let part = part_path(dest);
+    let written = write(&resized, format, &part).and_then(|()| {
+        std::fs::rename(&part, dest).map_err(ThumbError::Io)?;
+        std::fs::metadata(dest).map_err(ThumbError::Io)
+    });
+    match written {
+        Ok(metadata) => Ok(Made {
+            width,
+            height,
+            format,
+            bytes: metadata.len(),
+        }),
+        Err(error) => {
+            let _ = std::fs::remove_file(&part);
+            Err(error)
+        }
+    }
+}
+
+/// Where a variant is written before it is renamed to `dest`.
+fn part_path(dest: &Path) -> PathBuf {
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    dest.with_file_name(name)
+}
+
+/// Encodes `image` as `format` into a new file at `path`.
+fn write(image: &DynamicImage, format: Format, path: &Path) -> Result<(), ThumbError> {
+    let file = File::create(path).map_err(ThumbError::Io)?;
+    let mut out = BufWriter::new(file);
+    let (width, height) = (image.width(), image.height());
+    let encoded = match format {
+        Format::Jpeg => JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).write_image(
+            image.as_bytes(),
+            width,
+            height,
+            image.color().into(),
+        ),
+        Format::Png => PngEncoder::new(&mut out).write_image(
+            image.as_bytes(),
+            width,
+            height,
+            image.color().into(),
+        ),
+    };
+    encoded.map_err(|_| ThumbError::Encode)?;
+    out.flush().map_err(ThumbError::Io)?;
+    out.into_inner()
+        .map_err(|error| ThumbError::Io(error.into_error()))?
+        .sync_data()
+        .map_err(ThumbError::Io)
 }
 
 #[cfg(test)]

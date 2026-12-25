@@ -15,7 +15,7 @@
 
 use std::fmt;
 
-use url::Url;
+use url::{Host, Url};
 
 /// A media link after the rules.
 #[derive(Clone, PartialEq, Eq)]
@@ -53,11 +53,42 @@ pub enum UrlError {
 /// [`UrlError`] for a link that isn't an absolute `http` or `https` URL.
 pub fn resolve(base: &Url, media_url: &str) -> Result<Resolved, UrlError> {
     let url = Url::parse(media_url).map_err(|_| UrlError::Invalid)?;
-    let _ = base;
-    Ok(Resolved {
-        url,
-        same_origin: false,
-    })
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(UrlError::Scheme);
+    }
+    let url = if is_internal(&url) && url.path().starts_with(API_PREFIX) {
+        on_the_server(base, &url)
+    } else {
+        url
+    };
+    let same_origin = url.origin() == base.origin();
+    Ok(Resolved { url, same_origin })
+}
+
+/// The path prefix of WAHA's own API.
+const API_PREFIX: &str = "/api/";
+
+/// Whether the host is one the app can't reach WAHA by: `localhost`, a
+/// loopback address, `0.0.0.0`, or a name of a single label, as Docker
+/// gives its services.
+fn is_internal(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost") || !name.contains('.'),
+        Some(Host::Ipv4(address)) => address.is_loopback() || address.is_unspecified(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
+
+/// `url`'s path and query on the server at `base`: its scheme, host and
+/// port, under its subpath.
+fn on_the_server(base: &Url, url: &Url) -> Url {
+    let mut moved = base.clone();
+    let subpath = base.path().trim_end_matches('/');
+    moved.set_path(&format!("{subpath}{}", url.path()));
+    moved.set_query(url.query());
+    moved.set_fragment(None);
+    moved
 }
 
 #[cfg(test)]

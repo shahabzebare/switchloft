@@ -12,9 +12,16 @@
 //!
 //! File work goes through `tokio::fs`, off the async threads.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
+
+/// Numbers the temp files of this process.
+static TEMP_FILES: AtomicU64 = AtomicU64::new(0);
 
 /// How many hex digits a [`ContentHash`] has.
 pub const HASH_LEN: usize = 64;
@@ -137,8 +144,34 @@ impl MediaCache {
     ///
     /// [`CacheError::Io`] when the temp file can't be made.
     pub async fn incoming(&self, limit: Option<u64>) -> Result<Incoming, CacheError> {
-        let _ = (self.temp_dir(), limit);
-        Err(CacheError::Io(io::ErrorKind::Unsupported.into()))
+        let dir = self.temp_dir();
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(CacheError::Io)?;
+        loop {
+            let number = TEMP_FILES.fetch_add(1, Ordering::Relaxed);
+            let temp = dir.join(format!("{}-{number}.part", std::process::id()));
+            let opened = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .await;
+            match opened {
+                Ok(file) => {
+                    return Ok(Incoming {
+                        file: Some(file),
+                        temp: Some(temp),
+                        hasher: Sha256::new(),
+                        written: 0,
+                        limit,
+                        cache: self.clone(),
+                    });
+                }
+                // Left by an earlier run with the same process id.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(CacheError::Io(error)),
+            }
+        }
     }
 
     /// Deletes the file with this hash and its variants. A file that is gone
@@ -149,8 +182,24 @@ impl MediaCache {
     /// [`CacheError::Busy`] when the OS won't delete one of them now. The
     /// others are deleted.
     pub async fn remove(&self, hash: &ContentHash) -> Result<(), CacheError> {
-        let _ = hash;
-        Ok(())
+        let mut busy = false;
+        let paths = Variant::ALL
+            .map(|variant| self.variant_path(hash, variant))
+            .into_iter()
+            .chain([self.path(hash)]);
+        for path in paths {
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                // Windows: open in a viewer. Elsewhere: a folder that may not
+                // change. Either way it stays, and the next eviction tries.
+                Err(error) => {
+                    tracing::debug!(hash = hash.short(), kind = ?error.kind(), "a cached file can't be deleted now");
+                    busy = true;
+                }
+            }
+        }
+        if busy { Err(CacheError::Busy) } else { Ok(()) }
     }
 
     /// Deletes what is left in the temp folder, as after a crash. Returns
@@ -160,14 +209,54 @@ impl MediaCache {
     ///
     /// [`CacheError::Io`] when the folder can't be read.
     pub async fn clear_temp(&self) -> Result<usize, CacheError> {
-        Ok(0)
+        let mut entries = match tokio::fs::read_dir(self.temp_dir()).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(CacheError::Io(error)),
+        };
+        let mut cleared = 0;
+        while let Some(entry) = entries.next_entry().await.map_err(CacheError::Io)? {
+            if tokio::fs::remove_file(entry.path()).await.is_ok() {
+                cleared += 1;
+            }
+        }
+        Ok(cleared)
     }
 }
 
 /// A download on its way into the cache: a temp file and the hash of what
 /// was written so far. Dropping it deletes the temp file.
 pub struct Incoming {
+    /// `None` once the download is over.
+    file: Option<tokio::fs::File>,
+    /// `None` once the temp file is renamed or deleted.
+    temp: Option<PathBuf>,
+    hasher: Sha256,
     written: u64,
+    limit: Option<u64>,
+    cache: MediaCache,
+}
+
+impl Drop for Incoming {
+    /// Deletes the temp file of a download that didn't finish. A blocking
+    /// thread does it when there is a runtime, so nothing waits here.
+    fn drop(&mut self) {
+        let Some(temp) = self.temp.take() else {
+            return;
+        };
+        // The file closes first, so Windows lets it go.
+        drop(self.file.take());
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn_blocking(move || {
+                    let _ = std::fs::remove_file(temp);
+                });
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(temp);
+            }
+        }
+    }
 }
 
 impl fmt::Debug for Incoming {
@@ -192,8 +281,32 @@ impl Incoming {
     /// limit: nothing of the chunk is written, and the download is over.
     /// [`CacheError::Io`] when the write fails.
     pub async fn write(&mut self, chunk: &[u8]) -> Result<(), CacheError> {
-        let _ = chunk;
+        let total = self
+            .written
+            .saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        if let Some(limit) = self.limit
+            && total > limit
+        {
+            self.discard().await;
+            return Err(CacheError::TooLarge { limit });
+        }
+        let file = self.file.as_mut().ok_or_else(over)?;
+        file.write_all(chunk).await.map_err(CacheError::Io)?;
+        self.hasher.update(chunk);
+        self.written = total;
         Ok(())
+    }
+
+    /// Closes and deletes the temp file: the download is over.
+    async fn discard(&mut self) {
+        if let Some(mut file) = self.file.take() {
+            // Waits for tokio's write in the background, which holds the
+            // file open.
+            let _ = file.flush().await;
+        }
+        if let Some(temp) = self.temp.take() {
+            let _ = tokio::fs::remove_file(temp).await;
+        }
     }
 
     /// Moves the whole file to its hash's name. When that file is there
@@ -202,9 +315,60 @@ impl Incoming {
     /// # Errors
     ///
     /// [`CacheError::Io`] when the file can't be flushed or moved.
-    pub async fn finish(self) -> Result<Stored, CacheError> {
-        Err(CacheError::Io(io::ErrorKind::Unsupported.into()))
+    pub async fn finish(mut self) -> Result<Stored, CacheError> {
+        let mut file = self.file.take().ok_or_else(over)?;
+        let flushed = async {
+            file.flush().await?;
+            file.sync_data().await
+        };
+        if let Err(error) = flushed.await {
+            // Dropping `self` deletes the temp file.
+            return Err(CacheError::Io(error));
+        }
+        drop(file);
+        let digest = std::mem::take(&mut self.hasher).finalize();
+        let mut hex = String::with_capacity(HASH_LEN);
+        for byte in digest.iter() {
+            // Writing to a String can't fail.
+            let _ = write!(hex, "{byte:02x}");
+        }
+        let hash = ContentHash(hex);
+        let path = self.cache.path(&hash);
+        let temp = self.temp.take().ok_or_else(over)?;
+        let placed = place(&temp, &path).await;
+        if !matches!(placed, Ok(true)) {
+            let _ = tokio::fs::remove_file(&temp).await;
+        }
+        Ok(Stored {
+            new: placed.map_err(CacheError::Io)?,
+            hash,
+            path,
+            bytes: self.written,
+        })
     }
+}
+
+/// Moves `temp` to `path`, unless `path` is there already. Returns whether
+/// it moved it: `false` means the same bytes were there.
+async fn place(temp: &Path, path: &Path) -> io::Result<bool> {
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    if tokio::fs::try_exists(path).await? {
+        return Ok(false);
+    }
+    match tokio::fs::rename(temp, path).await {
+        Ok(()) => Ok(true),
+        // Another download of the same bytes got there first (Windows
+        // doesn't replace a file that is there).
+        Err(_) if tokio::fs::try_exists(path).await.unwrap_or(false) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The error for a download that is over already.
+fn over() -> CacheError {
+    CacheError::Io(io::Error::other("the download is over"))
 }
 
 /// A file in the cache.
