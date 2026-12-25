@@ -998,12 +998,12 @@ pub(crate) fn messages_unreadable(
     config_json: Option<&str>,
 ) -> Option<Unavailable> {
     let session = SessionFacts::from_config_json(config_json);
-    storage_off(server.engine, config_json).or(
+    storage_off(server.engine, config_json).or_else(|| {
         match caps.can(server, Some(&session), Action::ChatsApi) {
             Capability::No(reason) => Some(Unavailable::Capability(reason)),
             Capability::Yes | Capability::Unknown => None,
-        },
-    )
+        }
+    })
 }
 
 /// Whether the session's config turns its store off (R9): NOWEB without

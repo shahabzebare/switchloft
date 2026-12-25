@@ -39,7 +39,10 @@
 //!
 //! **Failed** (R7). A download that fails is remembered in memory for the
 //! rest of the run, with the payload's `media.error`: a restart forgets it,
-//! and [`App::ensure_media`] tries again whenever it is asked.
+//! and [`App::ensure_media`] tries again whenever it is asked. A link found
+//! dead where the session can't ask for a new one is remembered the same
+//! way, as `Unavailable` instead, and clears `Failed`; a later success
+//! clears both. Each change of these comes with the message's patch.
 //!
 //! **What the UI hears** (R10). For an original, the message's
 //! [`UiEvent::MessagePatch`] and then [`UiEvent::MediaReady`]; for a
@@ -217,17 +220,19 @@ impl From<CacheError> for MediaError {
 /// A message, by its session and full id.
 type MessageKey = (SessionKey, MessageId);
 
-/// The messages whose download failed in this run (R7). Shared by the
-/// media service, which fills it, and the inbox, which shows it.
+/// Messages marked in memory for the rest of the run: those whose download
+/// failed (R7), and those whose link is dead with no way to ask for a new
+/// one. Shared by the media service, which marks them, and the inbox, which
+/// shows them. A restart forgets them.
 #[derive(Debug, Default)]
-pub(crate) struct FailedMedia(Mutex<HashSet<MessageKey>>);
+pub(crate) struct MarkedMessages(Mutex<HashSet<MessageKey>>);
 
-impl FailedMedia {
+impl MarkedMessages {
     fn set(&self) -> MutexGuard<'_, HashSet<MessageKey>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the message's download failed.
+    /// Whether the message is marked.
     pub(crate) fn contains(&self, session: &SessionKey, id: &MessageId) -> bool {
         self.set().contains(&(session.clone(), id.clone()))
     }
@@ -242,12 +247,17 @@ impl FailedMedia {
 }
 
 /// What the inbox needs to tell a message's media state: the cache, the
-/// capability registry and the failed downloads.
+/// capability registry, the failed downloads and the dead links.
 #[derive(Clone)]
 pub(crate) struct MediaLookup {
     pub(crate) cache: MediaCache,
     pub(crate) caps: Arc<Caps>,
-    pub(crate) failed: Arc<FailedMedia>,
+    /// Downloads that failed on the server's side: `Failed`, which a retry
+    /// may fix.
+    pub(crate) failed: Arc<MarkedMessages>,
+    /// Links found dead (404 or 410) where the session can't ask for a new
+    /// one: `Unavailable` while that holds.
+    pub(crate) dead: Arc<MarkedMessages>,
 }
 
 impl MediaLookup {
@@ -256,6 +266,7 @@ impl MediaLookup {
             cache,
             caps,
             failed: Arc::default(),
+            dead: Arc::default(),
         }
     }
 
@@ -811,6 +822,7 @@ impl Inner {
         match self.obtain(msg, Some(cap), false).await {
             Ok(_) => Outcome::Ready,
             Err(MediaError::TooLarge) => Outcome::TooLarge,
+            Err(MediaError::Unavailable(_)) => Outcome::Unavailable,
             Err(error) if error.is_failure() => Outcome::Failed,
             Err(error) => {
                 tracing::debug!(%error, "a new message's media wasn't downloaded");
@@ -999,6 +1011,7 @@ impl Inner {
                 let kind = MessageKind::from_stored(&stored.message.kind);
                 let hash = self.store(msg, kind, fetched).await?;
                 self.lookup.failed.remove(msg);
+                self.lookup.dead.remove(msg);
                 if let Err(error) = self.evict(&hash).await {
                     tracing::debug!(%error, "the media cache wasn't evicted");
                 }
@@ -1007,6 +1020,11 @@ impl Inner {
             Err(error) => {
                 if error.is_failure() {
                     self.lookup.failed.insert(msg);
+                    self.tell_patch(msg).await;
+                } else if matches!(error, MediaError::Unavailable(_)) {
+                    // Nothing can fetch it now: not a failure a retry fixes.
+                    self.lookup.failed.remove(msg);
+                    self.lookup.dead.insert(msg);
                     self.tell_patch(msg).await;
                 }
                 Err(error)
@@ -1038,7 +1056,8 @@ impl Inner {
     ///   link is all there is, and without one, or with a dead one, the
     ///   media is `Unavailable`.
     /// - A retry whose ask failed on the server's side tries the payload's
-    ///   link once more.
+    ///   link once more. One whose ask brought a link that failed doesn't:
+    ///   it is likely the same link.
     async fn fetch(
         &self,
         msg: &MessageRef,
@@ -1057,7 +1076,9 @@ impl Inner {
                         return Err(MediaError::Unavailable(reason));
                     }
                     tracing::debug!("the media link expired: asking for it again");
-                    self.ask_again(&client, msg, limit, mime).await
+                    let (new_link, new_mime) = self.new_link(&client, msg).await?;
+                    let fetched = self.download(&client, &new_link, limit).await?;
+                    Ok(with_mime(fetched, new_mime.or(mime)))
                 }
                 result => result.map(|fetched| with_mime(fetched, mime)),
             },
@@ -1071,18 +1092,25 @@ impl Inner {
                         result => result.map(|fetched| with_mime(fetched, mime)),
                     };
                 }
-                match (
-                    self.ask_again(&client, msg, limit, mime.clone()).await,
-                    link,
-                ) {
-                    (Err(error), Some(link)) if error.is_failure() => {
+                match (self.new_link(&client, msg).await, link) {
+                    (Ok((new_link, new_mime)), _) => {
+                        let fetched = self.download(&client, &new_link, limit).await?;
+                        Ok(with_mime(fetched, new_mime.or(mime)))
+                    }
+                    // The ask failed on the server's side: the payload's
+                    // link is worth one more try.
+                    (Err(asked), Some(link)) if asked.is_failure() => {
                         tracing::debug!("asking for a new link failed: trying the old one");
                         match self.download(&client, link, limit).await {
                             Ok(fetched) => Ok(with_mime(fetched, mime)),
-                            Err(_) => Err(error),
+                            Err(error) if error.is_failure() => Err(asked),
+                            Err(error) => {
+                                tracing::debug!(%error, "the old link failed too");
+                                Err(error)
+                            }
                         }
                     }
-                    (result, _) => result,
+                    (Err(asked), _) => Err(asked),
                 }
             }
         }
@@ -1110,14 +1138,14 @@ impl Inner {
     }
 
     /// The fallback (R6): asks for the message again with its media, which
-    /// WAHA downloads first, and downloads its new link once.
-    async fn ask_again(
+    /// WAHA downloads first, and returns its new link and MIME type. An
+    /// error here is the ask's: the server's answer, its `media.error`, or
+    /// no link in it.
+    async fn new_link(
         &self,
         client: &WahaClient,
         msg: &MessageRef,
-        limit: u64,
-        mime: Option<String>,
-    ) -> Result<Fetched, MediaError> {
+    ) -> Result<(String, Option<String>), MediaError> {
         let again = client
             .message(&msg.session.name, msg.id.chat(), &msg.id, true)
             .await
@@ -1126,12 +1154,8 @@ impl Inner {
         if has_error(&media) {
             return Err(MediaError::Failed);
         }
-        let link = media.url.as_deref().ok_or(MediaError::Failed)?;
-        let fetched = self.download(client, link, limit).await?;
-        Ok(Fetched {
-            mime: media.mimetype.clone().or(mime),
-            ..fetched
-        })
+        let link = media.url.ok_or(MediaError::Failed)?;
+        Ok((link, media.mimetype))
     }
 
     /// The server's client, while it is connected.

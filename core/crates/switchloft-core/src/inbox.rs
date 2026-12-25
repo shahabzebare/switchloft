@@ -1235,8 +1235,9 @@ impl<'r, 'c> Names<'r, 'c> {
 
     /// A message's media (R7; spec M3-12): its file when the cache has its
     /// row and the file is there. Else `Unavailable` when the server can't
-    /// download media, or there is no link and the session can't ask for
-    /// one (NOWEB without its store, GOWS with its message storage off);
+    /// download media, or there is no working link (none, or one found dead)
+    /// and the session can't ask for one (NOWEB without its store, GOWS with
+    /// its message storage off);
     /// `Failed` when the server couldn't (its payload's `media.error`, or a
     /// download that failed in this run); and `NotDownloaded` otherwise.
     fn media_info(
@@ -1273,7 +1274,9 @@ impl<'r, 'c> Names<'r, 'c> {
                 ..info
             });
         }
-        let no_link = media.is_none_or(|media| media.url.is_none());
+        // No working link: none in the payload, or one found dead.
+        let no_link =
+            media.is_none_or(|media| media.url.is_none()) || self.media.dead.contains(session, id);
         if !self.can_download(session.server)? || (no_link && !self.can_read_messages(session)?) {
             // Nothing can fetch it: no download at all, or no link and no
             // way to ask for one, as on NOWEB without its store.
