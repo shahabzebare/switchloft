@@ -73,9 +73,13 @@ use crate::sync::remote::{Remote, RemoteError};
 use crate::unread;
 
 pub use switchloft_store::repo::Direction;
-/// Where an inbox page goes on, a chat's row id, and the rule of which
-/// chats the inbox can list at all (spec M3-09, R11).
-pub use switchloft_store::repo::chats::{ChatCursor, ChatPk, listed_in_inbox};
+/// Where an inbox page goes on.
+pub use switchloft_store::repo::chats::ChatCursor;
+/// A chat's row id: with `last_ts`, the inbox's order (spec M3-09, R11).
+pub use switchloft_store::repo::chats::ChatPk;
+/// Whether the inbox can list a chat of this id at all (spec M3-08, R2;
+/// used for M3-09, R11).
+pub use switchloft_store::repo::chats::listed_in_inbox;
 pub use switchloft_store::repo::messages::{MessageCursor, MessagePk};
 
 /// The most chats one inbox page has (R2).

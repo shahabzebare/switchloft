@@ -2436,8 +2436,10 @@ class UiEventBatch {
   ///
   /// Each thing keeps the place where it first changed, so a chat's
   /// `ChatChanged` can come before a `SessionRemoved` of its session in
-  /// the same batch: a row read for it after that removal is dropped with
-  /// its session.
+  /// the same batch. A view drops a removed session's rows, also the ones
+  /// it reads after the removal, until a `SessionUpsert` of that session
+  /// comes: the store can still list them, as a session that the server's
+  /// list leaves out keeps its chats in case it comes back.
   final List<UiEvent> events;
 
   const UiEventBatch({required this.events});

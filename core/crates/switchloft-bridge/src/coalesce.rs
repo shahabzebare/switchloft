@@ -8,8 +8,9 @@
 //! Chats are kept the same way, each by itself (spec M3-09, R11). With
 //! nothing to send it has no timer.
 //!
-//! **Newest, but nothing lost.** An event says everything about its thing, so
-//! the newest one is enough, but for these cases:
+//! **Newest, but nothing lost.** The newest event of a thing is enough: it
+//! says everything about it, or, for a `ChatChanged`, where the chat goes now
+//! (Dart reads the row). But for these cases:
 //! - A status says nothing about the rest of its session. So a status that
 //!   comes after a whole session goes into it.
 //! - A removal stays. The core sends a session's events in the order it

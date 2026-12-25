@@ -1238,14 +1238,18 @@ pub struct UiEventBatch {
     ///
     /// Each thing keeps the place where it first changed, so a chat's
     /// `ChatChanged` can come before a `SessionRemoved` of its session in
-    /// the same batch: a row read for it after that removal is dropped with
-    /// its session.
+    /// the same batch. A view drops a removed session's rows, also the ones
+    /// it reads after the removal, until a `SessionUpsert` of that session
+    /// comes: the store can still list them, as a session that the server's
+    /// list leaves out keeps its chats in case it comes back.
     pub events: Vec<UiEvent>,
 }
 
-/// One change. Each event has everything there is to know about its thing, so
-/// the last one is enough, but for a `SessionRemoved` or a `ChatRemoved`: see
-/// [`UiEventBatch::events`].
+/// One change. Most events have everything there is to know about their
+/// thing, so the last one is enough. A `ChatChanged` says only which chat
+/// changed and where it goes: read its row with `chat_rows`. A
+/// `SessionRemoved` or a `ChatRemoved` counts even when a newer event of its
+/// thing comes: see [`UiEventBatch::events`].
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub enum UiEvent {

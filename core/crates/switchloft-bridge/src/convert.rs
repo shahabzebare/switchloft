@@ -543,7 +543,21 @@ pub(crate) fn media_file(file: media::MediaFile) -> MediaFileDto {
 
 /// The events for Dart: none for one that no screen shows yet.
 pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
-    vec![match event {
+    let one = match event {
+        // Only where each chat goes: Dart reads the rows it shows with
+        // `chat_rows`, whose name, colour and preview need the store.
+        core::UiEvent::ChatsUpsert { chats } => return chat_changes(chats),
+        // Dart reads messages with `messages` (#71), whose DTOs need the
+        // store: a message's sender and quote. Their events come with the
+        // thread that keeps its list up to date (#73), and so do a message's
+        // patches (spec M3-05). Until then nothing is lost: everything is
+        // stored.
+        core::UiEvent::MessagesUpsert { .. } | core::UiEvent::MessagePatch { .. } => {
+            return Vec::new();
+        }
+        // The sync progress UI brings its DTO (#73), also for a jump's
+        // progress in a chat (#71).
+        core::UiEvent::SyncProgress { .. } => return Vec::new(),
         core::UiEvent::ServerChanged { server } => UiEvent::ServerChanged(self::server(server)),
         core::UiEvent::SessionUpsert { session } => UiEvent::SessionUpsert(self::session(session)),
         core::UiEvent::SessionStatus {
@@ -558,37 +572,10 @@ pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
             status_at,
         },
         core::UiEvent::SessionRemoved { session } => UiEvent::SessionRemoved(session_ref(session)),
-        // Only where each chat goes: Dart reads the rows it shows with
-        // `chat_rows`, whose name, colour and preview need the store.
-        core::UiEvent::ChatsUpsert { chats } => {
-            return chats
-                .into_iter()
-                .filter(|stored| inbox::listed_in_inbox(&stored.chat.chat_id))
-                .map(|stored| UiEvent::ChatChanged {
-                    chat: chat_ref_dto(core::ChatRef {
-                        session: stored.chat.session,
-                        chat_id: stored.chat.chat_id,
-                    }),
-                    last_ts: stored.chat.last_ts,
-                    pk: stored.pk.get(),
-                })
-                .collect();
-        }
         core::UiEvent::ChatRemoved { chat, merged_into } => UiEvent::ChatRemoved {
             chat: chat_ref_dto(chat),
             merged_into: merged_into.map(chat_ref_dto),
         },
-        // Dart reads messages with `messages` (#71), whose DTOs need the
-        // store: a message's sender and quote. Their events come with the
-        // thread that keeps its list up to date (#73), and so do a message's
-        // patches (spec M3-05). Until then nothing is lost: everything is
-        // stored.
-        core::UiEvent::MessagesUpsert { .. } | core::UiEvent::MessagePatch { .. } => {
-            return Vec::new();
-        }
-        // The sync progress UI brings its DTO (#73), also for a jump's
-        // progress in a chat (#71).
-        core::UiEvent::SyncProgress { .. } => return Vec::new(),
         core::UiEvent::MediaReady {
             msg,
             variant,
@@ -602,7 +589,25 @@ pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
             width,
             height,
         },
-    }]
+    };
+    vec![one]
+}
+
+/// One `ChatChanged` for each of `chats` that the inbox can list, in their
+/// order: where it goes, and nothing of the chat itself.
+fn chat_changes(chats: Vec<core::StoredChat>) -> Vec<UiEvent> {
+    chats
+        .into_iter()
+        .filter(|stored| inbox::listed_in_inbox(&stored.chat.chat_id))
+        .map(|stored| UiEvent::ChatChanged {
+            chat: chat_ref_dto(core::ChatRef {
+                session: stored.chat.session,
+                chat_id: stored.chat.chat_id,
+            }),
+            last_ts: stored.chat.last_ts,
+            pk: stored.pk.get(),
+        })
+        .collect()
 }
 
 /// How far the `add_server` call with this id got.

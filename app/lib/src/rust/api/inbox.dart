@@ -20,10 +20,10 @@ Future<ChatPage> inbox({required InboxQuery q}) =>
 
 /// The rows of `chats` that [`inbox`] lists for `q`, on any of its pages
 /// (spec M3-09): by the same filter. Its cursor and limit don't count, even
-/// a cursor that is no longer one. They come
-/// in the inbox's order, each once. A chat that isn't listed, or that is
-/// gone, is left out. For a list that places a chat that changed, as
-/// `ChatChanged` says, without reading every page again.
+/// a cursor that is no longer one. They come in the inbox's order, each
+/// once. A chat that isn't listed, or that is gone, is left out. For a list
+/// that places a chat that changed, as `ChatChanged` says, without reading
+/// every page again.
 ///
 /// # Errors
 /// `InvalidInput` for more than 200 chats, a session or a chat that isn't
