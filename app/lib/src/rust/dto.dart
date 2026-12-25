@@ -1072,10 +1072,11 @@ class MediaDto {
   /// Whether the file is here.
   final MediaStateDto state;
 
-  /// The file.
+  /// The file. Showing it from here doesn't count as a use for the
+  /// cache, which evicts the least recently used: `ensure_media` does.
   final String? path;
 
-  /// Its thumbnail's file.
+  /// Its thumbnail's file, when it was made.
   final String? thumbPath;
 
   const MediaDto({

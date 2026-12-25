@@ -51,18 +51,19 @@
 mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use serde_json::Value;
-use switchloft_media::cache::{CacheError, ContentHash, MediaCache, Stored, Variant};
+use switchloft_media::cache::{CacheError, ContentHash, MediaCache, Sealed, Variant};
 use switchloft_media::download::{self, Eager, MediaKind};
 use switchloft_media::{thumbs, url_rules};
 use switchloft_store::StoreError;
 use switchloft_store::repo::media::{self as media_repo, MediaRow};
 use switchloft_store::repo::{messages, reactions, settings};
 use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, broadcast};
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinSet};
 use tracing::Instrument;
 use waha_api::{ApiError, Url, WahaClient};
 use waha_types::{MessageId, ServerId, SessionKey, WaMedia, WaMessage};
@@ -89,8 +90,12 @@ pub const AUTO_DOWNLOAD_VIDEO: &str = "media.auto_download_video";
 /// How many downloads one server runs at once (R4).
 pub const DOWNLOADS_PER_SERVER: usize = 4;
 
-/// How many of the least recently used rows eviction reads at a time.
-const EVICT_PAGE: usize = 64;
+/// How many thumbnails and previews are made at once: each decodes a whole
+/// image.
+const THUMBS_AT_ONCE: usize = 2;
+
+/// The most new messages the listener looks at in one store read.
+const EAGER_BATCH: usize = 256;
 
 /// Which file of a message's media.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -181,7 +186,7 @@ fn describe(error: &ApiError) -> String {
     match (error, error.status()) {
         (ApiError::Network { kind, .. }, _) => kind.to_string(),
         (_, Some(status)) => format!("status {status}"),
-        (error, None) => format!("{error:?}"),
+        (error, None) => error.to_string(),
     }
 }
 
@@ -266,7 +271,7 @@ pub(crate) enum Outcome {
 }
 
 /// The media service. See the module docs. Dropping it stops the downloads
-/// that would start, not the ones that run.
+/// that nobody asked for, those that run too.
 pub(crate) struct Media {
     inner: Arc<Inner>,
     listener: AbortHandle,
@@ -274,6 +279,7 @@ pub(crate) struct Media {
 
 impl Drop for Media {
     fn drop(&mut self) {
+        // Its downloads go with it: they are in its task's `JoinSet`.
         self.listener.abort();
     }
 }
@@ -285,8 +291,13 @@ struct Inner {
     clock: Arc<dyn Clock>,
     /// Each server's turns: [`DOWNLOADS_PER_SERVER`] at once.
     turns: Mutex<HashMap<ServerId, Arc<Semaphore>>>,
-    /// A lock for each message whose file is being fetched or made.
-    fetching: Mutex<HashMap<MessageKey, Arc<tokio::sync::Mutex<()>>>>,
+    /// One fetch of a message at a time.
+    messages: Locks<MessageKey>,
+    /// One task at a time reads, stores, makes variants of or evicts a file:
+    /// a path handed out was there as it was handed out.
+    files: Locks<ContentHash>,
+    /// The thumbnails and previews made at once.
+    thumbs: Semaphore,
     /// One eviction at a time.
     evicting: tokio::sync::Mutex<()>,
     /// Each server's downloads now, and the most at once.
@@ -312,6 +323,64 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Async locks by key. A key's lock leaves the map once nobody holds or
+/// waits for it.
+struct Locks<K> {
+    map: Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl<K: Eq + Hash + Clone> Locks<K> {
+    fn new() -> Self {
+        Self {
+            map: Mutex::default(),
+        }
+    }
+
+    /// Waits for `key`'s lock.
+    async fn lock(&self, key: K) -> Held<'_, K> {
+        let mutex = {
+            let mut map = lock(&self.map);
+            // A waiter that was cancelled can leave its lock behind.
+            map.retain(|_, mutex| Arc::strong_count(mutex) > 1);
+            Arc::clone(map.entry(key.clone()).or_default())
+        };
+        let guard = mutex.lock_owned().await;
+        Held {
+            locks: self,
+            key,
+            guard: Some(guard),
+        }
+    }
+
+    /// How many keys are held or waited for.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        lock(&self.map).len()
+    }
+}
+
+/// A key's lock, until it is dropped.
+struct Held<'a, K: Eq + Hash> {
+    locks: &'a Locks<K>,
+    key: K,
+    guard: Option<OwnedMutexGuard<()>>,
+}
+
+impl<K: Eq + Hash> Drop for Held<'_, K> {
+    fn drop(&mut self) {
+        let mut map = lock(&self.locks.map);
+        drop(self.guard.take());
+        // Nobody else holds or waits for it: it goes. A waiter clones it
+        // under the map's lock, which is held here.
+        if map
+            .get(&self.key)
+            .is_some_and(|mutex| Arc::strong_count(mutex) == 1)
+        {
+            map.remove(&self.key);
+        }
+    }
+}
+
 impl Media {
     /// Starts the service: it downloads what `ingested` says came, through
     /// the clients of `servers`, writes through `changes`, and reads the
@@ -335,7 +404,9 @@ impl Media {
             lookup,
             clock,
             turns: Mutex::default(),
-            fetching: Mutex::default(),
+            messages: Locks::new(),
+            files: Locks::new(),
+            thumbs: Semaphore::new(THUMBS_AT_ONCE),
             evicting: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             in_flight: Mutex::default(),
@@ -388,7 +459,7 @@ impl Media {
     /// How many messages are locked for a fetch now.
     #[cfg(test)]
     pub(crate) fn messages_locked(&self) -> usize {
-        lock(&self.inner.fetching).len()
+        self.inner.messages.len()
     }
 
     /// Holds the next eviction once it has picked what to evict: `held`
@@ -415,12 +486,15 @@ impl Media {
     }
 }
 
-/// Starts a download for each new message from the socket or a gap-fill
-/// (R3), until the service or ingest is gone.
+/// Looks at each new message from the socket or a gap-fill (R3), in
+/// batches of what came meanwhile, one store read each, and starts a
+/// download only for those whose file comes at once. The downloads are its
+/// own: they stop with it. It ends with the service or ingest.
 async fn listen(inner: Weak<Inner>, mut ingested: broadcast::Receiver<Ingested>) {
+    let mut downloads = JoinSet::new();
     loop {
-        let signal = match ingested.recv().await {
-            Ok(signal) => signal,
+        let mut batch = match ingested.recv().await {
+            Ok(signal) => vec![signal],
             Err(broadcast::error::RecvError::Lagged(missed)) => {
                 tracing::debug!(
                     missed,
@@ -430,18 +504,51 @@ async fn listen(inner: Weak<Inner>, mut ingested: broadcast::Receiver<Ingested>)
             }
             Err(broadcast::error::RecvError::Closed) => return,
         };
-        if !signal.inserted || !matches!(signal.origin, Origin::Live | Origin::GapFill) {
+        while batch.len() < EAGER_BATCH {
+            match ingested.try_recv() {
+                Ok(signal) => batch.push(signal),
+                Err(broadcast::error::TryRecvError::Lagged(missed)) => {
+                    tracing::debug!(
+                        missed,
+                        "media missed new messages: they load when asked for"
+                    );
+                }
+                Err(_) => break,
+            }
+        }
+        batch.retain(|signal| {
+            signal.inserted && matches!(signal.origin, Origin::Live | Origin::GapFill)
+        });
+        if batch.is_empty() {
             continue;
         }
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        let span = tracing::debug_span!("media", server = %signal.chat.session.server);
-        #[cfg(test)]
-        inner
-            .eager_tasks
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        tokio::spawn(async move { inner.eager(signal).await }.instrument(span));
+        // The downloads that ended.
+        while downloads.try_join_next().is_some() {}
+        for (msg, work) in inner.sort(batch).await {
+            let cap = match work {
+                Ok(cap) => cap,
+                Err(outcome) => {
+                    inner.tell_outcome(msg, outcome);
+                    continue;
+                }
+            };
+            #[cfg(test)]
+            inner
+                .eager_tasks
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let task_inner = Arc::clone(&inner);
+            let span = tracing::debug_span!("media", server = %msg.session.server);
+            downloads.spawn(
+                async move {
+                    let outcome = task_inner.eager_fetch(&msg, cap).await;
+                    task_inner.tell_outcome(msg, outcome);
+                }
+                .instrument(span),
+            );
+        }
     }
 }
 
@@ -451,9 +558,9 @@ struct Here {
     row: MediaRow,
 }
 
-/// A file that was downloaded, and where from.
+/// A file that was downloaded, not placed yet, and where from.
 struct Fetched {
-    stored: Stored,
+    sealed: Sealed,
     /// The response's `Content-Type`.
     content_type: Option<String>,
     /// The payload's MIME type, from the fallback's when it ran.
@@ -462,26 +569,12 @@ struct Fetched {
     source: Url,
 }
 
-/// One message's lock, until it is dropped.
-struct MessageLock<'a> {
-    inner: &'a Inner,
-    key: MessageKey,
-    guard: Option<OwnedMutexGuard<()>>,
-}
-
-impl Drop for MessageLock<'_> {
-    fn drop(&mut self) {
-        let mut fetching = lock(&self.inner.fetching);
-        drop(self.guard.take());
-        // Nobody else holds or waits for it: it goes. A waiter clones it
-        // under the map's lock, which is held here.
-        if fetching
-            .get(&self.key)
-            .is_some_and(|mutex| Arc::strong_count(mutex) == 1)
-        {
-            fetching.remove(&self.key);
-        }
-    }
+/// A new message, as the listener reads it.
+struct Arrived {
+    msg: MessageRef,
+    has_media: bool,
+    kind: MessageKind,
+    media: Option<WaMedia>,
 }
 
 /// One download of a server in flight, for the tests' peak.
@@ -511,8 +604,29 @@ impl Drop for InFlight<'_> {
     }
 }
 
-/// The link as `media.source_url` keeps it.
+/// The query param WAHA takes a key in.
+const KEY_PARAM: &str = "x-api-key";
+
+/// The link as `media.source_url` keeps it: without any key in its query
+/// (CLAUDE.md: keys never go into the database).
 fn stored_link(url: &Url) -> String {
+    let has_key = url
+        .query_pairs()
+        .any(|(name, _)| name.eq_ignore_ascii_case(KEY_PARAM));
+    if !has_key {
+        return url.to_string();
+    }
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case(KEY_PARAM))
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect();
+    let mut url = url.clone();
+    if kept.is_empty() {
+        url.set_query(None);
+    } else {
+        url.query_pairs_mut().clear().extend_pairs(kept);
+    }
     url.to_string()
 }
 
@@ -534,7 +648,7 @@ fn is_picture(kind: MessageKind) -> bool {
     matches!(kind, MessageKind::Image | MessageKind::Sticker)
 }
 
-/// The stored payload's media.
+/// The stored payload's media. On a store thread: the payload can be big.
 fn payload_media(message: &StoredMessage) -> Option<WaMedia> {
     let raw = message.message.raw_json.as_deref()?;
     serde_json::from_str::<WaMessage>(raw).ok()?.media
@@ -563,83 +677,81 @@ impl Inner {
         unix_ms(self.clock.now()) / 1000
     }
 
-    /// Downloads a new message's media if it comes at once (R3), and tells
-    /// the tests how that ended.
-    async fn eager(&self, signal: Ingested) {
-        let (msg, outcome) = self.try_eager(&signal).await;
+    /// Logs how a download that nobody asked for ended, and tells the tests.
+    fn tell_outcome(&self, msg: MessageRef, outcome: Outcome) {
         tracing::debug!(?outcome, "a download that nobody asked for ended");
         #[cfg(test)]
-        if let Some(msg) = msg {
-            let _ = self.outcomes.send((msg, outcome));
-        }
+        let _ = self.outcomes.send((msg, outcome));
         #[cfg(not(test))]
         let _ = msg;
     }
 
-    async fn try_eager(&self, signal: &Ingested) -> (Option<MessageRef>, Outcome) {
-        let pk = signal.pk;
+    /// What to do with each new message of a batch (R3): the most bytes to
+    /// fetch, or how it ended without a fetch. One store read for the batch.
+    async fn sort(&self, batch: Vec<Ingested>) -> Vec<(MessageRef, Result<u64, Outcome>)> {
+        let pks: Vec<_> = batch.iter().map(|signal| signal.pk).collect();
         let read = self.changes.store.read(move |conn| {
-            let row = match messages::get_by_pk(conn, pk) {
-                Ok(row) => Some(row),
-                Err(StoreError::NotFound) => None,
-                Err(error) => return Err(error),
-            };
-            let auto_video = settings::get(conn, AUTO_DOWNLOAD_VIDEO)?;
-            let max = settings::get(conn, CACHE_MAX_BYTES)?;
-            Ok((
-                row,
-                auto_video == Some(Value::Bool(true)),
-                cache_max(max.as_ref()),
-            ))
+            let mut arrived = Vec::with_capacity(pks.len());
+            for pk in pks {
+                let row = match messages::get_by_pk(conn, pk) {
+                    Ok(row) => row,
+                    // Gone since, as with its session.
+                    Err(StoreError::NotFound) => continue,
+                    Err(error) => return Err(error),
+                };
+                let media = if row.message.has_media {
+                    payload_media(&row)
+                } else {
+                    None
+                };
+                arrived.push(Arrived {
+                    msg: MessageRef {
+                        session: row.message.session.clone(),
+                        id: row.message.id.clone(),
+                    },
+                    has_media: row.message.has_media,
+                    kind: MessageKind::from_stored(&row.message.kind),
+                    media,
+                });
+            }
+            let auto_video = settings::get(conn, AUTO_DOWNLOAD_VIDEO)? == Some(Value::Bool(true));
+            let max = cache_max(settings::get(conn, CACHE_MAX_BYTES)?.as_ref());
+            Ok((arrived, auto_video, max))
         });
-        let (stored, auto_video, max) = match read.await {
-            Ok((Some(stored), auto_video, max)) => (stored, auto_video, max),
-            Ok((None, ..)) => return (None, Outcome::Skipped),
+        let (arrived, auto_video, max) = match read.await {
+            Ok(read) => read,
             Err(error) => {
-                tracing::debug!(%error, "a new message's media wasn't read");
-                return (None, Outcome::Skipped);
+                tracing::debug!(%error, "new messages' media wasn't read");
+                return Vec::new();
             }
         };
-        let msg = MessageRef {
-            session: stored.message.session.clone(),
-            id: stored.message.id.clone(),
-        };
-        let outcome = self.eager_outcome(&msg, &stored, auto_video, max).await;
-        (Some(msg), outcome)
+        let mut can = HashMap::new();
+        let mut sorted = Vec::with_capacity(arrived.len());
+        for arrived in arrived {
+            let work = match eager_cap(&arrived, auto_video, max) {
+                Err(outcome) => Err(outcome),
+                Ok(cap) => {
+                    let session = arrived.msg.session.clone();
+                    if !can.contains_key(&session) {
+                        let answer = self.can_download(&session).await;
+                        can.insert(session.clone(), answer.map(|answer| answer.is_ok()));
+                    }
+                    match can.get(&session) {
+                        Some(Ok(true)) => Ok(cap),
+                        Some(Ok(false)) => Err(Outcome::Unavailable),
+                        _ => Err(Outcome::Skipped),
+                    }
+                }
+            };
+            sorted.push((arrived.msg, work));
+        }
+        sorted
     }
 
-    async fn eager_outcome(
-        &self,
-        msg: &MessageRef,
-        stored: &StoredMessage,
-        auto_video: bool,
-        max: u64,
-    ) -> Outcome {
-        let media = match payload_media(stored) {
-            Some(media) if stored.message.has_media => media,
-            _ => return Outcome::Skipped,
-        };
-        if has_error(&media) {
-            return Outcome::Failed;
-        }
-        if media.url.is_none() {
-            return Outcome::Skipped;
-        }
-        let kind = media_kind(MessageKind::from_stored(&stored.message.kind));
-        let cap = match download::eager(kind, media.mimetype.as_deref(), auto_video) {
-            Eager::No => return Outcome::Skipped,
-            Eager::Capped(cap) => cap.min(max),
-            Eager::Uncapped => max,
-        };
-        match self.can_download(&msg.session).await {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => return Outcome::Unavailable,
-            Err(error) => {
-                tracing::debug!(%error, "the server's facts weren't read");
-                return Outcome::Skipped;
-            }
-        }
-        match self.obtain(msg, Some(cap)).await {
+    /// Fetches a new message's file, at most `cap` bytes, and says how it
+    /// ended.
+    async fn eager_fetch(&self, msg: &MessageRef, cap: u64) -> Outcome {
+        match self.obtain(msg, Some(cap), false).await {
             Ok(_) => Outcome::Ready,
             Err(MediaError::TooLarge) => Outcome::TooLarge,
             Err(error) if error.is_failure() => Outcome::Failed,
@@ -669,64 +781,84 @@ impl Inner {
         msg: MessageRef,
         variant: MediaVariant,
     ) -> Result<MediaFile, MediaError> {
-        let stored = self.message(&msg).await?.ok_or(MediaError::NotCached)?;
-        if !stored.message.has_media {
-            return Err(MediaError::NoMedia);
-        }
-        let kind = MessageKind::from_stored(&stored.message.kind);
-        if variant != MediaVariant::Original && !is_picture(kind) {
-            return Err(MediaError::NoVariant);
-        }
-        let here = match self.here(&stored).await? {
-            Some(here) => here,
-            None => {
-                if let Err(reason) = self.can_download(&msg.session).await? {
-                    return Err(MediaError::Unavailable(reason));
-                }
-                self.obtain(&msg, None).await?
+        // Once fetched, the file is there, unless an eviction took it at
+        // once: then it is fetched once more.
+        for _ in 0..3 {
+            let (stored, media) = self.message(&msg).await?.ok_or(MediaError::NotCached)?;
+            if !stored.message.has_media {
+                return Err(MediaError::NoMedia);
             }
-        };
-        let file = match variant {
-            // Where `here` found it: the row's path is from when it was
-            // stored, and the cache folder can have moved since.
-            MediaVariant::Original => MediaFile {
-                path: shown(&self.lookup.cache.path(&here.hash)),
-                width: here.row.width,
-                height: here.row.height,
-                bytes: here.row.bytes.unwrap_or_default(),
-                mime: here.row.mime.clone(),
-            },
-            MediaVariant::Thumb => self.variant(&msg, &here, Variant::Thumb).await?,
-            MediaVariant::Preview => self.variant(&msg, &here, Variant::Preview).await?,
-        };
-        let (hash, now) = (here.hash.to_string(), self.now());
-        self.changes
-            .store
-            .write(move |conn| media_repo::touch(conn, &hash, now))
-            .await?;
-        Ok(file)
+            let kind = MessageKind::from_stored(&stored.message.kind);
+            if variant != MediaVariant::Original && !is_picture(kind) {
+                return Err(MediaError::NoVariant);
+            }
+            if let Some(hash) = stored
+                .message
+                .media_hash
+                .as_deref()
+                .and_then(ContentHash::parse)
+            {
+                let _file = self.files.lock(hash.clone()).await;
+                if let Some(here) = self.here(&hash).await? {
+                    let (key, now) = (hash.to_string(), self.now());
+                    self.changes
+                        .store
+                        .write(move |conn| media_repo::touch(conn, &key, now))
+                        .await?;
+                    return match variant {
+                        MediaVariant::Original => Ok(self.original(&here)),
+                        MediaVariant::Thumb => self.variant(&msg, &here, Variant::Thumb).await,
+                        MediaVariant::Preview => self.variant(&msg, &here, Variant::Preview).await,
+                    };
+                }
+            }
+            if let Err(reason) = self.can_download(&msg.session).await? {
+                return Err(MediaError::Unavailable(reason));
+            }
+            // A retry asks for a new link (R7): the old one can be dead for
+            // good, as an S3 link that expired answers 403.
+            let fresh = self.lookup.failed.contains(&msg.session, &msg.id)
+                || media.as_ref().is_some_and(has_error);
+            self.obtain(&msg, None, fresh).await?;
+        }
+        Err(MediaError::Cache(CacheError::Io(std::io::Error::other(
+            "the file was evicted as it came",
+        ))))
     }
 
-    /// The stored message, if any.
-    async fn message(&self, msg: &MessageRef) -> Result<Option<StoredMessage>, MediaError> {
+    /// The original as the UI gets it: where the cache has it now.
+    fn original(&self, here: &Here) -> MediaFile {
+        MediaFile {
+            path: shown(&self.lookup.cache.path(&here.hash)),
+            width: here.row.width,
+            height: here.row.height,
+            bytes: here.row.bytes.unwrap_or_default(),
+            mime: here.row.mime.clone(),
+        }
+    }
+
+    /// The stored message, if any, and its payload's media, read on a store
+    /// thread.
+    async fn message(
+        &self,
+        msg: &MessageRef,
+    ) -> Result<Option<(StoredMessage, Option<WaMedia>)>, MediaError> {
         let (session, id) = (msg.session.clone(), msg.id.clone());
         Ok(self
             .changes
             .store
-            .read(move |conn| messages::get(conn, &session, &id))
+            .read(move |conn| {
+                Ok(messages::get(conn, &session, &id)?.map(|stored| {
+                    let media = payload_media(&stored);
+                    (stored, media)
+                }))
+            })
             .await?)
     }
 
-    /// The message's file, when its row is stored and the file is there.
-    async fn here(&self, stored: &StoredMessage) -> Result<Option<Here>, MediaError> {
-        let Some(hash) = stored
-            .message
-            .media_hash
-            .as_deref()
-            .and_then(ContentHash::parse)
-        else {
-            return Ok(None);
-        };
+    /// The file with this hash, when its row is stored and the file is
+    /// there. Call it holding the file's lock.
+    async fn here(&self, hash: &ContentHash) -> Result<Option<Here>, MediaError> {
         let key = hash.to_string();
         let row = self
             .changes
@@ -736,49 +868,73 @@ impl Inner {
         let Some(row) = row else {
             return Ok(None);
         };
-        let path = self.lookup.cache.path(&hash);
         // Deleted behind the cache's back: it is fetched again.
-        if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        if !tokio::fs::try_exists(self.lookup.cache.path(hash))
+            .await
+            .unwrap_or(false)
+        {
             return Ok(None);
         }
-        Ok(Some(Here { hash, row }))
+        Ok(Some(Here {
+            hash: hash.clone(),
+            row,
+        }))
     }
 
-    /// The message's file, fetched when it isn't here, with at most `cap`
-    /// bytes (and the cache's limit). One message is fetched once at a time:
-    /// whoever waited finds the file. A failure on the server's side makes
-    /// the media `Failed`, with a patch (R7).
-    async fn obtain(&self, msg: &MessageRef, cap: Option<u64>) -> Result<Here, MediaError> {
-        let _lock = self.lock(msg).await;
+    /// Makes sure the message's file is here, fetching it with at most `cap`
+    /// bytes (and the cache's limit), or asking for a new link first when
+    /// `fresh`. One message is fetched once at a time: whoever waited finds
+    /// the file. A failure on the server's side makes the media `Failed`,
+    /// with a patch (R7).
+    async fn obtain(
+        &self,
+        msg: &MessageRef,
+        cap: Option<u64>,
+        fresh: bool,
+    ) -> Result<(), MediaError> {
+        let _message = self
+            .messages
+            .lock((msg.session.clone(), msg.id.clone()))
+            .await;
         let session = msg.session.clone();
         let (key, id) = (session.clone(), msg.id.clone());
         let read = self.changes.store.read(move |conn| {
-            let stored = messages::get(conn, &key, &id)?;
+            let stored = messages::get(conn, &key, &id)?.map(|stored| {
+                let media = payload_media(&stored);
+                (stored, media)
+            });
             let max = settings::get(conn, CACHE_MAX_BYTES)?;
             Ok((stored, cache_max(max.as_ref())))
         });
         let (stored, max) = read.await?;
-        let stored = stored.ok_or(MediaError::NotCached)?;
-        if let Some(here) = self.here(&stored).await? {
-            return Ok(here);
+        let (stored, media) = stored.ok_or(MediaError::NotCached)?;
+        if let Some(hash) = stored
+            .message
+            .media_hash
+            .as_deref()
+            .and_then(ContentHash::parse)
+        {
+            let _file = self.files.lock(hash.clone()).await;
+            if self.here(&hash).await?.is_some() {
+                return Ok(());
+            }
         }
         let limit = cap.map_or(max, |cap| cap.min(max));
-        let payload = payload_media(&stored);
         let fetched = {
             let _turn = self.turn(session.server).await?;
             #[cfg(test)]
             let _flight = InFlight::enter(self, session.server);
-            self.fetch(msg, payload.as_ref(), limit).await
+            self.fetch(msg, media.as_ref(), limit, fresh).await
         };
         match fetched {
             Ok(fetched) => {
                 let kind = MessageKind::from_stored(&stored.message.kind);
-                let here = self.store(msg, kind, fetched).await?;
+                let hash = self.store(msg, kind, fetched).await?;
                 self.lookup.failed.remove(msg);
-                if let Err(error) = self.evict(&here.hash).await {
+                if let Err(error) = self.evict(&hash).await {
                     tracing::debug!(%error, "the media cache wasn't evicted");
                 }
-                Ok(here)
+                Ok(())
             }
             Err(error) => {
                 if error.is_failure() {
@@ -787,18 +943,6 @@ impl Inner {
                 }
                 Err(error)
             }
-        }
-    }
-
-    /// Waits for the message's lock.
-    async fn lock(&self, msg: &MessageRef) -> MessageLock<'_> {
-        let key = (msg.session.clone(), msg.id.clone());
-        let mutex = Arc::clone(lock(&self.fetching).entry(key.clone()).or_default());
-        let guard = mutex.lock_owned().await;
-        MessageLock {
-            inner: self,
-            key,
-            guard: Some(guard),
         }
     }
 
@@ -816,18 +960,20 @@ impl Inner {
             .map_err(|_| MediaError::NotConnected)
     }
 
-    /// Downloads the payload's link, and when there is none, or it answers
-    /// 404 or 410, asks for the message again with its media and downloads
-    /// the new link once (R6).
+    /// Downloads the payload's link, and when there is none, it answers 404
+    /// or 410, or `fresh` asks for it, asks for the message again with its
+    /// media and downloads the new link once (R6, R7).
     async fn fetch(
         &self,
         msg: &MessageRef,
         media: Option<&WaMedia>,
         limit: u64,
+        fresh: bool,
     ) -> Result<Fetched, MediaError> {
         let client = self.client(msg.session.server).await?;
         let mime = media.and_then(|media| media.mimetype.clone());
-        if let Some(link) = media.and_then(|media| media.url.as_deref()) {
+        let link = media.and_then(|media| media.url.as_deref());
+        if let Some(link) = link.filter(|_| !fresh) {
             match self.download(&client, link, limit).await {
                 Err(MediaError::Api(error)) if matches!(error.status(), Some(404 | 410)) => {
                     tracing::debug!(
@@ -860,7 +1006,8 @@ impl Inner {
         servers.client(server).await.ok_or(MediaError::NotConnected)
     }
 
-    /// Downloads `link` into the cache, with at most `limit` bytes.
+    /// Downloads `link` into a temp file of the cache, with at most `limit`
+    /// bytes.
     async fn download(
         &self,
         client: &WahaClient,
@@ -882,36 +1029,40 @@ impl Inner {
         while let Some(chunk) = body.chunk().await.map_err(MediaError::Api)? {
             incoming.write(&chunk).await?;
         }
-        let stored = incoming.finish().await?;
+        let sealed = incoming.seal().await?;
         tracing::debug!(
-            hash = stored.hash.short(),
-            bytes = stored.bytes,
+            hash = sealed.hash().short(),
+            bytes = sealed.bytes(),
             same_origin = resolved.same_origin,
-            new = stored.new,
-            "a media file is in the cache"
+            "a media file came"
         );
         Ok(Fetched {
-            stored,
+            sealed,
             content_type,
             mime: None,
             source,
         })
     }
 
-    /// Stores the file's row and links the message to it, then tells the
-    /// UI: `MediaReady` and the message's patch (R1, R10).
+    /// Puts the file in the cache under its hash, stores its row and links
+    /// the message to it, holding the file's lock, then tells the UI: the
+    /// message's patch and `MediaReady` (R1, R10). A new file whose row
+    /// couldn't be stored is deleted again.
     async fn store(
         &self,
         msg: &MessageRef,
         kind: MessageKind,
         fetched: Fetched,
-    ) -> Result<Here, MediaError> {
+    ) -> Result<ContentHash, MediaError> {
         let Fetched {
-            stored,
+            sealed,
             content_type,
             mime,
             source,
         } = fetched;
+        let hash = sealed.hash().clone();
+        let _file = self.files.lock(hash.clone()).await;
+        let stored = sealed.place().await?;
         let (width, height) = if is_picture(kind) {
             let path = stored.path.clone();
             match tokio::task::spawn_blocking(move || thumbs::dimensions(&path)).await {
@@ -922,8 +1073,9 @@ impl Inner {
             (None, None)
         };
         let path = shown(&stored.path);
+        let now = self.now();
         let row = MediaRow {
-            hash: stored.hash.to_string(),
+            hash: hash.to_string(),
             mime: mime.or(content_type),
             bytes: Some(i64::try_from(stored.bytes).unwrap_or(i64::MAX)),
             path: Some(path.clone()),
@@ -931,7 +1083,7 @@ impl Inner {
             height,
             duration_ms: None,
             source_url: Some(stored_link(&source)),
-            last_access_at: Some(self.now()),
+            last_access_at: Some(now),
         };
         let ready = UiEvent::MediaReady {
             msg: msg.clone(),
@@ -941,12 +1093,13 @@ impl Inner {
             height,
         };
         let (session, id) = (msg.session.clone(), msg.id.clone());
-        let written = row.clone();
-        let hash = stored.hash.clone();
-        self.changes
+        let written = self
+            .changes
             .write(move |conn| {
-                media_repo::upsert(conn, &written)?;
-                messages::set_media_hash(conn, &session, &id, Some(written.hash.as_str()))?;
+                media_repo::upsert(conn, &row)?;
+                // The most recently used, also among the rows of its second.
+                media_repo::touch(conn, &row.hash, now)?;
+                messages::set_media_hash(conn, &session, &id, Some(row.hash.as_str()))?;
                 let message = messages::get(conn, &session, &id)?.ok_or(StoreError::NotFound)?;
                 let reactions = reactions::list(conn, message.pk)?;
                 // The patch first: once the UI hears of the file, the
@@ -956,8 +1109,15 @@ impl Inner {
                     vec![UiEvent::MessagePatch { message, reactions }, ready],
                 ))
             })
-            .await?;
-        Ok(Here { hash, row })
+            .await;
+        if let Err(error) = written {
+            // No row would ever count or evict it.
+            if stored.new {
+                let _ = tokio::fs::remove_file(&stored.path).await;
+            }
+            return Err(error.into());
+        }
+        Ok(hash)
     }
 
     /// Tells the UI the message as it is stored now, for a failure (R10).
@@ -978,15 +1138,14 @@ impl Inner {
     }
 
     /// The file's `variant`, made when it isn't there (R9), with the
-    /// original's size. A new one is told as `MediaReady`.
+    /// original's size. A new one is told as `MediaReady`. Call it holding
+    /// the file's lock: two messages with the same bytes share it.
     async fn variant(
         &self,
         msg: &MessageRef,
         here: &Here,
         variant: Variant,
     ) -> Result<MediaFile, MediaError> {
-        // Two calls never write the same variant at once.
-        let _lock = self.lock(msg).await;
         let path = self.lookup.cache.variant_path(&here.hash, variant);
         let (width, height) = (here.row.width, here.row.height);
         if let Ok(metadata) = tokio::fs::metadata(&path).await {
@@ -998,8 +1157,15 @@ impl Inner {
                 bytes: i64::try_from(metadata.len()).unwrap_or(i64::MAX),
             });
         }
-        let (source, dest) = (self.lookup.cache.path(&here.hash), path.clone());
-        let made = tokio::task::spawn_blocking(move || thumbs::make(&source, &dest, variant))
+        // A whole image is decoded for it: a few at a time (review M4).
+        let _turn = self
+            .thumbs
+            .acquire()
+            .await
+            .map_err(|_| MediaError::NotConnected)?;
+        let temp = self.lookup.cache.temp_path().await?;
+        let (source, made_at) = (self.lookup.cache.path(&here.hash), temp.clone());
+        let made = tokio::task::spawn_blocking(move || thumbs::make(&source, &made_at, variant))
             .await
             .map_err(|_| {
                 MediaError::Cache(CacheError::Io(std::io::Error::other(
@@ -1007,6 +1173,14 @@ impl Inner {
                 )))
             })?
             .map_err(MediaError::Thumb)?;
+        self.lookup
+            .cache
+            .place_variant(&temp, &here.hash, variant)
+            .await?;
+        let bytes = tokio::fs::metadata(&path)
+            .await
+            .map_err(|error| MediaError::Cache(CacheError::Io(error)))?
+            .len();
         // The original's size, when the download couldn't read it.
         let (width, height) = match (width, height) {
             (Some(width), Some(height)) => (Some(width), Some(height)),
@@ -1016,13 +1190,13 @@ impl Inner {
             path: shown(&path),
             width,
             height,
-            bytes: i64::try_from(made.bytes).unwrap_or(i64::MAX),
+            bytes: i64::try_from(bytes).unwrap_or(i64::MAX),
             mime: Some(made.format.mime().to_owned()),
         };
         tracing::debug!(
             hash = here.hash.short(),
             ?variant,
-            bytes = made.bytes,
+            bytes,
             "a media variant was made"
         );
         self.changes.tell_after(vec![UiEvent::MediaReady {
@@ -1038,21 +1212,35 @@ impl Inner {
         Ok(file)
     }
 
-    /// Deletes the least recently used files, with their rows, while the
-    /// cache holds more than its limit (R2). `keep` was just written, and a
-    /// file the OS won't delete now stays until the next time.
+    /// The least recently used row that isn't `skipped`, while the cache
+    /// holds more than its limit.
+    async fn over_the_limit(
+        &self,
+        skipped: &HashSet<String>,
+    ) -> Result<Option<MediaRow>, MediaError> {
+        let page = skipped.len() + 1;
+        let read = self.changes.store.read(move |conn| {
+            let max = cache_max(settings::get(conn, CACHE_MAX_BYTES)?.as_ref());
+            let total = media_repo::total_bytes(conn)?;
+            let oldest = media_repo::oldest(conn, page)?;
+            Ok((max, total, oldest))
+        });
+        let (max, total, oldest) = read.await?;
+        if total <= i64::try_from(max).unwrap_or(i64::MAX) {
+            return Ok(None);
+        }
+        Ok(oldest.into_iter().find(|row| !skipped.contains(&row.hash)))
+    }
+
+    /// Deletes the least recently used files, with their rows, one at a
+    /// time while the cache holds more than its limit (R2). `keep` was just
+    /// written, and a file the OS won't delete now stays until the next
+    /// time. Each file goes holding its lock, and only while it is still the
+    /// least recently used: one that was used meanwhile stays.
     async fn evict(&self, keep: &ContentHash) -> Result<(), MediaError> {
         let _one = self.evicting.lock().await;
         let mut skipped: HashSet<String> = HashSet::from([keep.to_string()]);
-        loop {
-            let page = skipped.len() + EVICT_PAGE;
-            let read = self.changes.store.read(move |conn| {
-                let max = settings::get(conn, CACHE_MAX_BYTES)?;
-                let total = media_repo::total_bytes(conn)?;
-                let oldest = media_repo::oldest(conn, page)?;
-                Ok((cache_max(max.as_ref()), total, oldest))
-            });
-            let (max, mut total, oldest) = read.await?;
+        while let Some(picked) = self.over_the_limit(&skipped).await? {
             #[cfg(test)]
             {
                 let hold = lock(&self.evict_hold).take();
@@ -1061,44 +1249,60 @@ impl Inner {
                     let _ = release.await;
                 }
             }
-            let max = i64::try_from(max).unwrap_or(i64::MAX);
-            if total <= max {
-                return Ok(());
-            }
-            let candidates: Vec<MediaRow> = oldest
-                .into_iter()
-                .filter(|row| !skipped.contains(&row.hash))
-                .collect();
-            if candidates.is_empty() {
-                return Ok(());
-            }
-            for row in candidates {
-                if total <= max {
-                    return Ok(());
-                }
-                let removed = match ContentHash::parse(&row.hash) {
-                    Some(hash) => self.lookup.cache.remove(&hash).await,
-                    // Not a name the cache gave: there is no file to delete.
-                    None => Ok(()),
-                };
-                if let Err(error) = removed {
-                    tracing::debug!(%error, "a cached file stays for now");
-                    skipped.insert(row.hash);
-                    continue;
-                }
-                let hash = row.hash.clone();
+            let Some(hash) = ContentHash::parse(&picked.hash) else {
+                // Not a name the cache gave: there is no file to delete.
+                let key = picked.hash.clone();
                 self.changes
                     .store
-                    .write(move |conn| media_repo::delete(conn, &hash))
+                    .write(move |conn| media_repo::delete(conn, &key))
                     .await?;
-                total = total.saturating_sub(row.bytes.unwrap_or_default());
-                tracing::debug!(
-                    hash = row.hash.get(..8).unwrap_or_default(),
-                    bytes = row.bytes,
-                    "a cached file was evicted"
-                );
+                continue;
+            };
+            let _file = self.files.lock(hash.clone()).await;
+            let still = self.over_the_limit(&skipped).await?;
+            if still.is_none_or(|row| row.hash != picked.hash) {
+                continue;
             }
+            if let Err(error) = self.lookup.cache.remove(&hash).await {
+                tracing::debug!(%error, "a cached file stays for now");
+                skipped.insert(picked.hash);
+                continue;
+            }
+            let key = picked.hash.clone();
+            self.changes
+                .store
+                .write(move |conn| media_repo::delete(conn, &key))
+                .await?;
+            tracing::debug!(
+                hash = hash.short(),
+                bytes = picked.bytes,
+                "a cached file was evicted"
+            );
         }
+        Ok(())
+    }
+}
+
+/// When a new message's file comes at once (R3): the most bytes it may
+/// have, or how it ended without a fetch.
+fn eager_cap(arrived: &Arrived, auto_video: bool, max: u64) -> Result<u64, Outcome> {
+    let Some(media) = arrived.media.as_ref().filter(|_| arrived.has_media) else {
+        return Err(Outcome::Skipped);
+    };
+    if has_error(media) {
+        return Err(Outcome::Failed);
+    }
+    if media.url.is_none() {
+        return Err(Outcome::Skipped);
+    }
+    match download::eager(
+        media_kind(arrived.kind),
+        media.mimetype.as_deref(),
+        auto_video,
+    ) {
+        Eager::No => Err(Outcome::Skipped),
+        Eager::Capped(cap) => Ok(cap.min(max)),
+        Eager::Uncapped => Ok(max),
     }
 }
 

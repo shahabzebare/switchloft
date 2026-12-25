@@ -155,7 +155,8 @@ impl WahaClient {
                 _ => return Err(error::from_response(status, b"", trace_id, self.key())),
             }
         }
-        // The loop returns on its last hop.
+        // Unreachable: the last hop returns, as `hop < MAX_REDIRECTS` fails
+        // there. Kept so the loop's end can't go unnoticed.
         Err(ApiError::InvalidRequest {
             reason: "too many redirects",
         })

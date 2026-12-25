@@ -1230,8 +1230,9 @@ impl<'r, 'c> Names<'r, 'c> {
             .map(|person| person.map(|person| person.display_name))
     }
 
-    /// A message's media (R7; spec M3-12): its stored file when the cache
-    /// has it, else `Unavailable` when the server can't download media,
+    /// A message's media (R7; spec M3-12): its file when the cache has its
+    /// row and the file is there, else `Unavailable` when the server can't
+    /// download media,
     /// `Failed` when the server couldn't (its payload's `media.error`, or a
     /// download that failed in this run), and `NotDownloaded` otherwise.
     fn media_info(
@@ -1242,15 +1243,20 @@ impl<'r, 'c> Names<'r, 'c> {
         media: Option<&WaMedia>,
     ) -> Result<MediaInfo, StoreError> {
         let mut info = media_info(media);
+        let hash = hash.and_then(ContentHash::parse);
         let row = hash
-            .map(|hash| media_repo::get(self.conn, hash))
+            .as_ref()
+            .map(|hash| media_repo::get(self.conn, hash.as_str()))
             .transpose()?
             .flatten();
-        if let Some(row) = row {
-            let thumb = ContentHash::parse(&row.hash)
-                .map(|hash| self.media.cache.variant_path(&hash, Variant::Thumb))
-                // A read thread: the check may block.
-                .filter(|thumb| thumb.exists());
+        // A read thread: the checks may block. A file deleted behind the
+        // cache's back, as an OS purge of cache folders does, isn't here.
+        let here = hash
+            .zip(row)
+            .map(|(hash, row)| (self.media.cache.path(&hash), hash, row))
+            .filter(|(path, _, _)| path.exists());
+        if let Some((path, hash, row)) = here {
+            let thumb = self.media.cache.variant_path(&hash, Variant::Thumb);
             return Ok(MediaInfo {
                 mime: info.mime.or(row.mime),
                 size: row.bytes,
@@ -1258,8 +1264,8 @@ impl<'r, 'c> Names<'r, 'c> {
                 height: row.height,
                 duration_ms: row.duration_ms,
                 state: MediaState::Ready,
-                path: row.path,
-                thumb_path: thumb.map(|thumb| thumb.to_string_lossy().into_owned()),
+                path: Some(path.to_string_lossy().into_owned()),
+                thumb_path: thumb.exists().then(|| thumb.to_string_lossy().into_owned()),
                 ..info
             });
         }

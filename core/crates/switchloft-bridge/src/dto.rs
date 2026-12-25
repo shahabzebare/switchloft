@@ -1115,9 +1115,10 @@ pub struct MediaDto {
     pub duration_ms: Option<i64>,
     /// Whether the file is here.
     pub state: MediaStateDto,
-    /// The file.
+    /// The file. Showing it from here doesn't count as a use for the
+    /// cache, which evicts the least recently used: `ensure_media` does.
     pub path: Option<String>,
-    /// Its thumbnail's file.
+    /// Its thumbnail's file, when it was made.
     pub thumb_path: Option<String>,
 }
 
