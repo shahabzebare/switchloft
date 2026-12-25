@@ -98,14 +98,18 @@ Future<void> loadAppFonts() async {
 
 /// Golden tests of [builder]'s widget in every [GoldenVariant], in a
 /// [size] window at a device pixel ratio of 1. Each is compared with
-/// [goldenFile] for [name].
+/// [goldenFile] for [name]. When [act] is given, it runs once the widget
+/// has settled, for example to type into a field or tap a button, and the
+/// golden is taken when that has settled too.
 ///
 /// The tests are tagged `golden` and skipped on any OS but Linux. They run
-/// as a Linux desktop, as the app does there.
+/// as a Linux desktop, as the app does there. A focused text field shows
+/// its cursor all the time, so it never blinks into a golden.
 void goldenMatrix(
   String name,
   WidgetBuilder builder, {
   Size size = const Size(800, 600),
+  Future<void> Function(WidgetTester tester)? act,
 }) {
   for (final variant in GoldenVariant.values) {
     testWidgets(
@@ -115,6 +119,7 @@ void goldenMatrix(
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
         debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        EditableText.debugDeterministicCursor = true;
         try {
           await tester.pumpWidget(
             GoldenFrame(
@@ -123,12 +128,17 @@ void goldenMatrix(
             ),
           );
           await tester.pumpAndSettle();
+          if (act != null) {
+            await act(tester);
+            await tester.pumpAndSettle();
+          }
           await expectLater(
             find.byKey(goldenKey),
             matchesGoldenFile(goldenFile(name, variant)),
           );
         } finally {
           debugDefaultTargetPlatformOverride = null;
+          EditableText.debugDeterministicCursor = false;
         }
       },
       tags: const ['golden'],

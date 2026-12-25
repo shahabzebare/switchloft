@@ -185,5 +185,317 @@
         "example": "StateError: the core is not running"
       }
     }
+  },
+  "serversAddServer": "Add server",
+  "@serversAddServer": {
+    "description": "Button that opens the dialog to add a WAHA server: on the Servers screen, and on the Inbox and Servers screens while no server has been added."
+  },
+  "serversAddFirstTitle": "Add your first server",
+  "@serversAddFirstTitle": {
+    "description": "Heading on the Servers and Inbox screens while no WAHA server has been added. A call to action, above the Add server button."
+  },
+  "serversAddFirstMessage": "Switchloft shows the sessions and chats of the WAHA servers you add.",
+  "@serversAddFirstMessage": {
+    "description": "Line under the heading on the Servers and Inbox screens while no server has been added. Switchloft and WAHA are names: keep them in Latin letters. A session is one WhatsApp account connected through a WAHA server."
+  },
+  "serversSelectHint": "Select a server to see its sessions.",
+  "@serversSelectHint": {
+    "description": "Shown beside the list of servers on the Servers screen until one server is selected."
+  },
+  "serversSessionCount": "{count, plural, one{{count} session} other{{count} sessions}}",
+  "@serversSessionCount": {
+    "description": "On a server's card on the Servers screen: how many sessions (WhatsApp accounts) the server has.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "3"
+      }
+    }
+  },
+  "serversVersionUnknown": "Version unknown",
+  "@serversVersionUnknown": {
+    "description": "On a server's card, in place of the WAHA version while it isn't known yet."
+  },
+  "serversEngineUnknown": "Engine unknown",
+  "@serversEngineUnknown": {
+    "description": "On a server's card, in place of the engine's name (such as GOWS or NOWEB) while it isn't known yet. The engine is the WhatsApp library the server runs."
+  },
+  "serversInsecureBadge": "Not encrypted",
+  "@serversInsecureBadge": {
+    "description": "Small warning badge on a server's card when the app reaches the server over plain http, so the API key and messages cross the network without encryption."
+  },
+  "serversInsecureTooltip": "The API key and messages cross the network without encryption.",
+  "@serversInsecureTooltip": {
+    "description": "Tooltip of the Not encrypted badge on a server's card. The API key is the password the app uses to reach the WAHA server."
+  },
+  "serversConnectionConnected": "Connected",
+  "@serversConnectionConnected": {
+    "description": "State of the app's live connection to a WAHA server, next to its status dot: it is open."
+  },
+  "serversConnectionConnecting": "Connecting",
+  "@serversConnectionConnecting": {
+    "description": "State of the app's live connection to a WAHA server: it is opening for the first time."
+  },
+  "serversConnectionReconnecting": "Reconnecting",
+  "@serversConnectionReconnecting": {
+    "description": "State of the app's live connection to a WAHA server: it dropped, and the app keeps trying to open it again."
+  },
+  "serversConnectionAuthFailed": "Key rejected",
+  "@serversConnectionAuthFailed": {
+    "description": "State of the app's live connection to a WAHA server: the server refused the API key, so the user has to enter a new one."
+  },
+  "serversConnectionKeyMissing": "Key missing",
+  "@serversConnectionKeyMissing": {
+    "description": "State of the app's live connection to a WAHA server: this computer's keychain has no API key for the server, so the user has to enter it again."
+  },
+  "serversConnectionKeyUnavailable": "Key can't be read",
+  "@serversConnectionKeyUnavailable": {
+    "description": "State of the app's live connection to a WAHA server: the API key is stored, but the keychain is locked or doesn't let the app read it."
+  },
+  "serversConnectionUnusable": "Can't be used",
+  "@serversConnectionUnusable": {
+    "description": "State of the app's live connection to a WAHA server: this version of the app can't use what it stored about the server."
+  },
+  "serversConnectionNotStarted": "Not connected",
+  "@serversConnectionNotStarted": {
+    "description": "State of the app's live connection to a WAHA server: nothing has tried to connect yet."
+  },
+  "serversRailDotTooltip": "Server {name}: {state}",
+  "@serversRailDotTooltip": {
+    "description": "Tooltip of a server's status dot on the navigation rail. The name is the one the user gave the server; the state is one of the connection states, such as Connected.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Office"
+      },
+      "state": {
+        "type": "String",
+        "example": "Connected"
+      }
+    }
+  },
+  "serversSessionWorking": "Working",
+  "@serversSessionWorking": {
+    "description": "Status chip of a session (a WhatsApp account) on the Servers screen: it works."
+  },
+  "serversSessionStarting": "Starting",
+  "@serversSessionStarting": {
+    "description": "Status chip of a session on the Servers screen: it is starting, or connecting again. Shown with a spinner."
+  },
+  "serversSessionNeedsAction": "Needs action",
+  "@serversSessionNeedsAction": {
+    "description": "Status chip of a session on the Servers screen: it waits for the user, to scan a QR code or to confirm with a passkey."
+  },
+  "serversSessionFailed": "Failed",
+  "@serversSessionFailed": {
+    "description": "Status chip of a session on the Servers screen: it failed, for example because it was logged out."
+  },
+  "serversSessionStopped": "Stopped",
+  "@serversSessionStopped": {
+    "description": "Status chip of a session on the Servers screen: it is stopped."
+  },
+  "serversSessionUnknown": "Unknown status",
+  "@serversSessionUnknown": {
+    "description": "Status chip of a session on the Servers screen: the server sent a status this version of the app doesn't know."
+  },
+  "serversSessionsEmpty": "This server has no sessions yet.",
+  "@serversSessionsEmpty": {
+    "description": "Shown in place of the list of sessions when the selected server has none."
+  },
+  "serversEdit": "Edit",
+  "@serversEdit": {
+    "description": "Button on the Servers screen that opens the dialog to rename the selected server, change its URL or replace its API key."
+  },
+  "serversRemove": "Remove",
+  "@serversRemove": {
+    "description": "Button on the Servers screen that removes the selected server from this app, and the confirming button of the dialog that asks first."
+  },
+  "serversAddTitle": "Add a server",
+  "@serversAddTitle": {
+    "description": "Title of the dialog that adds a WAHA server."
+  },
+  "serversUrlLabel": "Server URL",
+  "@serversUrlLabel": {
+    "description": "Label of the field for the WAHA server's address (URL), in the dialogs that add and edit a server."
+  },
+  "serversUrlHint": "For example, {example}",
+  "@serversUrlHint": {
+    "description": "Hint inside the empty server URL field. The example is a web address: keep it as it is.",
+    "placeholders": {
+      "example": {
+        "type": "String",
+        "example": "https://waha.example.com"
+      }
+    }
+  },
+  "serversKeyLabel": "API key",
+  "@serversKeyLabel": {
+    "description": "Label of the field for the WAHA server's API key: the password the app uses to reach the server. The text typed is hidden."
+  },
+  "serversNameLabel": "Name (optional)",
+  "@serversNameLabel": {
+    "description": "Label of the optional field for a name the user gives the server, in the dialog that adds one. Without a name, the app uses the server's host."
+  },
+  "serversSessionNameLabel": "Session name",
+  "@serversSessionNameLabel": {
+    "description": "Label of the field for the name of the one session that a session-scoped API key reaches. It appears in the add-server dialog when the server says the key works for one session only."
+  },
+  "serversUrlRequired": "Enter the server URL.",
+  "@serversUrlRequired": {
+    "description": "Error under the empty server URL field when the user tries to add or save the server."
+  },
+  "serversKeyRequired": "Enter the API key.",
+  "@serversKeyRequired": {
+    "description": "Error under the empty API key field when the user tries to add the server."
+  },
+  "serversSessionNameRequired": "Enter the session name.",
+  "@serversSessionNameRequired": {
+    "description": "Error under the empty session name field when the user tries to add the server again with a session-scoped key."
+  },
+  "serversAddSubmit": "Add",
+  "@serversAddSubmit": {
+    "description": "Button of the add-server dialog that checks the server step by step, then adds it."
+  },
+  "serversHttpWarning": "This connection isn't encrypted: anyone on the network can read the API key and your messages. Use {scheme} unless you trust this network.",
+  "@serversHttpWarning": {
+    "description": "Warning under the server URL field when the URL starts with http:// and the host isn't this computer. The scheme is https, the encrypted kind of web address: keep it as it is.",
+    "placeholders": {
+      "scheme": {
+        "type": "String",
+        "example": "https"
+      }
+    }
+  },
+  "serversStepReach": "Reach the server",
+  "@serversStepReach": {
+    "description": "First step shown while a server is added: checking the URL and that WAHA answers there."
+  },
+  "serversStepKeyVersion": "Check the key and version",
+  "@serversStepKeyVersion": {
+    "description": "Second step shown while a server is added: checking the API key and reading the WAHA version."
+  },
+  "serversStepSessions": "List the sessions",
+  "@serversStepSessions": {
+    "description": "Third step shown while a server is added: reading which sessions (WhatsApp accounts) the key reaches."
+  },
+  "serversStepSaveKey": "Save the key",
+  "@serversStepSaveKey": {
+    "description": "Fourth step shown while a server is added: storing the API key in this computer's keychain."
+  },
+  "serversStepConnect": "Connect",
+  "@serversStepConnect": {
+    "description": "Last step shown while a server is added: opening the live connection to it."
+  },
+  "serversStepPending": "Waiting",
+  "@serversStepPending": {
+    "description": "Read by screen readers for a step of adding a server that hasn't started yet."
+  },
+  "serversStepRunning": "In progress",
+  "@serversStepRunning": {
+    "description": "Read by screen readers for the step of adding a server that runs now."
+  },
+  "serversStepDone": "Done",
+  "@serversStepDone": {
+    "description": "Read by screen readers for a step of adding a server that is done."
+  },
+  "serversStepFailed": "Failed",
+  "@serversStepFailed": {
+    "description": "Read by screen readers for the step of adding a server that failed."
+  },
+  "serversErrorWrongKey": "The server rejected the API key. It is {variable} in the server's {file} file, or in its logs.",
+  "@serversErrorWrongKey": {
+    "description": "Error in the server dialogs when the WAHA server refused the API key. The variable (WAHA_API_KEY) and the file name (.env) are code: keep them as they are.",
+    "placeholders": {
+      "variable": {
+        "type": "String",
+        "example": "WAHA_API_KEY"
+      },
+      "file": {
+        "type": "String",
+        "example": ".env"
+      }
+    }
+  },
+  "serversErrorNeedsSessionName": "This key works for one session only. Enter the session's name, then try again.",
+  "@serversErrorNeedsSessionName": {
+    "description": "Error in the add-server dialog when the API key reaches one session only. A Session name field appears with it."
+  },
+  "serversErrorScopedSessionNotFound": "This key doesn't reach a session with this name. Check the session name.",
+  "@serversErrorScopedSessionNotFound": {
+    "description": "Error in the add-server dialog when the session-scoped API key doesn't reach a session with the name the user entered."
+  },
+  "serversErrorUnreachable": "The server can't be reached. Check the URL and the network, and that WAHA is running.",
+  "@serversErrorUnreachable": {
+    "description": "Error in the server dialogs when nothing answered at the URL: a wrong address, no network, or too slow. WAHA is a product name: keep it in Latin letters."
+  },
+  "serversErrorTls": "The secure connection failed. Check the server's certificate and the URL.",
+  "@serversErrorTls": {
+    "description": "Error in the server dialogs when the encrypted (TLS) connection to the server failed, for example because of its certificate."
+  },
+  "serversErrorNotWaha": "Something answered at this URL, but it isn't WAHA. Check the URL and its path.",
+  "@serversErrorNotWaha": {
+    "description": "Error in the server dialogs when a web server answered at the URL, but not WAHA. The path is the part of the URL after the host, such as /waha."
+  },
+  "serversErrorAlreadyAdded": "This server is already added.",
+  "@serversErrorAlreadyAdded": {
+    "description": "Error in the server dialogs when a server with this URL and key is already in the app."
+  },
+  "serversErrorKeyMissing": "No API key is stored for this server. Enter it under Replace key.",
+  "@serversErrorKeyMissing": {
+    "description": "Error in the edit-server dialog when the URL changed but this computer's keychain has no key to try it with. Replace key is the label of the key field in that dialog."
+  },
+  "serversErrorOther": "Something went wrong ({code}).",
+  "@serversErrorOther": {
+    "description": "Error in the server dialogs for any other problem. The code comes from the app in English, for bug reports: keep it as it is.",
+    "placeholders": {
+      "code": {
+        "type": "String",
+        "example": "server"
+      }
+    }
+  },
+  "serversErrorTraceId": "Trace id: {traceId}",
+  "@serversErrorTraceId": {
+    "description": "Under an error in the server dialogs: the id of the failed request in the WAHA server's log, for bug reports.",
+    "placeholders": {
+      "traceId": {
+        "type": "String",
+        "example": "4bf92f3577b34da6a3ce929d0e0e4736"
+      }
+    }
+  },
+  "serversEditTitle": "Edit server",
+  "@serversEditTitle": {
+    "description": "Title of the dialog that renames a server, changes its URL or replaces its API key."
+  },
+  "serversEditNameLabel": "Name",
+  "@serversEditNameLabel": {
+    "description": "Label of the server's name field in the edit-server dialog. Left empty, the app uses the server's host."
+  },
+  "serversReplaceKeyLabel": "Replace key",
+  "@serversReplaceKeyLabel": {
+    "description": "Label of the empty field in the edit-server dialog for a new API key. The stored key is never shown."
+  },
+  "serversReplaceKeyHelper": "Leave it empty to keep the stored key.",
+  "@serversReplaceKeyHelper": {
+    "description": "Help under the Replace key field in the edit-server dialog."
+  },
+  "serversSave": "Save",
+  "@serversSave": {
+    "description": "Button of the edit-server dialog that saves the changes."
+  },
+  "serversRemoveTitle": "Remove {name}?",
+  "@serversRemoveTitle": {
+    "description": "Title of the dialog that asks before a server is removed from the app. The name is the one the user gave the server.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Office"
+      }
+    }
+  },
+  "serversRemoveMessage": "This deletes the stored API key and the cached data of this server on this device. The WAHA server and its sessions don't change.",
+  "@serversRemoveMessage": {
+    "description": "Body of the dialog that asks before a server is removed: what removing deletes, and that nothing changes on the WAHA server itself."
   }
 }

@@ -13,8 +13,10 @@ import 'package:switchloft/features/settings/ui/settings_section.dart';
 
 import '../../support/switchloft_app.dart';
 
-/// Names that stay in Latin letters in every language: the app, WAHA, and
-/// the names in the disclaimer and the project link (spec M1-19, R6).
+/// Names that stay in Latin letters in every language: the app, WAHA, the
+/// names in the disclaimer and the project link (spec M1-19, R6), and the
+/// fake server's own data on its card and its rail dot (spec M1-20): its
+/// name, its host and its engine.
 const _kept = [
   'Switchloft',
   'WAHA',
@@ -23,6 +25,9 @@ const _kept = [
   'Meta',
   'devlike.pro',
   'github.com/shahabzebare/switchloft',
+  'Office',
+  'waha.example.com',
+  'GOWS',
 ];
 
 /// Every text on screen: texts, rich texts and tooltips.
