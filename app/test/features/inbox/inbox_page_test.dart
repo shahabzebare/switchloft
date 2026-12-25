@@ -1,6 +1,7 @@
 // The Inbox screen on a FakeCoreApi (spec M3-09): its three panes (R1),
 // rows (R3), filters (R5, AC2), live updates (R6, AC3), banner slot (R7)
 // and keyboard (R8, AC4).
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -185,9 +186,9 @@ void main() {
   });
 
   group("the preview line keeps the UI's direction (R4, RTL)", () {
-    /// The paragraph of [chat]'s preview line.
-    RichText line(WidgetTester tester, ChatRowDto chat, String text) =>
-        tester.widget<RichText>(
+    /// The paragraph of [chat]'s preview line, as it is laid out.
+    RenderParagraph line(WidgetTester tester, ChatRowDto chat, String text) =>
+        tester.renderObject<RenderParagraph>(
           find.descendant(
             of: _row(chat),
             matching: find.byWidgetPredicate(
@@ -233,15 +234,34 @@ void main() {
       expect(own.textDirection, TextDirection.ltr);
     });
 
-    testWidgets('in Arabic, "You:" stays at the start, on the right', (
-      tester,
-    ) async {
+    final family = fakeChat(
+      pk: 3,
+      kind: ChatKindDto.group,
+      displayName: 'Family',
+      preview: const PreviewDto(
+        kind: MessageKindDto.poll,
+        text: 'Dinner on Sunday?',
+        fromMe: false,
+        senderName: 'Mum',
+        revoked: false,
+      ),
+    );
+
+    testWidgets('in Arabic, "You:" and "Mum:" stay at the start, on the '
+        'right', (tester) async {
       final ar = lookupAppLocalizations(const Locale('ar'));
       await _pump(
         tester,
-        FakeCoreApi(chats: [group, mine]),
+        FakeCoreApi(chats: [group, mine, family]),
         locale: const Locale('ar'),
       );
+      // Nothing outside its isolates is strong: only the UI says rtl.
+      final mum = line(
+        tester,
+        family,
+        ar.previewSender('\u2068Mum\u2069', '\u2068Dinner on Sunday?\u2069'),
+      );
+      expect(mum.textDirection, TextDirection.rtl);
       final own = line(
         tester,
         mine,

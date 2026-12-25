@@ -139,9 +139,12 @@ class _Lines extends ConsumerWidget {
               Icon(icon, size: 16, color: colors.ink3),
               const SizedBox(width: 4),
             ],
+            // In the UI's direction: its parts carry their own (R4).
             Expanded(
-              child: OwnDirectionText(
+              child: Text(
                 preview.text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: text.bodyMedium?.copyWith(color: colors.ink2),
               ),
             ),

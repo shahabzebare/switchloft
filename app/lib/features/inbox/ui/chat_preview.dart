@@ -11,6 +11,12 @@ typedef ChatPreviewText = ({IconData? icon, String text});
 /// before what the account sent, the sender's name before others' messages
 /// in a group, an icon and the caption or the kind's name for media, and
 /// the deleted text for a message deleted for everyone.
+///
+/// The line is for a paragraph in the UI's direction (R4 with the RTL
+/// rules): the sender's name and the message's own text, which can be in
+/// any script, are first-strong isolates, so each keeps its own direction
+/// and the prefix stays at the line's start. The app's own strings, a
+/// kind's name and the deleted texts, need none.
 ChatPreviewText chatPreview(
   PreviewDto? preview, {
   required bool group,
@@ -19,22 +25,20 @@ ChatPreviewText chatPreview(
   if (preview == null) return (icon: null, text: '');
   final caption = preview.text?.trim();
   final hasCaption = caption != null && caption.isNotEmpty;
+  final own = hasCaption ? _isolate(caption) : '';
   final (icon, body) = preview.revoked
       ? (
           Icons.block,
           preview.fromMe ? l10n.previewDeletedByYou : l10n.previewDeleted,
         )
       : switch (preview.kind) {
-          MessageKindDto.text => (null, preview.text ?? ''),
+          MessageKindDto.text => (null, own),
           MessageKindDto.system => (
             Icons.info_outline,
-            hasCaption ? caption : l10n.previewSystem,
+            hasCaption ? own : l10n.previewSystem,
           ),
           MessageKindDto.unknown => (Icons.help_outline, l10n.previewUnknown),
-          final kind => (
-            _icons[kind],
-            hasCaption ? caption : _name(kind, l10n),
-          ),
+          final kind => (_icons[kind], hasCaption ? own : _name(kind, l10n)),
         };
   if (body.isEmpty) return (icon: icon, text: '');
   if (preview.revoked && preview.fromMe) return (icon: icon, text: body);
@@ -42,10 +46,14 @@ ChatPreviewText chatPreview(
   final text = preview.fromMe
       ? l10n.previewYou(body)
       : group && sender != null && sender.isNotEmpty
-      ? l10n.previewSender(sender, body)
+      ? l10n.previewSender(_isolate(sender), body)
       : body;
   return (icon: icon, text: text);
 }
+
+/// [text] as a first-strong isolate (U+2068 … U+2069): it reads in the
+/// direction of its own first strong character, whatever is around it.
+String _isolate(String text) => '\u2068$text\u2069';
 
 /// The icon of each kind of media.
 const _icons = {
