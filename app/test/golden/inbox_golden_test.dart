@@ -194,7 +194,8 @@ void main() {
     ),
     size: Size(
       SwitchloftSizes.chatListPane,
-      SwitchloftSizes.chatRow * _chats.length + 160,
+      // Room for the chips on two lines, as Arabic needs.
+      SwitchloftSizes.chatRow * _chats.length + 220,
     ),
   );
 }

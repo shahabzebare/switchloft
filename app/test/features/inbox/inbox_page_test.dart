@@ -162,7 +162,16 @@ void main() {
       expect(inRow(find.text('home')), findsOneWidget);
       expect(inRow(find.byIcon(Icons.volume_off_outlined)), findsOneWidget);
       expect(inRow(find.byType(RepaintBoundary)), findsWidgets);
-      expect(find.bySemanticsLabel(RegExp(_en.inboxMentioned)), findsWidgets);
+      expect(
+        inRow(
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is Semantics &&
+                widget.properties.label == _en.inboxMentioned,
+          ),
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('a chat without unread messages has no badges', (tester) async {
