@@ -10,16 +10,34 @@ part of 'inbox_controller.dart';
 // ignore_for_file: type=lint, type=warning
 /// The inbox's chat list (`inboxControllerProvider`; spec M3-09, R2, R5,
 /// R6, R8, R11).
+///
+/// It holds the loaded pages as [InboxEntry]s and their rows in an LRU, and
+/// keeps them up to date from the core's chat events without reading the
+/// pages again: a chat that changed is read with `chatRows` and placed by
+/// binary search, unless it lands below the loaded pages while more
+/// follow: it leaves the list then, and comes with a later page.
 
 @ProviderFor(InboxController)
 final inboxControllerProvider = InboxControllerProvider._();
 
 /// The inbox's chat list (`inboxControllerProvider`; spec M3-09, R2, R5,
 /// R6, R8, R11).
+///
+/// It holds the loaded pages as [InboxEntry]s and their rows in an LRU, and
+/// keeps them up to date from the core's chat events without reading the
+/// pages again: a chat that changed is read with `chatRows` and placed by
+/// binary search, unless it lands below the loaded pages while more
+/// follow: it leaves the list then, and comes with a later page.
 final class InboxControllerProvider
     extends $NotifierProvider<InboxController, InboxState> {
   /// The inbox's chat list (`inboxControllerProvider`; spec M3-09, R2, R5,
   /// R6, R8, R11).
+  ///
+  /// It holds the loaded pages as [InboxEntry]s and their rows in an LRU, and
+  /// keeps them up to date from the core's chat events without reading the
+  /// pages again: a chat that changed is read with `chatRows` and placed by
+  /// binary search, unless it lands below the loaded pages while more
+  /// follow: it leaves the list then, and comes with a later page.
   InboxControllerProvider._()
     : super(
         from: null,
@@ -47,10 +65,16 @@ final class InboxControllerProvider
   }
 }
 
-String _$inboxControllerHash() => r'fe290e6bad1492e83295489d58a412b4b96a611b';
+String _$inboxControllerHash() => r'48ab443bafcdce5dacadce243904ae74fd08466f';
 
 /// The inbox's chat list (`inboxControllerProvider`; spec M3-09, R2, R5,
 /// R6, R8, R11).
+///
+/// It holds the loaded pages as [InboxEntry]s and their rows in an LRU, and
+/// keeps them up to date from the core's chat events without reading the
+/// pages again: a chat that changed is read with `chatRows` and placed by
+/// binary search, unless it lands below the loaded pages while more
+/// follow: it leaves the list then, and comes with a later page.
 
 abstract class _$InboxController extends $Notifier<InboxState> {
   InboxState build();

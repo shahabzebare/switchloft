@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
 import 'package:switchloft/features/inbox/state/inbox_filter.dart';
 
+import '../../support/inbox_queries.dart';
+
 const _office = SessionRef(serverId: 'server-1', name: 'default');
 const _home = SessionRef(serverId: 'server-1', name: 'home');
 const _shop = SessionRef(serverId: 'server-0', name: 'shop');
@@ -10,23 +12,27 @@ const _shop = SessionRef(serverId: 'server-0', name: 'shop');
 void main() {
   test('each view is its query', () {
     const cursor = Cursor(value: 'c1:5:1');
-    InboxQuery query(InboxView view, {String? labelId}) => InboxFilter(
-      view: view,
-      labelId: labelId,
-    ).query(cursor: cursor, limit: 50);
-    InboxQuery expected({
+    String query(InboxView view, {String? labelId}) => describeQuery(
+      InboxFilter(
+        view: view,
+        labelId: labelId,
+      ).query(cursor: cursor, limit: 50),
+    );
+    String expected({
       bool unread = false,
       bool groups = false,
       String? label,
       bool archived = false,
-    }) => InboxQuery(
-      sessions: const [],
-      unreadOnly: unread,
-      groupsOnly: groups,
-      labelId: label,
-      archived: archived,
-      cursor: cursor,
-      limit: 50,
+    }) => describeQuery(
+      InboxQuery(
+        sessions: const [],
+        unreadOnly: unread,
+        groupsOnly: groups,
+        labelId: label,
+        archived: archived,
+        cursor: cursor,
+        limit: 50,
+      ),
     );
     expect(query(InboxView.all), expected());
     expect(query(InboxView.unread), expected(unread: true));

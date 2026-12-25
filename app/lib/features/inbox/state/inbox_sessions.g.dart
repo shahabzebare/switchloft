@@ -9,17 +9,23 @@ part of 'inbox_sessions.dart';
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
 /// The sessions the inbox has a chip for (spec M3-09, R5): every session
-/// of every server, kept up to date by the session events.
+/// of every server, in the core's order, kept up to date by the session
+/// events. None when they can't be listed: the chips are a filter, and
+/// the list still works without them.
 
 @ProviderFor(InboxSessions)
 final inboxSessionsProvider = InboxSessionsProvider._();
 
 /// The sessions the inbox has a chip for (spec M3-09, R5): every session
-/// of every server, kept up to date by the session events.
+/// of every server, in the core's order, kept up to date by the session
+/// events. None when they can't be listed: the chips are a filter, and
+/// the list still works without them.
 final class InboxSessionsProvider
     extends $NotifierProvider<InboxSessions, List<SessionDto>> {
   /// The sessions the inbox has a chip for (spec M3-09, R5): every session
-  /// of every server, kept up to date by the session events.
+  /// of every server, in the core's order, kept up to date by the session
+  /// events. None when they can't be listed: the chips are a filter, and
+  /// the list still works without them.
   InboxSessionsProvider._()
     : super(
         from: null,
@@ -47,10 +53,12 @@ final class InboxSessionsProvider
   }
 }
 
-String _$inboxSessionsHash() => r'd8d63dcce9a9f888bfe26564c21d7d64241ca26f';
+String _$inboxSessionsHash() => r'21c4f3c9c623f74a159f78f8c7952bc4913b4995';
 
 /// The sessions the inbox has a chip for (spec M3-09, R5): every session
-/// of every server, kept up to date by the session events.
+/// of every server, in the core's order, kept up to date by the session
+/// events. None when they can't be listed: the chips are a filter, and
+/// the list still works without them.
 
 abstract class _$InboxSessions extends $Notifier<List<SessionDto>> {
   List<SessionDto> build();

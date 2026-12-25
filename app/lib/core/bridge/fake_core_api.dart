@@ -185,7 +185,20 @@ class FakeCoreApi implements CoreApi {
   Future<ChatPage> inbox(InboxQuery query) async {
     _failOnce();
     inboxQueries.add(query);
-    return const ChatPage(items: []);
+    final listed = _listed(query);
+    final after = _place(query.cursor);
+    final below = after == null
+        ? listed
+        : listed.where((row) => _isAbove(after, row)).toList();
+    final limit = query.limit.clamp(1, 200);
+    final items = below.take(limit).toList();
+    final page = ChatPage(
+      items: items,
+      next: below.length > limit ? _cursor(items.last) : null,
+    );
+    final hold = holdInbox;
+    if (hold != null) await hold.future;
+    return page;
   }
 
   @override
@@ -195,8 +208,62 @@ class FakeCoreApi implements CoreApi {
   ) async {
     _failOnce();
     chatRowsCalls.add((query: query, chats: [...chats]));
-    return const [];
+    if (chats.length > 200) {
+      throw const BridgeError(
+        code: ErrorCode.invalidInput,
+        message: 'at most 200 chats at a time',
+      );
+    }
+    final asked = chats.toSet();
+    return [
+      for (final row in _listed(query))
+        if (asked.contains(row.chat)) row,
+    ];
   }
+
+  /// What [query] lists of [chats], as the core orders it, without its
+  /// cursor and limit.
+  List<ChatRowDto> _listed(InboxQuery query) {
+    final sessions = query.sessions.toSet();
+    final listed = [
+      for (final row in chats)
+        if (row.kind != ChatKindDto.status &&
+            row.kind != ChatKindDto.channel &&
+            row.archived == query.archived &&
+            (!query.unreadOnly || row.unread > 0) &&
+            (!query.groupsOnly || row.kind == ChatKindDto.group) &&
+            (query.labelId == null ||
+                (chatLabels[row.chat]?.contains(query.labelId) ?? false)) &&
+            (sessions.isEmpty ||
+                sessions.contains(
+                  SessionRef(
+                    serverId: row.chat.serverId,
+                    name: row.chat.session,
+                  ),
+                )))
+          row,
+    ];
+    final seen = <ChatRef>{};
+    return listed.where((row) => seen.add(row.chat)).toList()
+      ..sort((a, b) => _isAbove(a.lastTsPk, b) ? -1 : 1);
+  }
+
+  /// The fake's own cursor: where a row sorts.
+  static Cursor _cursor(ChatRowDto row) =>
+      Cursor(value: 'fake:${row.lastTs}:${row.pk}');
+
+  /// Where [cursor] sorts, if it is one of this fake's.
+  static (int, int)? _place(Cursor? cursor) {
+    final parts = cursor?.value.split(':');
+    if (parts == null || parts.length != 3 || parts[0] != 'fake') {
+      return null;
+    }
+    return (int.parse(parts[1]), int.parse(parts[2]));
+  }
+
+  /// Whether [place] sorts above [row]: newer, or as new with a higher pk.
+  static bool _isAbove((int, int) place, ChatRowDto row) =>
+      place.$1 > row.lastTs || (place.$1 == row.lastTs && place.$2 > row.pk);
 
   @override
   Future<List<SettingDto>> getSettings() async {
@@ -212,6 +279,11 @@ class FakeCoreApi implements CoreApi {
     _failOnce();
     settings[key] = valueJson;
   }
+}
+
+extension on ChatRowDto {
+  /// Where it sorts in the inbox.
+  (int, int) get lastTsPk => (lastTs, pk);
 }
 
 /// A server for a test: connected, with one session.

@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import '../../../core/bridge/core_api.dart';
 
 /// The rows the inbox read last, by chat, and no more than [capacity] of
@@ -13,21 +15,35 @@ class ChatRowCache {
   /// How many rows it keeps.
   final int capacity;
 
+  /// The rows, read longest ago first.
+  final LinkedHashMap<ChatRef, ChatRowDto> _rows = LinkedHashMap();
+
   /// The row of [chat], if it has it. It counts as read now.
-  ChatRowDto? operator [](ChatRef chat) => null;
+  ChatRowDto? operator [](ChatRef chat) {
+    final row = _rows.remove(chat);
+    if (row != null) _rows[chat] = row;
+    return row;
+  }
 
   /// Whether it has the row of [chat]. Doesn't count as a read.
-  bool contains(ChatRef chat) => false;
+  bool contains(ChatRef chat) => _rows.containsKey(chat);
 
   /// Keeps [row], in place of the one of its chat. It counts as read now.
-  void put(ChatRowDto row) {}
+  void put(ChatRowDto row) {
+    _rows
+      ..remove(row.chat)
+      ..[row.chat] = row;
+    while (_rows.length > capacity) {
+      _rows.remove(_rows.keys.first);
+    }
+  }
 
   /// Forgets the row of [chat].
-  void remove(ChatRef chat) {}
+  void remove(ChatRef chat) => _rows.remove(chat);
 
   /// Forgets every row.
-  void clear() {}
+  void clear() => _rows.clear();
 
   /// How many rows it has.
-  int get length => 0;
+  int get length => _rows.length;
 }

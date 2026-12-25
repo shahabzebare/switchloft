@@ -26,7 +26,10 @@ enum UiEventType {
   /// (spec M3-12). Nothing listens yet: the media bubbles come with #77.
   media,
 
-  /// [UiEvent_ChatChanged] and [UiEvent_ChatRemoved] (spec M3-09, R11).
+  /// [UiEvent_ChatChanged] and [UiEvent_ChatRemoved], by [ChatRef] (spec
+  /// M3-09, R11). One type for the two, so a chat that went and came back
+  /// in one batch is heard in that order. The inbox listens to the whole
+  /// type.
   chat,
 
   /// [UiEvent_Error]. Errors have no id.
@@ -63,8 +66,8 @@ final class UiEventKey {
       requestId,
     ),
     UiEvent_MediaReady(:final msg) => UiEventKey(UiEventType.media, msg),
-    UiEvent_ChatChanged() ||
-    UiEvent_ChatRemoved() => const UiEventKey(UiEventType.chat),
+    UiEvent_ChatChanged(:final chat) ||
+    UiEvent_ChatRemoved(:final chat) => UiEventKey(UiEventType.chat, chat),
     UiEvent_Error() => const UiEventKey(UiEventType.error),
   };
 
@@ -72,7 +75,8 @@ final class UiEventKey {
   final UiEventType type;
 
   /// The thing they are about: a server id ([String]), a [SessionRef], a
-  /// request id ([String]) or a [MsgRef]. Null for all of them.
+  /// request id ([String]), a [MsgRef] or a [ChatRef]. Null for all of
+  /// them.
   final Object? id;
 
   @override

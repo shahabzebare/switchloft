@@ -13,6 +13,8 @@ import 'package:switchloft/features/inbox/state/inbox_controller.dart';
 import 'package:switchloft/features/inbox/state/inbox_filter.dart';
 import 'package:switchloft/features/inbox/state/inbox_sessions.dart';
 
+import '../../support/inbox_queries.dart';
+
 /// [count] chats of `default`, pk 1 to [count], each a second newer than
 /// the one before: the newest is pk [count].
 List<ChatRowDto> _chats(int count) => [
@@ -53,6 +55,9 @@ UiEvent _told(ChatRowDto row) =>
     UiEvent.chatChanged(chat: row.chat, lastTs: row.lastTs, pk: row.pk);
 
 void main() {
+  // `want` reads after the frame: the binding schedules it.
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('pages (R2)', () {
     test(
       'the first page has 50 chats, newest first, from the first query',
@@ -64,8 +69,8 @@ void main() {
         expect(container.pks.first, 120);
         expect(container.pks.last, 71);
         expect(container.inbox.hasMore, isTrue);
-        expect(core.inboxQueries, [
-          const InboxFilter().query(limit: inboxPageSize),
+        expect(core.inboxQueries.map(describeQuery), [
+          describeQuery(const InboxFilter().query(limit: inboxPageSize)),
         ]);
         expect(container.inbox.row(fakeChat(pk: 120).chat)?.pk, 120);
       },
@@ -89,10 +94,16 @@ void main() {
     });
 
     test('a failed page says why, and retry starts again', () async {
-      final core = FakeCoreApi(chats: _chats(3))
-        ..nextError = const BridgeError(code: ErrorCode.store, message: 'disk');
+      final core = FakeCoreApi(chats: _chats(3));
       final container = await _start(core);
+      core.nextError = const BridgeError(
+        code: ErrorCode.store,
+        message: 'disk',
+      );
+      container.list.retry();
+      await pumpEventQueue();
       expect(container.inbox.list.hasError, isTrue);
+      expect(container.inbox.list.error, isA<BridgeError>());
       container.list.retry();
       await pumpEventQueue();
       expect(container.inbox.list.value, hasLength(3));
@@ -122,8 +133,8 @@ void main() {
 
   group('chat events (R6, R11)', () {
     test('a loaded chat that changed is read and moves to its place', () async {
-      final chats = _chats(120);
-      final core = FakeCoreApi(chats: chats);
+      final core = FakeCoreApi(chats: _chats(120));
+      final chats = core.chats;
       final container = await _start(core);
       final moved = _changed(chats, 80, lastTs: 5000, unread: 3);
       core.push([_told(moved)]);
@@ -142,8 +153,8 @@ void main() {
 
     test('a chat that lands within the loaded pages is read and placed, '
         'one that is new too', () async {
-      final chats = _chats(120);
-      final core = FakeCoreApi(chats: chats);
+      final core = FakeCoreApi(chats: _chats(120));
+      final chats = core.chats;
       final container = await _start(core);
       final up = _changed(chats, 10, lastTs: 1100);
       final added = fakeChat(pk: 500, lastTs: 9000);
@@ -157,8 +168,8 @@ void main() {
 
     test('a chat that lands below the loaded pages while more follow is not '
         'read, and leaves the list', () async {
-      final chats = _chats(120);
-      final core = FakeCoreApi(chats: chats);
+      final core = FakeCoreApi(chats: _chats(120));
+      final chats = core.chats;
       final container = await _start(core);
       final down = _changed(chats, 90, lastTs: 500);
       final elsewhere = _changed(chats, 3, lastTs: 600);
@@ -177,8 +188,8 @@ void main() {
     test(
       'with every page loaded, a chat is read and placed anywhere',
       () async {
-        final chats = _chats(10);
-        final core = FakeCoreApi(chats: chats);
+        final core = FakeCoreApi(chats: _chats(10));
+        final chats = core.chats;
         final container = await _start(core);
         expect(container.inbox.hasMore, isFalse);
         final down = _changed(chats, 9, lastTs: 1);
@@ -192,8 +203,10 @@ void main() {
     test(
       'a chat its read leaves out has left the filter, and the list',
       () async {
-        final chats = _chats(5)..[2] = fakeChat(pk: 3, lastTs: 1003, unread: 1);
-        final core = FakeCoreApi(chats: chats);
+        final core = FakeCoreApi(
+          chats: _chats(5)..[2] = fakeChat(pk: 3, lastTs: 1003, unread: 1),
+        );
+        final chats = core.chats;
         final container = await _start(core);
         container.list.setView(InboxView.unread);
         await pumpEventQueue();
@@ -207,8 +220,8 @@ void main() {
 
     test('a removed chat leaves the list; when it was open, its survivor '
         'opens and is selected', () async {
-      final chats = _chats(5);
-      final core = FakeCoreApi(chats: chats);
+      final core = FakeCoreApi(chats: _chats(5));
+      final chats = core.chats;
       final container = await _start(core);
       final lid = chats[1].chat;
       final phone = chats[3].chat;
@@ -248,8 +261,8 @@ void main() {
     test(
       'events that come while the first page loads are applied after it',
       () async {
-        final chats = _chats(3);
-        final core = FakeCoreApi(chats: chats)..holdInbox = Completer();
+        final core = FakeCoreApi(chats: _chats(3))..holdInbox = Completer();
+        final chats = core.chats;
         final container = ProviderContainer(
           overrides: [coreApiProvider.overrideWithValue(core)],
         );
@@ -276,8 +289,10 @@ void main() {
       container.list.setView(InboxView.groups);
       await pumpEventQueue();
       expect(
-        core.inboxQueries.last,
-        const InboxFilter(view: InboxView.groups).query(limit: inboxPageSize),
+        describeQuery(core.inboxQueries.last),
+        describeQuery(
+          const InboxFilter(view: InboxView.groups).query(limit: inboxPageSize),
+        ),
       );
       expect(container.inbox.filter.view, InboxView.groups);
       expect(container.inbox.entries, isEmpty);
@@ -285,11 +300,13 @@ void main() {
 
     test('keeps the open and selected chat when the new filter lists it, '
         'and drops it when not', () async {
-      final chats = [
-        fakeChat(pk: 1, lastTs: 10, unread: 2),
-        fakeChat(pk: 2, lastTs: 20),
-      ];
-      final core = FakeCoreApi(chats: chats);
+      final core = FakeCoreApi(
+        chats: [
+          fakeChat(pk: 1, lastTs: 10, unread: 2),
+          fakeChat(pk: 2, lastTs: 20),
+        ],
+      );
+      final chats = core.chats;
       final container = await _start(core);
       container.list.open(chats[0].chat);
       container.list.setView(InboxView.unread);
@@ -304,8 +321,8 @@ void main() {
 
     test('keeps the open chat when it is in the result beyond the first '
         'page', () async {
-      final chats = _chats(120);
-      final core = FakeCoreApi(chats: chats);
+      final core = FakeCoreApi(chats: _chats(120));
+      final chats = core.chats;
       final container = await _start(core);
       container.list.open(chats[5].chat);
       container.list.toggleSession(
@@ -348,8 +365,8 @@ void main() {
   group('rows that left the LRU', () {
     test('are read again when they show, at most 200 a call, and a chat '
         'that is gone leaves the list', () async {
-      final chats = _chats(600);
-      final core = FakeCoreApi(chats: chats);
+      final core = FakeCoreApi(chats: _chats(600));
+      final chats = core.chats;
       final container = await _start(core);
       for (var page = 1; page < 12; page++) {
         await container.list.loadMore();
@@ -371,6 +388,34 @@ void main() {
       expect(container.pks, isNot(contains(gone.pk)));
       expect(container.inbox.entries, hasLength(599));
     });
+  });
+
+  test('a session logged in as another account has other chats: the list '
+      'is read again (spec M1-15b, R2)', () async {
+    SessionDto session(String me) => SessionDto(
+      serverId: 'server-1',
+      name: 'default',
+      status: const SessionStatusDto.working(),
+      statusData: const StatusDataDto.none(),
+      meId: me,
+      color: 0,
+      unreadChats: 0,
+      unreadMessages: 0,
+      unreadMentions: 0,
+    );
+    final core = FakeCoreApi(
+      chats: _chats(3),
+      sessions: [session('15550001111@c.us')],
+    );
+    await _start(core);
+    expect(core.inboxQueries, hasLength(1));
+    core.push([UiEvent.sessionUpsert(session('15550001111@c.us'))]);
+    await pumpEventQueue();
+    expect(core.inboxQueries, hasLength(1), reason: 'the same account');
+    core.push([UiEvent.sessionUpsert(session('15550002222@c.us'))]);
+    await pumpEventQueue();
+    expect(core.inboxQueries, hasLength(2));
+    expect(core.inboxQueries.last.cursor, isNull);
   });
 
   group('the session chips (R5)', () {

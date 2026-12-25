@@ -36,13 +36,15 @@ void main() {
 
   test('in Arabic', () {
     final ar = lookupAppLocalizations(const Locale('ar'));
-    expect(format(DateTime(2026, 12, 25, 9, 5), 'ar'), '٠٩:٠٥');
+    // intl writes Arabic with Western digits, and marks around the date's
+    // slashes so they stay in order.
+    expect(format(DateTime(2026, 12, 25, 9, 5), 'ar'), '09:05');
     expect(format(DateTime(2026, 12, 24, 23, 59), 'ar'), ar.inboxYesterday);
     expect(format(DateTime(2026, 12, 23, 12), 'ar'), 'الأربعاء');
     expect(format(DateTime(2026, 12, 19, 8), 'ar'), 'السبت');
     expect(
       format(DateTime(2026, 12, 18, 23, 59), 'ar'),
-      '١٨\u200f/١٢\u200f/٢٠٢٦',
+      '18\u200f/12\u200f/2026',
     );
   });
 
