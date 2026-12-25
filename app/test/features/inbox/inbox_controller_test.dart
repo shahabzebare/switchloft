@@ -110,6 +110,28 @@ void main() {
     });
   });
 
+  test('a core that did not start is asked nothing: the list has its '
+      'error, and the session chips none', () async {
+    const startError = BridgeError(code: ErrorCode.store, message: 'disk');
+    final core = FakeCoreApi(chats: _chats(3), sessions: [fakeSession()]);
+    final container = ProviderContainer(
+      overrides: [
+        coreApiProvider.overrideWithValue(core),
+        coreStartErrorProvider.overrideWithValue(startError),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.read(inboxControllerProvider);
+    await pumpEventQueue();
+    expect(container.inbox.list.error, startError);
+    container.list.retry();
+    await pumpEventQueue();
+    expect(container.inbox.list.error, startError);
+    expect(container.read(inboxSessionsProvider), isEmpty);
+    expect(core.inboxQueries, isEmpty);
+    expect(core.chatRowsCalls, isEmpty);
+  });
+
   test('placeOf finds the place by (lastTs, pk), both descending', () {
     const chat = ChatRef(serverId: 's', session: 'd', chatId: '1@c.us');
     final entries = [

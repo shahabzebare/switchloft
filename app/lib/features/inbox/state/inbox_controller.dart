@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/bridge/core_api.dart';
+import '../../../core/bridge/core_providers.dart';
 import '../../../core/events/ui_event_dispatcher.dart';
 import '../data/inbox_repository.dart';
 import 'chat_row_cache.dart';
@@ -204,6 +205,13 @@ class InboxController extends _$InboxController {
   InboxState build() {
     _repository = ref.watch(inboxRepositoryProvider);
     _cache = ChatRowCache();
+    const filter = InboxFilter();
+    // A core that didn't start is asked nothing: the list shows why.
+    final startError = ref.watch(coreStartErrorProvider);
+    if (startError != null) {
+      _waiting = null;
+      return InboxState(filter: filter, cache: _cache, error: startError);
+    }
     // Listen first: a change while the first page is read comes as an
     // event, and is applied after it.
     final dispatcher = ref.watch(uiEventDispatcherProvider);
@@ -221,7 +229,6 @@ class InboxController extends _$InboxController {
       ..listen(inboxSessionsProvider, (before, now) {
         if (_otherAccount(before ?? const [], now)) _restart(state.filter);
       });
-    const filter = InboxFilter();
     final generation = ++_generation;
     _waiting = [];
     unawaited(_firstPage(generation, filter));
@@ -358,6 +365,17 @@ class InboxController extends _$InboxController {
     ChatRef? open,
     ChatRef? selected,
   }) async {
+    // A core that didn't start is asked nothing: the list shows why.
+    final startError = ref.read(coreStartErrorProvider);
+    if (startError != null) {
+      _waiting = null;
+      state = state.copyWith(
+        isLoading: false,
+        error: startError,
+        setError: true,
+      );
+      return;
+    }
     try {
       final page = await _repository.page(filter);
       // The open and selected chats stay if the filter lists them, on this

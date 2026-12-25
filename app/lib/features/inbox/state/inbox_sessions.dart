@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/bridge/core_api.dart';
+import '../../../core/bridge/core_providers.dart';
 import '../../../core/events/ui_event_dispatcher.dart';
 import '../data/inbox_repository.dart';
 
@@ -19,6 +20,8 @@ class InboxSessions extends _$InboxSessions {
 
   @override
   List<SessionDto> build() {
+    // A core that didn't start is asked nothing.
+    if (ref.watch(coreStartErrorProvider) != null) return const [];
     // Listen first: a change while the list is read comes as an event.
     final dispatcher = ref.watch(uiEventDispatcherProvider);
     final listener = dispatcher.listen(
