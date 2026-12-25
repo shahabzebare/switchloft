@@ -3,7 +3,7 @@
 //!
 //! **History** pages back by time, never by offset: offsets move as new
 //! messages arrive. The store answers first, from the oldest message of the
-//! page before, by `(ts, pk)`. A page has at most 500 rows, so it can end
+//! page before, by `(ts, ord, pk)`. A page has at most 500 rows, so it can end
 //! inside a second, and the next one goes on there (spec M3-06b, R2). When
 //! the store has fewer messages than the page needs, or the page reaches the
 //! second of its oldest message, which may have more that it doesn't have,
@@ -18,8 +18,7 @@
 //! oldest second has more of it to come (R2). A page from WAHA that adds no
 //! row to the chat, such as one whose messages name another chat or have no
 //! id, ends the call with what the store has: asking again would send the
-//! same query (R10). So does a fourth page in one call, less the oldest
-//! stored second, as below.
+//! same query (R10). So does a fourth page in one call ([`MAX_FETCHES`]).
 //!
 //! **A crowded second** (spec M3-06b, R2). When more stored messages share
 //! the bound's second than a page holds, WAHA's page of that second can be
@@ -41,27 +40,14 @@
 //! that could never be paged past. What such a page brings is stored, and
 //! the page the call returns is still the store's page for `limit`.
 //!
-//! **A call that [`MAX_FETCHES`] ends** hands out no row of the chat's
-//! oldest stored second (spec M3-06d, R1). That call stored some of the
-//! chat, and the store may lack more of that second: what a later call
-//! stores of it gets higher row ids, so it would sort above a cursor handed
-//! out inside that second, where paging back never shows it. The next call,
-//! from the page's last row, goes on in that second, so a page can be empty
-//! short of the start: the caller asks again from the same place. Three
-//! cases keep those rows, each at a cost that #235 takes:
-//!
-//! - A newest page whose rows are all of that second: an empty one would
-//!   leave nothing to page back from. That second is then the chat's
-//!   newest, so what later calls store of it sorts above the page, as newer
-//!   messages, and paging back from the page doesn't show it.
-//! - A call that [`MAX_CROWDED_FETCHES`] ends: it paged only through what
-//!   the store has, so every later call at the same `limit` pages through
-//!   the same to the same cap, and stores no more of that second. Cutting
-//!   would hide those rows for good. A later call at a larger `limit`
-//!   reaches a little further, and what it stores sorts above the cursor.
-//! - A page that WAHA fails for, or whose WAHA page adds nothing to the
-//!   chat: the chat paints from the store offline (plan §2, rule 4). What a
-//!   later call stores of that second sorts above the cursor.
+//! **A page can end inside a second the store lacks more of**: one whose
+//! call [`MAX_FETCHES`] or [`MAX_CROWDED_FETCHES`] ends, or WAHA fails for,
+//! or whose WAHA page adds nothing to the chat, has what the store has. What
+//! a later call stores of that second is older, in WAHA's order, than what
+//! the store had of it, so it is stored under those rows
+//! ([`Ingest::older_page`](super::ingest::Ingest::older_page)): it sorts
+//! under the page's last row, and paging back from there shows it (spec
+//! M3-06e, R1).
 //!
 //! **The head** of a chat that opens comes newest first, by offset, until a
 //! page reaches the newest stored message, at most [`PAGES_PER_CALL`] pages
@@ -75,6 +61,8 @@
 //!
 //! Both store what comes as [`Origin::History`]: the user reads it, so it
 //! counts as unread nowhere, and it doesn't move the session's last event.
+//! A head refresh's rows sort over what the store has of their second,
+//! newest last, as the socket's do (spec M3-06e, R3).
 
 use switchloft_store::StoreError;
 use switchloft_store::repo::chats::HeadCursor;
@@ -148,10 +136,7 @@ impl Shared {
         let mut crowded = false;
         loop {
             let cached = self.cached(&session, &chat_id, before, limit).await?;
-            let last_row = cached.rows.last().map(|row| MessageCursor {
-                ts: row.message.ts,
-                pk: row.pk,
-            });
+            let last_row = cached.rows.last().map(StoredMessage::cursor);
             // WAHA is asked by second: a page that ends in the oldest stored
             // second, even inside it, asks for what the store lacks of it
             // first, so the page read again has it and its last row's cursor
@@ -198,7 +183,7 @@ impl Shared {
             } else {
                 if fetches == MAX_FETCHES {
                     tracing::debug!(server = %session.server, session = %session.name, "a history page stopped after its last fetch");
-                    return Ok(without_oldest_second(incomplete, oldest, before));
+                    return Ok(incomplete);
                 }
                 fetches += 1;
             }
@@ -235,7 +220,7 @@ impl Shared {
             } else {
                 let ingested = self
                     .ingest
-                    .page(session.clone(), facts.engine, Origin::History, fresh)
+                    .older_page(session.clone(), facts.engine, fresh)
                     .await?;
                 ingested
                     .iter()
@@ -440,27 +425,4 @@ impl Shared {
             .await;
         Ok(marked?)
     }
-}
-
-/// `page`, which [`MAX_FETCHES`] ended, without its rows of the second
-/// `oldest`, the chat's oldest stored one (spec M3-06d, R1): see the module
-/// docs. The rows come newest first, so those are its last. The newest
-/// page, `before` none, keeps them when they are all it has.
-fn without_oldest_second(
-    mut page: HistoryPage,
-    oldest: Option<i64>,
-    before: Option<MessageCursor>,
-) -> HistoryPage {
-    let Some(oldest) = oldest else {
-        return page;
-    };
-    let newer = page
-        .messages
-        .iter()
-        .take_while(|row| row.message.ts > oldest)
-        .count();
-    if newer > 0 || before.is_some() {
-        page.messages.truncate(newer);
-    }
-    page
 }

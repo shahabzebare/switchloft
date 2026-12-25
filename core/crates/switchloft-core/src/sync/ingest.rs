@@ -4,7 +4,8 @@
 //! `message.any`, `group.v2.join`, `group.v2.update` and
 //! `group.v2.participants`, with [`Origin::Live`]), and pages of messages
 //! from REST ([`Ingest::page`], tagged [`Origin::GapFill`],
-//! [`Origin::Initial`] or [`Origin::History`]). It also takes the events
+//! [`Origin::Initial`] or [`Origin::History`], and [`Ingest::older_page`]
+//! for a page of older history). It also takes the events
 //! that change a stored message (`message.ack`, `message.ack.group`,
 //! `message.reaction`, `message.edited` and `message.revoked`), which
 //! `sync::patches` reads and applies (spec M3-05).
@@ -21,6 +22,12 @@
 //! ack, undoes a revoke, puts back the text from before an edit, or gives a
 //! message deleted for everyone its content back (R4). A copy that differs
 //! only in its payload (`raw_json`) changes nothing.
+//!
+//! **Where a new row sorts** among its chat's rows of its second (spec
+//! M3-06e): over them, newest last, but for a page of older history, whose
+//! rows go under them in the order the page has them, newest first
+//! ([`Place`]). A row that comes again keeps its place. The chat's last
+//! message is its newest by that order, `(ts, ord, pk)`.
 //!
 //! **Groups.** `group.v2.join` adds the group's chat with its subject,
 //! `group.v2.update` renames it, and `group.v2.participants` writes one
@@ -82,7 +89,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use switchloft_store::repo::aliases;
 use switchloft_store::repo::chats::{self, Chat, StoredChat};
-use switchloft_store::repo::messages::{self, Message, MessagePk};
+use switchloft_store::repo::messages::{self, Message, MessageCursor, MessagePk, Place};
 use switchloft_store::repo::reactions;
 use switchloft_store::repo::sessions;
 use switchloft_store::search;
@@ -336,7 +343,10 @@ impl Ingest {
                 if messages.is_empty() {
                     return;
                 }
-                What::Messages(messages)
+                What::Messages {
+                    messages,
+                    place: Place::Above,
+                }
             }
             Event::GroupJoin(join) => {
                 let Some(group) = group(&join.group.id, join.group.subject) else {
@@ -358,7 +368,10 @@ impl Ingest {
                 let Some(row) = system(change, timestamp.div_euclid(1000)) else {
                     return;
                 };
-                What::Messages(vec![row])
+                What::Messages {
+                    messages: vec![row],
+                    place: Place::Above,
+                }
             }
             Event::MessageAck(ack) | Event::MessageAckGroup(ack) => {
                 let Some(patch) = Patch::ack(ack, timestamp) else {
@@ -445,7 +458,8 @@ impl Ingest {
     /// it is left out; an empty page waits for what was queued before it.
     /// Once queued, the page is stored even when the caller stops waiting. A
     /// page of a session that was deleted meanwhile stores nothing (spec
-    /// M2-03b).
+    /// M2-03b). Each new row sorts over its chat's rows of its second
+    /// ([`Place::Above`]).
     ///
     /// # Errors
     ///
@@ -457,12 +471,43 @@ impl Ingest {
         origin: Origin,
         messages: Vec<WaMessage>,
     ) -> Result<Vec<Ingested>, IngestError> {
+        self.queue_page(session, engine, origin, Place::Above, messages)
+            .await
+    }
+
+    /// [`Ingest::page`] for a page of older history, newest first, as WAHA
+    /// sends it, stored as [`Origin::History`]: each new row sorts under
+    /// its chat's rows of its second, so they keep the page's order among
+    /// themselves ([`Place::Below`]; spec M3-06e, R1).
+    ///
+    /// # Errors
+    ///
+    /// [`IngestError`]. Nothing of the page is stored then.
+    pub(crate) async fn older_page(
+        &self,
+        session: SessionKey,
+        engine: Engine,
+        messages: Vec<WaMessage>,
+    ) -> Result<Vec<Ingested>, IngestError> {
+        self.queue_page(session, engine, Origin::History, Place::Below, messages)
+            .await
+    }
+
+    /// Queues a page whose new rows sort at `place`, and waits for it.
+    async fn queue_page(
+        &self,
+        session: SessionKey,
+        engine: Engine,
+        origin: Origin,
+        place: Place,
+        messages: Vec<WaMessage>,
+    ) -> Result<Vec<Ingested>, IngestError> {
         let messages = prepare(&session, engine, messages);
         let work = Work {
             session,
             origin,
             account: None,
-            what: What::Messages(messages),
+            what: What::Messages { messages, place },
         };
         let (reply, answer) = oneshot::channel();
         let item = Item {
@@ -511,15 +556,18 @@ impl Work {
     /// How much of a batch it takes.
     fn size(&self) -> usize {
         match &self.what {
-            What::Messages(messages) => messages.len().max(1),
+            What::Messages { messages, .. } => messages.len().max(1),
             What::Group { .. } | What::Patch { .. } | What::Write { .. } => 1,
         }
     }
 }
 
 enum What {
-    /// Messages, in the order they came.
-    Messages(Vec<Prepared>),
+    /// Messages, in the order they came, and where their new rows sort.
+    Messages {
+        messages: Vec<Prepared>,
+        place: Place,
+    },
     /// A group's chat, with its name when the event has one.
     Group { id: ChatId, subject: Option<String> },
     /// A change to a stored message, from a server of `engine`.
@@ -943,7 +991,7 @@ impl Worker {
     async fn learn_pairs(&self, works: &[Work]) {
         let mut sessions: Vec<(&SessionKey, Vec<(ChatId, ChatId)>)> = Vec::new();
         for work in works {
-            let What::Messages(messages) = &work.what else {
+            let What::Messages { messages, .. } = &work.what else {
                 continue;
             };
             let pairs = messages.iter().filter_map(|message| message.pair.clone());
@@ -1110,11 +1158,12 @@ impl Batch {
             return Ok(Vec::new());
         }
         match what {
-            What::Messages(messages) => {
+            What::Messages { messages, place } => {
                 let mut signals = Vec::new();
                 for prepared in messages {
                     let row = new_row(conn, &session, prepared)?;
-                    let stored = store_message(conn, row, origin, pending, hooks, touched)?;
+                    let at = Arrival { origin, place };
+                    let stored = store_message(conn, row, at, pending, hooks, touched)?;
                     signals.extend(stored);
                 }
                 Ok(signals)
@@ -1197,26 +1246,39 @@ fn new_row(
     })
 }
 
-/// Stores a message by its `msg_id`, with its chat's last message and its
-/// text in the search index, applies the patches that waited for it, then
-/// runs the hooks with the row as those left it. The UI hears the chat when
-/// the message or the chat changed, or a hook changed the chat. Returns its
-/// signal when the row is new or changed. A changed row takes the payload
-/// [`merge`] gives it.
+/// Where a message came from, and where its row sorts if it is new.
+#[derive(Clone, Copy)]
+struct Arrival {
+    origin: Origin,
+    place: Place,
+}
+
+/// Stores a message by its `msg_id`, a new row at `at.place`, with its
+/// chat's last message and its text in the search index, applies the
+/// patches that waited for it, then runs the hooks with the row as those
+/// left it. The UI hears the chat when the message or the chat changed, or
+/// a hook changed the chat. Returns its signal when the row is new or
+/// changed. A changed row takes the payload [`merge`] gives it, and keeps
+/// its place.
 fn store_message(
     conn: &WriteConn<'_>,
     new: Message,
-    origin: Origin,
+    at: Arrival,
     pending: &Pending,
     hooks: &[Arc<dyn TxHook>],
     touched: &mut Touched,
 ) -> Result<Option<Ingested>, StoreError> {
+    let Arrival { origin, place } = at;
     let stored = messages::get(conn, &new.session, &new.id)?;
     let (row, inserted, changed) = match stored {
         None => {
-            let pk = messages::upsert(conn, &new)?;
+            let MessageCursor { pk, ord, .. } = messages::upsert_at(conn, &new, place)?;
             search::index_body(conn, pk, new.body.as_deref())?;
-            let row = StoredMessage { pk, message: new };
+            let row = StoredMessage {
+                pk,
+                ord,
+                message: new,
+            };
             (row, true, true)
         }
         Some(stored) => {
@@ -1235,6 +1297,7 @@ fn store_message(
                 }
                 let row = StoredMessage {
                     pk,
+                    ord: stored.ord,
                     message: merged,
                 };
                 (row, false, true)
@@ -1334,9 +1397,9 @@ fn is_blank(text: Option<&str>) -> bool {
     text.is_none_or(str::is_empty)
 }
 
-/// Makes the message its chat's last one when it is the newest, by time and
-/// then by row, and adds the chat when there is none. Returns whether the chat
-/// changed.
+/// Makes the message its chat's last one when it is the newest, by the
+/// order the thread shows, `(ts, ord, pk)`, and adds the chat when there is
+/// none. Returns whether the chat changed.
 fn bump_chat(conn: &WriteConn<'_>, row: &StoredMessage) -> Result<bool, StoreError> {
     let message = &row.message;
     let chat = match chats::get(conn, &message.session, &message.chat_id)? {
@@ -1346,8 +1409,30 @@ fn bump_chat(conn: &WriteConn<'_>, row: &StoredMessage) -> Result<bool, StoreErr
             ..new_chat(&message.session, message.chat_id.clone())
         },
         Some(stored) => {
-            let last = stored.chat.last_msg_pk.map_or(i64::MIN, MessagePk::get);
-            if (message.ts, row.pk.get()) <= (stored.chat.last_ts, last) {
+            // The last message sorts where it is stored (spec M3-06e, R2),
+            // which matters only in its second. One that isn't stored sorts
+            // at 0, as it did by row id; a chat that names none, from its
+            // overview, has only its time.
+            let last = match stored.chat.last_msg_pk {
+                Some(pk) => {
+                    let ord = if message.ts == stored.chat.last_ts {
+                        messages::cursor_of(conn, pk)?.map_or(0, |cursor| cursor.ord)
+                    } else {
+                        0
+                    };
+                    MessageCursor {
+                        ts: stored.chat.last_ts,
+                        ord,
+                        pk,
+                    }
+                }
+                None => MessageCursor {
+                    ts: stored.chat.last_ts,
+                    ord: i64::MIN,
+                    pk: MessagePk::new(i64::MIN),
+                },
+            };
+            if row.cursor() <= last {
                 return Ok(false);
             }
             Chat {

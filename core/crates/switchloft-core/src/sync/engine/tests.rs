@@ -586,6 +586,17 @@ impl Harness {
             .expect("reads")
     }
 
+    /// The stored message `bare` of `chat`.
+    async fn stored_row(&self, chat: &str, bare: &str) -> StoredMessage {
+        let id = MessageId::parse(&format!("false_{chat}_{bare}")).expect("an id");
+        let session = self.session.clone();
+        self.store
+            .read(move |conn| messages::get(conn, &session, &id))
+            .await
+            .expect("reads")
+            .expect("stored")
+    }
+
     /// The stored full ids of the chat's messages, newest first.
     async fn ids(&self, chat: &str) -> Vec<String> {
         let chat = self.chat(chat);
@@ -726,10 +737,7 @@ fn newest_first(query: &MessagesQuery) -> bool {
 
 /// Where the page after the one that ends with `row` starts.
 fn cursor_of(row: &StoredMessage) -> MessageCursor {
-    MessageCursor {
-        ts: row.message.ts,
-        pk: row.pk,
-    }
+    row.cursor()
 }
 
 /// A `session.status` event that says the session is `WORKING`.
@@ -1491,9 +1499,9 @@ async fn a_history_page_that_stores_nothing_in_the_chat_asks_once() {
 
 /// R10: one history page asks WAHA at most four times, also when each of
 /// WAHA's pages adds a little to the chat: here one message in five is
-/// filed under it, the rest under another chat. The page that cap ends
-/// leaves out the oldest stored message, as WAHA may have more of its
-/// second (spec M3-06d, R1): the next page starts with it.
+/// filed under it, the rest under another chat. The page has what the
+/// store has, its oldest stored message too: what a later call stores of
+/// that second sorts under it (spec M3-06e, R1).
 #[tokio::test]
 async fn a_history_page_asks_waha_at_most_four_times() {
     const CHAT: &str = "55555550002@c.us";
@@ -1518,21 +1526,10 @@ async fn a_history_page_asks_waha_at_most_four_times() {
     let after = h.probe.asked().split_off(asked);
     assert_eq!(after.len(), 4, "{after:?}");
     assert!(page.incomplete);
+    assert_eq!(page.messages.len(), 5, "two, then one a page");
+    let last = page.messages.last().map(|row| row.message.ts);
     assert_eq!(
-        page.messages.len(),
-        4,
-        "two, then one a page, less the oldest"
-    );
-    let oldest = page.messages.last().map(cursor_of);
-    let next = within(
-        "the next page",
-        h.sync.history_page(h.chat(CHAT), oldest, 10),
-    )
-    .await
-    .expect("a page");
-    let first = next.messages.first().map(|row| row.message.ts);
-    assert_eq!(
-        first,
+        last,
         Some(START_S - 10 * 180 - 20),
         "the oldest stored message"
     );
@@ -3773,11 +3770,9 @@ async fn a_first_sync_forgets_where_a_stall_stopped() {
 /// has of it. Paging through that second has a cap of its own: the call
 /// asks WAHA no more, and ends incomplete with what the store has: a page
 /// of [`MAX_PAGE_LIMIT`] rows, as a page ends inside a second only there.
-/// The chat's newer message is stored too, and the page keeps the crowded
-/// second under it (spec M3-06d, R1): the call paged only through what the
-/// store has, and every later one at the same `limit` pages through the
-/// same to the same cap, so it stores no more of that second to sort
-/// between pages. A larger `limit` reaches a little further (#235).
+/// The chat's newer message is stored too, and the page has the crowded
+/// second under it. Paging back from it at a larger `limit` reaches the
+/// rest of that second (spec M3-06e, AC3).
 #[tokio::test]
 async fn paging_through_a_crowded_second_stops_at_its_own_cap() {
     let mut h = Harness::start(MockConfig::default()).await;
@@ -3923,13 +3918,24 @@ fn crowded_second(at: i64, count: usize) -> Vec<Value> {
 async fn page_back_from(
     h: &Harness,
     chat: &str,
+    before: Option<MessageCursor>,
+    calls: usize,
+) -> (Vec<(i64, String)>, Vec<usize>, bool) {
+    page_back_at(h, chat, before, 20, calls).await
+}
+
+/// [`page_back_from`], `limit` a page.
+async fn page_back_at(
+    h: &Harness,
+    chat: &str,
     mut before: Option<MessageCursor>,
+    limit: u32,
     calls: usize,
 ) -> (Vec<(i64, String)>, Vec<usize>, bool) {
     let (mut seen, mut requests) = (Vec::new(), Vec::new());
     for _ in 0..calls {
         let asked = h.probe.asked().len();
-        let page = within("a page", h.sync.history_page(h.chat(chat), before, 20))
+        let page = within("a page", h.sync.history_page(h.chat(chat), before, limit))
             .await
             .expect("a page");
         requests.push(h.probe.asked().len() - asked);
@@ -3948,14 +3954,14 @@ async fn page_back_from(
     (seen, requests, false)
 }
 
-/// AC1, AC2 (R1, R2): a chat has 3,000 messages in one second that the
-/// store lacks, one older, and one newer that the store has, as a first
-/// sync leaves the chat's last message. One call stores only so much of
-/// that second, and ends at its cap. What a later call stores of the second
-/// gets higher row ids, so it sorts above a cursor that a page handed out
-/// inside the second, where paging back would never show it. Paging back
-/// sees every message once, in the store's order, the older one last, and
-/// no call sends more than its cap.
+/// Spec M3-06d, AC1, AC2 (R1, R2): a chat has 3,000 messages in one second
+/// that the store lacks, one older, and one newer that the store has, as a
+/// first sync leaves the chat's last message. One call stores only so much
+/// of that second, and ends at its cap. What a later call stores of the
+/// second sorts under what the store had of it (spec M3-06e, R1), so a
+/// cursor that a page handed out inside the second hides none of it. Paging
+/// back sees every message once, in the store's order, the older one last,
+/// and no call sends more than its cap.
 #[tokio::test]
 async fn paging_back_sees_every_message_of_a_second_too_crowded_for_one_call() {
     let mut h = Harness::start(MockConfig::default()).await;
@@ -3984,74 +3990,75 @@ async fn paging_back_sees_every_message_of_a_second_too_crowded_for_one_call() {
     assert_eq!(shown.last(), Some(&oldest));
 }
 
-/// R1: a newest page whose every row is of the oldest stored second keeps
-/// them when its last fetch ends the call: an empty newest page would leave
-/// nothing to page back from. That second is then the chat's newest, so
-/// what a later call stores of it sorts above the page, as newer messages,
-/// never between the pages that paging back hands out. Here the store lacks
-/// the whole chat: paging back from the newest page shows, in the store's
-/// order, every message that isn't above that page.
+/// Spec M3-06e, AC1 (R1, case 1): the store lacks the whole chat, 3,000
+/// messages in one second and one older. The newest page has rows of that
+/// second only, as its call ends before the store has all of it. What
+/// later calls store of that second sorts under what the store had, so
+/// paging back from the newest page alone sees every message once, in the
+/// store's order, the older one last. Every row came from a history page,
+/// so that order is WAHA's, newest first, also inside the second.
 #[tokio::test]
-async fn a_newest_page_all_of_a_too_crowded_second_keeps_its_rows() {
+async fn paging_back_from_a_newest_page_all_of_a_too_crowded_second_sees_every_message() {
     let mut h = Harness::start(MockConfig::default()).await;
     h.first_sync().await;
     let at = START_S - 50_000;
-    h.mock
-        .store_messages(SESSION, crowded_second(at, TOO_CROWDED))
-        .expect("stores");
+    let all = crowded_second(at, TOO_CROWDED);
+    // WAHA's order, newest first: the second from its last message, then
+    // the older one.
+    let waha: Vec<String> = all[..TOO_CROWDED]
+        .iter()
+        .rev()
+        .chain(all.last())
+        .map(|message| {
+            let id = message["id"].as_str().expect("an id");
+            MessageId::parse(id).expect("an id").canonical_string()
+        })
+        .collect();
+    h.mock.store_messages(SESSION, all).expect("stores");
 
     let first = within("a page", h.sync.history_page(h.chat(CROWDED), None, 20))
         .await
         .expect("a page");
 
     assert!(first.incomplete && !first.at_start, "{first:?}");
-    let top = first.messages.first().expect("rows to page back from");
-    let top = top.message.id.canonical_string();
+    assert!(first.messages.iter().all(|row| row.message.ts == at));
     let from = first.messages.last().map(cursor_of);
     let (rest, requests, at_start) = page_back_from(&h, CROWDED, from, 40).await;
     assert!(at_start, "{requests:?}");
-    let stored = h.ids(CROWDED).await;
-    assert_eq!(stored.len(), TOO_CROWDED + 1);
-    let above = stored.iter().position(|id| *id == top).expect("stored");
-    let shown: Vec<String> = first
+    let mut seen: Vec<(i64, String)> = first
         .messages
         .iter()
-        .map(|row| row.message.id.canonical_string())
-        .chain(rest.into_iter().map(|(_, id)| id))
+        .map(|row| (row.message.ts, row.message.id.canonical_string()))
         .collect();
-    assert_eq!(shown, stored[above..]);
+    seen.extend(rest);
+    assert_each_once(&seen, TOO_CROWDED + 1);
+    let shown: Vec<String> = seen.into_iter().map(|(_, id)| id).collect();
+    assert_eq!(shown, h.ids(CROWDED).await, "the store's order");
+    assert_eq!(
+        shown, waha,
+        "WAHA's order, newest first, the older one last"
+    );
 }
 
-/// AC3 (R1): with 5,000 messages in the crowded second, the call after the
-/// first one also ends at its last fetch with every row of that second,
-/// which the store still lacks more of. Its page is empty, short of the
-/// start. Asked again from the same place, the next call goes on, and
-/// paging back sees every message once, in the store's order.
+/// Spec M3-06d, AC3 (R1), with spec M3-06e: with 5,000 messages in the
+/// crowded second that the store lacks, more than one call in a row ends at
+/// its last fetch inside that second. What each stores sorts under the
+/// page before, so paging back sees every message once, in the store's
+/// order, the older one last, and no call sends more than its cap.
 #[tokio::test]
-async fn a_page_can_be_empty_short_of_the_start_and_the_next_call_goes_on() {
+async fn paging_back_through_a_second_two_calls_store_sees_every_message() {
     let mut h = Harness::start(MockConfig::default()).await;
     h.first_sync().await;
     let at = START_S - 50_000;
     let newer = missed(CROWDED, "NEWER", at + 1);
     let mut all = crowded_second(at, 5_000);
+    let older = all.last().cloned().expect("the older message");
     all.push(newer.clone());
     h.mock.store_messages(SESSION, all).expect("stores");
     store_as_history(&h, &[newer]).await;
-    let first = within("a page", h.sync.history_page(h.chat(CROWDED), None, 20))
-        .await
-        .expect("a page");
-    assert_eq!(first.messages.len(), 1, "the newer message only");
-    let from = first.messages.last().map(cursor_of);
-    let asked = h.probe.asked().len();
 
-    let empty = within("a page", h.sync.history_page(h.chat(CROWDED), from, 20))
-        .await
-        .expect("a page");
+    let (seen, requests, at_start) = page_back_from(&h, CROWDED, None, 40).await;
 
-    assert!(h.probe.asked().len() > asked, "WAHA was asked");
-    assert!(empty.messages.is_empty(), "{empty:?}");
-    assert!(empty.incomplete && !empty.at_start, "{empty:?}");
-    let (rest, requests, at_start) = page_back_from(&h, CROWDED, from, 40).await;
     assert!(at_start, "{requests:?}");
     assert!(
         requests
@@ -4059,21 +4066,26 @@ async fn a_page_can_be_empty_short_of_the_start_and_the_next_call_goes_on() {
             .all(|count| *count <= MAX_FETCHES + MAX_CROWDED_FETCHES),
         "{requests:?}"
     );
-    let mut seen: Vec<(i64, String)> = first
-        .messages
+    let fetching: Vec<usize> = requests
         .iter()
-        .map(|row| (row.message.ts, row.message.id.canonical_string()))
+        .copied()
+        .filter(|count| *count > 0)
         .collect();
-    seen.extend(rest);
+    assert!(
+        fetching.len() >= 2,
+        "more than one call fetched: {requests:?}"
+    );
     assert_each_once(&seen, 5_002);
     let shown: Vec<String> = seen.into_iter().map(|(_, id)| id).collect();
     assert_eq!(shown, h.ids(CROWDED).await, "the store's order");
+    let oldest = full_ids(&[older]).into_iter().next().expect("an id");
+    assert_eq!(shown.last(), Some(&oldest));
 }
 
-/// R1, as the lead's decision in the spec says: only a page that its last
-/// fetch ends leaves out the oldest stored second. A page that WAHA fails
-/// for keeps it, so a chat paints from the store offline (plan §2, rule 4).
-/// Its cost is #235's.
+/// Spec M3-06d, R1: a page that WAHA fails for has every stored row, the
+/// oldest stored second too, so a chat paints from the store offline (plan
+/// §2, rule 4). What a later call stores of that second sorts under it
+/// (spec M3-06e, R1).
 #[tokio::test]
 async fn a_page_that_waha_fails_for_keeps_the_oldest_stored_message() {
     let mut h = Harness::start(MockConfig::default()).await;
@@ -4094,6 +4106,140 @@ async fn a_page_that_waha_fails_for_keeps_the_oldest_stored_message() {
         .map(|row| row.message.id.canonical_string())
         .collect();
     assert_eq!(shown, stored);
+}
+
+// ---- M3-06e: what paging back stores sorts under its second (R1, R2) ----------------
+
+/// The messages of a page, as `(ts, id)`, in page order.
+fn seen_of(page: &HistoryPage) -> Vec<(i64, String)> {
+    page.messages
+        .iter()
+        .map(|row| (row.message.ts, row.message.id.canonical_string()))
+        .collect()
+}
+
+/// Spec M3-06e, AC2 (R1, case 2): a second has 100 messages, and the chat
+/// one older. The store has WAHA's first 30 of that second, newest first,
+/// as a page that ends inside it leaves them. A page that WAHA fails for
+/// has what the store has, all 30 of them, as a page fills its oldest
+/// second, and ends inside that second, the chat's oldest stored one. Once WAHA is back, paging back from it stores
+/// the rest of that second under what the store had, and sees every
+/// message once, in the store's order, the older one last.
+#[tokio::test]
+async fn paging_back_from_a_page_waha_failed_for_sees_the_rest_of_its_second() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    let all = crowded_second(at, 100);
+    let older = all.last().cloned().expect("the older message");
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    let split: Vec<Value> = all[70..100].iter().rev().cloned().collect();
+    store_as_history(&h, &split).await;
+    h.mock
+        .fault("/api/{session}/chats/{chat}/messages", Fault::status(500))
+        .expect("faults");
+
+    let failed = within("a page", h.sync.history_page(h.chat(CROWDED), None, 20))
+        .await
+        .expect("a page");
+
+    assert!(failed.incomplete && !failed.at_start, "{failed:?}");
+    assert_eq!(failed.messages.len(), 30);
+    assert!(failed.messages.iter().all(|row| row.message.ts == at));
+    let from = failed.messages.last().map(cursor_of);
+    let (rest, requests, at_start) = page_back_from(&h, CROWDED, from, 20).await;
+    assert!(at_start, "{requests:?}");
+    let mut seen = seen_of(&failed);
+    seen.extend(rest);
+    assert_each_once(&seen, 101);
+    let shown: Vec<String> = seen.into_iter().map(|(_, id)| id).collect();
+    assert_eq!(shown, h.ids(CROWDED).await, "the store's order");
+    let oldest = full_ids(&[older]).into_iter().next().expect("an id");
+    assert_eq!(shown.last(), Some(&oldest));
+}
+
+/// Spec M3-06e, AC3 (R1, case 3): a second has 30 more messages than one
+/// call at 20 pages through ([`MAX_CROWDED_FETCHES`]), and the chat one
+/// older and one newer. The store has the newer one and all of that second
+/// but its oldest 30 in WAHA's order. A call at 20 ends at that cap inside
+/// the second, as in [`paging_through_a_crowded_second_stops_at_its_own_cap`].
+/// Paging back from it at 500 reaches the 30, which sort under what the
+/// store had, and sees every message once, in the store's order, the older
+/// one last.
+#[tokio::test]
+async fn paging_back_at_500_from_a_call_its_crowded_cap_ended_sees_every_message() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    let reach = 20 + MAX_CROWDED_FETCHES * MAX_PAGE_LIMIT;
+    let mut all = crowded_second(at, reach + 30);
+    let older = all.last().cloned().expect("the older message");
+    let newer = missed(CROWDED, "NEWER", at + 1);
+    all.push(newer.clone());
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    let mut stored = vec![newer];
+    stored.extend(all[30..30 + reach].iter().rev().cloned());
+    store_as_history(&h, &stored).await;
+
+    let first = within("a page", h.sync.history_page(h.chat(CROWDED), None, 20))
+        .await
+        .expect("a page");
+
+    assert!(first.incomplete && !first.at_start, "{first:?}");
+    assert_eq!(first.messages.len(), MAX_PAGE_LIMIT);
+    assert_eq!(first.messages.last().map(|row| row.message.ts), Some(at));
+    let from = first.messages.last().map(cursor_of);
+    let limit = u32::try_from(MAX_PAGE_LIMIT).expect("small");
+    let (rest, requests, at_start) = page_back_at(&h, CROWDED, from, limit, 40).await;
+    assert!(at_start, "{requests:?}");
+    assert!(
+        requests
+            .iter()
+            .all(|count| *count <= MAX_FETCHES + MAX_CROWDED_FETCHES),
+        "{requests:?}"
+    );
+    let mut seen = seen_of(&first);
+    seen.extend(rest);
+    assert_each_once(&seen, reach + 32);
+    let shown: Vec<String> = seen.into_iter().map(|(_, id)| id).collect();
+    assert_eq!(shown, h.ids(CROWDED).await, "the store's order");
+    let oldest = full_ids(&[older]).into_iter().next().expect("an id");
+    assert_eq!(shown.last(), Some(&oldest));
+}
+
+/// Spec M3-06e, R2: the chat's newest second has two messages and the
+/// store has WAHA's newest of them, the chat's last message. A history
+/// page stores the other under it, in the thread and in the inbox: the
+/// chat's last message stays the one it was.
+#[tokio::test]
+async fn a_message_paged_back_into_the_newest_second_is_not_the_chats_last() {
+    let mut h = Harness::start(MockConfig::default()).await;
+    h.first_sync().await;
+    let at = START_S - 50_000;
+    let older = missed(CROWDED, "OLDER", at - 1);
+    let under = missed(CROWDED, "UNDER", at);
+    let last = missed(CROWDED, "LAST", at);
+    h.mock
+        .store_messages(SESSION, vec![older, under, last.clone()])
+        .expect("stores");
+    store_as_history(&h, &[last]).await;
+    let last = h.stored_row(CROWDED, "LAST").await;
+
+    let page = within("a page", h.sync.history_page(h.chat(CROWDED), None, 20))
+        .await
+        .expect("a page");
+
+    let shown: Vec<String> = seen_of(&page).into_iter().map(|(_, id)| id).collect();
+    let id = |bare: &str| format!("false_{CROWDED}_{bare}");
+    assert_eq!(shown, [id("LAST"), id("UNDER"), id("OLDER")]);
+    let (key, chat) = (h.session.clone(), h.chat(CROWDED).chat_id);
+    let row = h
+        .store
+        .read(move |conn| chats_repo::get(conn, &key, &chat))
+        .await
+        .expect("reads")
+        .expect("the chat");
+    assert_eq!(row.chat.last_msg_pk, Some(last.pk));
 }
 
 // ---- M3-06c: a new first sync clears gap_failed (R3) -------------------------------

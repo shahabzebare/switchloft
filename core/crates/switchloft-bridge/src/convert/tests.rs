@@ -664,6 +664,7 @@ fn an_inbox_row_keeps_every_field() {
 fn a_message_keeps_every_field() {
     let cursor = |pk| MessageCursor {
         ts: 1_767_139_200,
+        ord: -3,
         pk: MessagePk::new(pk),
     };
     let page = message_page(
@@ -779,11 +780,11 @@ fn every_kind_and_tick_has_its_dto() {
 fn a_cursor_comes_back_as_it_went() {
     use switchloft_core::inbox::ChatPk;
 
-    for (ts, pk) in [
-        (0, 1),
-        (-5, 2),
-        (1_767_139_200, 9_000),
-        (i64::MIN, i64::MAX),
+    for (ts, ord, pk) in [
+        (0, 0, 1),
+        (-5, -1, 2),
+        (1_767_139_200, -40, 9_000),
+        (i64::MIN, i64::MIN, i64::MAX),
     ] {
         let chat = ChatCursor {
             last_ts: ts,
@@ -792,6 +793,7 @@ fn a_cursor_comes_back_as_it_went() {
         assert_eq!(chat_cursor(chat_cursor_dto(chat)), Ok(chat));
         let message = MessageCursor {
             ts,
+            ord,
             pk: MessagePk::new(pk),
         };
         let dto = message_cursor_dto(message, &thread());
@@ -811,6 +813,7 @@ fn a_cursor_that_is_not_one_is_invalid_input() {
     let message = message_cursor_dto(
         MessageCursor {
             ts: 1,
+            ord: 0,
             pk: MessagePk::new(2),
         },
         &thread(),
@@ -830,17 +833,23 @@ fn a_cursor_that_is_not_one_is_invalid_input() {
         let error = chat_cursor(bad.clone()).expect_err("not a chat cursor");
         assert_eq!(error.code, ErrorCode::InvalidInput, "{bad:?}");
     }
-    // `m1:` is the format before a cursor named its chat (spec M3-08b, R2).
+    // `m1:` is the format before a cursor named its chat (spec M3-08b, R2),
+    // and `m2:` the one before its keyset had where a message sorts in its
+    // second (spec M3-06e).
     let scope = chat_scope(&thread());
     for bad in [
         text(""),
         text("m1:1:x"),
         text("m1:1:2"),
-        text("m2:1:2"),
-        text("m2:1:2:"),
-        text(&format!("m2:x:2:{scope}")),
-        text(&format!("m2::2:{scope}")),
-        text(&format!("m2:1::{scope}")),
+        text(&format!("m2:1:2:{scope}")),
+        text("m3:1:0:2"),
+        text("m3:1:0:2:"),
+        text(&format!("m3:1:2:{scope}")),
+        text(&format!("m3:x:0:2:{scope}")),
+        text(&format!("m3:1:x:2:{scope}")),
+        text(&format!("m3::0:2:{scope}")),
+        text(&format!("m3:1::2:{scope}")),
+        text(&format!("m3:1:0::{scope}")),
         chat,
     ] {
         let error = message_cursor(bad.clone(), &thread()).expect_err("not a message cursor");
@@ -865,6 +874,7 @@ fn a_message_cursor_of_another_chat_is_invalid_input() {
     let mine = chat(SERVER, "default", "15550001111@c.us");
     let at = MessageCursor {
         ts: 1_767_139_200,
+        ord: -7,
         pk: MessagePk::new(42),
     };
     let cursor = message_cursor_dto(at, &mine);
@@ -901,6 +911,7 @@ fn a_device_and_a_session_name_never_run_together() {
     assert_ne!(chat_scope(&one), chat_scope(&two));
     let at = MessageCursor {
         ts: 1,
+        ord: 0,
         pk: MessagePk::new(2),
     };
     let error = message_cursor(message_cursor_dto(at, &one), &two).expect_err("another chat");
@@ -979,7 +990,7 @@ proptest! {
     /// `InvalidInput`, never a panic.
     #[test]
     fn any_text_is_a_thread_cursor_or_invalid_input(
-        text in "\\PC{0,40}|m2:-?[0-9]{0,3}:[0-9]{0,3}:[0-9A-Z]{0,26}:\\PC{0,20}",
+        text in "\\PC{0,40}|m3:-?[0-9]{0,3}:-?[0-9]{0,3}:[0-9]{0,3}:[0-9A-Z]{0,26}:\\PC{0,20}",
         chat in arb_chat(),
     ) {
         if let Err(error) = message_cursor(Cursor { value: text }, &chat) {
@@ -987,21 +998,27 @@ proptest! {
         }
     }
 
-    /// Spec M3-08b, R2: text with this chat's scope is a cursor only when
-    /// both numbers parse and nothing follows the scope.
+    /// Spec M3-08b, R2, with spec M3-06e: text with this chat's scope is a
+    /// cursor only when its three numbers parse and nothing follows the
+    /// scope.
     #[test]
     fn a_cursor_with_its_chats_scope_is_taken_only_whole(
         ts in "-?[0-9]{0,3}",
+        ord in "-?[0-9]{0,3}",
         pk in "-?[0-9]{0,3}",
         tail in prop_oneof![Just(String::new()), "\\PC{1,10}"],
         chat in arb_chat(),
     ) {
-        let text = format!("m2:{ts}:{pk}:{}{tail}", chat_scope(&chat));
-        let whole = tail.is_empty() && ts.parse::<i64>().is_ok() && pk.parse::<i64>().is_ok();
+        let text = format!("m3:{ts}:{ord}:{pk}:{}{tail}", chat_scope(&chat));
+        let whole = tail.is_empty()
+            && ts.parse::<i64>().is_ok()
+            && ord.parse::<i64>().is_ok()
+            && pk.parse::<i64>().is_ok();
         let result = message_cursor(Cursor { value: text }, &chat);
         if whole {
             let at = MessageCursor {
                 ts: ts.parse().expect("parsed above"),
+                ord: ord.parse().expect("parsed above"),
                 pk: MessagePk::new(pk.parse().expect("parsed above")),
             };
             prop_assert_eq!(result, Ok(at));
@@ -1019,10 +1036,11 @@ proptest! {
     #[test]
     fn a_thread_cursor_is_for_its_own_chat_only(
         ts in any::<i64>(),
+        ord in any::<i64>(),
         pk in any::<i64>(),
         (mine, other) in prop_oneof![arb_neighbours(), arb_shifted()],
     ) {
-        let at = MessageCursor { ts, pk: MessagePk::new(pk) };
+        let at = MessageCursor { ts, ord, pk: MessagePk::new(pk) };
         let cursor = message_cursor_dto(at, &mine);
         prop_assert_eq!(message_cursor(cursor.clone(), &mine), Ok(at));
         if other != mine {
