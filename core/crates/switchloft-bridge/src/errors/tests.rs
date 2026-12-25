@@ -349,16 +349,28 @@ fn every_media_error_has_its_code() {
         let what = format!("{error:?}");
         assert_eq!(BridgeError::from(error).code, code, "{what}");
     }
-    for (source, _) in api_errors() {
-        let code = match &source {
-            ApiError::Network {
-                kind: NetworkKind::Tls,
-                ..
-            } => ErrorCode::Tls,
-            ApiError::Network { .. } => ErrorCode::Unreachable,
-            ApiError::InvalidRequest { .. } => ErrorCode::Internal,
-            _ => ErrorCode::Server,
-        };
+    // Listed one by one, not worked out the way the code does it.
+    let expected = [
+        ErrorCode::Server,      // Unauthorized: can be another host's
+        ErrorCode::Server,      // Forbidden: likewise
+        ErrorCode::Server,      // NotFound
+        ErrorCode::Server,      // Unsupported
+        ErrorCode::Server,      // ReachoutTimelock
+        ErrorCode::Server,      // MessageCapped
+        ErrorCode::Server,      // RateLimited
+        ErrorCode::Server,      // Rejected
+        ErrorCode::Server,      // Server
+        ErrorCode::Server,      // Decode
+        ErrorCode::Tls,         // Network: Tls
+        ErrorCode::Unreachable, // Network: Connect
+        ErrorCode::Unreachable, // Network: Dns
+        ErrorCode::Unreachable, // Network: Timeout
+        ErrorCode::Unreachable, // Network: Other
+        ErrorCode::Internal,    // InvalidRequest
+    ];
+    let sources = api_errors();
+    assert_eq!(sources.len(), expected.len());
+    for ((source, _), code) in sources.into_iter().zip(expected) {
         let trace_id = source.trace_id().map(str::to_owned);
         let what = format!("{source:?}");
         let error = BridgeError::from(MediaError::Api(source));

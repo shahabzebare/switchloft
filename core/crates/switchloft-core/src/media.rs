@@ -294,6 +294,17 @@ struct Inner {
     in_flight: Mutex<HashMap<ServerId, (usize, usize)>>,
     #[cfg(test)]
     outcomes: broadcast::Sender<(MessageRef, Outcome)>,
+    /// How many download tasks the listener started.
+    #[cfg(test)]
+    eager_tasks: std::sync::atomic::AtomicUsize,
+    /// What the next eviction waits for once it has picked what to evict.
+    #[cfg(test)]
+    evict_hold: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
 }
 
 /// A poisoned lock is recovered: every change is a few map writes.
@@ -330,6 +341,10 @@ impl Media {
             in_flight: Mutex::default(),
             #[cfg(test)]
             outcomes: broadcast::channel(1024).0,
+            #[cfg(test)]
+            eager_tasks: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            evict_hold: Mutex::default(),
         });
         let listener = tokio::spawn(listen(Arc::downgrade(&inner), ingested).in_current_span());
         Self {
@@ -360,6 +375,35 @@ impl Media {
     #[cfg(test)]
     pub(crate) fn outcomes(&self) -> broadcast::Receiver<(MessageRef, Outcome)> {
         self.inner.outcomes.subscribe()
+    }
+
+    /// How many download tasks the listener started so far.
+    #[cfg(test)]
+    pub(crate) fn eager_tasks(&self) -> usize {
+        self.inner
+            .eager_tasks
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many messages are locked for a fetch now.
+    #[cfg(test)]
+    pub(crate) fn messages_locked(&self) -> usize {
+        lock(&self.inner.fetching).len()
+    }
+
+    /// Holds the next eviction once it has picked what to evict: `held`
+    /// fires then, and it goes on when `release` fires or is dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_next_eviction(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (held, is_held) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        *lock(&self.inner.evict_hold) = Some((held, released));
+        (is_held, release)
     }
 
     /// The most downloads `server` ran at once so far.
@@ -393,6 +437,10 @@ async fn listen(inner: Weak<Inner>, mut ingested: broadcast::Receiver<Ingested>)
             return;
         };
         let span = tracing::debug_span!("media", server = %signal.chat.session.server);
+        #[cfg(test)]
+        inner
+            .eager_tasks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         tokio::spawn(async move { inner.eager(signal).await }.instrument(span));
     }
 }
@@ -461,6 +509,11 @@ impl Drop for InFlight<'_> {
             *now = now.saturating_sub(1);
         }
     }
+}
+
+/// The link as `media.source_url` keeps it.
+fn stored_link(url: &Url) -> String {
+    url.to_string()
 }
 
 /// The kind of media a stored message's kind is.
@@ -634,8 +687,10 @@ impl Inner {
             }
         };
         let file = match variant {
+            // Where `here` found it: the row's path is from when it was
+            // stored, and the cache folder can have moved since.
             MediaVariant::Original => MediaFile {
-                path: here.row.path.clone().unwrap_or_default(),
+                path: shown(&self.lookup.cache.path(&here.hash)),
                 width: here.row.width,
                 height: here.row.height,
                 bytes: here.row.bytes.unwrap_or_default(),
@@ -875,7 +930,7 @@ impl Inner {
             width,
             height,
             duration_ms: None,
-            source_url: Some(source.to_string()),
+            source_url: Some(stored_link(&source)),
             last_access_at: Some(self.now()),
         };
         let ready = UiEvent::MediaReady {
@@ -998,6 +1053,14 @@ impl Inner {
                 Ok((cache_max(max.as_ref()), total, oldest))
             });
             let (max, mut total, oldest) = read.await?;
+            #[cfg(test)]
+            {
+                let hold = lock(&self.evict_hold).take();
+                if let Some((held, release)) = hold {
+                    let _ = held.send(());
+                    let _ = release.await;
+                }
+            }
             let max = i64::try_from(max).unwrap_or(i64::MAX);
             if total <= max {
                 return Ok(());

@@ -249,3 +249,94 @@ async fn clear_temp_deletes_what_a_crash_left() {
     assert_eq!(cache.clear_temp().await.expect("clears"), 2);
     assert_eq!(names(&tmp), Vec::<String>::new());
 }
+
+/// A sealed download knows its hash before it has its name, and is placed
+/// by it after.
+#[tokio::test]
+async fn a_sealed_download_has_its_hash_before_it_is_placed() {
+    let dir = TempDir::new();
+    let cache = MediaCache::new(&dir.0);
+    let mut incoming = cache.incoming(None).await.expect("starts");
+    incoming.write(b"hello world").await.expect("writes");
+    let sealed = incoming.seal().await.expect("seals");
+    assert_eq!((sealed.hash(), sealed.bytes()), (&hash(HELLO), 11));
+    assert_eq!(names(&dir.0.join("media").join("b9")), Vec::<String>::new());
+    let stored = sealed.place().await.expect("places");
+    assert_eq!(
+        (stored.hash, stored.bytes, stored.new),
+        (hash(HELLO), 11, true)
+    );
+    assert_eq!(std::fs::read(&stored.path).expect("reads"), b"hello world");
+    assert_eq!(
+        names(&dir.0.join("media").join("tmp")),
+        Vec::<String>::new()
+    );
+}
+
+/// A sealed download that is dropped, as when its task is cancelled, leaves
+/// no temp file.
+#[tokio::test]
+async fn a_dropped_sealed_download_leaves_no_temp_file() {
+    let dir = TempDir::new();
+    let cache = MediaCache::new(&dir.0);
+    let mut incoming = cache.incoming(None).await.expect("starts");
+    incoming.write(b"hello world").await.expect("writes");
+    let sealed = incoming.seal().await.expect("seals");
+    let tmp = dir.0.join("media").join("tmp");
+    assert_eq!(names(&tmp).len(), 1);
+    drop(sealed);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !names(&tmp).is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the temp file goes");
+}
+
+/// Each temp path is new and in the temp folder, which `clear_temp` clears.
+#[tokio::test]
+async fn each_temp_path_is_new() {
+    let dir = TempDir::new();
+    let cache = MediaCache::new(&dir.0);
+    let one = cache.temp_path().await.expect("a path");
+    let two = cache.temp_path().await.expect("a path");
+    assert_ne!(one, two);
+    let tmp = dir.0.join("media").join("tmp");
+    for path in [&one, &two] {
+        assert_eq!(path.parent(), Some(tmp.as_path()));
+        assert!(!path.exists());
+    }
+    assert!(tmp.is_dir());
+}
+
+/// A variant is placed once: a second one made at the same time is dropped,
+/// and the first stays whole.
+#[tokio::test]
+async fn a_variant_is_placed_once() {
+    let dir = TempDir::new();
+    let cache = MediaCache::new(&dir.0);
+    let hash = hash(HELLO);
+    let first = cache.temp_path().await.expect("a path");
+    std::fs::write(&first, b"first").expect("writes");
+    let second = cache.temp_path().await.expect("a path");
+    std::fs::write(&second, b"second").expect("writes");
+    assert!(
+        cache
+            .place_variant(&first, &hash, Variant::Thumb)
+            .await
+            .expect("places")
+    );
+    assert!(
+        !cache
+            .place_variant(&second, &hash, Variant::Thumb)
+            .await
+            .expect("there already")
+    );
+    let thumb = cache.variant_path(&hash, Variant::Thumb);
+    assert_eq!(std::fs::read(&thumb).expect("reads"), b"first");
+    assert_eq!(
+        names(&dir.0.join("media").join("tmp")),
+        Vec::<String>::new()
+    );
+}

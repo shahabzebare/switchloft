@@ -30,6 +30,12 @@ pub const PREVIEW_EDGE: u32 = 480;
 /// The JPEG quality of a variant.
 pub const JPEG_QUALITY: u8 = 80;
 
+/// The longest side, in pixels, of an image that is decoded for a variant.
+pub const MAX_SIDE: u32 = 16_384;
+
+/// The most memory one decode may take, in bytes.
+pub const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// What a variant's file is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {

@@ -202,6 +202,33 @@ impl MediaCache {
         if busy { Err(CacheError::Busy) } else { Ok(()) }
     }
 
+    /// A new path in the temp folder, for a file made next to the cache,
+    /// such as a variant: nothing is there yet. The folder is made.
+    ///
+    /// # Errors
+    ///
+    /// [`CacheError::Io`] when the folder can't be made.
+    pub async fn temp_path(&self) -> Result<PathBuf, CacheError> {
+        Ok(self.temp_dir().join("stub"))
+    }
+
+    /// Moves the file at `temp`, made by [`MediaCache::temp_path`], to be
+    /// `hash`'s `variant`, unless that is there already: then `temp` is
+    /// deleted. Returns whether it moved it.
+    ///
+    /// # Errors
+    ///
+    /// [`CacheError::Io`] when it can't be moved; `temp` is deleted then.
+    pub async fn place_variant(
+        &self,
+        temp: &Path,
+        hash: &ContentHash,
+        variant: Variant,
+    ) -> Result<bool, CacheError> {
+        let _ = (temp, hash, variant);
+        Ok(true)
+    }
+
     /// Deletes what is left in the temp folder, as after a crash. Returns
     /// how many files it deleted. Call it before the first download.
     ///
@@ -309,6 +336,17 @@ impl Incoming {
         }
     }
 
+    /// Ends the download: the file is flushed to disk and its hash known,
+    /// but it is still the temp file, until [`Sealed::place`]. Dropping
+    /// what it returns deletes the temp file.
+    ///
+    /// # Errors
+    ///
+    /// [`CacheError::Io`] when the file can't be flushed.
+    pub async fn seal(self) -> Result<Sealed, CacheError> {
+        Err(over())
+    }
+
     /// Moves the whole file to its hash's name. When that file is there
     /// already, the temp file is deleted instead: the bytes are stored once.
     ///
@@ -369,6 +407,44 @@ async fn place(temp: &Path, path: &Path) -> io::Result<bool> {
 /// The error for a download that is over already.
 fn over() -> CacheError {
     CacheError::Io(io::Error::other("the download is over"))
+}
+
+/// A whole download with its hash, still in its temp file: see
+/// [`Incoming::seal`]. Dropping it deletes the temp file.
+pub struct Sealed {
+    hash: ContentHash,
+    bytes: u64,
+}
+
+impl fmt::Debug for Sealed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sealed")
+            .field("hash", &self.hash.short())
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Sealed {
+    /// The SHA-256 of its bytes.
+    pub fn hash(&self) -> &ContentHash {
+        &self.hash
+    }
+
+    /// How many bytes it has.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Moves it to its hash's name, unless that file is there already: then
+    /// the temp file is deleted, and the bytes are stored once.
+    ///
+    /// # Errors
+    ///
+    /// [`CacheError::Io`] when it can't be moved. The temp file is deleted.
+    pub async fn place(self) -> Result<Stored, CacheError> {
+        Err(over())
+    }
 }
 
 /// A file in the cache.

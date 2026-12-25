@@ -803,3 +803,273 @@ async fn a_message_that_isnt_stored_or_has_no_media_has_no_file() {
         .expect_err("not stored");
     assert!(matches!(error, MediaError::NotCached), "{error:?}");
 }
+
+// ---- What the review found (Rust review of #75) -----------------------------------
+
+/// A text message from the socket.
+fn text(h: &Harness, bare: &str) -> Value {
+    json!({
+        "id": format!("false_{ENGLISH_CHAT}_{bare}"),
+        "timestamp": h.mock.now_ms() / 1000,
+        "from": ENGLISH_CHAT, "fromMe": false, "to": ME,
+        "body": "no media here", "hasMedia": false, "_data": {},
+    })
+}
+
+/// Every file under the cache whose name ends in `.part`, wherever it is.
+fn parts(h: &Harness) -> Vec<PathBuf> {
+    h.cache_files()
+        .into_iter()
+        .filter(|path| path.to_string_lossy().ends_with(".part"))
+        .collect()
+}
+
+/// Review M1: two messages with the same bytes share one file, so their
+/// thumbnail and preview are one file each, made once even when both ask at
+/// once. Both calls get the same whole file, and no half-written file is
+/// left next to the originals.
+#[tokio::test]
+async fn messages_with_the_same_bytes_share_one_thumb_made_once() {
+    let mut h = Harness::start().await;
+    for bare in ["3EB0TWIN01", "3EB0TWIN02"] {
+        h.emit(bare, "image/jpeg", "jpeg");
+        assert_eq!(h.outcome(bare).await, Outcome::Ready);
+    }
+    let (one, two, three, four) = tokio::join!(
+        h.app.ensure_media(h.msg("3EB0TWIN01"), MediaVariant::Thumb),
+        h.app.ensure_media(h.msg("3EB0TWIN02"), MediaVariant::Thumb),
+        h.app
+            .ensure_media(h.msg("3EB0TWIN01"), MediaVariant::Preview),
+        h.app
+            .ensure_media(h.msg("3EB0TWIN02"), MediaVariant::Preview),
+    );
+    let (one, two) = (one.expect("a thumb"), two.expect("a thumb"));
+    let (three, four) = (three.expect("a preview"), four.expect("a preview"));
+    assert_eq!(one, two);
+    assert_eq!(three, four);
+    for file in [&one, &three] {
+        let len = std::fs::metadata(&file.path).expect("there").len();
+        assert_eq!(file.bytes, i64::try_from(len).expect("fits"));
+    }
+    assert_eq!(parts(&h), Vec::<PathBuf>::new());
+    assert_eq!(
+        h.cache_files().len(),
+        3,
+        "the original, its thumb and preview"
+    );
+}
+
+/// Review M2: a file that `ensure_media` uses while an eviction has picked
+/// it isn't evicted after all: it is the newest used now. The next least
+/// recently used goes instead.
+#[tokio::test]
+async fn a_file_used_while_an_eviction_waits_stays() {
+    let mut h = Harness::start().await;
+    h.app
+        .set_setting(CACHE_MAX_BYTES.to_owned(), json!(100))
+        .await
+        .expect("stores");
+    let docs = ["3EB0USE001", "3EB0USE002", "3EB0USE003"];
+    let mut paths = Vec::new();
+    for bare in &docs[..2] {
+        h.emit(bare, "application/pdf", "pdf");
+        paths.push(ready_of(&h.ready(bare, MediaVariant::Original).await).0);
+        assert_eq!(h.outcome(bare).await, Outcome::Ready);
+    }
+    let (held, release) = h.app.media().hold_next_eviction();
+    h.emit(docs[2], "application/pdf", "pdf");
+    within("the eviction picks", held).await.expect("held");
+    let used = within(
+        "ensure_media",
+        h.app.ensure_media(h.msg(docs[0]), MediaVariant::Original),
+    )
+    .await
+    .expect("the file is here");
+    assert_eq!(used.path, paths[0]);
+    drop(release);
+    assert_eq!(h.outcome(docs[2]).await, Outcome::Ready);
+    assert!(
+        std::path::Path::new(&paths[0]).exists(),
+        "the used file stays"
+    );
+    assert!(!std::path::Path::new(&paths[1]).exists(), "the next goes");
+    let one = h.stored(docs[0]).await.message.media_hash.expect("a hash");
+    assert!(h.row(&one).await.is_some(), "its row stays");
+}
+
+/// Review M3 (R7): a retry of a failed download asks for the message again,
+/// for a new link: the old one can be dead for good, as an S3 link that
+/// expired answers 403.
+#[tokio::test]
+async fn a_retry_of_a_failed_download_asks_for_a_new_link() {
+    let mut h = Harness::start().await;
+    h.emit("3EB0VID004", "video/mp4", "mp4");
+    assert_eq!(h.outcome("3EB0VID004").await, Outcome::Skipped);
+    h.mock
+        .fault("/api/files/{*path}", Fault::status(403))
+        .expect("the fault applies");
+    let error = h
+        .app
+        .ensure_media(h.msg("3EB0VID004"), MediaVariant::Original)
+        .await
+        .expect_err("forbidden");
+    assert!(matches!(error, MediaError::Api(_)), "{error:?}");
+    assert_eq!(
+        h.info("3EB0VID004").await.map(|i| i.state),
+        Some(MediaState::Failed)
+    );
+    let before = h.asked_for("3EB0VID004").len();
+    within(
+        "the retry",
+        h.app
+            .ensure_media(h.msg("3EB0VID004"), MediaVariant::Original),
+    )
+    .await
+    .expect("the retry succeeds");
+    let retry = &h.asked_for("3EB0VID004")[before..];
+    let first = retry.first().expect("the retry asked");
+    assert!(
+        first.1.contains("/messages/")
+            && first
+                .2
+                .contains(&("downloadMedia".to_owned(), "true".to_owned())),
+        "the retry asks for a new link first: {retry:?}"
+    );
+}
+
+/// Review M5: a file deleted behind the cache's back, as an OS purge of
+/// cache folders does, reads as not downloaded, and `ensure_media` brings
+/// it back.
+#[tokio::test]
+async fn a_file_deleted_behind_the_caches_back_reads_as_not_downloaded() {
+    let mut h = Harness::start().await;
+    h.emit("3EB0GONE01", "image/jpeg", "jpeg");
+    let path = ready_of(&h.ready("3EB0GONE01", MediaVariant::Original).await).0;
+    assert_eq!(h.outcome("3EB0GONE01").await, Outcome::Ready);
+    std::fs::remove_file(&path).expect("deletes");
+    let info = h.info("3EB0GONE01").await.expect("media");
+    assert_eq!((info.state, info.path), (MediaState::NotDownloaded, None));
+    let back = within(
+        "ensure_media",
+        h.app
+            .ensure_media(h.msg("3EB0GONE01"), MediaVariant::Original),
+    )
+    .await
+    .expect("it comes back");
+    assert_eq!(back.path, path);
+    assert!(std::path::Path::new(&path).exists());
+    assert_eq!(
+        h.info("3EB0GONE01").await.map(|i| i.state),
+        Some(MediaState::Ready)
+    );
+}
+
+/// Review M6: messages without a file to fetch start no download task: a
+/// gap-fill can bring thousands of them.
+#[tokio::test]
+async fn messages_without_a_file_to_fetch_start_no_task() {
+    let mut h = Harness::start().await;
+    for n in 0..10 {
+        h.emit_payload(text(&h, &format!("3EB0TEXT{n:02}")));
+    }
+    h.emit("3EB0ONE001", "image/jpeg", "jpeg");
+    assert_eq!(h.outcome("3EB0ONE001").await, Outcome::Ready);
+    for n in 0..10 {
+        assert_eq!(
+            h.outcome(&format!("3EB0TEXT{n:02}")).await,
+            Outcome::Skipped
+        );
+    }
+    assert_eq!(h.app.media().eager_tasks(), 1);
+}
+
+/// Review M7 (R4, D3): a download that nobody asked for and `ensure_media`
+/// for the same message fetch it once, and the message's lock goes after.
+/// The mock holds the file's request until a second request comes, which
+/// the test sends itself.
+#[tokio::test]
+async fn a_message_is_fetched_once_by_both_kinds_of_download() {
+    let mut h = Harness::start().await;
+    h.mock
+        .fault("/api/files/{*path}", Fault::barrier(2))
+        .expect("the fault applies");
+    h.emit("3EB0ONCE01", "image/jpeg", "jpeg");
+    let id = h.id("3EB0ONCE01");
+    let events = &mut h.events;
+    within("the message is stored", async {
+        loop {
+            let event = events.recv().await.expect("the core runs");
+            if matches!(&event, UiEvent::MessagesUpsert { messages }
+                if messages.iter().any(|row| row.message.id == id))
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    let other = format!(
+        "{}/api/files/{SESSION}/not-the-message.jpeg",
+        h.mock.base_url()
+    );
+    let filler = async {
+        filler_get(&other).await;
+    };
+    let (ensured, ()) = tokio::join!(
+        h.app
+            .ensure_media(h.msg("3EB0ONCE01"), MediaVariant::Original),
+        filler
+    );
+    let ensured = ensured.expect("the file comes");
+    assert_eq!(h.outcome("3EB0ONCE01").await, Outcome::Ready);
+    let file = format!("/api/files/{SESSION}/3EB0ONCE01.jpeg");
+    let gets = h
+        .asked_for("3EB0ONCE01")
+        .into_iter()
+        .filter(|(_, path, _, _)| *path == file)
+        .count();
+    assert_eq!(gets, 1, "one fetch");
+    assert!(std::path::Path::new(&ensured.path).exists());
+    assert_eq!(h.app.media().messages_locked(), 0);
+}
+
+/// A GET of `url` on the mock with its key, through a client of its own,
+/// whatever it answers.
+async fn filler_get(url: &str) {
+    let base = Url::parse(url).expect("a URL");
+    let mut config = waha_api::ClientConfig::new(base.join("/").expect("the origin"));
+    config.api_key = Some(waha_api::ApiKey::new(DEFAULT_API_KEY));
+    let client = WahaClient::new(config).expect("a client");
+    let _ = within("the filler", client.get_file(base)).await;
+}
+
+/// Review L7: a message without media has no file.
+#[tokio::test]
+async fn a_message_without_media_has_no_file() {
+    let mut h = Harness::start().await;
+    h.emit_payload(text(&h, "3EB0TEXT99"));
+    assert_eq!(h.outcome("3EB0TEXT99").await, Outcome::Skipped);
+    let error = h
+        .app
+        .ensure_media(h.msg("3EB0TEXT99"), MediaVariant::Original)
+        .await
+        .expect_err("no media");
+    assert!(matches!(error, MediaError::NoMedia), "{error:?}");
+}
+
+/// Review L12: the stored link never keeps an API key in its query, in any
+/// letter case.
+#[test]
+fn the_stored_link_keeps_no_key() {
+    let url = Url::parse(
+        "http://127.0.0.1:3000/api/files/default/A.jpg?x-api-key=k1&a=1&X-API-KEY=k2&b=2",
+    )
+    .expect("a URL");
+    let stored = stored_link(&url);
+    assert!(
+        !stored.to_ascii_lowercase().contains("x-api-key"),
+        "{stored}"
+    );
+    assert!(stored.contains("a=1") && stored.contains("b=2"), "{stored}");
+    let plain = Url::parse("https://s3.example.com/a.jpg").expect("a URL");
+    assert_eq!(stored_link(&plain), "https://s3.example.com/a.jpg");
+}

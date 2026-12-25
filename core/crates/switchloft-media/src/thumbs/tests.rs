@@ -174,6 +174,21 @@ fn a_file_that_isnt_an_image_gets_no_variant() {
     assert_eq!(left, ["doc"]);
 }
 
+/// An image past the size limit isn't decoded: any contact can send one
+/// whose decode would take gigabytes.
+#[test]
+fn an_image_past_the_size_limit_is_not_decoded() {
+    let dir = TempDir::new();
+    let source = dir.file("wide");
+    opaque(&source, MAX_SIDE + 1, 1, ImageFormat::Png);
+    let error = make(&source, &dir.file("wide-thumb"), Variant::Thumb).expect_err("too large");
+    assert!(matches!(error, ThumbError::Decode), "{error:?}");
+    assert!(!dir.file("wide-thumb").exists());
+    let at_the_limit = dir.file("limit");
+    opaque(&at_the_limit, MAX_SIDE, 1, ImageFormat::Png);
+    make(&at_the_limit, &dir.file("limit-thumb"), Variant::Thumb).expect("decodes");
+}
+
 #[test]
 fn the_edges_are_32_and_480() {
     assert_eq!(edge(Variant::Thumb), THUMB_EDGE);
