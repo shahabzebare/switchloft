@@ -201,6 +201,12 @@ class InboxController extends _$InboxController {
   final Map<ChatRef, int> _reads = {};
   int _lastRead = 0;
 
+  /// The sessions removed since they last came (review M1): their chats
+  /// stay out of the list, also those that a read or a page brings after
+  /// the removal. The store can still list them: a resync deletes a
+  /// session's row and keeps its chats.
+  final Set<SessionRef> _goneSessions = {};
+
   @override
   InboxState build() {
     _repository = ref.watch(inboxRepositoryProvider);
@@ -378,25 +384,27 @@ class InboxController extends _$InboxController {
     }
     try {
       final page = await _repository.page(filter);
+      final shown = _shown(page.items);
       // The open and selected chats stay if the filter lists them, on this
       // page or a later one.
-      final listed = {for (final row in page.items) row.chat};
+      final listed = {for (final row in shown) row.chat};
       final kept = {?open, ?selected}.where(listed.contains).toSet();
       final others = [
         for (final chat in {?open, ?selected})
-          if (!listed.contains(chat)) chat,
+          if (!listed.contains(chat) && !_isGone(chat)) chat,
       ];
       if (others.isNotEmpty) {
         final rows = await _repository.rows(filter, others);
-        kept.addAll(rows.map((row) => row.chat));
+        kept.addAll(_shown(rows).map((row) => row.chat));
       }
       if (!_isCurrent(generation)) return;
-      page.items.forEach(_cache.put);
+      shown.forEach(_cache.put);
       _next = page.next;
+      // The page's own end, shown or not: the next page starts below it.
       _bottom = page.items.isEmpty ? null : InboxEntry.of(page.items.last);
       state = state.copyWith(
         filter: filter,
-        entries: [for (final row in page.items) InboxEntry.of(row)],
+        entries: [for (final row in shown) InboxEntry.of(row)],
         hasMore: page.next != null,
         isLoading: false,
         setError: true,
@@ -428,14 +436,15 @@ class InboxController extends _$InboxController {
     try {
       final page = await _repository.page(state.filter, cursor: _next);
       if (!_isCurrent(generation)) return;
-      page.items.forEach(_cache.put);
+      final shown = _shown(page.items);
+      shown.forEach(_cache.put);
       _next = page.next;
       if (page.items.isNotEmpty) _bottom = InboxEntry.of(page.items.last);
       final loaded = {for (final entry in state.entries) entry.chat};
       state = state.copyWith(
         entries: [
           ...state.entries,
-          for (final row in page.items)
+          for (final row in shown)
             if (!loaded.contains(row.chat)) InboxEntry.of(row),
         ],
         hasMore: page.next != null,
@@ -485,7 +494,7 @@ class InboxController extends _$InboxController {
   /// R6, R11: a chat that lands below the loaded pages while more follow
   /// leaves the list unread; any other is read, then placed.
   void _changed(InboxEntry told) {
-    if (_landsBelow(told)) {
+    if (_landsBelow(told) || _isGone(told.chat)) {
       _overtake(told.chat);
       _withoutChat(told.chat);
       return;
@@ -522,18 +531,30 @@ class InboxController extends _$InboxController {
   }
 
   void _onSession(UiEvent event) {
-    if (event case UiEvent_SessionRemoved(field0: final session)) {
-      _sessionGone(session);
+    switch (event) {
+      case UiEvent_SessionRemoved(field0: final session):
+        _sessionGone(session);
+      case UiEvent_SessionUpsert(field0: final session):
+        // Back: its chats count again, and the list reads them.
+        final back = SessionRef(serverId: session.serverId, name: session.name);
+        if (_goneSessions.remove(back)) _restart(state.filter);
+      case _:
+        break;
     }
   }
 
-  /// The chats of [session] leave the list; a filter that picked it lists
+  /// The chats of [session] leave the list, and the reads of them that wait
+  /// or are on their way are dropped; until the session comes back, no read
+  /// or page brings them again (review M1). A filter that picked it lists
   /// again without it.
   void _sessionGone(SessionRef session) {
     bool ofIt(ChatRef? chat) =>
         chat != null &&
         chat.serverId == session.serverId &&
         chat.session == session.name;
+    _goneSessions.add(session);
+    final pending = {..._toRead, ..._wanted, ..._reads.keys};
+    pending.where(ofIt).forEach(_overtake);
     final current = state;
     if (current.filter.sessions.contains(session)) {
       _restart(current.filter.toggleSession(session));
@@ -605,7 +626,7 @@ class InboxController extends _$InboxController {
         if (_reads[chat] != reads[chat]) continue;
         _reads.remove(chat);
         entries = _without(entries, chat);
-        final row = read[chat];
+        final row = _isGone(chat) ? null : read[chat];
         if (row == null) {
           _cache.remove(chat);
           continue;
@@ -619,6 +640,16 @@ class InboxController extends _$InboxController {
       state = state.copyWith(entries: entries, revision: state.revision + 1);
     }
   }
+
+  /// Whether [chat]'s session was removed and hasn't come back.
+  bool _isGone(ChatRef chat) => _goneSessions.contains(
+    SessionRef(serverId: chat.serverId, name: chat.session),
+  );
+
+  /// [rows] without those of removed sessions.
+  List<ChatRowDto> _shown(List<ChatRowDto> rows) => _goneSessions.isEmpty
+      ? rows
+      : [...rows.where((row) => !_isGone(row.chat))];
 
   void _withoutChat(ChatRef chat) {
     final entries = _without(state.entries, chat);
