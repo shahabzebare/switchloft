@@ -303,6 +303,130 @@ void main() {
     );
   });
 
+  group("a removed session's chats stay gone (review M1)", () {
+    const work = SessionRef(serverId: 'server-1', name: 'work');
+
+    /// Three chats of `default`, and [x], of `work`, the newest.
+    FakeCoreApi core(ChatRowDto x) => FakeCoreApi(chats: [..._chats(3), x]);
+
+    test('a change and the removal of its session in one batch', () async {
+      final x = fakeChat(pk: 9, lastTs: 5000, session: 'work');
+      final fake = core(x);
+      final container = await _start(fake);
+      expect(container.pks, [9, 3, 2, 1]);
+      // A resync deletes only the session's row: its chats stay listed.
+      final moved = fakeChat(pk: 9, lastTs: 6000, session: 'work');
+      fake.chats[3] = moved;
+      fake.push([_told(moved), const UiEvent.sessionRemoved(work)]);
+      await pumpEventQueue();
+      expect(container.pks, [3, 2, 1]);
+    });
+
+    test('a read already on its way when the session goes', () async {
+      final x = fakeChat(pk: 9, lastTs: 5000, session: 'work');
+      final fake = core(x);
+      final container = await _start(fake);
+      final moved = fakeChat(pk: 9, lastTs: 6000, session: 'work');
+      fake
+        ..chats[3] = moved
+        ..holdChatRows = Completer();
+      final held = fake.holdChatRows!;
+      fake.push([_told(moved)]);
+      await pumpEventQueue();
+      expect(fake.chatRowsCalls, hasLength(1), reason: 'the read is out');
+      fake.push([const UiEvent.sessionRemoved(work)]);
+      held.complete();
+      await pumpEventQueue();
+      expect(container.pks, [3, 2, 1]);
+    });
+
+    test('a page after the removal leaves its chats out, and the session '
+        'back lists them again', () async {
+      final chats = [
+        for (var pk = 1; pk <= 60; pk++)
+          fakeChat(
+            pk: pk,
+            lastTs: 1000 + pk,
+            session: pk.isEven ? 'work' : 'default',
+          ),
+      ];
+      final fake = FakeCoreApi(chats: chats);
+      final container = await _start(fake);
+      fake.push([const UiEvent.sessionRemoved(work)]);
+      await pumpEventQueue();
+      await container.list.loadMore();
+      expect(container.pks, [for (var pk = 59; pk > 0; pk -= 2) pk]);
+
+      fake.push([UiEvent.sessionUpsert(fakeSession(name: 'work'))]);
+      await pumpEventQueue();
+      await container.list.loadMore();
+      expect(container.pks, hasLength(60));
+      final x = fake.chats.firstWhere((row) => row.pk == 2);
+      final moved = fakeChat(pk: 2, lastTs: 9000, session: 'work');
+      fake.chats[fake.chats.indexOf(x)] = moved;
+      fake.push([_told(moved)]);
+      await pumpEventQueue();
+      expect(container.pks.first, 2, reason: 'its changes count again');
+    });
+  });
+
+  group('a read that something newer overtook (mutation D9)', () {
+    test('a chat removed while its read was out stays gone', () async {
+      final fake = FakeCoreApi(chats: _chats(3));
+      final container = await _start(fake);
+      final x = fake.chats[0];
+      final moved = fakeChat(pk: x.pk, lastTs: 9000);
+      fake
+        ..chats[0] = moved
+        ..holdChatRows = Completer();
+      final held = fake.holdChatRows!;
+      fake.push([_told(moved)]);
+      await pumpEventQueue();
+      fake.push([UiEvent.chatRemoved(chat: x.chat)]);
+      await pumpEventQueue();
+      expect(container.pks, [3, 2]);
+      held.complete();
+      await pumpEventQueue();
+      expect(container.pks, [3, 2], reason: "the held read had X's row");
+    });
+
+    test('of two changes in a row, the newest row wins when the first read '
+        'answers last', () async {
+      final fake = FakeCoreApi(chats: _chats(3));
+      final container = await _start(fake);
+      final older = fakeChat(pk: 1, lastTs: 9000, unread: 1);
+      fake
+        ..chats[0] = older
+        ..holdChatRows = Completer();
+      final held = fake.holdChatRows!;
+      fake.push([_told(older)]);
+      await pumpEventQueue();
+      final newer = fakeChat(pk: 1, lastTs: 9100, unread: 2);
+      fake.chats[0] = newer;
+      fake.push([_told(newer)]);
+      await pumpEventQueue();
+      expect(container.inbox.row(newer.chat)?.unread, 2);
+      held.complete();
+      await pumpEventQueue();
+      expect(container.inbox.row(newer.chat)?.unread, 2);
+      expect(container.inbox.entries.first, InboxEntry.of(newer));
+    });
+  });
+
+  test('a loaded chat that a later page brings again is listed once '
+      '(mutation D12)', () async {
+    final fake = FakeCoreApi(chats: _chats(120));
+    final container = await _start(fake);
+    expect(container.pks, contains(100));
+    // Its stored row moved below the loaded pages; its event hasn't come.
+    _changed(fake.chats, 100, lastTs: 500);
+    await container.list.loadMore();
+    await container.list.loadMore();
+    expect(container.inbox.hasMore, isFalse);
+    expect(container.pks.where((pk) => pk == 100), hasLength(1));
+    expect(container.inbox.entries, hasLength(120));
+  });
+
   group('the filter (R5)', () {
     test('a change lists again from the first page', () async {
       final core = FakeCoreApi(chats: _chats(120));

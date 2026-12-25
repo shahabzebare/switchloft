@@ -287,5 +287,22 @@ void main() {
       await pumpEventQueue();
       expect(answered, isTrue);
     });
+
+    test(
+      'holds the next chatRows answer only, read when it was asked',
+      () async {
+        final fake = core();
+        final hold = fake.holdChatRows = Completer();
+        final first = fake.chatRows(all, [direct.chat]);
+        fake.chats.remove(direct);
+        expect(await fake.chatRows(all, [direct.chat]), isEmpty);
+        var answered = false;
+        unawaited(first.then((_) => answered = true));
+        await pumpEventQueue();
+        expect(answered, isFalse);
+        hold.complete();
+        expect((await first).single.pk, direct.pk);
+      },
+    );
   });
 }

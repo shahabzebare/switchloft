@@ -57,6 +57,11 @@ class FakeCoreApi implements CoreApi {
   /// holds a page with it. The page is read when it is asked for.
   Completer<void>? holdInbox;
 
+  /// What the next [chatRows] call waits for before it answers, when it is
+  /// set. That call takes it, so the calls after it answer at once. Its
+  /// rows are read when it is asked for.
+  Completer<void>? holdChatRows;
+
   /// What [init] returns.
   final AppInfo appInfo;
 
@@ -215,10 +220,14 @@ class FakeCoreApi implements CoreApi {
       );
     }
     final asked = chats.toSet();
-    return [
+    final rows = [
       for (final row in _listed(query))
         if (asked.contains(row.chat)) row,
     ];
+    final hold = holdChatRows;
+    holdChatRows = null;
+    if (hold != null) await hold.future;
+    return rows;
   }
 
   /// What [query] lists of [chats], as the core orders it, without its
