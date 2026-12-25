@@ -482,28 +482,51 @@ fn media_state(state: MediaState) -> MediaStateDto {
 
 /// The message Dart names.
 pub(crate) fn message_ref(msg: MsgRef) -> Result<MessageRef, BridgeError> {
-    let _ = msg;
-    Err(BridgeError::new(
-        ErrorCode::InvalidInput,
-        "not a message id",
-    ))
+    let MsgRef {
+        server_id,
+        session: name,
+        msg_id,
+    } = msg;
+    let session = session_key(SessionRef { server_id, name })?;
+    // The error doesn't repeat the id: it holds a phone number.
+    let id = MessageId::parse(&msg_id)
+        .map_err(|_| BridgeError::new(ErrorCode::InvalidInput, "not a message id"))?;
+    Ok(MessageRef { session, id })
 }
 
 /// The core's variant for the one Dart names.
 pub(crate) fn media_variant(variant: MediaVariant) -> media::MediaVariant {
-    let _ = variant;
-    media::MediaVariant::Original
+    match variant {
+        MediaVariant::Original => media::MediaVariant::Original,
+        MediaVariant::Thumb => media::MediaVariant::Thumb,
+        MediaVariant::Preview => media::MediaVariant::Preview,
+    }
+}
+
+/// The variant Dart names for the core's.
+fn media_variant_dto(variant: media::MediaVariant) -> MediaVariant {
+    match variant {
+        media::MediaVariant::Original => MediaVariant::Original,
+        media::MediaVariant::Thumb => MediaVariant::Thumb,
+        media::MediaVariant::Preview => MediaVariant::Preview,
+    }
 }
 
 /// A media file, for Dart.
 pub(crate) fn media_file(file: media::MediaFile) -> MediaFileDto {
-    let _ = file;
+    let media::MediaFile {
+        path,
+        width,
+        height,
+        bytes,
+        mime,
+    } = file;
     MediaFileDto {
-        path: String::new(),
-        width: None,
-        height: None,
-        bytes: 0,
-        mime: None,
+        path,
+        width,
+        height,
+        bytes,
+        mime,
     }
 }
 
@@ -538,7 +561,19 @@ pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
         // The sync progress UI brings its DTO (#72), also for a jump's
         // progress in a chat (#71).
         core::UiEvent::SyncProgress { .. } => return None,
-        core::UiEvent::MediaReady { .. } => return None,
+        core::UiEvent::MediaReady {
+            msg,
+            variant,
+            path,
+            width,
+            height,
+        } => UiEvent::MediaReady {
+            msg: msg_ref(msg),
+            variant: media_variant_dto(variant),
+            path,
+            width,
+            height,
+        },
     })
 }
 

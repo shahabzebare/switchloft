@@ -990,7 +990,7 @@ pub enum Direction {
 }
 
 /// Names a stored message.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub struct MsgRef {
     /// The server's id.
@@ -1137,7 +1137,7 @@ pub enum MediaStateDto {
 }
 
 /// Which file of a message's media.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub enum MediaVariant {
     /// The file as it was sent.

@@ -9,6 +9,7 @@
 import 'api/caps.dart';
 import 'api/inbox.dart';
 import 'api/lifecycle.dart';
+import 'api/media.dart';
 import 'api/servers.dart';
 import 'api/sessions.dart';
 import 'api/settings.dart';
@@ -300,7 +301,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MediaDto dco_decode_media_dto(dynamic raw);
 
   @protected
+  MediaFileDto dco_decode_media_file_dto(dynamic raw);
+
+  @protected
   MediaStateDto dco_decode_media_state_dto(dynamic raw);
+
+  @protected
+  MediaVariant dco_decode_media_variant(dynamic raw);
 
   @protected
   MessageCappingDto dco_decode_message_capping_dto(dynamic raw);
@@ -813,7 +820,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MediaDto sse_decode_media_dto(SseDeserializer deserializer);
 
   @protected
+  MediaFileDto sse_decode_media_file_dto(SseDeserializer deserializer);
+
+  @protected
   MediaStateDto sse_decode_media_state_dto(SseDeserializer deserializer);
+
+  @protected
+  MediaVariant sse_decode_media_variant(SseDeserializer deserializer);
 
   @protected
   MessageCappingDto sse_decode_message_capping_dto(
@@ -1463,7 +1476,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_media_dto(MediaDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_media_file_dto(MediaFileDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_media_state_dto(MediaStateDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_media_variant(MediaVariant self, SseSerializer serializer);
 
   @protected
   void sse_encode_message_capping_dto(

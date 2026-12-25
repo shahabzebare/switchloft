@@ -85,21 +85,28 @@ impl Core {
     ) -> Result<Self, BridgeError> {
         let InitConfig {
             app_data_dir,
-            cache_dir: _,
+            cache_dir,
             logs_dir,
             locale: _,
             platform,
         } = cfg;
-        let (data_dir, logs_dir) = (PathBuf::from(app_data_dir), PathBuf::from(logs_dir));
+        let (data_dir, cache_dir, logs_dir) = (
+            PathBuf::from(app_data_dir),
+            PathBuf::from(cache_dir),
+            PathBuf::from(logs_dir),
+        );
         // A relative one would depend on where the app was started from.
-        if !data_dir.is_absolute() || !logs_dir.is_absolute() {
+        if [&data_dir, &cache_dir, &logs_dir]
+            .iter()
+            .any(|dir| !dir.is_absolute())
+        {
             return Err(invalid("the app's folders must be absolute paths"));
         }
         // It touches the disk. It only fails by a panic, when the OS has no
         // thread for it, and the app runs without a log then.
         let _ = tokio::task::spawn_blocking(move || start_logs(logs_dir)).await;
 
-        let (app, changes) = App::start(&data_dir, keys).await?;
+        let (app, changes) = App::start_with(&data_dir, &cache_dir, keys).await?;
         let info = AppInfo {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             core_version: switchloft_core::VERSION.to_owned(),

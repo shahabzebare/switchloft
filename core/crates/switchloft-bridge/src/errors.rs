@@ -167,8 +167,38 @@ impl From<InboxError> for BridgeError {
 }
 
 impl From<MediaError> for BridgeError {
+    /// A failed download is the server's, but for a network that failed: a
+    /// 401 or 403 there can come from another host, such as S3, and says
+    /// nothing about the key.
     fn from(error: MediaError) -> Self {
-        Self::new(ErrorCode::Internal, error)
+        let code = match &error {
+            MediaError::NotCached => ErrorCode::NotCached,
+            MediaError::NoMedia | MediaError::NoVariant => ErrorCode::InvalidInput,
+            MediaError::Unavailable(_) => ErrorCode::Unsupported,
+            MediaError::NotConnected => ErrorCode::Unreachable,
+            MediaError::Failed | MediaError::BadLink => ErrorCode::Server,
+            MediaError::Api(source) => match source {
+                ApiError::Network {
+                    kind: NetworkKind::Tls,
+                    ..
+                } => ErrorCode::Tls,
+                ApiError::Network { .. } => ErrorCode::Unreachable,
+                ApiError::InvalidRequest { .. } => ErrorCode::Internal,
+                _ => ErrorCode::Server,
+            },
+            MediaError::Store(error) => return store_error(error),
+            // Too large for the cache, a full disk, an image that doesn't
+            // decode, or more cases.
+            _ => ErrorCode::Internal,
+        };
+        let trace_id = match &error {
+            MediaError::Api(source) => source.trace_id().map(str::to_owned),
+            _ => None,
+        };
+        Self {
+            trace_id,
+            ..Self::new(code, error)
+        }
     }
 }
 

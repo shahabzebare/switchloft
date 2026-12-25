@@ -3755,7 +3755,7 @@ extension UiEventPatterns on UiEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( UiEvent_ServerChanged value)?  serverChanged,TResult Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult Function( UiEvent_SessionStatus value)?  sessionStatus,TResult Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult Function( UiEvent_ProbeProgress value)?  probeProgress,TResult Function( UiEvent_Error value)?  error,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( UiEvent_ServerChanged value)?  serverChanged,TResult Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult Function( UiEvent_SessionStatus value)?  sessionStatus,TResult Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult Function( UiEvent_ProbeProgress value)?  probeProgress,TResult Function( UiEvent_MediaReady value)?  mediaReady,TResult Function( UiEvent_Error value)?  error,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
@@ -3763,7 +3763,8 @@ return serverChanged(_that);case UiEvent_SessionUpsert() when sessionUpsert != n
 return sessionUpsert(_that);case UiEvent_SessionStatus() when sessionStatus != null:
 return sessionStatus(_that);case UiEvent_SessionRemoved() when sessionRemoved != null:
 return sessionRemoved(_that);case UiEvent_ProbeProgress() when probeProgress != null:
-return probeProgress(_that);case UiEvent_Error() when error != null:
+return probeProgress(_that);case UiEvent_MediaReady() when mediaReady != null:
+return mediaReady(_that);case UiEvent_Error() when error != null:
 return error(_that);case _:
   return orElse();
 
@@ -3782,7 +3783,7 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( UiEvent_ServerChanged value)  serverChanged,required TResult Function( UiEvent_SessionUpsert value)  sessionUpsert,required TResult Function( UiEvent_SessionStatus value)  sessionStatus,required TResult Function( UiEvent_SessionRemoved value)  sessionRemoved,required TResult Function( UiEvent_ProbeProgress value)  probeProgress,required TResult Function( UiEvent_Error value)  error,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( UiEvent_ServerChanged value)  serverChanged,required TResult Function( UiEvent_SessionUpsert value)  sessionUpsert,required TResult Function( UiEvent_SessionStatus value)  sessionStatus,required TResult Function( UiEvent_SessionRemoved value)  sessionRemoved,required TResult Function( UiEvent_ProbeProgress value)  probeProgress,required TResult Function( UiEvent_MediaReady value)  mediaReady,required TResult Function( UiEvent_Error value)  error,}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged():
@@ -3790,7 +3791,8 @@ return serverChanged(_that);case UiEvent_SessionUpsert():
 return sessionUpsert(_that);case UiEvent_SessionStatus():
 return sessionStatus(_that);case UiEvent_SessionRemoved():
 return sessionRemoved(_that);case UiEvent_ProbeProgress():
-return probeProgress(_that);case UiEvent_Error():
+return probeProgress(_that);case UiEvent_MediaReady():
+return mediaReady(_that);case UiEvent_Error():
 return error(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
@@ -3805,7 +3807,7 @@ return error(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( UiEvent_ServerChanged value)?  serverChanged,TResult? Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult? Function( UiEvent_SessionStatus value)?  sessionStatus,TResult? Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult? Function( UiEvent_ProbeProgress value)?  probeProgress,TResult? Function( UiEvent_Error value)?  error,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( UiEvent_ServerChanged value)?  serverChanged,TResult? Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult? Function( UiEvent_SessionStatus value)?  sessionStatus,TResult? Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult? Function( UiEvent_ProbeProgress value)?  probeProgress,TResult? Function( UiEvent_MediaReady value)?  mediaReady,TResult? Function( UiEvent_Error value)?  error,}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
@@ -3813,7 +3815,8 @@ return serverChanged(_that);case UiEvent_SessionUpsert() when sessionUpsert != n
 return sessionUpsert(_that);case UiEvent_SessionStatus() when sessionStatus != null:
 return sessionStatus(_that);case UiEvent_SessionRemoved() when sessionRemoved != null:
 return sessionRemoved(_that);case UiEvent_ProbeProgress() when probeProgress != null:
-return probeProgress(_that);case UiEvent_Error() when error != null:
+return probeProgress(_that);case UiEvent_MediaReady() when mediaReady != null:
+return mediaReady(_that);case UiEvent_Error() when error != null:
 return error(_that);case _:
   return null;
 
@@ -3831,14 +3834,15 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ServerDto field0)?  serverChanged,TResult Function( SessionDto field0)?  sessionUpsert,TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult Function( SessionRef field0)?  sessionRemoved,TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult Function( BridgeError field0)?  error,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ServerDto field0)?  serverChanged,TResult Function( SessionDto field0)?  sessionUpsert,TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult Function( SessionRef field0)?  sessionRemoved,TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult Function( BridgeError field0)?  error,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
 return serverChanged(_that.field0);case UiEvent_SessionUpsert() when sessionUpsert != null:
 return sessionUpsert(_that.field0);case UiEvent_SessionStatus() when sessionStatus != null:
 return sessionStatus(_that.session,_that.status,_that.statusData,_that.statusAt);case UiEvent_SessionRemoved() when sessionRemoved != null:
 return sessionRemoved(_that.field0);case UiEvent_ProbeProgress() when probeProgress != null:
-return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_Error() when error != null:
+return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaReady() when mediaReady != null:
+return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_Error() when error != null:
 return error(_that.field0);case _:
   return orElse();
 
@@ -3857,14 +3861,15 @@ return error(_that.field0);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ServerDto field0)  serverChanged,required TResult Function( SessionDto field0)  sessionUpsert,required TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)  sessionStatus,required TResult Function( SessionRef field0)  sessionRemoved,required TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)  probeProgress,required TResult Function( BridgeError field0)  error,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ServerDto field0)  serverChanged,required TResult Function( SessionDto field0)  sessionUpsert,required TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)  sessionStatus,required TResult Function( SessionRef field0)  sessionRemoved,required TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)  probeProgress,required TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)  mediaReady,required TResult Function( BridgeError field0)  error,}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged():
 return serverChanged(_that.field0);case UiEvent_SessionUpsert():
 return sessionUpsert(_that.field0);case UiEvent_SessionStatus():
 return sessionStatus(_that.session,_that.status,_that.statusData,_that.statusAt);case UiEvent_SessionRemoved():
 return sessionRemoved(_that.field0);case UiEvent_ProbeProgress():
-return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_Error():
+return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaReady():
+return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_Error():
 return error(_that.field0);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -3879,14 +3884,15 @@ return error(_that.field0);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ServerDto field0)?  serverChanged,TResult? Function( SessionDto field0)?  sessionUpsert,TResult? Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult? Function( SessionRef field0)?  sessionRemoved,TResult? Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult? Function( BridgeError field0)?  error,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ServerDto field0)?  serverChanged,TResult? Function( SessionDto field0)?  sessionUpsert,TResult? Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult? Function( SessionRef field0)?  sessionRemoved,TResult? Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult? Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult? Function( BridgeError field0)?  error,}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
 return serverChanged(_that.field0);case UiEvent_SessionUpsert() when sessionUpsert != null:
 return sessionUpsert(_that.field0);case UiEvent_SessionStatus() when sessionStatus != null:
 return sessionStatus(_that.session,_that.status,_that.statusData,_that.statusAt);case UiEvent_SessionRemoved() when sessionRemoved != null:
 return sessionRemoved(_that.field0);case UiEvent_ProbeProgress() when probeProgress != null:
-return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_Error() when error != null:
+return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaReady() when mediaReady != null:
+return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_Error() when error != null:
 return error(_that.field0);case _:
   return null;
 
@@ -4264,6 +4270,87 @@ requestId: null == requestId ? _self.requestId : requestId // ignore: cast_nulla
 as String,step: null == step ? _self.step : step // ignore: cast_nullable_to_non_nullable
 as ProbeStepDto,state: null == state ? _self.state : state // ignore: cast_nullable_to_non_nullable
 as ProbeStateDto,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class UiEvent_MediaReady extends UiEvent {
+  const UiEvent_MediaReady({required this.msg, required this.variant, required this.path, this.width, this.height}): super._();
+  
+
+/// The message.
+ final  MsgRef msg;
+/// Which file.
+ final  MediaVariant variant;
+/// Where it is: an absolute path.
+ final  String path;
+/// Like [`MediaFileDto::width`].
+ final  int? width;
+/// Like [`MediaFileDto::height`].
+ final  int? height;
+
+/// Create a copy of UiEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$UiEvent_MediaReadyCopyWith<UiEvent_MediaReady> get copyWith => _$UiEvent_MediaReadyCopyWithImpl<UiEvent_MediaReady>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is UiEvent_MediaReady&&(identical(other.msg, msg) || other.msg == msg)&&(identical(other.variant, variant) || other.variant == variant)&&(identical(other.path, path) || other.path == path)&&(identical(other.width, width) || other.width == width)&&(identical(other.height, height) || other.height == height));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,msg,variant,path,width,height);
+}
+
+@override
+String toString() {
+    return 'UiEvent.mediaReady(msg: $msg, variant: $variant, path: $path, width: $width, height: $height)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $UiEvent_MediaReadyCopyWith<$Res> implements $UiEventCopyWith<$Res> {
+  factory $UiEvent_MediaReadyCopyWith(UiEvent_MediaReady value, $Res Function(UiEvent_MediaReady) _then) = _$UiEvent_MediaReadyCopyWithImpl;
+@useResult
+$Res call({
+ MsgRef msg, MediaVariant variant, String path, int? width, int? height
+});
+
+
+
+
+}
+/// @nodoc
+class _$UiEvent_MediaReadyCopyWithImpl<$Res>
+    implements $UiEvent_MediaReadyCopyWith<$Res> {
+  _$UiEvent_MediaReadyCopyWithImpl(this._self, this._then);
+
+  final UiEvent_MediaReady _self;
+  final $Res Function(UiEvent_MediaReady) _then;
+
+/// Create a copy of UiEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? msg = null,Object? variant = null,Object? path = null,Object? width = freezed,Object? height = freezed,}) {
+  return _then(UiEvent_MediaReady(
+msg: null == msg ? _self.msg : msg // ignore: cast_nullable_to_non_nullable
+as MsgRef,variant: null == variant ? _self.variant : variant // ignore: cast_nullable_to_non_nullable
+as MediaVariant,path: null == path ? _self.path : path // ignore: cast_nullable_to_non_nullable
+as String,width: freezed == width ? _self.width : width // ignore: cast_nullable_to_non_nullable
+as int?,height: freezed == height ? _self.height : height // ignore: cast_nullable_to_non_nullable
+as int?,
   ));
 }
 
