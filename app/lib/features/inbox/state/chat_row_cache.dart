@@ -27,7 +27,7 @@ class ChatRowCache {
 
   /// The row of [chat], if it has it, without counting as a read: for a
   /// widget's selector, which runs on every change.
-  ChatRowDto? peek(ChatRef chat) => this[chat];
+  ChatRowDto? peek(ChatRef chat) => _rows[chat];
 
   /// Whether it has the row of [chat]. Doesn't count as a read.
   bool contains(ChatRef chat) => _rows.containsKey(chat);

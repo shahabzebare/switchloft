@@ -52,20 +52,28 @@ final class InboxEntry {
   String toString() => 'InboxEntry(${chat.chatId}, $lastTs, $pk)';
 }
 
-/// Where [entry] goes in [entries], which are in the inbox's order: the
-/// index of the first entry it sorts above, by binary search.
-int placeOf(List<InboxEntry> entries, InboxEntry entry) {
-  var low = 0;
-  var high = entries.length;
-  while (low < high) {
-    final middle = (low + high) >> 1;
-    if (entry.isAbove(entries[middle])) {
-      high = middle;
-    } else {
-      low = middle + 1;
+/// [entries], which are in the inbox's order, without the chats of [gone],
+/// and with [placed] each where it goes: before the first entry it sorts
+/// above. One pass over [entries], whatever the number placed (PR #240):
+/// [placed] is sorted first.
+List<InboxEntry> mergeEntries(
+  List<InboxEntry> entries,
+  Set<ChatRef> gone,
+  List<InboxEntry> placed,
+) {
+  final incoming = [...placed]
+    ..sort((a, b) => a.isAbove(b) ? -1 : (b.isAbove(a) ? 1 : 0));
+  final merged = <InboxEntry>[];
+  var next = 0;
+  for (final entry in entries) {
+    if (gone.contains(entry.chat)) continue;
+    while (next < incoming.length && incoming[next].isAbove(entry)) {
+      merged.add(incoming[next++]);
     }
+    merged.add(entry);
   }
-  return low;
+  merged.addAll(incoming.skip(next));
+  return merged;
 }
 
 /// What the chat list shows (spec M3-09): the loaded chats in order, the
@@ -118,8 +126,13 @@ final class InboxState {
   /// Goes up whenever a row in the cache changes.
   final int revision;
 
-  /// The row of [chat], if it was read and is still cached.
+  /// The row of [chat], if it was read and is still cached. It counts as a
+  /// use of the row in the LRU.
   ChatRowDto? row(ChatRef chat) => cache[chat];
+
+  /// The row of [chat], if it is cached, without counting as a use: for a
+  /// widget's selector, which runs on every change (PR #240).
+  ChatRowDto? peek(ChatRef chat) => cache.peek(chat);
 
   /// The list as an [AsyncValue]: loading until the first page of the
   /// filter came, then its entries, or the error of that page.
@@ -196,10 +209,26 @@ class InboxController extends _$InboxController {
   final Set<ChatRef> _wanted = {};
   bool _wantScheduled = false;
 
-  /// The newest read of each chat: a read that a newer event or a removal
-  /// overtook is dropped.
-  final Map<ChatRef, int> _reads = {};
-  int _lastRead = 0;
+  /// Goes up with each change, removal and read of a chat.
+  int _clock = 0;
+
+  /// When each chat last changed, went or was read, by [_clock]: a read's
+  /// answer that something newer overtook is dropped, and so is a row of a
+  /// page that started before (PR #240). Kept only while a read of the
+  /// chat or a page is on its way.
+  final Map<ChatRef, int> _touched = {};
+
+  /// How many reads of each chat are on their way.
+  final Map<ChatRef, int> _inFlight = {};
+
+  /// Where [_clock] stood when the page on its way after the loaded ones
+  /// started; null while none is.
+  int? _pageSince;
+
+  /// The chats that landed below the loaded range while a page was on its
+  /// way, with where they go: placed again against the page's new end once
+  /// it has come (PR #240). The page was read before they moved.
+  final Map<ChatRef, InboxEntry> _belowWhilePaging = {};
 
   /// The sessions removed since they last came (review M1): their chats
   /// stay out of the list, also those that a read or a page brings after
@@ -327,7 +356,7 @@ class InboxController extends _$InboxController {
   /// How many chats the controller keeps a read token for: none once
   /// nothing is in flight (review L3 on PR #240).
   @visibleForTesting
-  int get trackedReads => _reads.length;
+  int get trackedReads => _touched.length;
 
   /// Reads the rows [want] asked for now, instead of after the frame.
   @visibleForTesting
@@ -347,8 +376,11 @@ class InboxController extends _$InboxController {
     _next = null;
     _bottom = null;
     _loadingMore = null;
+    _pageSince = null;
     _toRead.clear();
     _wanted.clear();
+    _belowWhilePaging.clear();
+    _touched.removeWhere((chat, _) => !_inFlight.containsKey(chat));
     final current = state;
     state = current.copyWith(
       filter: filter,
@@ -437,20 +469,27 @@ class InboxController extends _$InboxController {
   }
 
   Future<void> _loadMore(int generation) async {
+    final since = _pageSince = _clock;
     state = state.copyWith(isLoadingMore: true);
     try {
       final page = await _repository.page(state.filter, cursor: _next);
       if (!_isCurrent(generation)) return;
-      final shown = _shown(page.items);
-      shown.forEach(_cache.put);
+      // A row of a chat that is loaded, or that changed, went or was read
+      // since the page started, is older than what the list has (PR #240).
+      final loaded = {for (final entry in state.entries) entry.chat};
+      final fresh = [
+        for (final row in _shown(page.items))
+          if (!loaded.contains(row.chat) &&
+              (_touched[row.chat] ?? since) <= since)
+            row,
+      ];
+      fresh.forEach(_cache.put);
       _next = page.next;
       if (page.items.isNotEmpty) _bottom = InboxEntry.of(page.items.last);
-      final loaded = {for (final entry in state.entries) entry.chat};
       state = state.copyWith(
         entries: [
           ...state.entries,
-          for (final row in shown)
-            if (!loaded.contains(row.chat)) InboxEntry.of(row),
+          for (final row in fresh) InboxEntry.of(row),
         ],
         hasMore: page.next != null,
         isLoadingMore: false,
@@ -464,7 +503,22 @@ class InboxController extends _$InboxController {
         error: error,
         setError: true,
       );
+    } finally {
+      if (_isCurrent(generation)) _pageCame();
     }
+  }
+
+  /// The page on its way has come, or failed: the chats that landed below
+  /// meanwhile are placed against the new end, and the tokens that only the
+  /// page needed go.
+  void _pageCame() {
+    _pageSince = null;
+    final below = [..._belowWhilePaging.values];
+    _belowWhilePaging.clear();
+    below.forEach(_changed);
+    _touched.removeWhere(
+      (chat, _) => !_inFlight.containsKey(chat) && !_toRead.contains(chat),
+    );
   }
 
   // ---- Events ----------------------------------------------------------------
@@ -499,12 +553,21 @@ class InboxController extends _$InboxController {
   /// R6, R11: a chat that lands below the loaded pages while more follow
   /// leaves the list unread; any other is read, then placed.
   void _changed(InboxEntry told) {
-    if (_landsBelow(told) || _isGone(told.chat)) {
-      _overtake(told.chat);
-      _withoutChat(told.chat);
+    final chat = told.chat;
+    if (_landsBelow(told) || _isGone(chat)) {
+      _overtake(chat);
+      _withoutChat(chat);
+      // A page on its way was read before: place it again once it came.
+      if (_pageSince != null && !_isGone(chat)) {
+        _belowWhilePaging[chat] = told;
+      }
+      _settle(chat);
       return;
     }
-    _toRead.add(told.chat);
+    _belowWhilePaging.remove(chat);
+    // Newer than a read of it on its way, and than a page on its way.
+    _touched[chat] = ++_clock;
+    _toRead.add(chat);
     if (_readScheduled) return;
     _readScheduled = true;
     // Once the whole batch is handled: one read for its chats.
@@ -518,6 +581,7 @@ class InboxController extends _$InboxController {
 
   void _removed(ChatRef chat, ChatRef? mergedInto) {
     _overtake(chat);
+    _settle(chat);
     _cache.remove(chat);
     final current = state;
     final wasOpen = current.open == chat;
@@ -558,8 +622,14 @@ class InboxController extends _$InboxController {
         chat.serverId == session.serverId &&
         chat.session == session.name;
     _goneSessions.add(session);
-    final pending = {..._toRead, ..._wanted, ..._reads.keys};
-    pending.where(ofIt).forEach(_overtake);
+    final pending = {
+      ..._toRead,
+      ..._wanted,
+      ..._touched.keys,
+      ..._belowWhilePaging.keys,
+    }.where(ofIt).toList();
+    pending.forEach(_overtake);
+    pending.forEach(_settle);
     final current = state;
     if (current.filter.sessions.contains(session)) {
       _restart(current.filter.toggleSession(session));
@@ -595,16 +665,30 @@ class InboxController extends _$InboxController {
 
   // ---- Reads -----------------------------------------------------------------
 
-  /// Drops any read of [chat] that is on its way: something newer came.
+  /// Drops any read of [chat] that waits or is on its way: something newer
+  /// came.
   void _overtake(ChatRef chat) {
     _toRead.remove(chat);
     _wanted.remove(chat);
-    _reads[chat] = ++_lastRead;
+    _belowWhilePaging.remove(chat);
+    _touched[chat] = ++_clock;
+  }
+
+  /// Forgets when [chat] was touched once nothing needs it: no read of it
+  /// is on its way or waits, and no page is (PR #240, review L3).
+  void _settle(ChatRef chat) {
+    if (_pageSince == null &&
+        !_inFlight.containsKey(chat) &&
+        !_toRead.contains(chat)) {
+      _touched.remove(chat);
+    }
   }
 
   /// Reads the rows of [chats], [maxChatRowsPerCall] at a time, and places
   /// each one: by its place, out of the list when its read leaves it out,
-  /// or when it lands below the loaded pages while more follow.
+  /// or when it lands below the loaded pages while more follow. An answer
+  /// that something newer overtook is dropped; a read that fails leaves the
+  /// rows as they were. Each answer changes the list in one pass.
   Future<void> _read(List<ChatRef> chats) async {
     final generation = _generation;
     final filter = state.filter;
@@ -613,37 +697,69 @@ class InboxController extends _$InboxController {
         start,
         min(start + maxChatRowsPerCall, chats.length),
       );
-      final reads = {
-        for (final chat in batch) chat: _reads[chat] = ++_lastRead,
+      final tokens = {
+        for (final chat in batch) chat: _touched[chat] = ++_clock,
       };
-      final List<ChatRowDto> rows;
+      for (final chat in batch) {
+        _inFlight.update(chat, (count) => count + 1, ifAbsent: () => 1);
+      }
+      List<ChatRowDto>? rows;
       try {
         rows = await _repository.rows(filter, batch);
       } on Object catch (error) {
-        // The rows stay as they were; the next change reads them again.
+        // The rows stay as they were: the next change, or the row showing
+        // again without its DTO, reads them again.
         debugPrint('the inbox could not read ${batch.length} rows: $error');
+      } finally {
+        for (final chat in batch) {
+          final count = (_inFlight[chat] ?? 1) - 1;
+          if (count > 0) {
+            _inFlight[chat] = count;
+          } else {
+            _inFlight.remove(chat);
+          }
+        }
+      }
+      if (!_isCurrent(generation)) {
+        batch.forEach(_settle);
+        return;
+      }
+      if (rows != null) _place(batch, tokens, rows);
+      batch.forEach(_settle);
+    }
+  }
+
+  /// Places what a read of [batch] answered: [rows], for the chats whose
+  /// [tokens] are still the newest.
+  void _place(
+    List<ChatRef> batch,
+    Map<ChatRef, int> tokens,
+    List<ChatRowDto> rows,
+  ) {
+    final read = {for (final row in rows) row.chat: row};
+    final answered = <ChatRef>{};
+    final placed = <InboxEntry>[];
+    for (final chat in batch) {
+      if (_touched[chat] != tokens[chat]) continue;
+      answered.add(chat);
+      final row = _isGone(chat) ? null : read[chat];
+      if (row == null) {
+        _cache.remove(chat);
         continue;
       }
-      if (!_isCurrent(generation)) return;
-      final read = {for (final row in rows) row.chat: row};
-      var entries = state.entries;
-      for (final chat in batch) {
-        if (_reads[chat] != reads[chat]) continue;
-        _reads.remove(chat);
-        entries = _without(entries, chat);
-        final row = _isGone(chat) ? null : read[chat];
-        if (row == null) {
-          _cache.remove(chat);
-          continue;
-        }
-        _cache.put(row);
-        final entry = InboxEntry.of(row);
-        if (!_landsBelow(entry)) {
-          entries = [...entries]..insert(placeOf(entries, entry), entry);
-        }
+      _cache.put(row);
+      final entry = InboxEntry.of(row);
+      if (!_landsBelow(entry)) {
+        placed.add(entry);
+      } else if (_pageSince != null) {
+        _belowWhilePaging[chat] = entry;
       }
-      state = state.copyWith(entries: entries, revision: state.revision + 1);
     }
+    if (answered.isEmpty) return;
+    state = state.copyWith(
+      entries: mergeEntries(state.entries, answered, placed),
+      revision: state.revision + 1,
+    );
   }
 
   /// Whether [chat]'s session was removed and hasn't come back.

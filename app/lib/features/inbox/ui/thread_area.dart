@@ -30,7 +30,7 @@ class ThreadArea extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final open = ref.watch(inboxControllerProvider.select((s) => s.open));
     if (open == null) return const _NoChatOpen();
-    final row = ref.watch(inboxControllerProvider.select((s) => s.row(open)));
+    final row = ref.watch(inboxControllerProvider.select((s) => s.peek(open)));
     if (row == null) {
       ref.read(inboxControllerProvider.notifier).want(open);
     }

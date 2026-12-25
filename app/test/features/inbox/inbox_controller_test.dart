@@ -132,25 +132,34 @@ void main() {
     expect(core.chatRowsCalls, isEmpty);
   });
 
-  test('placeOf finds the place by (lastTs, pk), both descending', () {
-    const chat = ChatRef(serverId: 's', session: 'd', chatId: '1@c.us');
-    final entries = [
-      const InboxEntry(chat, 10, 5),
-      const InboxEntry(chat, 10, 3),
-      const InboxEntry(chat, 8, 9),
-      const InboxEntry(chat, 5, 1),
+  test('mergeEntries places each entry by (lastTs, pk), both descending, '
+      'without the chats that went', () {
+    InboxEntry entry(int lastTs, int pk) => InboxEntry(
+      ChatRef(serverId: 's', session: 'd', chatId: '$pk@c.us'),
+      lastTs,
+      pk,
+    );
+    final entries = [entry(10, 5), entry(10, 3), entry(8, 9), entry(5, 1)];
+    List<(int, int)> keys(List<InboxEntry> list) => [
+      for (final e in list) (e.lastTs, e.pk),
     ];
-    int place(int lastTs, int pk) =>
-        placeOf(entries, InboxEntry(chat, lastTs, pk));
-    expect(place(11, 1), 0);
-    expect(place(10, 6), 0);
-    expect(place(10, 4), 1);
-    expect(place(10, 1), 2);
-    expect(place(9, 100), 2);
-    expect(place(8, 10), 2);
-    expect(place(6, 1), 3);
-    expect(place(1, 1), 4);
-    expect(placeOf(const [], const InboxEntry(chat, 1, 1)), 0);
+    final merged = mergeEntries(
+      entries,
+      {entry(8, 9).chat},
+      [entry(1, 2), entry(10, 4), entry(11, 6), entry(10, 6), entry(9, 7)],
+    );
+    expect(keys(merged), [
+      (11, 6),
+      (10, 6),
+      (10, 5),
+      (10, 4),
+      (10, 3),
+      (9, 7),
+      (5, 1),
+      (1, 2),
+    ]);
+    expect(keys(mergeEntries(const [], const {}, [entry(1, 1)])), [(1, 1)]);
+    expect(keys(mergeEntries(entries, const {}, const [])), keys(entries));
   });
 
   group('chat events (R6, R11)', () {
@@ -453,6 +462,24 @@ void main() {
         expect(container.pks.first, 60);
       },
     );
+
+    test('a chat removed meanwhile does not come back with the page', () async {
+      final fake = FakeCoreApi(chats: _chats(120));
+      final container = await _start(fake);
+      // pk 60 is on page 2, which is read before it goes.
+      final page = fake.holdInbox = Completer();
+      final loading = container.list.loadMore();
+      fake.holdInbox = null;
+      final gone = fake.chats.firstWhere((row) => row.pk == 60);
+      fake.chats.remove(gone);
+      fake.push([UiEvent.chatRemoved(chat: gone.chat)]);
+      await pumpEventQueue();
+      page.complete();
+      await loading;
+      expect(container.pks, isNot(contains(60)));
+      expect(container.inbox.peek(gone.chat), isNull);
+      expect(container.inbox.entries, hasLength(99));
+    });
 
     test('a chat that moved below the loaded range meanwhile is placed once '
         'the page has come', () async {

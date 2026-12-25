@@ -18,7 +18,10 @@ import 'session_color.dart';
 /// mention and unread badges. It is [SwitchloftSizes.chatRow] high, as the
 /// list lays it out, and repaints on its own. A row whose DTO isn't cached
 /// shows a [ChatRowSkeleton] and asks for it.
-class ChatRowTile extends ConsumerWidget {
+///
+/// Its selectors only peek at the LRU, as they run on every change of the
+/// list; the row counts as used once, when it shows for a chat (PR #240).
+class ChatRowTile extends ConsumerStatefulWidget {
   /// The row of [chat]. [listFocused] says whether the list has the
   /// keyboard focus, which shows the selection as a ring.
   const ChatRowTile({super.key, required this.chat, this.listFocused = false});
@@ -30,8 +33,30 @@ class ChatRowTile extends ConsumerWidget {
   final bool listFocused;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final row = ref.watch(inboxControllerProvider.select((s) => s.row(chat)));
+  ConsumerState<ChatRowTile> createState() => _ChatRowTileState();
+}
+
+class _ChatRowTileState extends ConsumerState<ChatRowTile> {
+  @override
+  void initState() {
+    super.initState();
+    _use();
+  }
+
+  @override
+  void didUpdateWidget(ChatRowTile old) {
+    super.didUpdateWidget(old);
+    if (old.chat != widget.chat) _use();
+  }
+
+  /// The row shows: it counts as used in the LRU.
+  void _use() => ref.read(inboxControllerProvider).row(widget.chat);
+
+  @override
+  Widget build(BuildContext context) {
+    final chat = widget.chat;
+    final listFocused = widget.listFocused;
+    final row = ref.watch(inboxControllerProvider.select((s) => s.peek(chat)));
     final isOpen = ref.watch(
       inboxControllerProvider.select((s) => s.open == chat),
     );
