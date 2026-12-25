@@ -8,9 +8,18 @@
 //! than the original. A variant is a JPEG ([`JPEG_QUALITY`]), or a PNG when
 //! the image has alpha, as stickers do.
 //!
-//! An image larger than [`MAX_SIDE`] on a side, or whose decode and 8-bit
-//! copy would take more than [`MAX_DECODE_BYTES`] together
-//! ([`decode_bytes`], from its header), isn't decoded.
+//! An image larger than [`MAX_SIDE`] on a side, or whose decoded pixels and
+//! their 8-bit copy would take more than [`MAX_DECODE_BYTES`] together
+//! ([`decode_bytes`], read from its header), isn't decoded.
+//!
+//! **What the budget leaves out.** It counts those two pixel buffers only,
+//! not the decoder's own working memory: `image` 0.25 reads a whole JPEG
+//! file into memory first, a progressive JPEG keeps its DCT coefficients
+//! until the end, and a lossless WebP decodes through an ARGB buffer of its
+//! own. The reader's `max_alloc`, set to the same amount, limits some of
+//! that, not all. Nor does it count the resized variant and its encoding,
+//! which are small. So one decode can take somewhat more than the budget,
+//! and the core's two at once more than twice it.
 //!
 //! Everything here blocks: the core runs it in `spawn_blocking`.
 
@@ -39,8 +48,9 @@ pub const JPEG_QUALITY: u8 = 80;
 /// The longest side, in pixels, of an image that is decoded for a variant.
 pub const MAX_SIDE: u32 = 16_384;
 
-/// The most memory one variant's decode may take, in bytes: the decoded
-/// image and its 8-bit copy together.
+/// The budget of one variant's decode, in bytes: its decoded pixels and
+/// their 8-bit copy together. Not the decoder's own working memory: see the
+/// module docs.
 pub const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// The bytes a variant's decode of an image of this size and color takes:
@@ -170,12 +180,23 @@ fn reader(path: &Path) -> Result<ImageReader<BufReader<File>>, ThumbError> {
 /// [`ThumbError`] when the source can't be read or decoded, or the variant
 /// can't be made or written.
 pub fn make(source: &Path, dest: &Path, variant: Variant) -> Result<Made, ThumbError> {
+    make_within(source, dest, variant, MAX_DECODE_BYTES)
+}
+
+/// [`make`] with a decode budget of `budget` bytes instead of
+/// [`MAX_DECODE_BYTES`].
+pub(crate) fn make_within(
+    source: &Path,
+    dest: &Path,
+    variant: Variant,
+    budget: u64,
+) -> Result<Made, ThumbError> {
     let decoder = reader(source)?
         .into_decoder()
         .map_err(|_| ThumbError::Decode)?;
-    // From the header, before anything is decoded (review N1).
+    // From the header, before anything is decoded.
     let (width, height) = decoder.dimensions();
-    if decode_bytes(width, height, decoder.color_type()) > MAX_DECODE_BYTES {
+    if decode_bytes(width, height, decoder.color_type()) > budget {
         return Err(ThumbError::Decode);
     }
     let original = DynamicImage::from_decoder(decoder).map_err(|_| ThumbError::Decode)?;
@@ -221,18 +242,6 @@ pub fn make(source: &Path, dest: &Path, variant: Variant) -> Result<Made, ThumbE
             Err(error)
         }
     }
-}
-
-/// [`make`] with a decode budget of `budget` bytes instead of
-/// [`MAX_DECODE_BYTES`].
-pub(crate) fn make_within(
-    source: &Path,
-    dest: &Path,
-    variant: Variant,
-    budget: u64,
-) -> Result<Made, ThumbError> {
-    let _ = budget;
-    make(source, dest, variant)
 }
 
 /// Where a variant is written before it is renamed to `dest`.
