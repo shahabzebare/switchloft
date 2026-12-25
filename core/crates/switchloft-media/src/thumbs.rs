@@ -8,8 +8,9 @@
 //! than the original. A variant is a JPEG ([`JPEG_QUALITY`]), or a PNG when
 //! the image has alpha, as stickers do.
 //!
-//! An image larger than [`MAX_SIDE`] on a side, or whose decode would take
-//! more than [`MAX_DECODE_BYTES`], isn't decoded.
+//! An image larger than [`MAX_SIDE`] on a side, or whose decode and 8-bit
+//! copy would take more than [`MAX_DECODE_BYTES`] together
+//! ([`decode_bytes`], from its header), isn't decoded.
 //!
 //! Everything here blocks: the core runs it in `spawn_blocking`.
 
@@ -20,7 +21,9 @@ use std::path::{Path, PathBuf};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
-use image::{ColorType, DynamicImage, ImageEncoder, ImageReader, Limits, RgbImage, RgbaImage};
+use image::{
+    ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Limits, RgbImage, RgbaImage,
+};
 
 use crate::cache::Variant;
 
@@ -38,14 +41,25 @@ pub const MAX_SIDE: u32 = 16_384;
 
 /// The most memory one variant's decode may take, in bytes: the decoded
 /// image and its 8-bit copy together.
-pub const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// The bytes a variant's decode of an image of this size and color takes:
 /// the decoded image, plus its 8-bit RGB (or RGBA, with alpha) copy when it
 /// isn't that already.
 pub fn decode_bytes(width: u32, height: u32, color: ColorType) -> u64 {
-    let _ = (width, height, color);
-    0
+    let pixels = u64::from(width) * u64::from(height);
+    let decoded = pixels.saturating_mul(u64::from(color.bytes_per_pixel()));
+    let target = if color.has_alpha() {
+        ColorType::Rgba8
+    } else {
+        ColorType::Rgb8
+    };
+    let copy = if color == target {
+        0
+    } else {
+        pixels.saturating_mul(u64::from(target.bytes_per_pixel()))
+    };
+    decoded.saturating_add(copy)
 }
 
 /// What a variant's file is.
@@ -156,7 +170,15 @@ fn reader(path: &Path) -> Result<ImageReader<BufReader<File>>, ThumbError> {
 /// [`ThumbError`] when the source can't be read or decoded, or the variant
 /// can't be made or written.
 pub fn make(source: &Path, dest: &Path, variant: Variant) -> Result<Made, ThumbError> {
-    let original = reader(source)?.decode().map_err(|_| ThumbError::Decode)?;
+    let decoder = reader(source)?
+        .into_decoder()
+        .map_err(|_| ThumbError::Decode)?;
+    // From the header, before anything is decoded (review N1).
+    let (width, height) = decoder.dimensions();
+    if decode_bytes(width, height, decoder.color_type()) > MAX_DECODE_BYTES {
+        return Err(ThumbError::Decode);
+    }
+    let original = DynamicImage::from_decoder(decoder).map_err(|_| ThumbError::Decode)?;
     let (width, height) = (original.width(), original.height());
     let (to_width, to_height) = fit(width, height, edge(variant));
     let format = if original.color().has_alpha() {

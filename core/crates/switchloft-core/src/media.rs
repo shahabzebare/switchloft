@@ -97,6 +97,10 @@ const THUMBS_AT_ONCE: usize = 2;
 /// The most new messages the listener looks at in one store read.
 const EAGER_BATCH: usize = 256;
 
+/// How many locks a map of locks holds before it sweeps those that nobody
+/// holds or waits for.
+const SWEEP_AT: usize = 64;
+
 /// Which file of a message's media.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MediaVariant {
@@ -297,7 +301,7 @@ struct Inner {
     /// a path handed out was there as it was handed out.
     files: Locks<ContentHash>,
     /// The thumbnails and previews made at once.
-    thumbs: Semaphore,
+    thumbs: Arc<Semaphore>,
     /// One eviction at a time.
     evicting: tokio::sync::Mutex<()>,
     /// Each server's downloads now, and the most at once.
@@ -343,8 +347,11 @@ impl<K: Eq + Hash + Clone> Locks<K> {
     async fn lock(&self, key: K) -> Held<'_, K> {
         let mutex = {
             let mut map = lock(&self.map);
-            // A waiter that was cancelled can leave its lock behind.
-            map.retain(|_, mutex| Arc::strong_count(mutex) > 1);
+            // A waiter that was cancelled can leave its lock behind: swept
+            // once the map has grown, so a burst doesn't sweep each time.
+            if map.len() >= SWEEP_AT {
+                map.retain(|_, mutex| Arc::strong_count(mutex) > 1);
+            }
             Arc::clone(map.entry(key.clone()).or_default())
         };
         let guard = mutex.lock_owned().await;
@@ -409,7 +416,7 @@ impl Media {
             turns: Mutex::default(),
             messages: Locks::new(),
             files: Locks::new(),
-            thumbs: Semaphore::new(THUMBS_AT_ONCE),
+            thumbs: Arc::new(Semaphore::new(THUMBS_AT_ONCE)),
             evicting: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             in_flight: Mutex::default(),
@@ -506,7 +513,12 @@ impl Media {
 async fn listen(inner: Weak<Inner>, mut ingested: broadcast::Receiver<Ingested>) {
     let mut downloads = JoinSet::new();
     loop {
-        let mut batch = match ingested.recv().await {
+        let received = tokio::select! {
+            received = ingested.recv() => received,
+            // A download that ended goes from the set.
+            Some(_) = downloads.join_next() => continue,
+        };
+        let mut batch = match received {
             Ok(signal) => vec![signal],
             Err(broadcast::error::RecvError::Lagged(missed)) => {
                 tracing::debug!(
@@ -538,8 +550,6 @@ async fn listen(inner: Weak<Inner>, mut ingested: broadcast::Receiver<Ingested>)
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        // The downloads that ended.
-        while downloads.try_join_next().is_some() {}
         for (msg, work) in inner.sort(batch).await {
             let cap = match work {
                 Ok(cap) => cap,
@@ -811,8 +821,8 @@ impl Inner {
                 .as_deref()
                 .and_then(ContentHash::parse)
             {
-                let _file = self.files.lock(hash.clone()).await;
-                if let Some(here) = self.here(&hash).await? {
+                let file = self.files.lock(hash.clone()).await;
+                if let Some(here) = self.here(&hash, &file).await? {
                     let (key, now) = (hash.to_string(), self.now());
                     self.changes
                         .store
@@ -820,8 +830,12 @@ impl Inner {
                         .await?;
                     return match variant {
                         MediaVariant::Original => Ok(self.original(&here)),
-                        MediaVariant::Thumb => self.variant(&msg, &here, Variant::Thumb).await,
-                        MediaVariant::Preview => self.variant(&msg, &here, Variant::Preview).await,
+                        MediaVariant::Thumb => {
+                            self.variant(&msg, &here, Variant::Thumb, &file).await
+                        }
+                        MediaVariant::Preview => {
+                            self.variant(&msg, &here, Variant::Preview, &file).await
+                        }
                     };
                 }
             }
@@ -870,8 +884,12 @@ impl Inner {
     }
 
     /// The file with this hash, when its row is stored and the file is
-    /// there. Call it holding the file's lock.
-    async fn here(&self, hash: &ContentHash) -> Result<Option<Here>, MediaError> {
+    /// there. `_file` is the file's lock, which the caller holds.
+    async fn here(
+        &self,
+        hash: &ContentHash,
+        _file: &Held<'_, ContentHash>,
+    ) -> Result<Option<Here>, MediaError> {
         let key = hash.to_string();
         let row = self
             .changes
@@ -921,14 +939,17 @@ impl Inner {
         });
         let (stored, max) = read.await?;
         let (stored, media) = stored.ok_or(MediaError::NotCached)?;
+        // A download that failed while this one waited for the lock makes
+        // this one a retry, which asks for a new link.
+        let fresh = fresh || self.lookup.failed.contains(&msg.session, &msg.id);
         if let Some(hash) = stored
             .message
             .media_hash
             .as_deref()
             .and_then(ContentHash::parse)
         {
-            let _file = self.files.lock(hash.clone()).await;
-            if self.here(&hash).await?.is_some() {
+            let file = self.files.lock(hash.clone()).await;
+            if self.here(&hash, &file).await?.is_some() {
                 return Ok(());
             }
         }
@@ -1151,13 +1172,15 @@ impl Inner {
     }
 
     /// The file's `variant`, made when it isn't there (R9), with the
-    /// original's size. A new one is told as `MediaReady`. Call it holding
-    /// the file's lock: two messages with the same bytes share it.
+    /// original's size. A new one is told as `MediaReady`. `_file` is the
+    /// file's lock, which the caller holds: two messages with the same bytes
+    /// share it.
     async fn variant(
         &self,
         msg: &MessageRef,
         here: &Here,
         variant: Variant,
+        _file: &Held<'_, ContentHash>,
     ) -> Result<MediaFile, MediaError> {
         let path = self.lookup.cache.variant_path(&here.hash, variant);
         let (width, height) = (here.row.width, here.row.height);
@@ -1170,22 +1193,26 @@ impl Inner {
                 bytes: i64::try_from(metadata.len()).unwrap_or(i64::MAX),
             });
         }
-        // A whole image is decoded for it: a few at a time (review M4).
-        let _turn = self
-            .thumbs
-            .acquire()
+        // A whole image is decoded for it: a few at a time (review M4). The
+        // decode holds its turn, also when this call is cancelled.
+        let turn = Arc::clone(&self.thumbs)
+            .acquire_owned()
             .await
             .map_err(|_| MediaError::NotConnected)?;
         let temp = self.lookup.cache.temp_path().await?;
         let (source, made_at) = (self.lookup.cache.path(&here.hash), temp.clone());
-        let made = tokio::task::spawn_blocking(move || thumbs::make(&source, &made_at, variant))
-            .await
-            .map_err(|_| {
-                MediaError::Cache(CacheError::Io(std::io::Error::other(
-                    "the thumbnail task stopped",
-                )))
-            })?
-            .map_err(MediaError::Thumb)?;
+        let made = tokio::task::spawn_blocking(move || {
+            let made = thumbs::make(&source, &made_at, variant);
+            drop(turn);
+            made
+        })
+        .await
+        .map_err(|_| {
+            MediaError::Cache(CacheError::Io(std::io::Error::other(
+                "the thumbnail task stopped",
+            )))
+        })?
+        .map_err(MediaError::Thumb)?;
         #[cfg(test)]
         self.variants_made
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
