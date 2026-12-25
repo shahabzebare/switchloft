@@ -7,11 +7,14 @@ import 'core_api.dart';
 ///
 /// The real app never uses it, so a release build leaves it out.
 class FakeCoreApi implements CoreApi {
-  /// A core with these servers, sessions and settings (JSON text by key).
+  /// A core with these servers, sessions, settings (JSON text by key) and
+  /// chats.
   FakeCoreApi({
     List<ServerDto> servers = const [],
     List<SessionDto> sessions = const [],
     Map<String, String> settings = const {},
+    List<ChatRowDto> chats = const [],
+    Map<ChatRef, Set<String>> chatLabels = const {},
     this.caps = const CapsDto(capabilities: []),
     this.appInfo = const AppInfo(
       appVersion: '0.0.0',
@@ -20,7 +23,9 @@ class FakeCoreApi implements CoreApi {
     ),
   }) : servers = [...servers],
        sessions = [...sessions],
-       settings = {...settings};
+       settings = {...settings},
+       chats = [...chats],
+       chatLabels = {...chatLabels};
 
   /// What [listServers] returns. The calls that change servers change it.
   final List<ServerDto> servers;
@@ -33,6 +38,24 @@ class FakeCoreApi implements CoreApi {
 
   /// What [capabilities] returns.
   CapsDto caps;
+
+  /// What [inbox] and [chatRows] list, in any order: they filter and sort
+  /// it as the core does (spec M3-08, R2). A test changes it, then pushes
+  /// the events that say so.
+  final List<ChatRowDto> chats;
+
+  /// The label ids of each chat, for [InboxQuery.labelId].
+  final Map<ChatRef, Set<String>> chatLabels;
+
+  /// Every query [inbox] got, in order.
+  final List<InboxQuery> inboxQueries = [];
+
+  /// Every [chatRows] call, in order.
+  final List<({InboxQuery query, List<ChatRef> chats})> chatRowsCalls = [];
+
+  /// What [inbox] waits for before it answers, while it is set: a test
+  /// holds a page with it. The page is read when it is asked for.
+  Completer<void>? holdInbox;
 
   /// What [init] returns.
   final AppInfo appInfo;
@@ -159,6 +182,23 @@ class FakeCoreApi implements CoreApi {
   }
 
   @override
+  Future<ChatPage> inbox(InboxQuery query) async {
+    _failOnce();
+    inboxQueries.add(query);
+    return const ChatPage(items: []);
+  }
+
+  @override
+  Future<List<ChatRowDto>> chatRows(
+    InboxQuery query,
+    List<ChatRef> chats,
+  ) async {
+    _failOnce();
+    chatRowsCalls.add((query: query, chats: [...chats]));
+    return const [];
+  }
+
+  @override
   Future<List<SettingDto>> getSettings() async {
     _failOnce();
     return [
@@ -195,6 +235,50 @@ ServerDto fakeServer({
   connection: connection,
   insecureHttp: insecureHttp,
   sessionCount: sessionCount,
+);
+
+/// A chat row for a test: a direct chat of `server-1`'s `default` session,
+/// with a text from the other person as its preview.
+ChatRowDto fakeChat({
+  required int pk,
+  String? chatId,
+  String serverId = 'server-1',
+  String session = 'default',
+  ChatKindDto kind = ChatKindDto.direct,
+  String? displayName,
+  int? sessionColor = 0,
+  int lastTs = 1767139200,
+  PreviewDto? preview = const PreviewDto(
+    kind: MessageKindDto.text,
+    text: 'Hello',
+    fromMe: false,
+    revoked: false,
+  ),
+  int unread = 0,
+  int unreadMentions = 0,
+  bool archived = false,
+  bool muted = false,
+}) => ChatRowDto(
+  chat: ChatRef(
+    serverId: serverId,
+    session: session,
+    chatId:
+        chatId ??
+        (kind == ChatKindDto.group
+            ? '1203630000${pk.toString().padLeft(8, '0')}@g.us'
+            : '1555${pk.toString().padLeft(7, '0')}@c.us'),
+  ),
+  pk: pk,
+  kind: kind,
+  displayName: displayName ?? 'Chat $pk',
+  sessionName: session,
+  sessionColor: sessionColor,
+  lastTs: lastTs,
+  preview: preview,
+  unread: unread,
+  unreadMentions: unreadMentions,
+  archived: archived,
+  muted: muted,
 );
 
 /// A session for a test: it works, and has nothing unread.

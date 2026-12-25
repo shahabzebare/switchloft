@@ -10,6 +10,16 @@ import 'package:switchloft/core/events/ui_event_dispatcher.dart';
 const _office = SessionRef(serverId: 'server-1', name: 'default');
 const _home = SessionRef(serverId: 'server-1', name: 'home');
 const _storeError = BridgeError(code: ErrorCode.store, message: 'disk full');
+const _chat = ChatRef(
+  serverId: 'server-1',
+  session: 'default',
+  chatId: '100000000000001@lid',
+);
+const _phone = ChatRef(
+  serverId: 'server-1',
+  session: 'default',
+  chatId: '15550001111@c.us',
+);
 
 void main() {
   late StreamController<UiEventBatch> core;
@@ -69,6 +79,10 @@ void main() {
     path: '/cache/media/ab/abcd-thumb',
   );
 
+  const chatChanged = UiEvent.chatChanged(chat: _chat, lastTs: 9, pk: 4);
+  const chatRemoved = UiEvent.chatRemoved(chat: _chat, mergedInto: _phone);
+  const otherChanged = UiEvent.chatChanged(chat: _phone, lastTs: 8, pk: 5);
+
   group('a key', () {
     test('of each event: its type and the thing it is about', () {
       expect(
@@ -91,6 +105,9 @@ void main() {
           UiEventKey.of(event),
           const UiEventKey(UiEventType.media, photo),
         );
+      }
+      for (final event in [chatChanged, chatRemoved]) {
+        expect(UiEventKey.of(event), const UiEventKey(UiEventType.chat, _chat));
       }
     });
 
@@ -124,6 +141,18 @@ void main() {
     );
     push([other, photoReady, officeUp, photoThumb]);
     expect(got, [photoReady, photoThumb]);
+  });
+
+  test("a chat's handler gets its changes and removal; the inbox's gets "
+      "every chat's, in order (spec M3-09, R11)", () {
+    final one = <UiEvent>[];
+    final every = <UiEvent>[];
+    dispatcher
+      ..listen(const UiEventKey(UiEventType.chat, _chat), one.add)
+      ..listen(const UiEventKey(UiEventType.chat), every.add);
+    push([chatChanged, otherChanged, officeUp, chatRemoved]);
+    expect(one, [chatChanged, chatRemoved]);
+    expect(every, [chatChanged, otherChanged, chatRemoved]);
   });
 
   test('a session handler gets only its own session (AC4)', () {

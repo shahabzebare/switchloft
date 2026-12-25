@@ -28,10 +28,10 @@ class AppLocalizationsAr extends AppLocalizations {
   String get navSettings => 'الإعدادات';
 
   @override
-  String get inboxEmptyTitle => 'لا توجد محادثات بعد';
+  String get inboxEmptyTitle => 'لا توجد محادثة مفتوحة';
 
   @override
-  String get inboxEmptyMessage => 'ستظهر هنا المحادثات من جميع جلساتك.';
+  String get inboxEmptyMessage => 'اختر محادثة من القائمة لتظهر هنا.';
 
   @override
   String get sessionsEmptyTitle => 'لا توجد جلسات بعد';
@@ -145,5 +145,124 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String coreErrorOther(String error) {
     return 'خطأ في النواة: $error';
+  }
+
+  @override
+  String get inboxFilterAll => 'الكل';
+
+  @override
+  String get inboxFilterUnread => 'غير المقروءة';
+
+  @override
+  String get inboxFilterGroups => 'المجموعات';
+
+  @override
+  String get inboxFilterLabels => 'التصنيفات';
+
+  @override
+  String get inboxFilterArchived => 'المؤرشفة';
+
+  @override
+  String get inboxFiltersLabel => 'عوامل التصفية';
+
+  @override
+  String get inboxSessionsLabel => 'الجلسات';
+
+  @override
+  String get inboxListLabel => 'المحادثات';
+
+  @override
+  String get inboxListEmpty => 'لا توجد محادثات هنا';
+
+  @override
+  String get inboxLoadFailed => 'تعذّر تحميل المحادثات.';
+
+  @override
+  String get inboxRetry => 'أعد المحاولة';
+
+  @override
+  String get inboxYesterday => 'أمس';
+
+  @override
+  String get inboxMentioned => 'تمت الإشارة إليك';
+
+  @override
+  String get inboxMuted => 'مكتومة';
+
+  @override
+  String get previewDeleted => 'حُذفت هذه الرسالة';
+
+  @override
+  String get previewDeletedByYou => 'لقد حذفت هذه الرسالة';
+
+  @override
+  String get previewPhoto => 'صورة';
+
+  @override
+  String get previewVideo => 'فيديو';
+
+  @override
+  String get previewVoice => 'رسالة صوتية';
+
+  @override
+  String get previewAudio => 'ملف صوتي';
+
+  @override
+  String get previewDocument => 'مستند';
+
+  @override
+  String get previewSticker => 'ملصق';
+
+  @override
+  String get previewLocation => 'موقع';
+
+  @override
+  String get previewContact => 'جهة اتصال';
+
+  @override
+  String get previewPoll => 'استطلاع';
+
+  @override
+  String get previewSystem => 'تحديث في المحادثة';
+
+  @override
+  String get previewUnknown => 'رسالة غير مدعومة';
+
+  @override
+  String get threadComingTitle => 'الرسائل قادمة لاحقًا';
+
+  @override
+  String get threadComingMessage =>
+      'ستظهر رسائل هذه المحادثة هنا في إصدار لاحق من Switchloft.';
+
+  @override
+  String get inboxShowDetails => 'إظهار التفاصيل';
+
+  @override
+  String get inboxHideDetails => 'إخفاء التفاصيل';
+
+  @override
+  String previewYou(String text) {
+    return 'أنت: $text';
+  }
+
+  @override
+  String previewSender(String sender, String text) {
+    return '$sender: $text';
+  }
+
+  @override
+  String inboxUnread(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count رسالة غير مقروءة',
+      many: '$count رسالة غير مقروءة',
+      few: '$count رسائل غير مقروءة',
+      two: 'رسالتان غير مقروءتين',
+      one: 'رسالة واحدة غير مقروءة',
+      zero: 'لا رسائل غير مقروءة',
+    );
+    return '$_temp0';
   }
 }

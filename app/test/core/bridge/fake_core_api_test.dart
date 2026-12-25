@@ -1,4 +1,6 @@
 // What other tests rely on when they use FakeCoreApi (spec M1-16, R8).
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
 import 'package:switchloft/core/bridge/fake_core_api.dart';
@@ -137,5 +139,153 @@ void main() {
     await pumpEventQueue();
     expect(second.single.events, [UiEvent.sessionUpsert(fakeSession())]);
     await listening.cancel();
+  });
+
+  group('the inbox (spec M3-09)', () {
+    const all = InboxQuery(
+      sessions: [],
+      unreadOnly: false,
+      groupsOnly: false,
+      archived: false,
+      limit: 50,
+    );
+    final direct = fakeChat(pk: 1, lastTs: 30, unread: 2);
+    final group = fakeChat(pk: 2, lastTs: 30, kind: ChatKindDto.group);
+    final archived = fakeChat(pk: 3, lastTs: 40, archived: true);
+    final status = fakeChat(
+      pk: 4,
+      lastTs: 50,
+      kind: ChatKindDto.status,
+      chatId: 'status@broadcast',
+    );
+    final channel = fakeChat(
+      pk: 5,
+      lastTs: 50,
+      kind: ChatKindDto.channel,
+      chatId: '120363000000000005@newsletter',
+    );
+    final home = fakeChat(pk: 6, lastTs: 10, session: 'home');
+    final labelled = fakeChat(pk: 7, lastTs: 5);
+
+    FakeCoreApi core() => FakeCoreApi(
+      chats: [home, labelled, direct, group, archived, status, channel],
+      chatLabels: {
+        labelled.chat: {'7'},
+      },
+    );
+
+    List<int> pks(List<ChatRowDto> rows) => [for (final row in rows) row.pk];
+
+    test('lists as the core does: newest first, then the higher pk, '
+        'never a status chat or a channel, and records each query', () async {
+      final fake = core();
+      final page = await fake.inbox(all);
+      expect(pks(page.items), [2, 1, 6, 7]);
+      expect(page.next, isNull);
+      expect(fake.inboxQueries, [all]);
+    });
+
+    test('each filter lists its chats', () async {
+      final fake = core();
+      Future<List<int>> list(InboxQuery query) async =>
+          pks((await fake.inbox(query)).items);
+      InboxQuery with_({
+        List<SessionRef> sessions = const [],
+        bool unreadOnly = false,
+        bool groupsOnly = false,
+        String? labelId,
+        bool archived = false,
+      }) => InboxQuery(
+        sessions: sessions,
+        unreadOnly: unreadOnly,
+        groupsOnly: groupsOnly,
+        labelId: labelId,
+        archived: archived,
+        limit: 50,
+      );
+      expect(await list(with_(unreadOnly: true)), [1]);
+      expect(await list(with_(groupsOnly: true)), [2]);
+      expect(await list(with_(archived: true)), [3]);
+      expect(await list(with_(labelId: '7')), [7]);
+      expect(
+        await list(
+          with_(
+            sessions: const [SessionRef(serverId: 'server-1', name: 'home')],
+          ),
+        ),
+        [6],
+      );
+    });
+
+    test('pages by a cursor of its own, from below the last chat', () async {
+      final fake = FakeCoreApi(
+        chats: [
+          for (var pk = 1; pk <= 7; pk++) fakeChat(pk: pk, lastTs: pk ~/ 2),
+        ],
+      );
+      const three = InboxQuery(
+        sessions: [],
+        unreadOnly: false,
+        groupsOnly: false,
+        archived: false,
+        limit: 3,
+      );
+      final seen = <int>[];
+      Cursor? cursor;
+      do {
+        final page = await fake.inbox(
+          InboxQuery(
+            sessions: three.sessions,
+            unreadOnly: false,
+            groupsOnly: false,
+            archived: false,
+            cursor: cursor,
+            limit: 3,
+          ),
+        );
+        expect(page.items.length, lessThanOrEqualTo(3));
+        seen.addAll(pks(page.items));
+        cursor = page.next;
+      } while (cursor != null);
+      expect(seen, [7, 6, 5, 4, 3, 2, 1]);
+      expect(fake.inboxQueries, hasLength(3));
+    });
+
+    test('chatRows reads the chats the filter lists, in its order, and '
+        'refuses more than 200', () async {
+      final fake = core();
+      final rows = await fake.chatRows(all, [
+        home.chat,
+        status.chat,
+        archived.chat,
+        direct.chat,
+        group.chat,
+        const ChatRef(serverId: 'server-1', session: 'default', chatId: 'x'),
+      ]);
+      expect(pks(rows), [2, 1, 6]);
+      expect(fake.chatRowsCalls.single.query, all);
+      expect(fake.chatRowsCalls.single.chats, hasLength(6));
+      await expectLater(
+        fake.chatRows(all, List.filled(201, direct.chat)),
+        throwsA(
+          isA<BridgeError>().having(
+            (error) => error.code,
+            'code',
+            ErrorCode.invalidInput,
+          ),
+        ),
+      );
+    });
+
+    test('holds a page while holdInbox is set', () async {
+      final fake = core()..holdInbox = Completer();
+      var answered = false;
+      unawaited(fake.inbox(all).then((_) => answered = true));
+      await pumpEventQueue();
+      expect(answered, isFalse);
+      fake.holdInbox!.complete();
+      await pumpEventQueue();
+      expect(answered, isTrue);
+    });
   });
 }

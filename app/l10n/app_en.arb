@@ -24,13 +24,13 @@
   "@navSettings": {
     "description": "Navigation rail item, shown as its tooltip and read by screen readers: the Settings screen."
   },
-  "inboxEmptyTitle": "No chats yet",
+  "inboxEmptyTitle": "No chat open",
   "@inboxEmptyTitle": {
-    "description": "Heading on the Inbox screen while it has no chats."
+    "description": "Heading in the Inbox screen's thread area while no chat is open (spec M3-09)."
   },
-  "inboxEmptyMessage": "Chats from all your sessions will show here.",
+  "inboxEmptyMessage": "Choose a chat from the list to see it here.",
   "@inboxEmptyMessage": {
-    "description": "Line under the heading on the Inbox screen while it has no chats."
+    "description": "Line under the heading in the Inbox screen's thread area while no chat is open."
   },
   "sessionsEmptyTitle": "No sessions yet",
   "@sessionsEmptyTitle": {
@@ -183,6 +183,164 @@
       "error": {
         "type": "String",
         "example": "StateError: the core is not running"
+      }
+    }
+  },
+  "inboxFilterAll": "All",
+  "@inboxFilterAll": {
+    "description": "Inbox filter chip: every chat that isn't archived, from the sessions picked (spec M3-09, R5)."
+  },
+  "inboxFilterUnread": "Unread",
+  "@inboxFilterUnread": {
+    "description": "Inbox filter chip: only chats with unread messages."
+  },
+  "inboxFilterGroups": "Groups",
+  "@inboxFilterGroups": {
+    "description": "Inbox filter chip: only group chats."
+  },
+  "inboxFilterLabels": "Labels",
+  "@inboxFilterLabels": {
+    "description": "Inbox filter chip: only chats with a WhatsApp Business label. Hidden while no session has labels."
+  },
+  "inboxFilterArchived": "Archived",
+  "@inboxFilterArchived": {
+    "description": "Inbox filter chip: only archived chats."
+  },
+  "inboxFiltersLabel": "Filters",
+  "@inboxFiltersLabel": {
+    "description": "Read by screen readers: the row of filter chips above the chat list."
+  },
+  "inboxSessionsLabel": "Sessions",
+  "@inboxSessionsLabel": {
+    "description": "Read by screen readers: the row of session chips above the chat list, one per WhatsApp account; picking some shows only their chats."
+  },
+  "inboxListLabel": "Chats",
+  "@inboxListLabel": {
+    "description": "Read by screen readers: the list of chats on the Inbox screen. Up and Down move the selection, Enter opens the chat."
+  },
+  "inboxListEmpty": "No chats here",
+  "@inboxListEmpty": {
+    "description": "Shown in the chat list when the filters picked list no chat."
+  },
+  "inboxLoadFailed": "The chats couldn't be loaded.",
+  "@inboxLoadFailed": {
+    "description": "Shown in the chat list when its chats couldn't be read from the app's database."
+  },
+  "inboxRetry": "Try again",
+  "@inboxRetry": {
+    "description": "Button under the chat list's error: reads the chats again."
+  },
+  "inboxYesterday": "Yesterday",
+  "@inboxYesterday": {
+    "description": "The time of a chat's last message when it was sent yesterday, in the chat list (spec M3-09, R9)."
+  },
+  "inboxMentioned": "You were mentioned",
+  "@inboxMentioned": {
+    "description": "Read by screen readers: the @ badge of a chat whose unread messages mention the user."
+  },
+  "inboxMuted": "Muted",
+  "@inboxMuted": {
+    "description": "Read by screen readers and shown as a tooltip: the icon of a muted chat in the chat list."
+  },
+  "previewDeleted": "This message was deleted",
+  "@previewDeleted": {
+    "description": "Chat list preview of a last message that its sender deleted for everyone."
+  },
+  "previewDeletedByYou": "You deleted this message",
+  "@previewDeletedByYou": {
+    "description": "Chat list preview of a last message that the user deleted for everyone."
+  },
+  "previewPhoto": "Photo",
+  "@previewPhoto": {
+    "description": "Chat list preview of a photo without a caption."
+  },
+  "previewVideo": "Video",
+  "@previewVideo": {
+    "description": "Chat list preview of a video without a caption."
+  },
+  "previewVoice": "Voice message",
+  "@previewVoice": {
+    "description": "Chat list preview of a voice message."
+  },
+  "previewAudio": "Audio",
+  "@previewAudio": {
+    "description": "Chat list preview of an audio file that isn't a voice message."
+  },
+  "previewDocument": "Document",
+  "@previewDocument": {
+    "description": "Chat list preview of a file without a caption."
+  },
+  "previewSticker": "Sticker",
+  "@previewSticker": {
+    "description": "Chat list preview of a sticker."
+  },
+  "previewLocation": "Location",
+  "@previewLocation": {
+    "description": "Chat list preview of a shared location without a name."
+  },
+  "previewContact": "Contact",
+  "@previewContact": {
+    "description": "Chat list preview of a shared contact card."
+  },
+  "previewPoll": "Poll",
+  "@previewPoll": {
+    "description": "Chat list preview of a poll without a question."
+  },
+  "previewSystem": "Chat update",
+  "@previewSystem": {
+    "description": "Chat list preview of a line the app writes itself, such as a member who joined a group, when it has no text of its own."
+  },
+  "previewUnknown": "Unsupported message",
+  "@previewUnknown": {
+    "description": "Chat list preview of a message this version of the app can't show."
+  },
+  "threadComingTitle": "Messages come later",
+  "@threadComingTitle": {
+    "description": "Heading in the Inbox screen's thread area while a chat is open: this version of the app doesn't show a chat's messages yet."
+  },
+  "threadComingMessage": "This chat's messages will show here in a later version of Switchloft.",
+  "@threadComingMessage": {
+    "description": "Line under the heading in the thread area while a chat is open. Keep \"Switchloft\" as it is."
+  },
+  "inboxShowDetails": "Show details",
+  "@inboxShowDetails": {
+    "description": "Tooltip of the button in the thread area's header that opens the chat's details drawer."
+  },
+  "inboxHideDetails": "Hide details",
+  "@inboxHideDetails": {
+    "description": "Tooltip of the button in the thread area's header that closes the chat's details drawer."
+  },
+  "previewYou": "You: {text}",
+  "@previewYou": {
+    "description": "Chat list preview of a last message the user sent: \"You:\" and the message's text or kind.",
+    "placeholders": {
+      "text": {
+        "type": "String",
+        "example": "See you at 10"
+      }
+    }
+  },
+  "previewSender": "{sender}: {text}",
+  "@previewSender": {
+    "description": "Chat list preview of a group's last message sent by someone else: their name, then the message's text or kind. Only the order and the separator are to translate.",
+    "placeholders": {
+      "sender": {
+        "type": "String",
+        "example": "Alex Rivera"
+      },
+      "text": {
+        "type": "String",
+        "example": "Lunch after?"
+      }
+    }
+  },
+  "inboxUnread": "{count, plural, one{{count} unread message} other{{count} unread messages}}",
+  "@inboxUnread": {
+    "description": "Read by screen readers: the unread badge of a chat in the chat list.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "3"
       }
     }
   }

@@ -28,11 +28,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get navSettings => 'Settings';
 
   @override
-  String get inboxEmptyTitle => 'No chats yet';
+  String get inboxEmptyTitle => 'No chat open';
 
   @override
-  String get inboxEmptyMessage =>
-      'Chats from all your sessions will show here.';
+  String get inboxEmptyMessage => 'Choose a chat from the list to see it here.';
 
   @override
   String get sessionsEmptyTitle => 'No sessions yet';
@@ -143,5 +142,120 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String coreErrorOther(String error) {
     return 'Core error: $error';
+  }
+
+  @override
+  String get inboxFilterAll => 'All';
+
+  @override
+  String get inboxFilterUnread => 'Unread';
+
+  @override
+  String get inboxFilterGroups => 'Groups';
+
+  @override
+  String get inboxFilterLabels => 'Labels';
+
+  @override
+  String get inboxFilterArchived => 'Archived';
+
+  @override
+  String get inboxFiltersLabel => 'Filters';
+
+  @override
+  String get inboxSessionsLabel => 'Sessions';
+
+  @override
+  String get inboxListLabel => 'Chats';
+
+  @override
+  String get inboxListEmpty => 'No chats here';
+
+  @override
+  String get inboxLoadFailed => 'The chats couldn\'t be loaded.';
+
+  @override
+  String get inboxRetry => 'Try again';
+
+  @override
+  String get inboxYesterday => 'Yesterday';
+
+  @override
+  String get inboxMentioned => 'You were mentioned';
+
+  @override
+  String get inboxMuted => 'Muted';
+
+  @override
+  String get previewDeleted => 'This message was deleted';
+
+  @override
+  String get previewDeletedByYou => 'You deleted this message';
+
+  @override
+  String get previewPhoto => 'Photo';
+
+  @override
+  String get previewVideo => 'Video';
+
+  @override
+  String get previewVoice => 'Voice message';
+
+  @override
+  String get previewAudio => 'Audio';
+
+  @override
+  String get previewDocument => 'Document';
+
+  @override
+  String get previewSticker => 'Sticker';
+
+  @override
+  String get previewLocation => 'Location';
+
+  @override
+  String get previewContact => 'Contact';
+
+  @override
+  String get previewPoll => 'Poll';
+
+  @override
+  String get previewSystem => 'Chat update';
+
+  @override
+  String get previewUnknown => 'Unsupported message';
+
+  @override
+  String get threadComingTitle => 'Messages come later';
+
+  @override
+  String get threadComingMessage =>
+      'This chat\'s messages will show here in a later version of Switchloft.';
+
+  @override
+  String get inboxShowDetails => 'Show details';
+
+  @override
+  String get inboxHideDetails => 'Hide details';
+
+  @override
+  String previewYou(String text) {
+    return 'You: $text';
+  }
+
+  @override
+  String previewSender(String sender, String text) {
+    return '$sender: $text';
+  }
+
+  @override
+  String inboxUnread(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count unread messages',
+      one: '$count unread message',
+    );
+    return '$_temp0';
   }
 }
