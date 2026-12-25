@@ -8,6 +8,9 @@
 //! than the original. A variant is a JPEG ([`JPEG_QUALITY`]), or a PNG when
 //! the image has alpha, as stickers do.
 //!
+//! An image larger than [`MAX_SIDE`] on a side, or whose decode would take
+//! more than [`MAX_DECODE_BYTES`], isn't decoded.
+//!
 //! Everything here blocks: the core runs it in `spawn_blocking`.
 
 use std::fs::File;
@@ -17,7 +20,7 @@ use std::path::{Path, PathBuf};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
-use image::{DynamicImage, ImageEncoder, ImageReader, RgbImage, RgbaImage};
+use image::{DynamicImage, ImageEncoder, ImageReader, Limits, RgbImage, RgbaImage};
 
 use crate::cache::Variant;
 
@@ -120,12 +123,20 @@ pub fn dimensions(path: &Path) -> Result<(u32, u32), ThumbError> {
         .map_err(|_| ThumbError::Decode)
 }
 
-/// A reader of the image at `path`, its format told by its content.
+/// A reader of the image at `path`, its format told by its content, which
+/// decodes nothing larger than [`MAX_SIDE`] on a side or
+/// [`MAX_DECODE_BYTES`] in memory: any contact can send an image.
 fn reader(path: &Path) -> Result<ImageReader<BufReader<File>>, ThumbError> {
     let file = File::open(path).map_err(ThumbError::Io)?;
-    ImageReader::new(BufReader::new(file))
+    let mut reader = ImageReader::new(BufReader::new(file))
         .with_guessed_format()
-        .map_err(ThumbError::Io)
+        .map_err(ThumbError::Io)?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    reader.limits(limits);
+    Ok(reader)
 }
 
 /// Makes `variant` of the image at `source`, at `dest`: written next to it

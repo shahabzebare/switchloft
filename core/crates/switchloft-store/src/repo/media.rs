@@ -31,7 +31,11 @@ const UPSERT: &str = "INSERT INTO media \
 const GET: &str = "SELECT hash, mime, bytes, path, width, height, duration_ms, source_url, \
      last_access_at FROM media WHERE hash = ?1";
 
-const TOUCH: &str = "UPDATE media SET last_access_at = ?2 WHERE hash = ?1";
+/// A new rowid puts the row last among the rows of its second too: the
+/// least recently used come first by `(last_access_at, rowid)`. Rows are
+/// named by their hash, so nothing refers to a rowid.
+const TOUCH: &str = "UPDATE media SET last_access_at = ?2, \
+     rowid = (SELECT max(rowid) FROM media) + 1 WHERE hash = ?1";
 
 const TOTAL: &str = "SELECT COALESCE(SUM(bytes), 0) FROM media";
 
@@ -132,7 +136,9 @@ pub fn get(conn: &ReadConn<'_>, hash: &str) -> Result<Option<MediaRow>, StoreErr
         .transpose()
 }
 
-/// Sets when the file was last read. Returns whether there is such a row.
+/// Sets when the file was last used, and makes it the most recently used
+/// row, also among those of the same second. Returns whether there is such
+/// a row.
 ///
 /// # Errors
 ///
@@ -159,7 +165,8 @@ pub fn total_bytes(conn: &ReadConn<'_>) -> Result<i64, StoreError> {
 }
 
 /// Up to `limit` rows, least recently used first: by `last_access_at`, a
-/// row without one first, then in the order they were added.
+/// row without one first, then in the order they were added or last
+/// touched.
 ///
 /// # Errors
 ///
@@ -300,6 +307,36 @@ mod tests {
         assert!(!touch(&WriteConn::new(&conn), "bb22", 99).expect("no such row"));
         let stored = get(&ReadConn::new(&conn), "aa11").expect("reads");
         assert_eq!(stored.and_then(|row| row.last_access_at), Some(99));
+    }
+
+    /// Spec M3-12, R2 (review M2): a touch makes a row the most recently
+    /// used, also among rows of the same second: least recently used first
+    /// is the order they were last used in.
+    #[test]
+    fn a_touch_makes_a_row_the_most_recently_used_within_its_second() {
+        let dir = TempDir::new("media-touch-order");
+        let conn = support::migrated_conn(&dir);
+        for hash in ["aa11", "bb22", "cc33"] {
+            upsert(&WriteConn::new(&conn), &row(hash, 100, Some(10))).expect("stores");
+        }
+        assert!(touch(&WriteConn::new(&conn), "aa11", 10).expect("touches"));
+        let order = |conn: &rusqlite::Connection| -> Vec<String> {
+            oldest(&ReadConn::new(conn), 10)
+                .expect("reads")
+                .into_iter()
+                .map(|row| row.hash)
+                .collect()
+        };
+        assert_eq!(order(&conn), ["bb22", "cc33", "aa11"]);
+        assert!(touch(&WriteConn::new(&conn), "cc33", 10).expect("touches"));
+        assert!(touch(&WriteConn::new(&conn), "cc33", 10).expect("again"));
+        assert_eq!(order(&conn), ["bb22", "aa11", "cc33"]);
+        let stored = get(&ReadConn::new(&conn), "cc33").expect("reads");
+        assert_eq!(
+            stored,
+            Some(row("cc33", 100, Some(10))),
+            "nothing else changed"
+        );
     }
 
     /// Spec M3-12, R2: the cache's size is every row's, summed, and the

@@ -7,8 +7,10 @@
 //!
 //! A download goes to a temp file under `<root>/media/tmp/` first, hashed as
 //! it is written ([`Incoming`]), and is renamed to its hash only when it is
-//! whole, so a crash never leaves a partial file under a hash name. A temp
-//! file that is dropped is deleted.
+//! whole ([`Sealed::place`]), so a crash never leaves a partial file under a
+//! hash name. A variant is made in the temp folder too, and placed the same
+//! way, once. A temp file that is dropped is deleted, and what a crash left
+//! there goes at the next start ([`MediaCache::clear_temp`]).
 //!
 //! File work goes through `tokio::fs`, off the async threads.
 
@@ -209,7 +211,12 @@ impl MediaCache {
     ///
     /// [`CacheError::Io`] when the folder can't be made.
     pub async fn temp_path(&self) -> Result<PathBuf, CacheError> {
-        Ok(self.temp_dir().join("stub"))
+        let dir = self.temp_dir();
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(CacheError::Io)?;
+        let number = TEMP_FILES.fetch_add(1, Ordering::Relaxed);
+        Ok(dir.join(format!("{}-{number}.part", std::process::id())))
     }
 
     /// Moves the file at `temp`, made by [`MediaCache::temp_path`], to be
@@ -225,8 +232,11 @@ impl MediaCache {
         hash: &ContentHash,
         variant: Variant,
     ) -> Result<bool, CacheError> {
-        let _ = (temp, hash, variant);
-        Ok(true)
+        let placed = place(temp, &self.variant_path(hash, variant)).await;
+        if !matches!(placed, Ok(true)) {
+            let _ = tokio::fs::remove_file(temp).await;
+        }
+        placed.map_err(CacheError::Io)
     }
 
     /// Deletes what is left in the temp folder, as after a crash. Returns
@@ -273,15 +283,21 @@ impl Drop for Incoming {
         };
         // The file closes first, so Windows lets it go.
         drop(self.file.take());
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => {
-                runtime.spawn_blocking(move || {
-                    let _ = std::fs::remove_file(temp);
-                });
-            }
-            Err(_) => {
-                let _ = std::fs::remove_file(temp);
-            }
+        remove_later(temp);
+    }
+}
+
+/// Deletes `path` on a blocking thread when there is a runtime, so nothing
+/// waits for it, and at once otherwise.
+fn remove_later(path: PathBuf) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            runtime.spawn_blocking(move || {
+                let _ = std::fs::remove_file(path);
+            });
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -343,17 +359,7 @@ impl Incoming {
     /// # Errors
     ///
     /// [`CacheError::Io`] when the file can't be flushed.
-    pub async fn seal(self) -> Result<Sealed, CacheError> {
-        Err(over())
-    }
-
-    /// Moves the whole file to its hash's name. When that file is there
-    /// already, the temp file is deleted instead: the bytes are stored once.
-    ///
-    /// # Errors
-    ///
-    /// [`CacheError::Io`] when the file can't be flushed or moved.
-    pub async fn finish(mut self) -> Result<Stored, CacheError> {
+    pub async fn seal(mut self) -> Result<Sealed, CacheError> {
         let mut file = self.file.take().ok_or_else(over)?;
         let flushed = async {
             file.flush().await?;
@@ -370,19 +376,22 @@ impl Incoming {
             // Writing to a String can't fail.
             let _ = write!(hex, "{byte:02x}");
         }
-        let hash = ContentHash(hex);
-        let path = self.cache.path(&hash);
-        let temp = self.temp.take().ok_or_else(over)?;
-        let placed = place(&temp, &path).await;
-        if !matches!(placed, Ok(true)) {
-            let _ = tokio::fs::remove_file(&temp).await;
-        }
-        Ok(Stored {
-            new: placed.map_err(CacheError::Io)?,
-            hash,
-            path,
+        Ok(Sealed {
+            hash: ContentHash(hex),
             bytes: self.written,
+            temp: self.temp.take(),
+            cache: self.cache.clone(),
         })
+    }
+
+    /// Moves the whole file to its hash's name. When that file is there
+    /// already, the temp file is deleted instead: the bytes are stored once.
+    ///
+    /// # Errors
+    ///
+    /// [`CacheError::Io`] when the file can't be flushed or moved.
+    pub async fn finish(self) -> Result<Stored, CacheError> {
+        self.seal().await?.place().await
     }
 }
 
@@ -397,8 +406,8 @@ async fn place(temp: &Path, path: &Path) -> io::Result<bool> {
     }
     match tokio::fs::rename(temp, path).await {
         Ok(()) => Ok(true),
-        // Another download of the same bytes got there first (Windows
-        // doesn't replace a file that is there).
+        // Another download of the same bytes got there first and has it
+        // open (Windows won't replace a file that is open).
         Err(_) if tokio::fs::try_exists(path).await.unwrap_or(false) => Ok(false),
         Err(error) => Err(error),
     }
@@ -414,6 +423,19 @@ fn over() -> CacheError {
 pub struct Sealed {
     hash: ContentHash,
     bytes: u64,
+    /// `None` once it is placed or deleted.
+    temp: Option<PathBuf>,
+    cache: MediaCache,
+}
+
+impl Drop for Sealed {
+    /// Deletes the temp file of a download that wasn't placed, on a
+    /// blocking thread when there is a runtime.
+    fn drop(&mut self) {
+        if let Some(temp) = self.temp.take() {
+            remove_later(temp);
+        }
+    }
 }
 
 impl fmt::Debug for Sealed {
@@ -442,8 +464,22 @@ impl Sealed {
     /// # Errors
     ///
     /// [`CacheError::Io`] when it can't be moved. The temp file is deleted.
-    pub async fn place(self) -> Result<Stored, CacheError> {
-        Err(over())
+    pub async fn place(mut self) -> Result<Stored, CacheError> {
+        let path = self.cache.path(&self.hash);
+        // Kept until it is placed: a call cancelled meanwhile leaves the
+        // temp file to the drop.
+        let temp = self.temp.clone().ok_or_else(over)?;
+        let placed = place(&temp, &path).await;
+        if !matches!(placed, Ok(true)) {
+            let _ = tokio::fs::remove_file(&temp).await;
+        }
+        self.temp = None;
+        Ok(Stored {
+            new: placed.map_err(CacheError::Io)?,
+            hash: self.hash.clone(),
+            path,
+            bytes: self.bytes,
+        })
     }
 }
 
