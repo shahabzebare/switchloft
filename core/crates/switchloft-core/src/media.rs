@@ -22,12 +22,13 @@
 //! the link is null, or the file answers 404 or 410, the message is asked
 //! for again with `downloadMedia=true`, and the new link is fetched once
 //! (R6). A retry of a failed download asks for a new link first, and falls
-//! back to the payload's link when that fails (R7). A session that can't
-//! read its messages (caps: no `ChatsApi`, as NOWEB without its store) is
-//! never asked: its payload's link is all there is, and without one its
-//! media is `Unavailable`. A server runs at most [`DOWNLOADS_PER_SERVER`]
-//! downloads at once, fallback included (R4), and one message is never
-//! fetched twice at once.
+//! back to the payload's link when that fails on the server's side (R7). A
+//! session that can't read its messages, by sync's own rule (no `ChatsApi`,
+//! or its store off, as NOWEB without its store or GOWS with its message
+//! storage off), is never asked: its payload's link is all there is, and
+//! without one, or with a dead one, its media is `Unavailable`. A server
+//! runs at most [`DOWNLOADS_PER_SERVER`] downloads at once, fallback
+//! included (R4), and one message is never fetched twice at once.
 //!
 //! **What is stored** (R1, R2). The file's row in `media`, and the message's
 //! `media_hash`. After each download the cache evicts the least recently
@@ -66,6 +67,8 @@ use switchloft_media::download::{self, Eager, MediaKind};
 use switchloft_media::{thumbs, url_rules};
 use switchloft_store::StoreError;
 use switchloft_store::repo::media::{self as media_repo, MediaRow};
+use switchloft_store::repo::servers as stored_servers;
+use switchloft_store::repo::sessions as stored_sessions;
 use switchloft_store::repo::{messages, reactions, settings};
 use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::task::{AbortHandle, JoinSet};
@@ -73,11 +76,12 @@ use tracing::Instrument;
 use waha_api::{ApiError, Url, WahaClient};
 use waha_types::{MessageId, ServerId, SessionKey, WaMedia, WaMessage};
 
-use crate::caps::{Action, Capability, Caps, Reason, ServerFacts, SessionFacts};
+use crate::caps::{Action, Capability, Caps, Reason, ServerFacts};
 use crate::events::{Changes, StoredMessage, UiEvent};
 use crate::inbox::MessageRef;
 use crate::servers::WeakServers;
 use crate::sleep::{Clock, unix_ms};
+use crate::sync::engine::{Unavailable, messages_unreadable};
 use crate::sync::ingest::{Ingested, Origin};
 use crate::sync::kinds::MessageKind;
 
@@ -150,9 +154,11 @@ pub enum MediaError {
     /// Only images and stickers have a thumbnail and a preview.
     #[error("only images and stickers have a thumbnail and a preview")]
     NoVariant,
-    /// The server can't download media (the capability registry says so).
-    /// Nothing was fetched.
-    #[error("this server can't download media: {0}")]
+    /// The file can't be fetched here, and trying again won't change that:
+    /// the server can't download media (the capability registry says so),
+    /// or the message has no working link and its session can't read
+    /// messages to ask for a new one, as NOWEB without its store.
+    #[error("this media can't be downloaded here: {0}")]
     Unavailable(Reason),
     /// The server isn't connected.
     #[error("the server isn't connected")]
@@ -262,17 +268,20 @@ impl MediaLookup {
         }
     }
 
-    /// Whether a session can read its messages, which the fallback does
-    /// (`GET …/chats/{chat}/messages/{id}`, [`Action::ChatsApi`]): anything
-    /// but a definite no, such as NOWEB without its store.
+    /// Whether a session can read its messages, which asking for a new
+    /// link does (`GET …/chats/{chat}/messages/{id}`): by sync's own rule,
+    /// [`messages_unreadable`], so NOWEB without its store and GOWS with its
+    /// chat or message storage off can't. A store setting is
+    /// `Reason::SessionConfig`.
     pub(crate) fn can_read_messages(
         &self,
         server: &ServerFacts,
-        session: &SessionFacts,
+        config_json: Option<&str>,
     ) -> Result<(), Reason> {
-        match self.caps.can(server, Some(session), Action::ChatsApi) {
-            Capability::No(reason) => Err(reason),
-            Capability::Yes | Capability::Unknown => Ok(()),
+        match messages_unreadable(&self.caps, server, config_json) {
+            None => Ok(()),
+            Some(Unavailable::Capability(reason)) => Err(reason),
+            Some(Unavailable::NowebStore | Unavailable::GowsStorage) => Err(Reason::SessionConfig),
         }
     }
 }
@@ -462,7 +471,8 @@ impl Media {
     /// # Errors
     ///
     /// [`MediaError`]: `NotCached` for a message that isn't stored,
-    /// `Unavailable` when the server can't download media, and the
+    /// `Unavailable` when the server can't download media, or the message
+    /// has no working link and its session can't ask for one, and the
     /// download's own errors. A failed download marks the message `Failed`.
     pub(crate) async fn ensure(
         &self,
@@ -694,6 +704,11 @@ fn is_picture(kind: MessageKind) -> bool {
 fn payload_media(message: &StoredMessage) -> Option<WaMedia> {
     let raw = message.message.raw_json.as_deref()?;
     serde_json::from_str::<WaMessage>(raw).ok()?.media
+}
+
+/// Whether a download failed because its link is dead: 404 or 410.
+fn is_dead(error: &MediaError) -> bool {
+    matches!(error, MediaError::Api(error) if matches!(error.status(), Some(404 | 410)))
 }
 
 /// Whether `media` says that the server's download failed.
@@ -1015,14 +1030,15 @@ impl Inner {
 
     /// Downloads the file (R6, R7):
     ///
-    /// - The payload's link first, unless this is a retry (`fresh`) and the
-    ///   session can ask for the message again.
-    /// - When there is no link, it answers 404 or 410, or this is such a
-    ///   retry: the message is asked for again with its media, and the new
-    ///   link downloaded once. Not where the session can't read messages,
-    ///   as NOWEB without its store: without a link the media is
-    ///   `Unavailable` then.
-    /// - A retry whose fallback failed tries the payload's link once more.
+    /// - First, the payload's link. Only when it is dead (404 or 410) is the
+    ///   session asked whether it can read messages, and then a new link
+    ///   asked for. A session that can't has nothing else: `Unavailable`.
+    /// - Without a link, or for a retry (`fresh`), a new link is asked for
+    ///   when the session can read messages. When it can't, the payload's
+    ///   link is all there is, and without one, or with a dead one, the
+    ///   media is `Unavailable`.
+    /// - A retry whose ask failed on the server's side tries the payload's
+    ///   link once more.
     async fn fetch(
         &self,
         msg: &MessageRef,
@@ -1033,51 +1049,62 @@ impl Inner {
         let client = self.client(msg.session.server).await?;
         let mime = media.and_then(|media| media.mimetype.clone());
         let link = media.and_then(|media| media.url.as_deref());
-        let can_ask = self.can_read_messages(&msg.session).await?;
-        let mut link_tried = false;
-        if let Some(link) = link.filter(|_| !fresh || can_ask.is_err()) {
-            link_tried = true;
-            match self.download(&client, link, limit).await {
-                Err(MediaError::Api(error))
-                    if can_ask.is_ok() && matches!(error.status(), Some(404 | 410)) =>
-                {
-                    tracing::debug!(
-                        status = error.status(),
-                        "the media link expired: asking for it again"
-                    );
-                }
-                result => return result.map(|fetched| Fetched { mime, ..fetched }),
-            }
-        }
-        if let Err(reason) = can_ask {
-            // No link, and no way to ask for one.
-            return Err(MediaError::Unavailable(reason));
-        }
-        match self.ask_again(&client, msg, limit, mime.clone()).await {
-            Ok(fetched) => Ok(fetched),
-            Err(error) => {
-                if let Some(link) = link.filter(|_| fresh && !link_tried) {
-                    tracing::debug!("asking for a new link failed: trying the old one");
-                    if let Ok(fetched) = self.download(&client, link, limit).await {
-                        return Ok(Fetched { mime, ..fetched });
+        let with_mime = |fetched: Fetched, mime: Option<String>| Fetched { mime, ..fetched };
+        match (fresh, link) {
+            (false, Some(link)) => match self.download(&client, link, limit).await {
+                Err(error) if is_dead(&error) => {
+                    if let Err(reason) = self.can_read_messages(&msg.session).await? {
+                        return Err(MediaError::Unavailable(reason));
                     }
+                    tracing::debug!("the media link expired: asking for it again");
+                    self.ask_again(&client, msg, limit, mime).await
                 }
-                Err(error)
+                result => result.map(|fetched| with_mime(fetched, mime)),
+            },
+            (_, link) => {
+                if let Err(reason) = self.can_read_messages(&msg.session).await? {
+                    let Some(link) = link else {
+                        return Err(MediaError::Unavailable(reason));
+                    };
+                    return match self.download(&client, link, limit).await {
+                        Err(error) if is_dead(&error) => Err(MediaError::Unavailable(reason)),
+                        result => result.map(|fetched| with_mime(fetched, mime)),
+                    };
+                }
+                match (
+                    self.ask_again(&client, msg, limit, mime.clone()).await,
+                    link,
+                ) {
+                    (Err(error), Some(link)) if error.is_failure() => {
+                        tracing::debug!("asking for a new link failed: trying the old one");
+                        match self.download(&client, link, limit).await {
+                            Ok(fetched) => Ok(with_mime(fetched, mime)),
+                            Err(_) => Err(error),
+                        }
+                    }
+                    (result, _) => result,
+                }
             }
         }
     }
 
-    /// Whether the session can read its messages, by the capability
-    /// registry: see [`MediaLookup::can_read_messages`]. `Ok(Ok(()))` too
-    /// for a session that isn't stored.
+    /// Whether the session can read its messages: see
+    /// [`MediaLookup::can_read_messages`]. `Ok(Ok(()))` too for a session
+    /// that isn't stored.
     async fn can_read_messages(
         &self,
         session: &SessionKey,
     ) -> Result<Result<(), Reason>, MediaError> {
-        let servers = self.servers.upgrade().ok_or(MediaError::NotConnected)?;
-        let facts = servers.facts(session.clone()).await?;
-        Ok(match facts {
-            Some((server, session)) => self.lookup.can_read_messages(&server, &session),
+        let key = session.clone();
+        let read = self.changes.store.read(move |conn| {
+            let server = stored_servers::get(conn, key.server)?;
+            let row = stored_sessions::get(conn, &key)?;
+            Ok(server.zip(row))
+        });
+        Ok(match read.await? {
+            Some((server, row)) => self
+                .lookup
+                .can_read_messages(&ServerFacts::of(&server), row.config_json.as_deref()),
             None => Ok(()),
         })
     }

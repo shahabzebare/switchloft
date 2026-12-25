@@ -571,9 +571,10 @@ impl App {
     ///
     /// [`MediaError`]: `NotCached` for a message that isn't stored,
     /// `NoVariant` for a thumbnail of what isn't an image or a sticker,
-    /// `Unavailable` when the server can't download media, and the
-    /// download's own errors, after which the message's media is `Failed`
-    /// until a call succeeds.
+    /// `Unavailable` when the server can't download media, or the message
+    /// has no working link and its session can't read messages to ask for
+    /// one, and the download's own errors, after which the message's media
+    /// is `Failed` until a call succeeds.
     pub async fn ensure_media(
         &self,
         msg: MessageRef,

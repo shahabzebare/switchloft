@@ -1234,11 +1234,11 @@ impl<'r, 'c> Names<'r, 'c> {
     }
 
     /// A message's media (R7; spec M3-12): its file when the cache has its
-    /// row and the file is there, else `Unavailable` when the server can't
+    /// row and the file is there. Else `Unavailable` when the server can't
     /// download media, or there is no link and the session can't ask for
-    /// one (NOWEB without its store),
+    /// one (NOWEB without its store, GOWS with its message storage off);
     /// `Failed` when the server couldn't (its payload's `media.error`, or a
-    /// download that failed in this run), and `NotDownloaded` otherwise.
+    /// download that failed in this run); and `NotDownloaded` otherwise.
     fn media_info(
         &mut self,
         session: &SessionKey,
@@ -1294,12 +1294,10 @@ impl<'r, 'c> Names<'r, 'c> {
         let server = servers::get(self.conn, session.server)?;
         let row = sessions::get(self.conn, session)?;
         let can = match server.zip(row) {
-            Some((server, row)) => {
-                let facts = SessionFacts::from_config_json(row.config_json.as_deref());
-                self.media
-                    .can_read_messages(&ServerFacts::of(&server), &facts)
-                    .is_ok()
-            }
+            Some((server, row)) => self
+                .media
+                .can_read_messages(&ServerFacts::of(&server), row.config_json.as_deref())
+                .is_ok(),
             None => true,
         };
         self.reads.insert(session.clone(), can);
