@@ -12,12 +12,35 @@ use std::fmt;
 
 use rusqlite::OptionalExtension;
 
+use crate::repo::corrupt;
 use crate::{ReadConn, StoreError, WriteConn};
+
+/// The stored value wins where the new row doesn't know one; the waveform,
+/// which the voice task writes, is never touched here.
+const UPSERT: &str = "INSERT INTO media \
+     (hash, mime, bytes, path, width, height, duration_ms, source_url, last_access_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+     ON CONFLICT (hash) DO UPDATE SET \
+     mime = COALESCE(excluded.mime, media.mime), bytes = excluded.bytes, \
+     path = excluded.path, width = COALESCE(excluded.width, media.width), \
+     height = COALESCE(excluded.height, media.height), \
+     duration_ms = COALESCE(excluded.duration_ms, media.duration_ms), \
+     source_url = COALESCE(excluded.source_url, media.source_url), \
+     last_access_at = excluded.last_access_at";
+
+const GET: &str = "SELECT hash, mime, bytes, path, width, height, duration_ms, source_url, \
+     last_access_at FROM media WHERE hash = ?1";
+
+const TOUCH: &str = "UPDATE media SET last_access_at = ?2 WHERE hash = ?1";
+
+const TOTAL: &str = "SELECT COALESCE(SUM(bytes), 0) FROM media";
 
 /// The least recently used rows first: through `media_by_last_access`,
 /// whose entries are in rowid order within one time.
 const OLDEST: &str = "SELECT hash, mime, bytes, path, width, height, duration_ms, source_url, \
      last_access_at FROM media ORDER BY last_access_at, rowid LIMIT ?1";
+
+const DELETE: &str = "DELETE FROM media WHERE hash = ?1";
 
 /// One cached file.
 #[derive(Clone, PartialEq, Eq)]
@@ -78,7 +101,19 @@ impl fmt::Debug for MediaRow {
 ///
 /// Any SQLite error.
 pub fn upsert(conn: &WriteConn<'_>, row: &MediaRow) -> Result<(), StoreError> {
-    let _ = (conn, row);
+    conn.inner
+        .prepare_cached(UPSERT)?
+        .execute(rusqlite::params![
+            row.hash,
+            row.mime,
+            row.bytes,
+            row.path,
+            row.width,
+            row.height,
+            row.duration_ms,
+            row.source_url,
+            row.last_access_at,
+        ])?;
     Ok(())
 }
 
@@ -89,8 +124,12 @@ pub fn upsert(conn: &WriteConn<'_>, row: &MediaRow) -> Result<(), StoreError> {
 /// [`StoreError::Corrupt`] when a stored size in pixels doesn't fit, or any
 /// SQLite error.
 pub fn get(conn: &ReadConn<'_>, hash: &str) -> Result<Option<MediaRow>, StoreError> {
-    let _ = (conn, hash);
-    Ok(None)
+    conn.inner
+        .prepare_cached(GET)?
+        .query_row([hash], RawRow::from_row)
+        .optional()?
+        .map(RawRow::decode)
+        .transpose()
 }
 
 /// Sets when the file was last read. Returns whether there is such a row.
@@ -99,8 +138,11 @@ pub fn get(conn: &ReadConn<'_>, hash: &str) -> Result<Option<MediaRow>, StoreErr
 ///
 /// Any SQLite error.
 pub fn touch(conn: &WriteConn<'_>, hash: &str, at: i64) -> Result<bool, StoreError> {
-    let _ = (conn, hash, at);
-    Ok(false)
+    let changed = conn
+        .inner
+        .prepare_cached(TOUCH)?
+        .execute(rusqlite::params![hash, at])?;
+    Ok(changed > 0)
 }
 
 /// The size of every cached file, summed.
@@ -109,8 +151,11 @@ pub fn touch(conn: &WriteConn<'_>, hash: &str, at: i64) -> Result<bool, StoreErr
 ///
 /// Any SQLite error.
 pub fn total_bytes(conn: &ReadConn<'_>) -> Result<i64, StoreError> {
-    let _ = conn;
-    Ok(0)
+    let total = conn
+        .inner
+        .prepare_cached(TOTAL)?
+        .query_row([], |row| row.get(0))?;
+    Ok(total)
 }
 
 /// Up to `limit` rows, least recently used first: by `last_access_at`, a
@@ -120,8 +165,12 @@ pub fn total_bytes(conn: &ReadConn<'_>) -> Result<i64, StoreError> {
 ///
 /// [`StoreError::Corrupt`] like [`get`], or any SQLite error.
 pub fn oldest(conn: &ReadConn<'_>, limit: usize) -> Result<Vec<MediaRow>, StoreError> {
-    let _ = (conn, limit, OLDEST);
-    Ok(Vec::new())
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut stmt = conn.inner.prepare_cached(OLDEST)?;
+    let rows = stmt
+        .query_map([limit], RawRow::from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter().map(RawRow::decode).collect()
 }
 
 /// Deletes the row with this hash. Returns whether there was one. Messages
@@ -131,8 +180,56 @@ pub fn oldest(conn: &ReadConn<'_>, limit: usize) -> Result<Vec<MediaRow>, StoreE
 ///
 /// Any SQLite error.
 pub fn delete(conn: &WriteConn<'_>, hash: &str) -> Result<bool, StoreError> {
-    let _ = (conn, hash);
-    Ok(false)
+    let deleted = conn.inner.prepare_cached(DELETE)?.execute([hash])?;
+    Ok(deleted > 0)
+}
+
+/// A row as SQLite has it: the sizes in pixels are checked as it decodes.
+struct RawRow {
+    hash: String,
+    mime: Option<String>,
+    bytes: Option<i64>,
+    path: Option<String>,
+    width: Option<i64>,
+    height: Option<i64>,
+    duration_ms: Option<i64>,
+    source_url: Option<String>,
+    last_access_at: Option<i64>,
+}
+
+impl RawRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            hash: row.get(0)?,
+            mime: row.get(1)?,
+            bytes: row.get(2)?,
+            path: row.get(3)?,
+            width: row.get(4)?,
+            height: row.get(5)?,
+            duration_ms: row.get(6)?,
+            source_url: row.get(7)?,
+            last_access_at: row.get(8)?,
+        })
+    }
+
+    fn decode(self) -> Result<MediaRow, StoreError> {
+        let pixels = |value: Option<i64>, column| {
+            value
+                .map(|value| u32::try_from(value).map_err(|_| corrupt("media", column)))
+                .transpose()
+        };
+        Ok(MediaRow {
+            width: pixels(self.width, "width")?,
+            height: pixels(self.height, "height")?,
+            hash: self.hash,
+            mime: self.mime,
+            bytes: self.bytes,
+            path: self.path,
+            duration_ms: self.duration_ms,
+            source_url: self.source_url,
+            last_access_at: self.last_access_at,
+        })
+    }
 }
 
 #[cfg(test)]
