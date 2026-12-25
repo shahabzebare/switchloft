@@ -1315,6 +1315,100 @@ async fn an_older_page_can_be_empty_and_says_to_ask_again_from_its_cursor() {
     assert!(next.items.iter().all(|item| item.ts == at));
 }
 
+// ---- M3-06e: what paging back stores sorts under its second (R2) ---------------
+
+/// The chat's oldest stored message, by the store's order.
+async fn oldest_stored(h: &Harness, chat: &ChatRef) -> StoredMessage {
+    let chat = chat.clone();
+    h.store
+        .read(move |conn| {
+            let mut before = None;
+            let mut last = None;
+            loop {
+                let rows = messages::older_than(conn, &chat.session, &chat.chat_id, before, 500)?;
+                let Some(row) = rows.last() else {
+                    return Ok(last);
+                };
+                before = Some(row.cursor());
+                last = Some(row.clone());
+            }
+        })
+        .await
+        .expect("reads")
+        .expect("a message")
+}
+
+/// Spec M3-06e, AC4 (R2, case 4): WAHA's newest page split a second of 30
+/// messages: the store has 10 newer messages and the newest 5 of that
+/// second, its oldest stored ones. A page around the oldest stored message
+/// starts with it and says older ones may come. Paging back from there
+/// sees the other 25 of that second, then the older message.
+#[tokio::test]
+async fn paging_back_from_around_the_oldest_stored_message_sees_the_rest_of_its_second() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let chat = h.chat(CHAT);
+    let at = START_S - 50_000;
+    let mut all = vec![text(CHAT, "OLDER", at - 1)];
+    all.extend((0..30).map(|n| text(CHAT, &format!("SAME{n:04}"), at)));
+    all.extend(texts(CHAT, "NEW", 10, at + 1));
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    let newest: Vec<Value> = all[26..].iter().rev().cloned().collect();
+    h.store_history(&newest).await;
+    let oldest = oldest_stored(&h, &chat).await;
+    assert_eq!(oldest.message.ts, at);
+
+    let around = h
+        .inbox
+        .messages_around(chat.clone(), oldest.message.id.clone(), 5)
+        .await
+        .expect("a page");
+    assert_eq!(
+        around.items.first().map(|item| &item.id),
+        Some(&oldest.message.id)
+    );
+    let older = around.older.expect("older ones may come");
+    let page = within(
+        "an older page",
+        h.inbox.messages(chat, Some(older), Direction::Older, 50),
+    )
+    .await
+    .expect("a page");
+
+    let shown: BTreeSet<String> = bares(&page).into_iter().collect();
+    let mut expected: BTreeSet<String> = (0..25).map(|n| format!("SAME{n:04}")).collect();
+    expected.insert("OLDER".to_owned());
+    assert_eq!(shown, expected);
+    assert_eq!(page.items.len(), 26, "each once");
+    assert_eq!(page.items.first().map(|item| item.ts), Some(at - 1));
+}
+
+/// Spec M3-06e, AC5 (R2, case 5): the chat's oldest stored second has 150
+/// of its 3,000 messages, more than a jump's page, and five older messages
+/// come before it. A jump to the date of one of those reaches it: what the
+/// jump stores of the crowded second sorts under what the store had, so
+/// the chat's oldest stored message moves, and the jump pages on.
+#[tokio::test]
+async fn a_jump_to_a_date_before_a_crowded_oldest_second_reaches_it() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let chat = h.chat(CHAT);
+    let at = START_S - 50_000;
+    let mut all = texts(CHAT, "OLD", 5, at - 100);
+    all.extend((0..3_000).map(|n| text(CHAT, &format!("SAME{n:04}"), at)));
+    all.push(text(CHAT, "NEWER", at + 1));
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    let newest: Vec<Value> = all[all.len() - 151..].iter().rev().cloned().collect();
+    h.store_history(&newest).await;
+
+    let found = within("the jump", h.inbox.message_at_or_after(chat, at - 98))
+        .await
+        .expect("a jump")
+        .expect("a message");
+
+    assert_eq!(found.id.bare(), "OLD0002");
+}
+
 // ---- Jumps (R4, R5) ----------------------------------------------------------
 
 /// AC3 (R4): around a middle message, `radius` on each side and the message

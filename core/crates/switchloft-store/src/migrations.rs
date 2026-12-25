@@ -1328,6 +1328,85 @@ mod tests {
         insta::assert_snapshot!("schema_v10", schema_text(&conn));
     }
 
+    /// Spec M3-06e, AC6 (R4): schema v11 adds `ord` to `messages`, where a
+    /// message sorts among its chat's messages of its second, and orders a
+    /// chat's messages by `(ts, ord, pk)`. Every stored row stays, with
+    /// `ord` 0, in the order it had by `(ts, pk)`: in seconds that several
+    /// rows share, in other chats, and in other sessions.
+    #[test]
+    fn migration_11_adds_where_a_message_sorts_in_its_second() {
+        let dir = TempDir::new("v11-ord");
+        let mut conn = migrated(&dir, 10);
+        insert_message(&conn, "A");
+        let rows = [
+            ("default", "1@c.us", "B", 7),
+            ("default", "1@c.us", "C", 3),
+            ("default", "1@c.us", "D", 7),
+            ("default", "2@c.us", "E", 7),
+            ("default", "1@c.us", "F", 1),
+            ("other", "1@c.us", "G", 7),
+            ("default", "1@c.us", "H", 3),
+            ("default", "1@c.us", "I", 7),
+        ];
+        for (session, chat, bare, ts) in rows {
+            conn.execute(
+                "INSERT INTO messages (server_id, session, chat_id, msg_id, short_id, from_me, ts, kind) \
+                 VALUES (?1, ?2, ?3, 'false_' || ?3 || '_' || ?4, ?4, 0, ?5, 'text')",
+                rusqlite::params![support::server_id(1).to_string(), session, chat, bare, ts],
+            )
+            .expect("inserts a message");
+        }
+        let order = |conn: &Connection, by: &str| {
+            strings(
+                conn,
+                &format!(
+                    "SELECT session || ' ' || chat_id || ' ' || short_id FROM messages \
+                     ORDER BY server_id, session, chat_id, {by}"
+                ),
+            )
+        };
+        let before = order(&conn, "ts, pk");
+        MIGRATIONS.to_version(&mut conn, 11).expect("migrates");
+
+        let names = columns(&conn, "messages");
+        assert_eq!(names.last().map(String::as_str), Some("ord"));
+        assert_eq!(
+            order(&conn, "ts, ord, pk"),
+            before,
+            "every row, in its order"
+        );
+        let ords: Vec<i64> = {
+            let mut stmt = conn.prepare("SELECT ord FROM messages").expect("prepares");
+            stmt.query_map([], |row| row.get(0))
+                .expect("queries")
+                .collect::<Result<_, _>>()
+                .expect("reads")
+        };
+        assert_eq!(ords, vec![0; rows.len() + 1]);
+        let indexes = keys(&conn, "messages").indexes;
+        let chat_order = owned(&["server_id", "session", "chat_id", "ts", "ord"]);
+        assert!(
+            indexes.iter().any(|(_, columns)| *columns == chat_order),
+            "{indexes:?}"
+        );
+        let old = owned(&["server_id", "session", "chat_id", "ts", "pk"]);
+        assert!(
+            indexes.iter().all(|(_, columns)| *columns != old),
+            "{indexes:?}"
+        );
+        // A row sorts at 0, newest last, or under its second's rows.
+        conn.execute("UPDATE messages SET ord = -3 WHERE short_id = 'B'", [])
+            .expect("under its second");
+        let error = conn
+            .execute("UPDATE messages SET ord = 1 WHERE short_id = 'B'", [])
+            .expect_err("never over 0");
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation),
+            "{error}"
+        );
+    }
+
     /// One server, session and message, as raw rows. Returns the message pk.
     fn insert_message(conn: &Connection, bare: &str) -> i64 {
         conn.execute(
