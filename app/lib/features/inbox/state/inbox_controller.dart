@@ -431,8 +431,13 @@ class InboxController extends _$InboxController {
           if (!listed.contains(chat) && !_isGone(chat)) chat,
       ];
       if (others.isNotEmpty) {
-        final rows = await _repository.rows(filter, others);
-        kept.addAll(_shown(rows).map((row) => row.chat));
+        // The page came: a failed read of these drops only them.
+        try {
+          final rows = await _repository.rows(filter, others);
+          kept.addAll(_shown(rows).map((row) => row.chat));
+        } on Object catch (error) {
+          debugPrint('the inbox could not read the open chat: $error');
+        }
       }
       if (!_isCurrent(generation)) return;
       shown.forEach(_cache.put);
