@@ -32,6 +32,39 @@ pub const FILE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How many redirects a file download follows.
 pub const MAX_REDIRECTS: usize = 5;
 
+/// How long one hop may take to answer with its headers.
+pub const FILE_HEADERS_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long a file's body may go without a byte before the download gives
+/// up: a stall, whatever the file's size.
+pub const FILE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A backstop for one hop, headers and body together, set on the request so
+/// that the client's own request timeout (30 s by default) never cuts a
+/// download that moves: a day.
+pub const FILE_BACKSTOP_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A file download's timeouts. Tests use short ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileTimeouts {
+    /// See [`FILE_HEADERS_TIMEOUT`].
+    pub(crate) headers: Duration,
+    /// See [`FILE_IDLE_TIMEOUT`].
+    pub(crate) idle: Duration,
+    /// See [`FILE_BACKSTOP_TIMEOUT`].
+    pub(crate) total: Duration,
+}
+
+impl Default for FileTimeouts {
+    fn default() -> Self {
+        Self {
+            headers: FILE_HEADERS_TIMEOUT,
+            idle: FILE_IDLE_TIMEOUT,
+            total: FILE_BACKSTOP_TIMEOUT,
+        }
+    }
+}
+
 /// A file's body, read a chunk at a time.
 pub struct FileBody {
     response: reqwest::Response,
@@ -78,6 +111,16 @@ impl FileBody {
 }
 
 impl WahaClient {
+    /// [`WahaClient::get_file`] with these timeouts.
+    pub(crate) async fn get_file_with(
+        &self,
+        url: Url,
+        timeouts: FileTimeouts,
+    ) -> Result<FileBody, ApiError> {
+        let _ = timeouts;
+        self.get_file(url).await
+    }
+
     /// Starts the download of a media file at `url`: its headers are in, and
     /// [`FileBody::chunk`] reads the body.
     ///

@@ -8,6 +8,8 @@
 //!
 //! On NOWEB these return nothing unless the session's store is enabled.
 
+use std::time::Duration;
+
 use reqwest::Method;
 use waha_types::{ChatId, MessageId, WaMessage, WahaVersion};
 
@@ -42,6 +44,11 @@ endpoints! {
 
 /// The chat id that stands for every chat of the session.
 const ALL_CHATS: &str = "all";
+
+/// How long [`WahaClient::message`] with `download_media` may take: WAHA
+/// downloads the whole file from WhatsApp before it answers. It replaces
+/// the client's request timeout for that call, which is sent once.
+pub const MEDIA_MESSAGE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 impl WahaClient {
     /// One page of the session's chats, sorted by the time of their last

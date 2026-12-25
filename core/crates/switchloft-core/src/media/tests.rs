@@ -111,8 +111,11 @@ impl Harness {
                 let event = core_events.recv().await.expect("the core runs");
                 connected |= matches!(&event, UiEvent::ServerChanged { server }
                     if server.state == Some(ServerState::Connected));
+                // A session that can't read messages, as NOWEB without its
+                // store, ends there.
                 live |= matches!(&event, UiEvent::SyncProgress {
-                    session: synced, chat: None, phase: SyncPhase::Live, ..
+                    session: synced, chat: None,
+                    phase: SyncPhase::Live | SyncPhase::Unavailable(_), ..
                 } if *synced == session);
             }
         })
@@ -1073,4 +1076,195 @@ fn the_stored_link_keeps_no_key() {
     assert!(stored.contains("a=1") && stored.contains("b=2"), "{stored}");
     let plain = Url::parse("https://s3.example.com/a.jpg").expect("a URL");
     assert_eq!(stored_link(&plain), "https://s3.example.com/a.jpg");
+}
+
+// ---- The third review: the fallback and caps, and the 410 -------------------------
+
+/// Whether the mock was asked for the message `bare` itself, as the
+/// fallback asks: `GET …/messages/{id}`.
+fn fallback_asked(h: &Harness, bare: &str) -> bool {
+    h.asked_for(bare)
+        .iter()
+        .any(|(method, path, _, _)| method == "GET" && path.contains("/messages/"))
+}
+
+/// A mock on NOWEB, whose session has no store: it can't read messages
+/// (`Action::ChatsApi` is a definite no).
+async fn without_a_message_store() -> Harness {
+    let h = Harness::start_with(MockConfig {
+        engine: waha_mock::Engine::Noweb,
+        ..MockConfig::default()
+    })
+    .await;
+    let (server, session) = h
+        .app
+        .servers()
+        .facts(h.session.clone())
+        .await
+        .expect("reads")
+        .expect("stored");
+    assert_eq!(
+        h.app
+            .servers()
+            .caps()
+            .can(&server, Some(&session), crate::caps::Action::ChatsApi),
+        crate::caps::Capability::No(Reason::SessionConfig),
+        "the store is off"
+    );
+    h
+}
+
+/// Review 3, M3 (a): on a session that can't read messages, a retry of a
+/// failed download uses the payload's link, and never asks for the message.
+#[tokio::test]
+async fn without_a_message_store_a_retry_uses_the_payloads_link() {
+    let mut h = without_a_message_store().await;
+    h.mock
+        .fault("/api/files/{*path}", Fault::status(500))
+        .expect("the fault applies");
+    h.emit("3EB0NOWEB1", "image/jpeg", "jpeg");
+    assert_eq!(h.outcome("3EB0NOWEB1").await, Outcome::Failed);
+    let file = within(
+        "the retry",
+        h.app
+            .ensure_media(h.msg("3EB0NOWEB1"), MediaVariant::Original),
+    )
+    .await
+    .expect("through the payload's link");
+    assert!(std::fs::read(&file.path).expect("there").starts_with(&JPEG));
+    assert!(
+        !fallback_asked(&h, "3EB0NOWEB1"),
+        "{:?}",
+        h.asked_for("3EB0NOWEB1")
+    );
+}
+
+/// Review 3, M3 (b): on a session that can't read messages, a message
+/// without a link is `Unavailable`, and nothing asks for it.
+#[tokio::test]
+async fn without_a_message_store_a_message_without_a_link_is_unavailable() {
+    let mut h = without_a_message_store().await;
+    let media = json!({ "url": null, "mimetype": "image/jpeg", "error": null });
+    h.emit_payload(h.payload("3EB0NOWEB2", media));
+    assert_eq!(h.outcome("3EB0NOWEB2").await, Outcome::Skipped);
+    let info = h.info("3EB0NOWEB2").await.expect("media");
+    assert_eq!(info.state, MediaState::Unavailable);
+    let error = h
+        .app
+        .ensure_media(h.msg("3EB0NOWEB2"), MediaVariant::Original)
+        .await
+        .expect_err("unavailable");
+    assert!(
+        matches!(error, MediaError::Unavailable(Reason::SessionConfig)),
+        "{error:?}"
+    );
+    assert!(
+        !fallback_asked(&h, "3EB0NOWEB2"),
+        "{:?}",
+        h.asked_for("3EB0NOWEB2")
+    );
+}
+
+/// Review 3, M3 (c): a retry whose fallback fails still tries the
+/// payload's link, which works.
+#[tokio::test]
+async fn a_retry_whose_fallback_fails_uses_the_payloads_link() {
+    let mut h = Harness::start().await;
+    h.emit("3EB0VID005", "video/mp4", "mp4");
+    assert_eq!(h.outcome("3EB0VID005").await, Outcome::Skipped);
+    h.mock
+        .fault("/api/files/{*path}", Fault::status(500))
+        .expect("the fault applies");
+    h.app
+        .ensure_media(h.msg("3EB0VID005"), MediaVariant::Original)
+        .await
+        .expect_err("the server failed");
+    h.mock
+        .fault(
+            "/api/{session}/chats/{chat}/messages/{id}",
+            Fault::status(400),
+        )
+        .expect("the fault applies");
+    let file = within(
+        "the retry",
+        h.app
+            .ensure_media(h.msg("3EB0VID005"), MediaVariant::Original),
+    )
+    .await
+    .expect("through the payload's link");
+    assert!(std::path::Path::new(&file.path).exists());
+    let asked = h.asked_for("3EB0VID005");
+    let fallback = asked
+        .iter()
+        .position(|(_, path, _, status)| path.contains("/messages/") && *status == Some(400))
+        .expect("the fallback was asked and failed");
+    let fetched = asked
+        .iter()
+        .rposition(|(_, path, _, status)| path.starts_with("/api/files/") && *status == Some(200))
+        .expect("the link was fetched");
+    assert!(fallback < fetched, "{asked:?}");
+}
+
+/// Review 3, L6 (R6): a 410 from the file asks for the message again, and
+/// the new link loads.
+#[tokio::test]
+async fn a_410_asks_for_a_new_link() {
+    let mut h = Harness::start().await;
+    h.emit("3EB0VID006", "video/mp4", "mp4");
+    assert_eq!(h.outcome("3EB0VID006").await, Outcome::Skipped);
+    h.mock
+        .fault("/api/files/{*path}", Fault::status(410))
+        .expect("the fault applies");
+    within(
+        "ensure_media",
+        h.app
+            .ensure_media(h.msg("3EB0VID006"), MediaVariant::Original),
+    )
+    .await
+    .expect("through the fallback");
+    let asked = h.asked_for("3EB0VID006");
+    let gone = asked
+        .iter()
+        .position(|(_, path, _, status)| path.starts_with("/api/files/") && *status == Some(410))
+        .expect("the 410");
+    let fallback = asked
+        .iter()
+        .position(|(_, path, query, _)| {
+            path.contains("/messages/")
+                && query.contains(&("downloadMedia".to_owned(), "true".to_owned()))
+        })
+        .expect("the fallback");
+    assert!(gone < fallback, "{asked:?}");
+}
+
+/// Review 3, L6 (R6): a message whose link is null, without `media.error`,
+/// loads through the fallback and is ready.
+#[tokio::test]
+async fn a_message_without_a_link_loads_through_the_fallback() {
+    let mut h = Harness::start().await;
+    let media = json!({ "url": null, "mimetype": "image/jpeg", "error": null });
+    h.emit_payload(h.payload("3EB0NULL01", media));
+    assert_eq!(h.outcome("3EB0NULL01").await, Outcome::Skipped);
+    assert_eq!(
+        h.info("3EB0NULL01").await.map(|info| info.state),
+        Some(MediaState::NotDownloaded)
+    );
+    // The server has the file when it is asked for it with its media.
+    let url = h.file_url("3EB0NULL01.jpeg");
+    let linked = json!({ "url": url, "mimetype": "image/jpeg", "error": null });
+    h.mock
+        .store_messages(SESSION, vec![h.payload("3EB0NULL01", linked)])
+        .expect("stores");
+    within(
+        "ensure_media",
+        h.app
+            .ensure_media(h.msg("3EB0NULL01"), MediaVariant::Original),
+    )
+    .await
+    .expect("through the fallback");
+    assert!(fallback_asked(&h, "3EB0NULL01"));
+    assert_eq!(
+        h.info("3EB0NULL01").await.map(|info| info.state),
+        Some(MediaState::Ready)
+    );
 }

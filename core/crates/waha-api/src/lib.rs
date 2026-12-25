@@ -37,7 +37,7 @@ mod send;
 mod server;
 mod sessions;
 
-pub use chats::merge_param;
+pub use chats::{MEDIA_MESSAGE_TIMEOUT, merge_param};
 pub use client::endpoint::{ENDPOINTS, EndpointSpec};
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
 pub use error::{ApiError, ConfigError, NetworkKind};

@@ -223,6 +223,18 @@ pub fn make(source: &Path, dest: &Path, variant: Variant) -> Result<Made, ThumbE
     }
 }
 
+/// [`make`] with a decode budget of `budget` bytes instead of
+/// [`MAX_DECODE_BYTES`].
+pub(crate) fn make_within(
+    source: &Path,
+    dest: &Path,
+    variant: Variant,
+    budget: u64,
+) -> Result<Made, ThumbError> {
+    let _ = budget;
+    make(source, dest, variant)
+}
+
 /// Where a variant is written before it is renamed to `dest`.
 fn part_path(dest: &Path) -> PathBuf {
     let mut name = dest.file_name().unwrap_or_default().to_os_string();

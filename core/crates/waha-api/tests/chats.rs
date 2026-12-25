@@ -613,3 +613,77 @@ async fn merge_is_omitted_before_2026_3_1_and_when_the_version_is_unknown() {
         );
     }
 }
+
+// ---- A message with its media (spec M3-12, review M1) --------------------------------
+
+/// A server that answers every request with `response`, for a client whose
+/// request timeout is `request` and that retries a `GET` once, at once.
+async fn answering_within(
+    response: ResponseTemplate,
+    request: Duration,
+) -> (MockServer, WahaClient) {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(response)
+        .mount(&server)
+        .await;
+    let mut config = ClientConfig::new(Url::parse(&server.uri()).expect("mock URL parses"));
+    let lots = NonZeroU32::new(10_000).expect("non-zero");
+    config.session_rate = RateLimit::new(lots, lots);
+    config.timeouts.request = request;
+    config.retry = RetryPolicy {
+        max_retries: 0,
+        min_delay: Duration::ZERO,
+    };
+    let client = WahaClient::new(config).expect("client builds");
+    (server, client)
+}
+
+/// Review M1: with `downloadMedia=true` WAHA downloads the file before it
+/// answers, so that call waits [`waha_api::MEDIA_MESSAGE_TIMEOUT`], past
+/// the client's request timeout. Without media, the client's holds.
+#[tokio::test]
+async fn a_message_with_its_media_waits_past_the_request_timeout() {
+    assert_eq!(waha_api::MEDIA_MESSAGE_TIMEOUT, Duration::from_secs(600));
+    let slow = ResponseTemplate::new(200)
+        .set_body_json(message_json(Value::Null))
+        .set_delay(Duration::from_millis(500));
+    let (_server, client) = answering_within(slow, Duration::from_millis(200)).await;
+    client
+        .message("default", &chat(CHAT), &message_id(FULL_ID), true)
+        .await
+        .expect("it waits for the file");
+    let error = client
+        .message("default", &chat(CHAT), &message_id(FULL_ID), false)
+        .await
+        .expect_err("the client's timeout");
+    assert!(
+        matches!(
+            error,
+            ApiError::Network {
+                kind: waha_api::NetworkKind::Timeout,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+/// Review M1: a message with its media is asked for once, also after a 5xx:
+/// WAHA downloaded the file for it. Without media, a `GET` is retried as
+/// usual.
+#[tokio::test]
+async fn a_message_with_its_media_is_asked_for_once() {
+    let (server, client) = answering(refusal(500)).await;
+    let error = client
+        .message("default", &chat(CHAT), &message_id(FULL_ID), true)
+        .await
+        .expect_err("a server error");
+    assert_eq!(error.status(), Some(500));
+    assert_eq!(received(&server).await.len(), 1, "sent once");
+    client
+        .message("default", &chat(CHAT), &message_id(FULL_ID), false)
+        .await
+        .expect_err("a server error");
+    assert_eq!(received(&server).await.len(), 3, "retried once");
+}

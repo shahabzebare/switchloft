@@ -299,3 +299,152 @@ async fn nothing_listening_is_a_network_error() {
     assert!(matches!(error, ApiError::Network { .. }), "{error:?}");
     assert!(!format!("{error:?}").contains("X-Amz"));
 }
+
+// ---- Timeouts (review M2) -----------------------------------------------------------
+
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+/// Short timeouts, so the tests wait a few hundred milliseconds at most.
+fn quick() -> FileTimeouts {
+    FileTimeouts {
+        headers: Duration::from_millis(200),
+        idle: Duration::from_millis(200),
+        total: FILE_BACKSTOP_TIMEOUT,
+    }
+}
+
+/// A client of `base` whose own request timeout is `request`.
+fn client_timing_out_after(base: &str, request: Duration) -> WahaClient {
+    let mut config = ClientConfig::new(url(base));
+    config.api_key = Some(ApiKey::new(KEY));
+    config.timeouts.request = request;
+    WahaClient::new(config).expect("client builds")
+}
+
+/// A server on a raw socket: it takes one connection, reads the request's
+/// head, then does `answer` with it. Returns its base URL; the task stops
+/// with the test's runtime.
+async fn raw_server<F, A>(answer: F) -> String
+where
+    F: FnOnce(TcpStream) -> A + Send + 'static,
+    A: Future<Output = ()> + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("a connection");
+        let mut head = Vec::new();
+        let mut byte = [0; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).await.expect("reads") == 0 {
+                return;
+            }
+            head.push(byte[0]);
+        }
+        answer(stream).await;
+    });
+    base
+}
+
+/// Waits at most 5 s, so a download that never gives up fails the test.
+async fn soon<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), future)
+        .await
+        .unwrap_or_else(|_| panic!("{what} never gave up"))
+}
+
+fn is_timeout(error: &ApiError) -> bool {
+    matches!(
+        error,
+        ApiError::Network {
+            kind: crate::NetworkKind::Timeout,
+            ..
+        }
+    )
+}
+
+/// Review M2: a server that never sends its headers is a timeout, after the
+/// headers' timeout, and the error names no URL.
+#[tokio::test]
+async fn a_server_that_never_answers_times_out() {
+    let base = raw_server(|stream| async move {
+        let _held = stream;
+        std::future::pending::<()>().await;
+    })
+    .await;
+    let client = client_timing_out_after(&base, Duration::from_secs(30));
+    let error = soon(
+        "the headers",
+        client.get_file_with(url(&format!("{base}/api/files/stall?{SIGNED}")), quick()),
+    )
+    .await
+    .expect_err("no headers");
+    assert!(is_timeout(&error), "{error:?}");
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("stall") && !text.contains("X-Amz"), "{text}");
+    }
+}
+
+/// Review M2: a body that stops coming is a timeout after the idle timeout,
+/// whatever was read before.
+#[tokio::test]
+async fn a_body_that_stalls_times_out() {
+    let base = raw_server(|mut stream| async move {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+                    Content-Length: 100\r\n\r\n";
+        stream.write_all(head.as_bytes()).await.expect("writes");
+        stream.write_all(&[7; 10]).await.expect("writes");
+        stream.flush().await.expect("flushes");
+        std::future::pending::<()>().await;
+    })
+    .await;
+    let client = client_timing_out_after(&base, Duration::from_secs(30));
+    let mut body = soon(
+        "the headers",
+        client.get_file_with(url(&format!("{base}/api/files/stall")), quick()),
+    )
+    .await
+    .expect("the headers come");
+    let mut got = Vec::new();
+    let error = soon("the body", async {
+        loop {
+            match body.chunk().await {
+                Ok(Some(chunk)) => got.extend_from_slice(&chunk),
+                Ok(None) => panic!("the body can't end: it has 10 of 100 bytes"),
+                Err(error) => return error,
+            }
+        }
+    })
+    .await;
+    assert_eq!(got, [7; 10]);
+    assert!(is_timeout(&error), "{error:?}");
+}
+
+/// Review M2: a slow body that keeps coming finishes, even when it takes
+/// longer than the idle timeout and the client's own request timeout.
+#[tokio::test]
+async fn a_slow_body_that_keeps_coming_finishes() {
+    let base = raw_server(|mut stream| async move {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+                    Content-Length: 50\r\n\r\n";
+        stream.write_all(head.as_bytes()).await.expect("writes");
+        for n in 0..5u8 {
+            stream.write_all(&[n; 10]).await.expect("writes");
+            stream.flush().await.expect("flushes");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    let client = client_timing_out_after(&base, Duration::from_millis(150));
+    let mut body = soon(
+        "the headers",
+        client.get_file_with(url(&format!("{base}/api/files/slow")), quick()),
+    )
+    .await
+    .expect("the headers come");
+    let all = soon("the body", read_all(&mut body)).await;
+    assert_eq!(all.len(), 50);
+}

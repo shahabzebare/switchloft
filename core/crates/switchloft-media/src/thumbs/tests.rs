@@ -208,6 +208,33 @@ fn a_decode_counts_its_8_bit_copy() {
     assert!(decode_bytes(8192, 8192, ColorType::Rgba8) > MAX_DECODE_BYTES);
 }
 
+/// Review M4: the budget is checked from the header, before anything is
+/// decoded. A 10 × 10 grayscale image takes 100 bytes decoded and 300 as
+/// RGB: one byte under that is refused, and nothing is left; exactly that
+/// is made.
+#[test]
+fn a_variant_past_its_decode_budget_is_refused() {
+    let dir = TempDir::new();
+    let source = dir.file("gray");
+    let image = image::GrayImage::from_fn(10, 10, |x, y| image::Luma([((x + y) * 10) as u8]));
+    DynamicImage::ImageLuma8(image)
+        .save_with_format(&source, ImageFormat::Png)
+        .expect("writes the image");
+    assert_eq!(decode_bytes(10, 10, image::ColorType::L8), 400);
+    let dest = dir.file("gray-thumb");
+    let error = make_within(&source, &dest, Variant::Thumb, 399).expect_err("over the budget");
+    assert!(matches!(error, ThumbError::Decode), "{error:?}");
+    let mut left: Vec<_> = std::fs::read_dir(&dir.0)
+        .expect("lists")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["gray"]);
+    let made = make_within(&source, &dest, Variant::Thumb, 400).expect("within the budget");
+    assert_eq!((made.width, made.height), (10, 10));
+    assert!(dest.exists());
+}
+
 /// A grayscale image is copied to 8-bit RGB for its JPEG variant.
 #[test]
 fn a_grayscale_image_gets_a_jpeg_thumb() {
