@@ -60,6 +60,7 @@ use waha_types::{
 
 use crate::caps::{Action, Capability, Caps, ServerFacts, SessionFacts};
 use crate::events::{Changes, ChatRef};
+use crate::media::MediaLookup;
 use crate::normalize::without_device;
 use crate::sleep::{Clock, unix_ms};
 use crate::sync::SyncError;
@@ -311,8 +312,11 @@ pub enum MediaState {
     NotDownloaded,
     /// In the cache: see [`MediaInfo::path`].
     Ready,
-    /// The server couldn't download it.
+    /// The server couldn't download it. Asking for it again tries again.
     Failed,
+    /// The server can't download media at all, as a CORE server before
+    /// 2026.6.1 (spec M3-12, design notes). Nothing is fetched.
+    Unavailable,
 }
 
 /// Why a read of the inbox or a thread failed.
@@ -413,6 +417,8 @@ pub(crate) struct Inbox {
     changes: Changes,
     sync: SyncEngine,
     caps: Arc<Caps>,
+    /// What a message's media state is read from (spec M3-12).
+    media: MediaLookup,
     remote: Arc<dyn Remote>,
     clock: Arc<dyn Clock>,
     /// The head refresh that runs for each chat.
@@ -534,19 +540,22 @@ impl Drop for Inbox {
 
 impl Inbox {
     /// Reads through `changes`, pages history through `sync`, asks `caps`
-    /// whether a session can mark a chat read and `remote` to do it, and
-    /// tells by `clock` whether a chat is muted.
+    /// whether a session can mark a chat read and `remote` to do it, tells
+    /// by `clock` whether a chat is muted, and reads each message's media
+    /// state through `media`.
     pub(crate) fn new(
         changes: Changes,
         sync: SyncEngine,
         caps: Arc<Caps>,
         remote: Arc<dyn Remote>,
         clock: Arc<dyn Clock>,
+        media: MediaLookup,
     ) -> Self {
         Self {
             changes,
             sync,
             caps,
+            media,
             remote,
             clock,
             heads: Arc::default(),
@@ -578,9 +587,10 @@ impl Inbox {
         };
         let limit = usize::try_from(limit.clamp(1, MAX_INBOX_LIMIT)).unwrap_or(1);
         let now = unix_ms(self.clock.now()) / 1000;
+        let media = self.media.clone();
         let page = self.changes.store.read(move |conn| {
             let page = chats::inbox(conn, &filter, cursor, limit)?;
-            let mut names = Names::new(conn);
+            let mut names = Names::new(conn, &media);
             let items = page
                 .items
                 .into_iter()
@@ -1087,6 +1097,7 @@ impl Inbox {
         rows: Vec<StoredMessage>,
         bound: Option<MessageCursor>,
     ) -> Result<MessagePage, InboxError> {
+        let media = self.media.clone();
         let page = self.changes.store.read(move |conn| {
             let ChatRef { session, chat_id } = chat;
             let lower = rows.first().map(StoredMessage::cursor).or(bound);
@@ -1097,7 +1108,7 @@ impl Inbox {
             let older =
                 lower.filter(|lower| !at_start || oldest.is_some_and(|oldest| oldest < *lower));
             let newer = upper.filter(|upper| newest.is_some_and(|newest| newest > *upper));
-            let mut names = Names::new(conn);
+            let mut names = Names::new(conn, &media);
             let items = rows
                 .into_iter()
                 .map(|row| names.message(&session, &chat_id, row))
@@ -1117,6 +1128,8 @@ impl Inbox {
 /// name.
 struct Names<'r, 'c> {
     conn: &'r ReadConn<'c>,
+    /// What a message's media state is read from.
+    media: &'r MediaLookup,
     accounts: HashMap<SessionKey, Option<Account>>,
     engines: HashMap<ServerId, Engine>,
     names: HashMap<(SessionKey, ChatId), Option<String>>,
@@ -1132,9 +1145,10 @@ struct Account {
 }
 
 impl<'r, 'c> Names<'r, 'c> {
-    fn new(conn: &'r ReadConn<'c>) -> Self {
+    fn new(conn: &'r ReadConn<'c>, media: &'r MediaLookup) -> Self {
         Self {
             conn,
+            media,
             accounts: HashMap::new(),
             engines: HashMap::new(),
             names: HashMap::new(),

@@ -197,7 +197,7 @@ impl Key {
                 Self::Session(session.clone())
             }
             UiEvent::ProbeProgress { request_id, .. } => Self::Call(request_id.clone()),
-            UiEvent::Error(_) => return None,
+            UiEvent::MediaReady { .. } | UiEvent::Error(_) => return None,
         })
     }
 

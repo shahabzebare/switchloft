@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 waha-types.workspace = true
 backon.workspace = true
+# files: the chunks of a media file's body (spec M3-12).
+bytes.workspace = true
 # rustls only (aws-lc-rs provider, OS trust store); never native-tls (spec M1-03, R1).
 reqwest = { workspace = true, features = ["rustls"] }
 rustls.workspace = true

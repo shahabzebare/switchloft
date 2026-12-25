@@ -52,8 +52,13 @@ rusqlite_migration = { version = "=2.9.0", default-features = false }
 unicode-normalization = { version = "=0.1.26", default-features = false }
 # waha-mock only (Plan §4.11): HTTP + WebSocket server.
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
-# waha-mock fixtures (spec P0-08): JPEG generation.
-image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+# waha-mock fixtures (spec P0-08): JPEG generation. switchloft-media (spec
+# M3-12, R9): decodes JPEG, PNG and WebP (stickers) for thumbnails, and
+# encodes them as JPEG, or PNG when the image has alpha.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# switchloft-media thumbnails (spec M3-12, R9): the resize, from `image`'s
+# buffers.
+fast_image_resize = { version = "=6.2.0", default-features = false, features = ["image"] }
 # waha-mock fixtures (spec P0-08): sha256 of generated files. switchloft-core:
 # sessions.config_hash (spec M1-15).
 sha2 = { version = "=0.11.2", default-features = false }
@@ -90,6 +95,12 @@ toml = { version = "=1.2.3", default-features = false, features = ["parse", "ser
 # `rustls` (rustls with aws-lc-rs and the OS trust store, spec M1-03), so
 # waha-mock itself still builds without TLS. Never `native-tls`.
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "query"] }
+# switchloft-media (spec M3-12, R5): parses media URLs for the URL rules. The
+# version reqwest already uses, so `waha_api::Url` is the same type.
+url = { version = "=2.5.9", default-features = false, features = ["std"] }
+# waha-api file downloads (spec M3-12): the body chunks reqwest hands out.
+# Already in the tree under reqwest.
+bytes = { version = "=1.12.2", default-features = false, features = ["std"] }
 # waha-ws (spec M1-09) adds the `rustls-tls-native-roots` feature, the public
 # feature that enables tungstenite's rustls support (`Connector::Rustls`).
 # waha-ws always passes its own config, so the native roots it pulls in are

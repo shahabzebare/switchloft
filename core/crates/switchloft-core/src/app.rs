@@ -8,8 +8,10 @@
 //! messages as it stores them, by what the window shows (spec M3-07). The
 //! sync engine hears every socket's signals and each resync, and fills each
 //! session's history through ingest (spec M3-06). The inbox reads the chats
-//! and their threads, and pages history through sync (spec M3-08). It
-//! returns the one channel that says what changed ([`UiEvent`]).
+//! and their threads, and pages history through sync (spec M3-08). The
+//! media service downloads what ingest stores into the cache, and hands out
+//! local files (spec M3-12). It returns the one channel that says what
+//! changed ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
 //! gives one back. A session's stored config, which can hold a proxy password,
@@ -34,6 +36,7 @@ use waha_ws::WsOutput;
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
 use crate::events::{Changes, ChatRef, SessionView, UiEvent};
 use crate::inbox::{ChatPage, Direction, Inbox, InboxError, InboxQuery, MessagePage, MessageRef};
+use crate::media::{Media, MediaError, MediaFile, MediaLookup, MediaVariant};
 use crate::normalize::Normalizer;
 use crate::servers::{ServerOutput, Servers};
 use crate::sessions::{
@@ -193,6 +196,7 @@ pub struct App {
     window: watch::Sender<WindowState>,
     sync: SyncEngine,
     inbox: Inbox,
+    media: Media,
 }
 
 impl Drop for App {
@@ -202,9 +206,22 @@ impl Drop for App {
 }
 
 impl App {
+    /// [`App::start_with`], with the media cache in `data_dir/cache`.
+    ///
+    /// # Errors
+    ///
+    /// Like [`App::start_with`].
+    pub async fn start(
+        data_dir: &Path,
+        keys: Keys,
+    ) -> Result<(Self, mpsc::Receiver<UiEvent>), StoreError> {
+        Self::start_with(data_dir, &data_dir.join("cache"), keys).await
+    }
+
     /// Opens `store.db` in `data_dir`, and reads what is known about each
     /// server. Nothing goes over the network, and no key is read, before
-    /// [`Servers::connect_all`].
+    /// [`Servers::connect_all`]. Media files go in `cache_dir/media` (spec
+    /// M3-12).
     ///
     /// The second value is every change the UI shows. Keep reading it, also
     /// while nobody looks: a full channel holds the sockets up.
@@ -213,8 +230,9 @@ impl App {
     ///
     /// [`StoreError`] when the database can't be opened, or the marks of
     /// deleted sessions can't be forgotten.
-    pub async fn start(
+    pub async fn start_with(
         data_dir: &Path,
+        cache_dir: &Path,
         keys: Keys,
     ) -> Result<(Self, mpsc::Receiver<UiEvent>), StoreError> {
         let store = Store::open(data_dir).await?;
@@ -255,6 +273,19 @@ impl App {
             Some(fetch),
             Arc::new(SystemClock),
         );
+        // Subscribed before anything is fed to ingest, so no message is
+        // missed (spec M3-12, R3).
+        let media_lookup = MediaLookup::new(
+            switchloft_media::cache::MediaCache::new(cache_dir),
+            Arc::clone(&caps),
+        );
+        let media = Media::start(
+            changes.clone(),
+            servers.downgrade(),
+            media_lookup.clone(),
+            Arc::new(SystemClock),
+            ingest.subscribe(),
+        );
         let remote: Arc<dyn Remote> = Arc::new(ServersRemote::new(servers.downgrade()));
         let sync = SyncEngine::start(
             changes.clone(),
@@ -269,6 +300,7 @@ impl App {
             Arc::clone(&caps),
             remote,
             Arc::new(SystemClock),
+            media_lookup,
         );
         // Set once: nothing else sets it.
         let _ = sync_slot.set(sync.downgrade());
@@ -283,6 +315,7 @@ impl App {
             window,
             sync,
             inbox,
+            media,
         };
         Ok((app, events))
     }
@@ -527,6 +560,27 @@ impl App {
         self.inbox.mark_read(chat).await
     }
 
+    /// The message's media file, or its thumbnail or preview, on this
+    /// computer (spec M3-12, R8). One that isn't here is downloaded first,
+    /// with no limit but the cache's; a thumbnail or preview is made from
+    /// the original. Reading it counts as a use for the cache's eviction.
+    /// [`UiEvent::MediaReady`] tells of each file that is new.
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError`]: `NotCached` for a message that isn't stored,
+    /// `NoVariant` for a thumbnail of what isn't an image or a sticker,
+    /// `Unavailable` when the server can't download media, and the
+    /// download's own errors, after which the message's media is `Failed`
+    /// until a call succeeds.
+    pub async fn ensure_media(
+        &self,
+        msg: MessageRef,
+        variant: MediaVariant,
+    ) -> Result<MediaFile, MediaError> {
+        self.media.ensure(msg, variant).await
+    }
+
     /// Says what the window shows now.
     pub fn set_window(&self, state: WindowState) {
         self.window.send_replace(state);
@@ -541,6 +595,18 @@ impl App {
     #[cfg(test)]
     pub(crate) fn sync(&self) -> &SyncEngine {
         &self.sync
+    }
+
+    /// The media service.
+    #[cfg(test)]
+    pub(crate) fn media(&self) -> &Media {
+        &self.media
+    }
+
+    /// The store.
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
     }
 }
 

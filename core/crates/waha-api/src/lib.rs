@@ -13,6 +13,10 @@
 //! [`EndpointSpec`], and build every request from it. [`ENDPOINTS`] lists them
 //! all, and the contract test compares the list with WAHA's OpenAPI document.
 //! Every dynamic path segment is escaped, so that `@` becomes `%40`.
+//!
+//! Media files come through [`WahaClient::get_file`] (spec M3-12): the key
+//! goes only to the server's own origin, also across redirects, which it
+//! follows by hand.
 
 #![warn(missing_docs)]
 
@@ -21,6 +25,7 @@ mod chats;
 mod client;
 mod compat;
 mod error;
+mod files;
 mod models;
 mod pairing;
 mod path;
@@ -36,6 +41,7 @@ pub use chats::merge_param;
 pub use client::endpoint::{ENDPOINTS, EndpointSpec};
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
 pub use error::{ApiError, ConfigError, NetworkKind};
+pub use files::{FILE_TIMEOUT, FileBody, MAX_REDIRECTS};
 pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};
 pub use models::people::{ContactPicture, ContactsSortBy, LidPair, NumberStatus, Picture};
 pub use models::send::{

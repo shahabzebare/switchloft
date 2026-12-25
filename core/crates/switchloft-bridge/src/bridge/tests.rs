@@ -173,7 +173,7 @@ async fn init_twice_gives_the_same_info_and_starts_the_log() {
         AppInfo {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             core_version: switchloft_core::VERSION.to_owned(),
-            schema_version: 11,
+            schema_version: 12,
         }
     );
 
@@ -230,6 +230,21 @@ async fn a_failed_init_can_be_tried_again() {
         .init(dir.config(), Keys::in_memory(), no_logs)
         .await
         .expect("starts");
+}
+
+/// Spec M3-12: the media cache's folder must be absolute too.
+#[tokio::test]
+async fn a_relative_cache_folder_is_invalid_input() {
+    let dir = TempDir::new();
+    let relative = InitConfig {
+        cache_dir: "cache".to_owned(),
+        ..dir.config()
+    };
+    let error = Bridge::new()
+        .init(relative, Keys::in_memory(), no_logs)
+        .await
+        .expect_err("it would be wherever the app was started");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
 }
 
 /// A database from a newer app can't be opened. The message says so, or the
@@ -523,12 +538,17 @@ async fn capabilities_are_the_cores_answers_for_one_session() {
         name: name.to_owned(),
     };
     let caps = core.capabilities(session(SESSION)).await.expect("answers");
-    assert_eq!(caps.capabilities.len(), 35);
+    assert_eq!(caps.capabilities.len(), 36);
     let passkey = CapabilityDto {
         action: ActionDto::PasskeyPairing,
         support: SupportDto::Yes,
     };
     assert!(caps.capabilities.contains(&passkey), "GOWS on 2026.10.1");
+    let media = CapabilityDto {
+        action: ActionDto::DownloadMedia,
+        support: SupportDto::Yes,
+    };
+    assert!(caps.capabilities.contains(&media), "spec M3-12");
     let error = core
         .capabilities(session("gone"))
         .await
@@ -1170,4 +1190,116 @@ async fn a_cursor_of_another_chat_is_invalid_input() {
     let back = core.messages(chat(ENGLISH_CHAT), Some(back), Direction::Newer, 5);
     let back = within("a newer page", back).await.expect("a page");
     assert_eq!(back.items.last().map(|item| item.pk), Some(last.pk));
+}
+
+// ---- Media (spec M3-12) -------------------------------------------------------------
+
+/// Spec M3-12 (R8, R10, R11): a message's media reaches Dart as a file in
+/// the app's cache folder, with `MediaReady` for it and its thumbnail, and
+/// never as a URL. What isn't there, or isn't one, has its error.
+#[tokio::test]
+async fn media_reaches_dart_as_local_files() {
+    use waha_mock::seed::ENGLISH_CHAT;
+
+    use crate::dto::{MediaVariant, MessageKindDto};
+
+    let mock = mock().await;
+    let bare = "3EB0BRIDGE01";
+    let msg_id = format!("false_{ENGLISH_CHAT}_{bare}");
+    // There before the server is added: the first sync stores it, without
+    // its media.
+    let url = format!("{}/api/files/{SESSION}/{bare}.jpeg", mock.base_url());
+    mock.store_messages(
+        SESSION,
+        vec![json!({
+            "id": msg_id, "timestamp": mock.now_ms() / 1000, "from": ENGLISH_CHAT,
+            "fromMe": false, "to": ME, "body": null, "hasMedia": true,
+            "media": { "url": url, "mimetype": "image/jpeg", "error": null }, "_data": {},
+        })],
+    )
+    .expect("stores");
+    let dir = TempDir::new();
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let chat = ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: ENGLISH_CHAT.to_owned(),
+    };
+    let page = within(
+        "the newest page",
+        core.messages(chat, None, Direction::Older, 50),
+    )
+    .await
+    .expect("a page");
+    let shown = page
+        .items
+        .iter()
+        .find(|item| item.msg_id == msg_id)
+        .expect("the message is stored");
+    assert_eq!(shown.kind, MessageKindDto::Image);
+    let msg = MsgRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        msg_id: msg_id.clone(),
+    };
+
+    let cache = dir.sub("cache");
+    let mut told = Vec::new();
+    for variant in [MediaVariant::Original, MediaVariant::Thumb] {
+        let file = within("ensure_media", core.ensure_media(msg.clone(), variant))
+            .await
+            .expect("the file is here");
+        assert!(file.path.starts_with(&cache), "{}", file.path);
+        assert!(std::path::Path::new(&file.path).is_file());
+        assert_eq!((file.width, file.height), (Some(64), Some(64)));
+        let events = stream
+            .until("MediaReady", |event| {
+                matches!(event, UiEvent::MediaReady { msg: m, variant: v, .. }
+                    if *m == msg && *v == variant)
+            })
+            .await;
+        let ready = events.last().expect("the event");
+        assert_eq!(
+            *ready,
+            UiEvent::MediaReady {
+                msg: msg.clone(),
+                variant,
+                path: file.path.clone(),
+                width: Some(64),
+                height: Some(64),
+            }
+        );
+        told.push(json_of(&file));
+        told.push(json_of(ready));
+    }
+    let text = serde_json::to_string(&told).expect("serializes");
+    let host = mock.addr().to_string();
+    for secret in [
+        DEFAULT_API_KEY,
+        mock.base_url(),
+        host.as_str(),
+        "/api/files/",
+    ] {
+        assert!(!text.contains(secret), "{secret} reached Dart");
+    }
+
+    let missing = MsgRef {
+        msg_id: format!("false_{ENGLISH_CHAT}_NOPE"),
+        ..msg.clone()
+    };
+    let error = core
+        .ensure_media(missing, MediaVariant::Original)
+        .await
+        .expect_err("not stored");
+    assert_eq!(error.code, ErrorCode::NotCached);
+    let garbage = MsgRef {
+        msg_id: "NOPE".to_owned(),
+        ..msg
+    };
+    let error = core
+        .ensure_media(garbage, MediaVariant::Original)
+        .await
+        .expect_err("not an id");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
 }

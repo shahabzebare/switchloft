@@ -644,3 +644,55 @@ async fn a_removed_server_never_comes_back() {
     sleep(HOUR).await;
     assert_eq!(so_far(&mut batches), [], "and no empty batch");
 }
+
+/// Spec M3-12, R10: a batch has the newest `MediaReady` of each file of each
+/// message: a message's thumb doesn't hide its original.
+#[tokio::test(start_paused = true)]
+async fn a_batch_has_the_newest_media_ready_of_each_file() {
+    use switchloft_core::inbox::MessageRef;
+    use switchloft_core::media::MediaVariant as Variant;
+    use waha_types::MessageId;
+
+    use crate::dto::{MediaVariant, MsgRef};
+
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let ready = |bare: &str, variant, path: &str| CoreEvent::MediaReady {
+        msg: MessageRef {
+            session: session_key(1, "default"),
+            id: MessageId::parse(&format!("false_15550001111@c.us_{bare}")).expect("an id"),
+        },
+        variant,
+        path: path.to_owned(),
+        width: None,
+        height: None,
+    };
+    harness.core(ready("A", Variant::Original, "/a")).await;
+    harness.core(ready("A", Variant::Thumb, "/a-thumb")).await;
+    harness.core(ready("B", Variant::Original, "/b")).await;
+    harness
+        .core(ready("A", Variant::Original, "/a-again"))
+        .await;
+    sleep(HOUR).await;
+
+    let [(_, batch)] = <[_; 1]>::try_from(so_far(&mut batches)).expect("one batch");
+    let dto = |bare: &str, variant, path: &str| UiEvent::MediaReady {
+        msg: MsgRef {
+            server_id: server_id(1).to_string(),
+            session: "default".to_owned(),
+            msg_id: format!("false_15550001111@c.us_{bare}"),
+        },
+        variant,
+        path: path.to_owned(),
+        width: None,
+        height: None,
+    };
+    assert_eq!(
+        batch,
+        [
+            dto("A", MediaVariant::Original, "/a-again"),
+            dto("A", MediaVariant::Thumb, "/a-thumb"),
+            dto("B", MediaVariant::Original, "/b"),
+        ]
+    );
+}

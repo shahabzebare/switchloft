@@ -342,7 +342,11 @@ impl Harness {
             Arc::clone(&remote),
             Arc::clone(&clock),
         );
-        let inbox = Inbox::new(changes, sync.clone(), caps, remote, clock);
+        let media = crate::media::MediaLookup::new(
+            switchloft_media::cache::MediaCache::new(dir.0.join("cache")),
+            Arc::clone(&caps),
+        );
+        let inbox = Inbox::new(changes, sync.clone(), caps, remote, clock, media);
         Self {
             mock,
             store,

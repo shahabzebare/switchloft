@@ -16,9 +16,9 @@ use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
     AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, Cursor, Direction, ErrorCode,
-    InboxQuery, InitConfig, MessagePage, MsgRef, ServerDto, ServerPatchInput, SessionActionDto,
-    SessionDetailDto, SessionDto, SessionFilter, SessionRef, SettingDto, UiEvent, UiEventBatch,
-    UnreadSummaryDto,
+    InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessagePage, MsgRef, ServerDto,
+    ServerPatchInput, SessionActionDto, SessionDetailDto, SessionDto, SessionFilter, SessionRef,
+    SettingDto, UiEvent, UiEventBatch, UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -272,6 +272,17 @@ impl Core {
     pub(crate) async fn mark_read(&self, chat: ChatRef) -> Result<(), BridgeError> {
         let chat = convert::chat_ref(chat)?;
         Ok(self.app.mark_read(chat).await?)
+    }
+
+    pub(crate) async fn ensure_media(
+        &self,
+        msg: MsgRef,
+        variant: MediaVariant,
+    ) -> Result<MediaFileDto, BridgeError> {
+        let msg = convert::message_ref(msg)?;
+        let variant = convert::media_variant(variant);
+        let file = self.app.ensure_media(msg, variant).await?;
+        Ok(convert::media_file(file))
     }
 
     pub(crate) async fn get_settings(&self) -> Result<Vec<SettingDto>, BridgeError> {

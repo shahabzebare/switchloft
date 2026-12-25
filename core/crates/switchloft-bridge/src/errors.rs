@@ -13,6 +13,7 @@ use switchloft_core::StoreError;
 use switchloft_core::app::SettingError;
 use switchloft_core::caps::Reason;
 use switchloft_core::inbox::InboxError;
+use switchloft_core::media::MediaError;
 use switchloft_core::servers::{
     AddServerError, ApiError, NetworkKind, ProbeStep, ServersError, UpdateServerError,
 };
@@ -162,6 +163,12 @@ impl From<InboxError> for BridgeError {
             _ => ErrorCode::Internal,
         };
         Self::new(code, error)
+    }
+}
+
+impl From<MediaError> for BridgeError {
+    fn from(error: MediaError) -> Self {
+        Self::new(ErrorCode::Internal, error)
     }
 }
 

@@ -438,8 +438,29 @@ impl WahaClient {
         ApiError::Network { kind, trace_id }
     }
 
+    /// The server's base URL, as configured: no credentials, query or
+    /// fragment. Media URLs are resolved against it (spec M3-12, R5).
+    pub fn base_url(&self) -> &Url {
+        &self.inner.base_url
+    }
+
+    /// The HTTP client, for the file downloads (`files`).
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.inner.http
+    }
+
+    /// The key as its header value, when the client has one.
+    pub(crate) fn key_header(&self) -> Option<&HeaderValue> {
+        self.inner.key_header.as_ref()
+    }
+
+    /// The header the key goes in.
+    pub(crate) const fn key_header_name() -> &'static str {
+        API_KEY_HEADER
+    }
+
     /// The configured key, for masking echoes of it.
-    fn key(&self) -> Option<&str> {
+    pub(crate) fn key(&self) -> Option<&str> {
         self.inner.api_key.as_ref().map(ApiKey::expose)
     }
 

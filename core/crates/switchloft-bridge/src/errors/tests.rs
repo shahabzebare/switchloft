@@ -322,3 +322,49 @@ fn a_store_failure_inside_a_sync_call_keeps_its_cause() {
         assert_eq!(error, own);
     }
 }
+
+/// Spec M3-12, R8: every media error has its code. A failed download is the
+/// server's, but for a network that failed; its text never repeats the
+/// server's words or a link.
+#[test]
+fn every_media_error_has_its_code() {
+    use switchloft_core::caps::Reason;
+    use switchloft_core::media::MediaError;
+
+    let cases = vec![
+        (MediaError::NotCached, ErrorCode::NotCached),
+        (MediaError::NoMedia, ErrorCode::InvalidInput),
+        (MediaError::NoVariant, ErrorCode::InvalidInput),
+        (
+            MediaError::Unavailable(Reason::TierLimit),
+            ErrorCode::Unsupported,
+        ),
+        (MediaError::NotConnected, ErrorCode::Unreachable),
+        (MediaError::Failed, ErrorCode::Server),
+        (MediaError::BadLink, ErrorCode::Server),
+        (MediaError::TooLarge, ErrorCode::Internal),
+        (MediaError::Store(StoreError::WriterGone), ErrorCode::Store),
+    ];
+    for (error, code) in cases {
+        let what = format!("{error:?}");
+        assert_eq!(BridgeError::from(error).code, code, "{what}");
+    }
+    for (source, _) in api_errors() {
+        let code = match &source {
+            ApiError::Network {
+                kind: NetworkKind::Tls,
+                ..
+            } => ErrorCode::Tls,
+            ApiError::Network { .. } => ErrorCode::Unreachable,
+            ApiError::InvalidRequest { .. } => ErrorCode::Internal,
+            _ => ErrorCode::Server,
+        };
+        let trace_id = source.trace_id().map(str::to_owned);
+        let what = format!("{source:?}");
+        let error = BridgeError::from(MediaError::Api(source));
+        assert_eq!(error.code, code, "{what}");
+        assert_eq!(error.trace_id, trace_id, "{what}");
+        assert!(!error.message.contains("15550001111"), "{error:?}");
+        assert!(!error.message.contains("hunter2"), "{error:?}");
+    }
+}

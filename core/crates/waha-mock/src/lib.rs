@@ -280,6 +280,15 @@ impl MockHandle {
         self.state.faults.add(route_pattern, &fault)
     }
 
+    /// Gives the file `name` under `/api/files/` (what follows `/api/files/`
+    /// in its URL, such as `default/A.pdf`) `bytes` bytes: its name,
+    /// repeated, whatever its type (spec M3-12, AC5). Test infrastructure for
+    /// large media: the file is still created by an event or a
+    /// `downloadMedia=true` call as usual, and expires as usual.
+    pub fn set_file_size(&self, name: &str, bytes: usize) {
+        self.state.placeholder.set_size(name, bytes);
+    }
+
     /// Adds `GET /api/contacts/all` entries to a session, for tests that need
     /// many contacts. Each should have at least an `id`.
     ///
