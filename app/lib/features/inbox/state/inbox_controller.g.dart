@@ -65,7 +65,7 @@ final class InboxControllerProvider
   }
 }
 
-String _$inboxControllerHash() => r'a9c34b6663c1ea0149e9281b06b0833222c89840';
+String _$inboxControllerHash() => r'df9fa6009b009151121a74563b05f8d69132098f';
 
 /// The inbox's chat list (`inboxControllerProvider`; spec M3-09, R2, R5,
 /// R6, R8, R11).
