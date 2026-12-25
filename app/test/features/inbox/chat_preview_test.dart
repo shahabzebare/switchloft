@@ -1,4 +1,8 @@
-// What an inbox row shows of its last message (spec M3-09, R4).
+// What an inbox row shows of its last message (spec M3-09, R4). The
+// sender's name and the message's own text are first-strong isolates
+// (U+2068 … U+2069), so each keeps its direction and the line keeps the
+// UI's: "عمر خالد: Voice message" in English, "أنت: The new shelves" in
+// Arabic.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
@@ -7,6 +11,9 @@ import 'package:switchloft/features/inbox/ui/chat_preview.dart';
 
 final _en = lookupAppLocalizations(const Locale('en'));
 final _ar = lookupAppLocalizations(const Locale('ar'));
+
+/// [text] as a first-strong isolate.
+String _fsi(String text) => '\u2068$text\u2069';
 
 PreviewDto _preview(
   MessageKindDto kind, {
@@ -32,15 +39,21 @@ void main() {
   test('a text is its text, without an icon', () {
     expect(of(_preview(MessageKindDto.text, text: 'Hi there')), (
       icon: null,
-      text: 'Hi there',
+      text: _fsi('Hi there'),
     ));
   });
 
   test('"You: " goes before what the account sent', () {
     final own = _preview(MessageKindDto.text, text: 'On my way', fromMe: true);
-    expect(of(own).text, 'You: On my way');
-    expect(of(own, group: true).text, 'You: On my way');
-    expect(of(own, l10n: _ar).text, 'أنت: On my way');
+    expect(of(own).text, 'You: ${_fsi('On my way')}');
+    expect(of(own, group: true).text, 'You: ${_fsi('On my way')}');
+    expect(of(own, l10n: _ar).text, 'أنت: ${_fsi('On my way')}');
+    final arabic = _preview(
+      MessageKindDto.text,
+      text: 'صورة جميلة',
+      fromMe: true,
+    );
+    expect(of(arabic).text, 'You: ${_fsi('صورة جميلة')}');
   });
 
   test("the sender's name goes before others' messages in groups only", () {
@@ -49,10 +62,19 @@ void main() {
       text: 'Lunch after?',
       senderName: 'Alex Rivera',
     );
-    expect(of(theirs, group: true).text, 'Alex Rivera: Lunch after?');
-    expect(of(theirs).text, 'Lunch after?', reason: 'a direct chat');
+    expect(
+      of(theirs, group: true).text,
+      '${_fsi('Alex Rivera')}: ${_fsi('Lunch after?')}',
+    );
+    expect(of(theirs).text, _fsi('Lunch after?'), reason: 'a direct chat');
     final unnamed = _preview(MessageKindDto.text, text: 'Hi');
-    expect(of(unnamed, group: true).text, 'Hi', reason: 'no name known');
+    expect(of(unnamed, group: true).text, _fsi('Hi'), reason: 'no name known');
+    // The lead's screenshot: an Arabic sender in the English UI.
+    final voice = _preview(MessageKindDto.voice, senderName: 'عمر خالد');
+    expect(
+      of(voice, group: true).text,
+      '${_fsi('عمر خالد')}: ${_en.previewVoice}',
+    );
   });
 
   test('media has its icon, and its caption or the name of its kind', () {
@@ -84,7 +106,7 @@ void main() {
       ), reason: '$kind, an empty caption');
       expect(of(_preview(kind, text: 'The plan')), (
         icon: icon,
-        text: 'The plan',
+        text: _fsi('The plan'),
       ), reason: '$kind, a caption');
     }
     final photo = _preview(MessageKindDto.image, fromMe: true);
@@ -109,14 +131,14 @@ void main() {
     );
     expect(
       of(theirs, group: true).text,
-      _en.previewSender('Sam', _en.previewDeleted),
+      _en.previewSender(_fsi('Sam'), _en.previewDeleted),
     );
   });
 
   test("a system line and a message the app can't show have their texts", () {
     expect(of(_preview(MessageKindDto.system, text: 'Sam joined')), (
       icon: Icons.info_outline,
-      text: 'Sam joined',
+      text: _fsi('Sam joined'),
     ));
     expect(of(_preview(MessageKindDto.system)), (
       icon: Icons.info_outline,

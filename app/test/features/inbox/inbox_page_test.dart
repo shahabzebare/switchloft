@@ -45,6 +45,7 @@ Future<void> _pump(
   FakeCoreApi core, {
   bool spikes = false,
   InboxBannerBuilder? banner,
+  Locale locale = const Locale('en'),
 }) async {
   tester.view.physicalSize = kDefaultWindowSize;
   tester.view.devicePixelRatio = 1;
@@ -59,7 +60,7 @@ Future<void> _pump(
       ],
       child: MaterialApp(
         theme: switchloftTheme(Brightness.light),
-        locale: const Locale('en'),
+        locale: locale,
         localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: const Scaffold(body: InboxPage()),
@@ -180,6 +181,79 @@ void main() {
       expect(find.text(_en.inboxYesterday), findsOneWidget);
       expect(find.byIcon(Icons.alternate_email), findsNothing);
       expect(find.text('0'), findsNothing);
+    });
+  });
+
+  group("the preview line keeps the UI's direction (R4, RTL)", () {
+    /// The paragraph of [chat]'s preview line.
+    RichText line(WidgetTester tester, ChatRowDto chat, String text) =>
+        tester.widget<RichText>(
+          find.descendant(
+            of: _row(chat),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is RichText && widget.text.toPlainText() == text,
+            ),
+          ),
+        );
+
+    final group = fakeChat(
+      pk: 2,
+      kind: ChatKindDto.group,
+      displayName: 'Switchloft Team',
+      preview: const PreviewDto(
+        kind: MessageKindDto.voice,
+        fromMe: false,
+        senderName: 'عمر خالد',
+        revoked: false,
+      ),
+    );
+    final mine = fakeChat(
+      pk: 1,
+      displayName: 'Sam Carter',
+      preview: const PreviewDto(
+        kind: MessageKindDto.image,
+        text: 'The new shelves',
+        fromMe: true,
+        revoked: false,
+      ),
+    );
+
+    testWidgets('in English, an Arabic sender stays after the start', (
+      tester,
+    ) async {
+      await _pump(tester, FakeCoreApi(chats: [group, mine]));
+      final voice = line(
+        tester,
+        group,
+        '\u2068عمر خالد\u2069: ${_en.previewVoice}',
+      );
+      expect(voice.textDirection, TextDirection.ltr);
+      final own = line(tester, mine, 'You: \u2068The new shelves\u2069');
+      expect(own.textDirection, TextDirection.ltr);
+    });
+
+    testWidgets('in Arabic, "You:" stays at the start, on the right', (
+      tester,
+    ) async {
+      final ar = lookupAppLocalizations(const Locale('ar'));
+      await _pump(
+        tester,
+        FakeCoreApi(chats: [group, mine]),
+        locale: const Locale('ar'),
+      );
+      final own = line(
+        tester,
+        mine,
+        ar.previewYou('\u2068The new shelves\u2069'),
+      );
+      expect(own.textDirection, TextDirection.rtl);
+      final voice = line(
+        tester,
+        group,
+        ar.previewSender('\u2068عمر خالد\u2069', ar.previewVoice),
+      );
+      expect(voice.textDirection, TextDirection.rtl);
     });
   });
 
