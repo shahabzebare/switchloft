@@ -7,13 +7,11 @@ import '../../../core/widgets/empty_state.dart';
 import '../../../spikes/spike_flags.dart';
 import '../../../spikes/spikes_page.dart';
 
-/// The Inbox screen: a placeholder until the inbox lands (spec M1-17, R3;
-/// #72). Above its empty state, the wordmark and the tagline in the app's
-/// language, in the theme's fonts: Arabic has no font of its own, so
-/// Inter's fallback, Noto Sans Arabic, draws it.
-class InboxScreen extends ConsumerWidget {
+/// The Inbox screen (spec M3-09, R1). For now the placeholder of spec
+/// M1-17: the wordmark and the tagline above its empty state.
+class InboxPage extends ConsumerWidget {
   /// The screen.
-  const InboxScreen({super.key});
+  const InboxPage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

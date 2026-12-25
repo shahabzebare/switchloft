@@ -8,7 +8,7 @@ import 'package:switchloft/core/routing/router.dart';
 import 'package:switchloft/core/shell/app_shell.dart';
 import 'package:switchloft/core/shell/destinations.dart';
 import 'package:switchloft/core/widgets/empty_state.dart';
-import 'package:switchloft/features/inbox/ui/inbox_screen.dart';
+import 'package:switchloft/features/inbox/ui/inbox_page.dart';
 import 'package:switchloft/features/servers/ui/servers_screen.dart';
 import 'package:switchloft/features/sessions/ui/sessions_screen.dart';
 import 'package:switchloft/features/settings/state/locale.dart';
@@ -18,7 +18,7 @@ import '../../support/switchloft_app.dart';
 
 /// The screen of each destination.
 const _screens = {
-  AppDestination.inbox: InboxScreen,
+  AppDestination.inbox: InboxPage,
   AppDestination.sessions: SessionsScreen,
   AppDestination.servers: ServersScreen,
   AppDestination.settings: SettingsScreen,
@@ -50,14 +50,14 @@ void main() {
     final container = await pumpSwitchloft(tester);
     final router = container.read(routerProvider);
     expect(router.state.uri.path, '/inbox');
-    expect(find.byType(InboxScreen), findsOneWidget);
+    expect(find.byType(InboxPage), findsOneWidget);
 
     router.go(AppDestination.servers.path);
     await tester.pumpAndSettle();
     router.go('/');
     await tester.pumpAndSettle();
     expect(router.state.uri.path, '/inbox');
-    expect(find.byType(InboxScreen), findsOneWidget);
+    expect(find.byType(InboxPage), findsOneWidget);
   });
 
   testWidgets('the content sits in the shell, beside the rail (R1)', (
@@ -68,12 +68,12 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(AppShell),
-        matching: find.byType(InboxScreen),
+        matching: find.byType(InboxPage),
       ),
       findsOneWidget,
     );
     final rail = tester.getRect(find.byKey(const ValueKey('rail')));
-    final content = tester.getRect(find.byType(InboxScreen));
+    final content = tester.getRect(find.byType(InboxPage));
     expect(rail.width, 64);
     expect(rail.right, lessThanOrEqualTo(content.left));
   });
@@ -161,7 +161,11 @@ void main() {
 
   testWidgets('Shift+Tab from a screen with nothing to focus reaches the '
       'rail, from its end (R2)', (tester) async {
-    await pumpSwitchloft(tester);
+    final container = await pumpSwitchloft(tester);
+    // The inbox has chips and a list to focus since M3-09: the Sessions
+    // placeholder has nothing.
+    container.read(routerProvider).go(AppDestination.sessions.path);
+    await tester.pumpAndSettle();
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
@@ -188,8 +192,11 @@ void main() {
     tester,
   ) async {
     await pumpSwitchloft(tester);
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.pump();
+    // The inbox's chips and list come before the rail or after it (M3-09).
+    for (var i = 0; i < 20 && _focusedItem() == null; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
     final focused = _focusedItem()!;
     final button = tester.widget<IconButton>(
       find.descendant(of: _item(focused), matching: find.byType(IconButton)),
