@@ -80,6 +80,12 @@ impl Harness {
     }
 
     async fn start_with(config: MockConfig) -> Self {
+        Self::start_ending(config, SyncPhase::Live).await
+    }
+
+    /// [`Harness::start_with`], for a session whose first sync ends in
+    /// `end`, as `Unavailable` for one that can't read messages.
+    async fn start_ending(config: MockConfig, end: SyncPhase) -> Self {
         let dir = TempDir::new();
         let (app, mut core_events) = within(
             "the core starts",
@@ -111,12 +117,9 @@ impl Harness {
                 let event = core_events.recv().await.expect("the core runs");
                 connected |= matches!(&event, UiEvent::ServerChanged { server }
                     if server.state == Some(ServerState::Connected));
-                // A session that can't read messages, as NOWEB without its
-                // store, ends there.
                 live |= matches!(&event, UiEvent::SyncProgress {
-                    session: synced, chat: None,
-                    phase: SyncPhase::Live | SyncPhase::Unavailable(_), ..
-                } if *synced == session);
+                    session: synced, chat: None, phase, ..
+                } if *synced == session && *phase == end);
             }
         })
         .await;
@@ -1091,10 +1094,13 @@ fn fallback_asked(h: &Harness, bare: &str) -> bool {
 /// A mock on NOWEB, whose session has no store: it can't read messages
 /// (`Action::ChatsApi` is a definite no).
 async fn without_a_message_store() -> Harness {
-    let h = Harness::start_with(MockConfig {
-        engine: waha_mock::Engine::Noweb,
-        ..MockConfig::default()
-    })
+    let h = Harness::start_ending(
+        MockConfig {
+            engine: waha_mock::Engine::Noweb,
+            ..MockConfig::default()
+        },
+        SyncPhase::Unavailable(crate::sync::engine::Unavailable::NowebStore),
+    )
     .await;
     let (server, session) = h
         .app
@@ -1267,4 +1273,176 @@ async fn a_message_without_a_link_loads_through_the_fallback() {
         h.info("3EB0NULL01").await.map(|info| info.state),
         Some(MediaState::Ready)
     );
+}
+
+// ---- The fourth review: one predicate with sync, and dead links ----------------------
+
+/// Sets the session's stored config, as a refresh of the session list would.
+async fn set_session_config(h: &Harness, config: Value) {
+    use switchloft_store::repo::sessions as sessions_repo;
+
+    let key = h.session.clone();
+    h.app
+        .store()
+        .write(move |conn| {
+            let mut row = sessions_repo::get(conn, &key)?.expect("stored");
+            row.config_json = Some(config.to_string());
+            sessions_repo::upsert(conn, &row)
+        })
+        .await
+        .expect("stores");
+}
+
+/// Review 4, M1: media agrees with sync on what can't read messages. A GOWS
+/// session with `config.gows.storage.messages` off can't, which caps alone
+/// doesn't say: a message without a link is `Unavailable`, in the inbox and
+/// from `ensure_media`, and nothing asks for it.
+#[tokio::test]
+async fn with_gows_message_storage_off_a_message_without_a_link_is_unavailable() {
+    let mut h = Harness::start().await;
+    set_session_config(&h, json!({ "gows": { "storage": { "messages": false } } })).await;
+    let media = json!({ "url": null, "mimetype": "image/jpeg", "error": null });
+    h.emit_payload(h.payload("3EB0GOWS01", media));
+    assert_eq!(h.outcome("3EB0GOWS01").await, Outcome::Skipped);
+    let info = h.info("3EB0GOWS01").await.expect("media");
+    assert_eq!(info.state, MediaState::Unavailable);
+    let error = h
+        .app
+        .ensure_media(h.msg("3EB0GOWS01"), MediaVariant::Original)
+        .await
+        .expect_err("unavailable");
+    assert!(
+        matches!(error, MediaError::Unavailable(Reason::SessionConfig)),
+        "{error:?}"
+    );
+    assert!(
+        !fallback_asked(&h, "3EB0GOWS01"),
+        "{:?}",
+        h.asked_for("3EB0GOWS01")
+    );
+}
+
+/// Review 4, L3: an answer that isn't a definite no still asks for a new
+/// link: a server whose engine isn't known has `ChatsApi` Unknown, and no
+/// store setting says no.
+#[tokio::test]
+async fn an_unknown_answer_still_asks_for_a_new_link() {
+    use switchloft_store::repo::servers as servers_repo;
+
+    let mut h = Harness::start().await;
+    let server = h.server;
+    h.app
+        .store()
+        .write(move |conn| {
+            let mut row = servers_repo::get(conn, server)?.expect("stored");
+            row.engine = waha_types::Engine::Unknown;
+            servers_repo::update(conn, &row)
+        })
+        .await
+        .expect("stores");
+    let (facts, session) = h
+        .app
+        .servers()
+        .facts(h.session.clone())
+        .await
+        .expect("reads")
+        .expect("stored");
+    assert_eq!(
+        h.app
+            .servers()
+            .caps()
+            .can(&facts, Some(&session), crate::caps::Action::ChatsApi),
+        crate::caps::Capability::Unknown
+    );
+    let media = json!({ "url": null, "mimetype": "image/jpeg", "error": null });
+    h.emit_payload(h.payload("3EB0UNKN01", media));
+    assert_eq!(h.outcome("3EB0UNKN01").await, Outcome::Skipped);
+    assert_eq!(
+        h.info("3EB0UNKN01").await.map(|info| info.state),
+        Some(MediaState::NotDownloaded)
+    );
+    let url = h.file_url("3EB0UNKN01.jpeg");
+    let linked = json!({ "url": url, "mimetype": "image/jpeg", "error": null });
+    h.mock
+        .store_messages(SESSION, vec![h.payload("3EB0UNKN01", linked)])
+        .expect("stores");
+    within(
+        "ensure_media",
+        h.app
+            .ensure_media(h.msg("3EB0UNKN01"), MediaVariant::Original),
+    )
+    .await
+    .expect("through the fallback");
+    assert!(fallback_asked(&h, "3EB0UNKN01"));
+}
+
+/// Review 4, L3: on a session without a message store, a message with a
+/// link can still be downloaded: it isn't `Unavailable`.
+#[tokio::test]
+async fn without_a_message_store_a_message_with_a_link_is_not_downloaded() {
+    let mut h = without_a_message_store().await;
+    h.emit("3EB0NOWEB3", "video/mp4", "mp4");
+    assert_eq!(h.outcome("3EB0NOWEB3").await, Outcome::Skipped);
+    let info = h.info("3EB0NOWEB3").await.expect("media");
+    assert_eq!(info.state, MediaState::NotDownloaded);
+}
+
+/// Review 4, L5: on a session without a message store, a link that expired
+/// (404) is `Unavailable`, not `Failed`: there is no way to ask for a new
+/// one.
+#[tokio::test]
+async fn without_a_message_store_an_expired_link_is_unavailable() {
+    let mut h = without_a_message_store().await;
+    h.emit("3EB0NOWEB4", "video/mp4", "mp4");
+    assert_eq!(h.outcome("3EB0NOWEB4").await, Outcome::Skipped);
+    h.mock.advance_clock(Duration::from_secs(181));
+    let error = h
+        .app
+        .ensure_media(h.msg("3EB0NOWEB4"), MediaVariant::Original)
+        .await
+        .expect_err("the link expired");
+    assert!(
+        matches!(error, MediaError::Unavailable(Reason::SessionConfig)),
+        "{error:?}"
+    );
+    assert_ne!(
+        h.info("3EB0NOWEB4").await.map(|info| info.state),
+        Some(MediaState::Failed)
+    );
+    assert!(!fallback_asked(&h, "3EB0NOWEB4"));
+}
+
+/// Review 4, L4: a retry tries the payload's link again only after the
+/// fallback failed on the server's side: not after a file too large for the
+/// cache.
+#[tokio::test]
+async fn a_retry_tries_the_old_link_only_after_a_failure() {
+    let mut h = Harness::start().await;
+    h.emit("3EB0VID007", "video/mp4", "mp4");
+    assert_eq!(h.outcome("3EB0VID007").await, Outcome::Skipped);
+    h.mock
+        .fault("/api/files/{*path}", Fault::status(500))
+        .expect("the fault applies");
+    h.app
+        .ensure_media(h.msg("3EB0VID007"), MediaVariant::Original)
+        .await
+        .expect_err("the server failed");
+    // Too small a cache for the file.
+    h.app
+        .set_setting(CACHE_MAX_BYTES.to_owned(), json!(10))
+        .await
+        .expect("stores");
+    let before = h.asked_for("3EB0VID007").len();
+    let error = h
+        .app
+        .ensure_media(h.msg("3EB0VID007"), MediaVariant::Original)
+        .await
+        .expect_err("too large");
+    assert!(matches!(error, MediaError::TooLarge), "{error:?}");
+    let files: Vec<_> = h.asked_for("3EB0VID007")[before..]
+        .iter()
+        .filter(|(_, path, _, _)| path.starts_with("/api/files/"))
+        .cloned()
+        .collect();
+    assert_eq!(files.len(), 1, "the new link only: {files:?}");
 }

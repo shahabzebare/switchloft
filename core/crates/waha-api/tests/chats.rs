@@ -616,47 +616,116 @@ async fn merge_is_omitted_before_2026_3_1_and_when_the_version_is_unknown() {
 
 // ---- A message with its media (spec M3-12, review M1) --------------------------------
 
-/// A server that answers every request with `response`, for a client whose
-/// request timeout is `request` and that retries a `GET` once, at once.
-async fn answering_within(
-    response: ResponseTemplate,
-    request: Duration,
-) -> (MockServer, WahaClient) {
-    let server = MockServer::start().await;
-    Mock::given(any())
-        .respond_with(response)
-        .mount(&server)
-        .await;
-    let mut config = ClientConfig::new(Url::parse(&server.uri()).expect("mock URL parses"));
+/// A task that wakes every millisecond of the paused clock, until dropped:
+/// while a socket's readiness is on its way from the kernel, the runtime has
+/// nothing to do, and a paused clock would jump straight to the next
+/// timeout. With it, those jumps are 1 ms.
+struct FineSteps(tokio::task::JoinHandle<()>);
+
+impl Drop for FineSteps {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn fine_steps() -> FineSteps {
+    FineSteps(tokio::spawn(async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }))
+}
+
+/// A server on a raw socket, on a 127.0.0.1 literal, in the test's runtime:
+/// it takes one connection, reads the request's head, waits for `release`,
+/// then answers 200 with `body`. Returns its base URL.
+async fn holding_server(body: Value, release: tokio::sync::oneshot::Receiver<()>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("a connection");
+        let mut head = Vec::new();
+        let mut byte = [0; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).await.expect("reads") == 0 {
+                return;
+            }
+            head.push(byte[0]);
+        }
+        // Held for as long as the sender lives: for ever, when it's kept.
+        let _ = release.await;
+        let body = body.to_string();
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(answer.as_bytes()).await.expect("writes");
+        stream.flush().await.expect("flushes");
+        std::future::pending::<()>().await;
+    });
+    base
+}
+
+/// A client of `base` with the client's default request timeout (30 s),
+/// no retry, and a connect timeout past every timeout under test.
+fn paused_client(base: &str) -> WahaClient {
+    let mut config = ClientConfig::new(Url::parse(base).expect("a URL"));
     let lots = NonZeroU32::new(10_000).expect("non-zero");
     config.session_rate = RateLimit::new(lots, lots);
-    config.timeouts.request = request;
+    config.timeouts.connect = Duration::from_secs(300);
     config.retry = RetryPolicy {
         max_retries: 0,
         min_delay: Duration::ZERO,
     };
-    let client = WahaClient::new(config).expect("client builds");
-    (server, client)
+    WahaClient::new(config).expect("client builds")
 }
 
-/// Review M1: with `downloadMedia=true` WAHA downloads the file before it
-/// answers, so that call waits [`waha_api::MEDIA_MESSAGE_TIMEOUT`], past
-/// the client's request timeout. Without media, the client's holds.
-#[tokio::test]
+/// Review M1 (and H1, on a paused clock): with `downloadMedia=true` WAHA
+/// downloads the file before it answers, so that call waits past the
+/// client's 30 s request timeout, for [`waha_api::MEDIA_MESSAGE_TIMEOUT`].
+#[tokio::test(start_paused = true)]
 async fn a_message_with_its_media_waits_past_the_request_timeout() {
     assert_eq!(waha_api::MEDIA_MESSAGE_TIMEOUT, Duration::from_secs(600));
-    let slow = ResponseTemplate::new(200)
-        .set_body_json(message_json(Value::Null))
-        .set_delay(Duration::from_millis(500));
-    let (_server, client) = answering_within(slow, Duration::from_millis(200)).await;
-    client
-        .message("default", &chat(CHAT), &message_id(FULL_ID), true)
+    let _steps = fine_steps();
+    let (release, held) = tokio::sync::oneshot::channel();
+    let base = holding_server(message_json(Value::Null), held).await;
+    let client = paused_client(&base);
+    let call = tokio::spawn(async move {
+        client
+            .message("default", &chat(CHAT), &message_id(FULL_ID), true)
+            .await
+    });
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    assert!(!call.is_finished(), "it waits past the client's 30 s");
+    release.send(()).expect("the server waits");
+    let message = tokio::time::timeout(Duration::from_secs(3600), call)
         .await
-        .expect("it waits for the file");
-    let error = client
-        .message("default", &chat(CHAT), &message_id(FULL_ID), false)
-        .await
-        .expect_err("the client's timeout");
+        .expect("it answers")
+        .expect("the task ends");
+    message.expect("the message");
+}
+
+/// Review M1 (and H1): without media, the client's 30 s request timeout
+/// holds.
+#[tokio::test(start_paused = true)]
+async fn a_message_without_its_media_times_out_after_the_request_timeout() {
+    let _steps = fine_steps();
+    let (_release, held) = tokio::sync::oneshot::channel();
+    let base = holding_server(message_json(Value::Null), held).await;
+    let client = paused_client(&base);
+    let start = tokio::time::Instant::now();
+    let error = tokio::time::timeout(
+        Duration::from_secs(3600),
+        client.message("default", &chat(CHAT), &message_id(FULL_ID), false),
+    )
+    .await
+    .expect("the client's own timeout fires first")
+    .expect_err("the client's timeout");
+    let waited = start.elapsed();
     assert!(
         matches!(
             error,
@@ -666,6 +735,10 @@ async fn a_message_with_its_media_waits_past_the_request_timeout() {
             }
         ),
         "{error:?}"
+    );
+    assert!(
+        waited >= Duration::from_secs(30) && waited < Duration::from_secs(31),
+        "{waited:?}"
     );
 }
 
