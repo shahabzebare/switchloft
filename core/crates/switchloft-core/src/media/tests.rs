@@ -66,6 +66,8 @@ struct Harness {
     app: App,
     events: mpsc::UnboundedReceiver<UiEvent>,
     outcomes: broadcast::Receiver<(MessageRef, Outcome)>,
+    /// The outcomes read while waiting for another one.
+    seen: Vec<(MessageRef, Outcome)>,
     mock: MockHandle,
     server: ServerId,
     session: SessionKey,
@@ -128,6 +130,7 @@ impl Harness {
             app,
             events,
             outcomes,
+            seen: Vec::new(),
             mock,
             server: added.id,
             session,
@@ -176,15 +179,19 @@ impl Harness {
             .expect("emits");
     }
 
-    /// How the download of `bare` that nobody asked for ended.
+    /// How the download of `bare` that nobody asked for ended. Downloads
+    /// end in any order: the others' outcomes are kept for later.
     async fn outcome(&mut self, bare: &str) -> Outcome {
         let wanted = self.msg(bare);
-        let outcomes = &mut self.outcomes;
+        if let Some(at) = self.seen.iter().position(|(msg, _)| *msg == wanted) {
+            return self.seen.remove(at).1;
+        }
+        let (outcomes, seen) = (&mut self.outcomes, &mut self.seen);
         within(&format!("the outcome of {bare}"), async {
             loop {
                 match outcomes.recv().await {
                     Ok((msg, outcome)) if msg == wanted => return outcome,
-                    Ok(_) => {}
+                    Ok(other) => seen.push(other),
                     Err(error) => panic!("the outcomes: {error}"),
                 }
             }
@@ -263,7 +270,7 @@ impl Harness {
 
     /// The requests the mock got whose path names `bare`: method, path,
     /// query and status.
-    fn asked_for(&self, bare: &str) -> Vec<(String, String, Vec<(String, String)>, Option<u16>)> {
+    fn asked_for(&self, bare: &str) -> Vec<Asked> {
         self.mock
             .requests()
             .into_iter()
@@ -292,6 +299,9 @@ impl Harness {
         found
     }
 }
+
+/// A request: method, path, query and status.
+type Asked = (String, String, Vec<(String, String)>, Option<u16>);
 
 /// The `MediaReady` in `events`: path, width and height.
 fn ready_of(events: &[UiEvent]) -> (String, Option<u32>, Option<u32>) {
@@ -485,7 +495,7 @@ async fn identical_bytes_are_stored_once() {
 #[tokio::test]
 async fn the_least_recently_used_file_goes_under_a_small_cap() {
     let mut h = Harness::start().await;
-    // Each document is 48 bytes: two fit, three don't.
+    // Each document is 49 bytes: two fit, three don't.
     h.app
         .set_setting(CACHE_MAX_BYTES.to_owned(), json!(100))
         .await
@@ -494,14 +504,11 @@ async fn the_least_recently_used_file_goes_under_a_small_cap() {
     let mut paths = Vec::new();
     for bare in docs {
         h.emit(bare, "application/pdf", "pdf");
-        paths.push(ready_of(&h.ready(bare, MediaVariant::Original).await).0);
+        let path = ready_of(&h.ready(bare, MediaVariant::Original).await).0;
+        assert_eq!(std::fs::metadata(&path).expect("there").len(), 49);
+        paths.push(path);
         assert_eq!(h.outcome(bare).await, Outcome::Ready);
     }
-    let sizes: Vec<u64> = paths
-        .iter()
-        .map(|path| std::fs::metadata(path).expect("there").len())
-        .collect();
-    assert_eq!(sizes, [48, 48, 48]);
     // The third download evicted the first.
     let left: Vec<String> = h.rows().await.into_iter().map(|row| row.hash).collect();
     let mut hashes = Vec::new();

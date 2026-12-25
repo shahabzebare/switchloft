@@ -285,7 +285,8 @@ impl App {
             media_lookup.clone(),
             Arc::new(SystemClock),
             ingest.subscribe(),
-        );
+        )
+        .await;
         let remote: Arc<dyn Remote> = Arc::new(ServersRemote::new(servers.downgrade()));
         let sync = SyncEngine::start(
             changes.clone(),

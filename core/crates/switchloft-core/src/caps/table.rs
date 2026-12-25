@@ -275,7 +275,12 @@ pub(crate) static TABLE: &[Rule] = &[
     // Spec M3-12, design notes: "CORE servers older than 2026.6.1 may lack
     // media". Research apps §0 item 6: "Older servers can still report
     // `tier: "CORE"` and lack former Plus features."
-    Rule::new(Action::DownloadMedia, [Y, Y, Y, Y], None, None),
+    Rule::new(
+        Action::DownloadMedia,
+        [Y, Y, Y, Y],
+        None,
+        CORE_BEFORE_2026_6_1,
+    ),
 ];
 
 /// The rule for `action`. Tests check that every action has exactly one,

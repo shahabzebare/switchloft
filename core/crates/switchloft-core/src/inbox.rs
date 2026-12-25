@@ -33,7 +33,8 @@
 //!
 //! **Nothing secret** (R9): no key, no server URL and no media URL is in
 //! anything here. A message's payload is read for its media's type and name
-//! and its quote's sender only.
+//! and its quote's sender only. Its media's file, when the cache has it, is
+//! a local path (spec M3-12).
 //!
 //! **Privacy:** what passes through here is message text, names and phone
 //! numbers. Nothing of it is logged.
@@ -46,7 +47,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use serde_json::Value;
+use switchloft_media::cache::{ContentHash, Variant};
 use switchloft_store::repo::chats::{self, Chat, HeadCursor, InboxFilter, StoredChat};
+use switchloft_store::repo::media as media_repo;
 use switchloft_store::repo::messages::{self, Message, StoredMessage};
 use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases, reactions, servers, sessions, settings};
 use switchloft_store::{ReadConn, StoreError};
@@ -1130,6 +1133,8 @@ struct Names<'r, 'c> {
     conn: &'r ReadConn<'c>,
     /// What a message's media state is read from.
     media: &'r MediaLookup,
+    /// Whether each server can download media (spec M3-12).
+    downloads: HashMap<ServerId, bool>,
     accounts: HashMap<SessionKey, Option<Account>>,
     engines: HashMap<ServerId, Engine>,
     names: HashMap<(SessionKey, ChatId), Option<String>>,
@@ -1149,6 +1154,7 @@ impl<'r, 'c> Names<'r, 'c> {
         Self {
             conn,
             media,
+            downloads: HashMap::new(),
             accounts: HashMap::new(),
             engines: HashMap::new(),
             names: HashMap::new(),
@@ -1222,6 +1228,61 @@ impl<'r, 'c> Names<'r, 'c> {
         id.map(|id| self.person(session, id))
             .transpose()
             .map(|person| person.map(|person| person.display_name))
+    }
+
+    /// A message's media (R7; spec M3-12): its stored file when the cache
+    /// has it, else `Unavailable` when the server can't download media,
+    /// `Failed` when the server couldn't (its payload's `media.error`, or a
+    /// download that failed in this run), and `NotDownloaded` otherwise.
+    fn media_info(
+        &mut self,
+        session: &SessionKey,
+        id: &MessageId,
+        hash: Option<&str>,
+        media: Option<&WaMedia>,
+    ) -> Result<MediaInfo, StoreError> {
+        let mut info = media_info(media);
+        let row = hash
+            .map(|hash| media_repo::get(self.conn, hash))
+            .transpose()?
+            .flatten();
+        if let Some(row) = row {
+            let thumb = ContentHash::parse(&row.hash)
+                .map(|hash| self.media.cache.variant_path(&hash, Variant::Thumb))
+                // A read thread: the check may block.
+                .filter(|thumb| thumb.exists());
+            return Ok(MediaInfo {
+                mime: info.mime.or(row.mime),
+                size: row.bytes,
+                width: row.width,
+                height: row.height,
+                duration_ms: row.duration_ms,
+                state: MediaState::Ready,
+                path: row.path,
+                thumb_path: thumb.map(|thumb| thumb.to_string_lossy().into_owned()),
+                ..info
+            });
+        }
+        if !self.can_download(session.server)? {
+            info.state = MediaState::Unavailable;
+        } else if self.media.failed.contains(session, id) {
+            info.state = MediaState::Failed;
+        }
+        Ok(info)
+    }
+
+    /// Whether the server can download media. A server that isn't stored
+    /// can, as far as anything says.
+    fn can_download(&mut self, server: ServerId) -> Result<bool, StoreError> {
+        if let Some(can) = self.downloads.get(&server) {
+            return Ok(*can);
+        }
+        let can = match servers::get(self.conn, server)? {
+            Some(row) => self.media.can_download(&ServerFacts::of(&row)).is_ok(),
+            None => true,
+        };
+        self.downloads.insert(server, can);
+        Ok(can)
     }
 
     /// What the server runs.
@@ -1366,6 +1427,7 @@ impl<'r, 'c> Names<'r, 'c> {
             edited_at,
             revoked,
             raw_json,
+            media_hash,
             ..
         } = row.message;
         let from_me = id.from_me();
@@ -1395,7 +1457,12 @@ impl<'r, 'c> Names<'r, 'c> {
             None
         };
         let reactions = self.reactions(session, row.pk)?;
-        let media = has_media.then(|| media_info(payload.as_ref().and_then(|p| p.media.as_ref())));
+        let media = if has_media {
+            let media = payload.as_ref().and_then(|payload| payload.media.as_ref());
+            Some(self.media_info(session, &id, media_hash.as_deref(), media)?)
+        } else {
+            None
+        };
         Ok(MessageView {
             pk: row.pk,
             id,
@@ -1517,8 +1584,9 @@ struct Quote<'a> {
     reply: Option<&'a WaReplyTo>,
 }
 
-/// What a message's payload says of its media. The file itself waits for
-/// the media cache (#75).
+/// What a message's payload says of its media: its type and name, and
+/// `Failed` for its `media.error`. The file's own fields come from the cache
+/// (see `Names::media_info`).
 fn media_info(media: Option<&WaMedia>) -> MediaInfo {
     let failed = media
         .and_then(|media| media.error.as_ref())
