@@ -701,27 +701,42 @@ async fn a_batch_has_the_newest_media_ready_of_each_file() {
 
 /// A chat of `server`'s `default` session.
 fn chat_key(server: u64, id: &str) -> switchloft_core::events::ChatRef {
+    chat_key_in(server, "default", id)
+}
+
+/// A chat of `server`'s session `session`.
+fn chat_key_in(server: u64, session: &str, id: &str) -> switchloft_core::events::ChatRef {
     switchloft_core::events::ChatRef {
-        session: session_key(server, "default"),
+        session: session_key(server, session),
         chat_id: id.parse().expect("a chat id"),
     }
 }
 
 /// Its DTO.
 fn chat_ref(server: u64, id: &str) -> crate::dto::ChatRef {
+    chat_ref_in(server, "default", id)
+}
+
+/// Its DTO, of `server`'s session `session`.
+fn chat_ref_in(server: u64, session: &str, id: &str) -> crate::dto::ChatRef {
     crate::dto::ChatRef {
         server_id: server_id(server).to_string(),
-        session: "default".to_owned(),
+        session: session.to_owned(),
         chat_id: id.to_owned(),
     }
 }
 
 /// The core's upsert of one chat, at `last_ts`, with the row id `pk`.
 fn chat_upsert(server: u64, id: &str, pk: i64, last_ts: i64) -> CoreEvent {
+    chat_upsert_in(server, "default", id, pk, last_ts)
+}
+
+/// The core's upsert of one chat of `server`'s session `session`.
+fn chat_upsert_in(server: u64, session: &str, id: &str, pk: i64, last_ts: i64) -> CoreEvent {
     use switchloft_core::events::{Chat, StoredChat};
     use switchloft_core::inbox::ChatPk;
 
-    let chat = chat_key(server, id);
+    let chat = chat_key_in(server, session, id);
     CoreEvent::ChatsUpsert {
         chats: vec![StoredChat {
             pk: ChatPk::new(pk),
@@ -752,8 +767,13 @@ fn chat_removed(server: u64, id: &str, merged_into: Option<&str>) -> CoreEvent {
 }
 
 fn changed_dto(server: u64, id: &str, pk: i64, last_ts: i64) -> UiEvent {
+    changed_dto_in(server, "default", id, pk, last_ts)
+}
+
+/// The DTO of a change of a chat of `server`'s session `session`.
+fn changed_dto_in(server: u64, session: &str, id: &str, pk: i64, last_ts: i64) -> UiEvent {
     UiEvent::ChatChanged {
-        chat: chat_ref(server, id),
+        chat: chat_ref_in(server, session, id),
         last_ts,
         pk,
     }
@@ -875,5 +895,32 @@ async fn a_chat_that_came_back_stays_when_another_server_goes() {
     assert_eq!(
         so_far(&mut batches),
         [(16, vec![removed_dto(1, a, None), changed_dto(1, a, 9, 500)])]
+    );
+}
+
+/// Review L2: a chat is its server's, its session's and its id's. The same
+/// id in two sessions, or on two servers, is two chats: one `ChatChanged`
+/// each, the newest.
+#[tokio::test(start_paused = true)]
+async fn the_same_chat_id_in_two_sessions_or_on_two_servers_is_two_chats() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let a = "15550001111@c.us";
+    harness.core(chat_upsert_in(1, "default", a, 1, 100)).await;
+    harness.core(chat_upsert_in(1, "work", a, 2, 101)).await;
+    harness.core(chat_upsert_in(2, "default", a, 3, 102)).await;
+    harness.core(chat_upsert_in(1, "default", a, 1, 103)).await;
+    harness.core(chat_upsert_in(1, "work", a, 2, 104)).await;
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(
+            16,
+            vec![
+                changed_dto_in(1, "default", a, 1, 103),
+                changed_dto_in(1, "work", a, 2, 104),
+                changed_dto_in(2, "default", a, 3, 102),
+            ]
+        )]
     );
 }

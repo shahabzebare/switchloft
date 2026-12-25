@@ -1732,7 +1732,14 @@ mod tests {
             vec![world.apart.clone()],
             vec![elsewhere],
         ];
+        // Every other stored chat and one that isn't stored: the inbox's
+        // pages without the chats not asked for (review L3).
+        let mut every_other: Vec<(SessionKey, ChatId)> =
+            world.chats.iter().step_by(2).cloned().collect();
+        every_other.push((world.work.clone(), support::chat_id("15559999998")));
         let mut listed_some = 0;
+        // Filters whose list has chats both in and out of `every_other`.
+        let mut parted = 0;
         for sessions in &session_sets {
             for unread_only in [false, true] {
                 for groups_only in [false, true] {
@@ -1749,12 +1756,28 @@ mod tests {
                             let got =
                                 inbox_chats(&ReadConn::new(&conn), &filter, &asked).expect("reads");
                             assert_eq!(got, expected, "{filter:?}");
+                            let part = inbox_chats(&ReadConn::new(&conn), &filter, &every_other)
+                                .expect("reads");
+                            let in_some: Vec<StoredChat> = expected
+                                .iter()
+                                .filter(|row| {
+                                    every_other.contains(&(
+                                        row.chat.session.clone(),
+                                        row.chat.chat_id.clone(),
+                                    ))
+                                })
+                                .cloned()
+                                .collect();
+                            assert_eq!(part, in_some, "every other chat: {filter:?}");
+                            parted +=
+                                usize::from(!in_some.is_empty() && in_some.len() < expected.len());
                             listed_some += usize::from(!expected.is_empty());
                         }
                     }
                 }
             }
         }
+        assert!(parted > 0, "the subset leaves out some listed chats");
         assert!(
             listed_some > 20,
             "the world lists something for most filters"
