@@ -308,6 +308,9 @@ struct Inner {
     /// How many download tasks the listener started.
     #[cfg(test)]
     eager_tasks: std::sync::atomic::AtomicUsize,
+    /// How many thumbnails and previews were made.
+    #[cfg(test)]
+    variants_made: std::sync::atomic::AtomicUsize,
     /// What the next eviction waits for once it has picked what to evict.
     #[cfg(test)]
     evict_hold: Mutex<
@@ -415,6 +418,8 @@ impl Media {
             #[cfg(test)]
             eager_tasks: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
+            variants_made: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
             evict_hold: Mutex::default(),
         });
         let listener = tokio::spawn(listen(Arc::downgrade(&inner), ingested).in_current_span());
@@ -453,6 +458,14 @@ impl Media {
     pub(crate) fn eager_tasks(&self) -> usize {
         self.inner
             .eager_tasks
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many thumbnails and previews were made so far.
+    #[cfg(test)]
+    pub(crate) fn variants_made(&self) -> usize {
+        self.inner
+            .variants_made
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -1173,6 +1186,9 @@ impl Inner {
                 )))
             })?
             .map_err(MediaError::Thumb)?;
+        #[cfg(test)]
+        self.variants_made
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.lookup
             .cache
             .place_variant(&temp, &here.hash, variant)

@@ -189,6 +189,46 @@ fn an_image_past_the_size_limit_is_not_decoded() {
     make(&at_the_limit, &dir.file("limit-thumb"), Variant::Thumb).expect("decodes");
 }
 
+/// Review N1: the budget counts the 8-bit copy too. A 16384² grayscale
+/// image is 256 MiB decoded and 768 MiB more as RGB, so it is never
+/// decoded; an RGB photo needs no copy.
+#[test]
+fn a_decode_counts_its_8_bit_copy() {
+    use image::ColorType;
+
+    const MIB: u64 = 1024 * 1024;
+    assert_eq!(MAX_DECODE_BYTES, 128 * MIB);
+    assert_eq!(decode_bytes(16_384, 16_384, ColorType::L8), 1024 * MIB);
+    assert_eq!(decode_bytes(4096, 3072, ColorType::Rgb8), 4096 * 3072 * 3);
+    assert_eq!(decode_bytes(10, 10, ColorType::Rgba8), 400);
+    assert_eq!(decode_bytes(10, 10, ColorType::La8), 200 + 400);
+    assert_eq!(decode_bytes(10, 10, ColorType::Rgb16), 600 + 300);
+    assert!(decode_bytes(16_384, 16_384, ColorType::L8) > MAX_DECODE_BYTES);
+    assert!(decode_bytes(4096, 4096, ColorType::Rgb8) <= MAX_DECODE_BYTES);
+    assert!(decode_bytes(8192, 8192, ColorType::Rgba8) > MAX_DECODE_BYTES);
+}
+
+/// A grayscale image is copied to 8-bit RGB for its JPEG variant.
+#[test]
+fn a_grayscale_image_gets_a_jpeg_thumb() {
+    let dir = TempDir::new();
+    let source = dir.file("gray");
+    let image = image::GrayImage::from_fn(100, 40, |x, _| image::Luma([(x % 256) as u8]));
+    DynamicImage::ImageLuma8(image)
+        .save_with_format(&source, ImageFormat::Png)
+        .expect("writes the image");
+    let made = make(&source, &dir.file("gray-thumb"), Variant::Thumb).expect("makes");
+    assert_eq!(
+        (made.width, made.height, made.format),
+        (100, 40, Format::Jpeg)
+    );
+    let (format, image) = read(&dir.file("gray-thumb"));
+    assert_eq!(
+        (format, image.width(), image.height()),
+        (ImageFormat::Jpeg, 32, 13)
+    );
+}
+
 #[test]
 fn the_edges_are_32_and_480() {
     assert_eq!(edge(Variant::Thumb), THUMB_EDGE);

@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
-use image::{DynamicImage, ImageEncoder, ImageReader, Limits, RgbImage, RgbaImage};
+use image::{ColorType, DynamicImage, ImageEncoder, ImageReader, Limits, RgbImage, RgbaImage};
 
 use crate::cache::Variant;
 
@@ -36,8 +36,17 @@ pub const JPEG_QUALITY: u8 = 80;
 /// The longest side, in pixels, of an image that is decoded for a variant.
 pub const MAX_SIDE: u32 = 16_384;
 
-/// The most memory one decode may take, in bytes.
+/// The most memory one variant's decode may take, in bytes: the decoded
+/// image and its 8-bit copy together.
 pub const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The bytes a variant's decode of an image of this size and color takes:
+/// the decoded image, plus its 8-bit RGB (or RGBA, with alpha) copy when it
+/// isn't that already.
+pub fn decode_bytes(width: u32, height: u32, color: ColorType) -> u64 {
+    let _ = (width, height, color);
+    0
+}
 
 /// What a variant's file is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

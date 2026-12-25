@@ -857,6 +857,7 @@ async fn messages_with_the_same_bytes_share_one_thumb_made_once() {
         3,
         "the original, its thumb and preview"
     );
+    assert_eq!(h.app.media().variants_made(), 2, "each was made once");
 }
 
 /// Review M2: a file that `ensure_media` uses while an eviction has picked
