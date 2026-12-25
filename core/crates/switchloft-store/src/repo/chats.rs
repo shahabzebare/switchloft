@@ -301,8 +301,8 @@ pub(crate) const INBOX_SESSION_CHAT: &str = concat!(
 /// Whether the inbox can list a chat of this id (spec M3-08, R2): status
 /// updates and channels it never lists, whatever its filter. The same rule
 /// as the inbox's SQL, by the stored `kind`.
-pub fn listed_in_inbox(_chat_id: &ChatId) -> bool {
-    true
+pub fn listed_in_inbox(chat_id: &ChatId) -> bool {
+    !matches!(kind(chat_id), "status" | "newsletter")
 }
 
 /// The stored `kind` for a chat id.
@@ -849,11 +849,47 @@ pub fn inbox(
 /// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
 /// error.
 pub fn inbox_chats(
-    _conn: &ReadConn<'_>,
-    _filter: &InboxFilter,
-    _chats: &[(SessionKey, ChatId)],
+    conn: &ReadConn<'_>,
+    filter: &InboxFilter,
+    chats: &[(SessionKey, ChatId)],
 ) -> Result<Vec<StoredChat>, StoreError> {
-    Ok(Vec::new())
+    let InboxFilter {
+        sessions,
+        unread_only,
+        groups_only,
+        label_id,
+        archived,
+    } = filter;
+    let mut rows = Vec::new();
+    for (session, chat_id) in chats {
+        // The inbox's own choice of query for this chat's session.
+        let sql = if sessions.is_empty() {
+            INBOX_ALL_CHAT
+        } else if sessions.contains(session) {
+            INBOX_SESSION_CHAT
+        } else {
+            continue;
+        };
+        rows.extend(query(
+            conn,
+            sql,
+            rusqlite::params![
+                i64::MAX,
+                i64::MAX,
+                archived,
+                unread_only,
+                groups_only,
+                label_id,
+                1,
+                session.server.to_string(),
+                session.name,
+                chat_id.to_string()
+            ],
+        )?);
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse((row.chat.last_ts, row.pk)));
+    rows.dedup_by_key(|row| row.pk);
+    Ok(rows)
 }
 
 /// Runs a chat query and decodes its rows.

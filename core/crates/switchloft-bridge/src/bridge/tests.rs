@@ -1137,30 +1137,23 @@ async fn no_inbox_or_thread_dto_holds_the_key_or_a_server_url() {
     }
 }
 
+/// Whether `event` is a `ChatChanged`.
+fn is_chat_changed(event: &UiEvent) -> bool {
+    matches!(event, UiEvent::ChatChanged { .. })
+}
+
 /// Spec M3-09, R11 (AC7): the chats the first sync stores reach Dart as
 /// `ChatChanged`, with their numbers, and `chat_rows` reads their rows:
-/// what the inbox lists, in its order, whatever order they are asked in.
-/// More than 200 chats, or a chat that isn't one, is `InvalidInput`.
+/// what the inbox lists, in its order, whatever order they are asked in. The
+/// first sync goes on meanwhile, so the rows are compared with an inbox that
+/// two reads around them agree on.
 #[tokio::test]
 async fn synced_chats_are_told_and_chat_rows_reads_them() {
     let mock = mock().await;
     let dir = TempDir::new();
     let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
     let core = bridge.core().expect("runs");
-    let told = stream
-        .until("a changed chat", |event| {
-            matches!(event, UiEvent::ChatChanged { .. })
-        })
-        .await;
-    let Some(UiEvent::ChatChanged {
-        chat: changed, pk, ..
-    }) = told
-        .into_iter()
-        .find(|event| matches!(event, UiEvent::ChatChanged { .. }))
-    else {
-        unreachable!("until stops at one");
-    };
-    assert_eq!(changed.server_id, session.server_id);
+    let mut told = stream.until("a changed chat", is_chat_changed).await;
 
     let query = InboxQuery {
         sessions: vec![session.clone()],
@@ -1171,39 +1164,88 @@ async fn synced_chats_are_told_and_chat_rows_reads_them() {
         cursor: None,
         limit: 200,
     };
-    let page = within("an inbox page", core.inbox(query.clone()))
-        .await
-        .expect("a page");
-    let row = page.items.iter().find(|row| row.chat == changed);
-    assert_eq!(
-        row.map(|row| row.pk),
-        Some(pk),
-        "the told number is its row's"
-    );
-    let mut asked: Vec<ChatRef> = page.items.iter().map(|row| row.chat.clone()).collect();
-    asked.reverse();
-    let rows = within("the rows", core.chat_rows(query.clone(), asked))
-        .await
-        .expect("rows");
+    let (page, rows) = within("an inbox that holds still", async {
+        loop {
+            let before = core.inbox(query.clone()).await.expect("a page");
+            let mut asked: Vec<ChatRef> = before.items.iter().map(|row| row.chat.clone()).collect();
+            asked.reverse();
+            let rows = core.chat_rows(query.clone(), asked).await.expect("rows");
+            let after = core.inbox(query.clone()).await.expect("a page");
+            if before == after {
+                return (after, rows);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(!page.items.is_empty());
     assert_eq!(rows, page.items);
 
-    let many: Vec<ChatRef> = (0..201)
-        .map(|n| ChatRef {
-            chat_id: format!("5555557{n:04}@c.us"),
-            ..changed.clone()
-        })
-        .collect();
+    // Each chat told and still listed has the told number. A chat can go
+    // after it was told, as the mock's LID chat merges into its phone chat.
+    loop {
+        let numbers: Vec<(i64, i64)> = told
+            .iter()
+            .filter_map(|event| match event {
+                UiEvent::ChatChanged { chat, pk, .. } => page
+                    .items
+                    .iter()
+                    .find(|row| row.chat == *chat)
+                    .map(|row| (row.pk, *pk)),
+                _ => None,
+            })
+            .collect();
+        if !numbers.is_empty() {
+            assert!(numbers.iter().all(|(row, told)| row == told), "{numbers:?}");
+            break;
+        }
+        told.extend(stream.until("a listed chat", is_chat_changed).await);
+    }
+}
+
+/// Spec M3-09, R11: `chat_rows` ignores the query's cursor, even one that
+/// isn't one, and refuses more than 200 chats before it reads any of them.
+/// A chat that isn't one is `InvalidInput`.
+#[tokio::test]
+async fn chat_rows_ignores_the_cursor_and_counts_first() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, _stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let query = InboxQuery {
+        sessions: Vec::new(),
+        unread_only: false,
+        groups_only: false,
+        label_id: None,
+        archived: false,
+        cursor: None,
+        limit: 200,
+    };
+    let chat = |chat_id: &str| ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: chat_id.to_owned(),
+    };
+    let asked = vec![chat("15550009999@c.us")];
+    let stale = InboxQuery {
+        cursor: Some(Cursor {
+            value: "c0:garbage".to_owned(),
+        }),
+        limit: 1,
+        ..query.clone()
+    };
+    let rows = core.chat_rows(stale, asked.clone()).await;
+    assert_eq!(rows.expect("the cursor doesn't count"), Vec::new());
+
+    let many: Vec<ChatRef> = (0..201).map(|_| chat("not a chat")).collect();
     let error = core
         .chat_rows(query.clone(), many)
         .await
         .expect_err("too many");
     assert_eq!(error.code, ErrorCode::InvalidInput);
-    let garbage = ChatRef {
-        chat_id: "not a chat".to_owned(),
-        ..changed
-    };
+    assert!(error.message.contains("200"), "{error:?}");
     let error = core
-        .chat_rows(query, vec![garbage])
+        .chat_rows(query, vec![chat("not a chat")])
         .await
         .expect_err("not a chat");
     assert_eq!(error.code, ErrorCode::InvalidInput);

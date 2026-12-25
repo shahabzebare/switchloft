@@ -865,6 +865,8 @@ async fn chat_rows_lists_exactly_what_the_inbox_lists() {
             (true, true, false),
             (false, true, true),
         ] {
+            // Nothing stores labels before #140, so a label lists nothing
+            // here: the store's own test covers labels.
             for label_id in [None, Some("1".to_owned())] {
                 let query = InboxQuery {
                     sessions: sessions.clone(),

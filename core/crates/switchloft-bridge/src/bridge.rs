@@ -9,6 +9,7 @@ mod tests;
 use std::path::PathBuf;
 
 use switchloft_core::app::{App, Keys, WindowState};
+use switchloft_core::inbox::{InboxError, MAX_INBOX_LIMIT};
 use switchloft_core::servers::{AddServer, ServerPatch};
 use tokio::sync::OnceCell;
 
@@ -240,10 +241,24 @@ impl Core {
 
     pub(crate) async fn chat_rows(
         &self,
-        _query: InboxQuery,
-        _chats: Vec<ChatRef>,
+        query: InboxQuery,
+        chats: Vec<ChatRef>,
     ) -> Result<Vec<ChatRowDto>, BridgeError> {
-        Ok(Vec::new())
+        // Counted before any is read: more is refused anyway.
+        if chats.len() > usize::try_from(MAX_INBOX_LIMIT).unwrap_or(usize::MAX) {
+            return Err(InboxError::TooManyChats.into());
+        }
+        // Its cursor doesn't count, so one that is stale is no error.
+        let query = convert::inbox_query(InboxQuery {
+            cursor: None,
+            ..query
+        })?;
+        let chats = chats
+            .into_iter()
+            .map(convert::chat_ref)
+            .collect::<Result<_, _>>()?;
+        let rows = self.app.chat_rows(query, chats).await?;
+        Ok(rows.into_iter().map(convert::chat_row).collect())
     }
 
     pub(crate) async fn messages(

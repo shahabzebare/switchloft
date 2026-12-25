@@ -22,6 +22,7 @@ use tokio::sync::{RwLock, mpsc, oneshot};
 use tracing::Instrument;
 use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
 
+/// A stored chat, as [`UiEvent::ChatsUpsert`] has it, and its row.
 pub use switchloft_store::repo::chats::{Chat, StoredChat};
 pub use switchloft_store::repo::messages::StoredMessage;
 pub use switchloft_store::repo::reactions::Reaction;

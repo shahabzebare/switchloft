@@ -1233,12 +1233,18 @@ pub struct UiEventBatch {
     /// Mostly one event for each thing that changed. A session that went and
     /// came back has its `SessionRemoved` first, then its `SessionUpsert`. One
     /// that also went again may have `SessionRemoved` twice: a removal of a
-    /// session that is gone already changes nothing.
+    /// session that is gone already changes nothing. A chat is the same, with
+    /// `ChatRemoved` and `ChatChanged` (spec M3-09, R11).
+    ///
+    /// Each thing keeps the place where it first changed, so a chat's
+    /// `ChatChanged` can come before a `SessionRemoved` of its session in
+    /// the same batch: a row read for it after that removal is dropped with
+    /// its session.
     pub events: Vec<UiEvent>,
 }
 
 /// One change. Each event has everything there is to know about its thing, so
-/// the last one is enough, but for a `SessionRemoved`: see
+/// the last one is enough, but for a `SessionRemoved` or a `ChatRemoved`: see
 /// [`UiEventBatch::events`].
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]

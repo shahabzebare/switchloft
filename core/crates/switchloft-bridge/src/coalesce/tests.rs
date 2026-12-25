@@ -857,3 +857,23 @@ async fn a_removed_servers_chats_are_dropped() {
         [(16, vec![changed_dto(2, a, 2, 401)])]
     );
 }
+
+/// Spec M3-09, R11: removing another server puts what waits through the
+/// rules again, and a chat that came back stays after its removal.
+#[tokio::test(start_paused = true)]
+async fn a_chat_that_came_back_stays_when_another_server_goes() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let a = "100000000000001@lid";
+    harness.core(chat_removed(1, a, None)).await;
+    harness.core(chat_upsert(1, a, 9, 500)).await;
+    harness
+        .events
+        .server_removed(server_id(2).to_string())
+        .await;
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(16, vec![removed_dto(1, a, None), changed_dto(1, a, 9, 500)])]
+    );
+}

@@ -79,6 +79,17 @@ pub(crate) fn chat_ref(chat: ChatRef) -> Result<core::ChatRef, BridgeError> {
     })
 }
 
+/// The DTO of a chat.
+fn chat_ref_dto(chat: core::ChatRef) -> ChatRef {
+    let core::ChatRef { session, chat_id } = chat;
+    let SessionRef { server_id, name } = session_ref(session);
+    ChatRef {
+        server_id,
+        session: name,
+        chat_id: chat_id.to_string(),
+    }
+}
+
 // ---- The inbox and its threads (spec M3-08) -------------------------------------
 
 /// What an inbox cursor starts with: its list, and the version of its text.
@@ -269,10 +280,11 @@ pub(crate) fn chat_page(page: inbox::ChatPage) -> ChatPage {
     }
 }
 
-fn chat_row(row: ChatRow) -> ChatRowDto {
+/// An inbox row, with its session's name.
+pub(crate) fn chat_row(row: ChatRow) -> ChatRowDto {
     let ChatRow {
         chat,
-        pk: _,
+        pk,
         kind,
         display_name,
         avatar_path,
@@ -284,19 +296,14 @@ fn chat_row(row: ChatRow) -> ChatRowDto {
         archived,
         muted,
     } = row;
-    let core::ChatRef { session, chat_id } = chat;
-    let SessionRef { server_id, name } = session_ref(session);
+    let chat = chat_ref_dto(chat);
     ChatRowDto {
-        chat: ChatRef {
-            server_id,
-            session: name.clone(),
-            chat_id: chat_id.to_string(),
-        },
-        pk: 0,
+        session_name: chat.session.clone(),
+        chat,
+        pk: pk.get(),
         kind: chat_kind(kind),
         display_name,
         avatar_path,
-        session_name: name,
         session_color,
         last_ts,
         preview: preview.map(self::preview),
@@ -551,9 +558,26 @@ pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
             status_at,
         },
         core::UiEvent::SessionRemoved { session } => UiEvent::SessionRemoved(session_ref(session)),
-        core::UiEvent::ChatsUpsert { .. } | core::UiEvent::ChatRemoved { .. } => {
-            return Vec::new();
+        // Only where each chat goes: Dart reads the rows it shows with
+        // `chat_rows`, whose name, colour and preview need the store.
+        core::UiEvent::ChatsUpsert { chats } => {
+            return chats
+                .into_iter()
+                .filter(|stored| inbox::listed_in_inbox(&stored.chat.chat_id))
+                .map(|stored| UiEvent::ChatChanged {
+                    chat: chat_ref_dto(core::ChatRef {
+                        session: stored.chat.session,
+                        chat_id: stored.chat.chat_id,
+                    }),
+                    last_ts: stored.chat.last_ts,
+                    pk: stored.pk.get(),
+                })
+                .collect();
         }
+        core::UiEvent::ChatRemoved { chat, merged_into } => UiEvent::ChatRemoved {
+            chat: chat_ref_dto(chat),
+            merged_into: merged_into.map(chat_ref_dto),
+        },
         // Dart reads messages with `messages` (#71), whose DTOs need the
         // store: a message's sender and quote. Their events come with the
         // thread that keeps its list up to date (#73), and so do a message's
