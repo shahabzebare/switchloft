@@ -7,6 +7,9 @@
 // - `selection_report`: into docs/spikes/P0-12-selection.md, between the
 //   selection-results markers;
 // - `screenshots`: PNGs into app/build/spike-screenshots/;
+// - `inbox_frame_report`: the inbox's frame timings (spec M3-09, AC5),
+//   printed and written to app/build/inbox-perf/frame-report.md, for the
+//   pull request;
 // - `recordings`: frames with their times, made into GIFs in
 //   app/build/spike-recordings/ with ffmpeg.
 import 'dart:convert';
@@ -42,6 +45,9 @@ Future<void> main() => integrationDriver(
     }
     if (data['frame_report'] case final String table) {
       await _writeReport(table, data);
+    }
+    if (data['inbox_frame_report'] case final String table) {
+      await _writeInboxReport(table, data);
     }
     if (data['jump_report'] case final String table) {
       await _writeJumpReport(table, data);
@@ -171,6 +177,35 @@ Future<void> _writeSelectionReport(
 }
 
 String _today() => DateTime.now().toUtc().toIso8601String().substring(0, 10);
+
+/// The inbox's frame timings (spec M3-09, AC5): on stdout, and into
+/// build/inbox-perf/frame-report.md, with the machine and display it ran on.
+Future<void> _writeInboxReport(String table, Map<String, dynamic> data) async {
+  final host = await _host();
+  final rate = (data['refresh_rate'] as num).round();
+  final text = [
+    '- Machine: ${host.machine}',
+    '- OS: ${host.os}',
+    '- Display refresh rate: $rate Hz',
+    '- Window: ${data['window']}',
+    '- Build: profile (`just inbox-perf`), commit ${host.commit}, ${_today()}',
+    '- Run: ${data['chats']} chats on a FakeCoreApi, ${data['pages']} pages '
+        'of 50, from the top to the end and back, moving '
+        '${(6000 / rate).round()} px every frame (6,000 px/s at $rate Hz), '
+        '${data['seconds']} s',
+    '- Frames drawn: '
+        '${(data['frames_per_second'] as num).toStringAsFixed(1)} per second',
+    '',
+    table,
+    '',
+  ].join('\n');
+  final file = File('build/inbox-perf/frame-report.md')
+    ..createSync(recursive: true)
+    ..writeAsStringSync(text);
+  stdout
+    ..writeln(text)
+    ..writeln('Wrote the inbox frame timings to ${file.absolute.path}');
+}
 
 Future<void> _writeJumpReport(String table, Map<String, dynamic> data) async {
   final host = await _host();
