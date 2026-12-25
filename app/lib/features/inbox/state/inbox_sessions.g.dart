@@ -53,7 +53,7 @@ final class InboxSessionsProvider
   }
 }
 
-String _$inboxSessionsHash() => r'21c4f3c9c623f74a159f78f8c7952bc4913b4995';
+String _$inboxSessionsHash() => r'c3e44a788fddffd3c3f10f3ad7357b66bb48d63e';
 
 /// The sessions the inbox has a chip for (spec M3-09, R5): every session
 /// of every server, in the core's order, kept up to date by the session
