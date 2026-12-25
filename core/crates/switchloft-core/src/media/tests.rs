@@ -1330,6 +1330,12 @@ async fn an_unknown_answer_still_asks_for_a_new_link() {
     use switchloft_store::repo::servers as servers_repo;
 
     let mut h = Harness::start().await;
+    let media = json!({ "url": null, "mimetype": "image/jpeg", "error": null });
+    h.emit_payload(h.payload("3EB0UNKN01", media));
+    assert_eq!(h.outcome("3EB0UNKN01").await, Outcome::Skipped);
+    // Only now: each event's envelope can store what the server runs, so
+    // the engine is made unknown once the last event is in. Nothing the
+    // test does from here sends one.
     let server = h.server;
     h.app
         .store()
@@ -1354,9 +1360,6 @@ async fn an_unknown_answer_still_asks_for_a_new_link() {
             .can(&facts, Some(&session), crate::caps::Action::ChatsApi),
         crate::caps::Capability::Unknown
     );
-    let media = json!({ "url": null, "mimetype": "image/jpeg", "error": null });
-    h.emit_payload(h.payload("3EB0UNKN01", media));
-    assert_eq!(h.outcome("3EB0UNKN01").await, Outcome::Skipped);
     assert_eq!(
         h.info("3EB0UNKN01").await.map(|info| info.state),
         Some(MediaState::NotDownloaded)
@@ -1374,6 +1377,30 @@ async fn an_unknown_answer_still_asks_for_a_new_link() {
     .await
     .expect("through the fallback");
     assert!(fallback_asked(&h, "3EB0UNKN01"));
+    // Review 5, L4: nothing put the engine back meanwhile, so the answer
+    // really was Unknown.
+    let stored = h
+        .app
+        .store()
+        .read(move |conn| servers_repo::get(conn, server))
+        .await
+        .expect("reads")
+        .expect("stored");
+    assert_eq!(stored.engine, waha_types::Engine::Unknown);
+    let (facts, session) = h
+        .app
+        .servers()
+        .facts(h.session.clone())
+        .await
+        .expect("reads")
+        .expect("stored");
+    assert_eq!(
+        h.app
+            .servers()
+            .caps()
+            .can(&facts, Some(&session), crate::caps::Action::ChatsApi),
+        crate::caps::Capability::Unknown
+    );
 }
 
 /// Review 4, L3: on a session without a message store, a message with a
@@ -1405,11 +1432,147 @@ async fn without_a_message_store_an_expired_link_is_unavailable() {
         matches!(error, MediaError::Unavailable(Reason::SessionConfig)),
         "{error:?}"
     );
-    assert_ne!(
+    // Review 5, M: the inbox agrees, and the UI heard it.
+    patched(&mut h, "3EB0NOWEB4").await;
+    assert_eq!(
         h.info("3EB0NOWEB4").await.map(|info| info.state),
-        Some(MediaState::Failed)
+        Some(MediaState::Unavailable)
     );
     assert!(!fallback_asked(&h, "3EB0NOWEB4"));
+}
+
+/// Waits for a `MessagePatch` of `bare`.
+async fn patched(h: &mut Harness, bare: &str) {
+    let id = h.id(bare);
+    let events = &mut h.events;
+    within(&format!("a patch of {bare}"), async {
+        loop {
+            let event = events.recv().await.expect("the core runs");
+            if matches!(&event, UiEvent::MessagePatch { message, .. } if message.message.id == id) {
+                return;
+            }
+        }
+    })
+    .await;
+}
+
+/// Review 5, M (scenario A): on a session without a message store, a
+/// download that failed and whose link then expired is `Unavailable`, not
+/// `Failed` with a retry for ever, and nothing asks for a new link.
+#[tokio::test]
+async fn without_a_message_store_a_failed_link_that_dies_is_unavailable() {
+    let mut h = without_a_message_store().await;
+    h.emit("3EB0NOWEB5", "video/mp4", "mp4");
+    assert_eq!(h.outcome("3EB0NOWEB5").await, Outcome::Skipped);
+    h.mock
+        .fault("/api/files/{*path}", Fault::status(500))
+        .expect("the fault applies");
+    h.app
+        .ensure_media(h.msg("3EB0NOWEB5"), MediaVariant::Original)
+        .await
+        .expect_err("the server failed");
+    assert_eq!(
+        h.info("3EB0NOWEB5").await.map(|info| info.state),
+        Some(MediaState::Failed)
+    );
+    h.mock.advance_clock(Duration::from_secs(181));
+    let error = h
+        .app
+        .ensure_media(h.msg("3EB0NOWEB5"), MediaVariant::Original)
+        .await
+        .expect_err("the link expired");
+    assert!(
+        matches!(error, MediaError::Unavailable(Reason::SessionConfig)),
+        "{error:?}"
+    );
+    assert_eq!(
+        h.info("3EB0NOWEB5").await.map(|info| info.state),
+        Some(MediaState::Unavailable)
+    );
+    assert!(!fallback_asked(&h, "3EB0NOWEB5"));
+}
+
+/// Review 5, L6: on a session without a message store, a link already dead
+/// when the message comes is `Unavailable` at once.
+#[tokio::test]
+async fn without_a_message_store_a_dead_link_on_arrival_is_unavailable() {
+    let mut h = without_a_message_store().await;
+    h.mock
+        .fault("/api/files/{*path}", Fault::status(404))
+        .expect("the fault applies");
+    h.emit("3EB0NOWEB6", "image/jpeg", "jpeg");
+    assert_eq!(h.outcome("3EB0NOWEB6").await, Outcome::Unavailable);
+    assert_eq!(
+        h.info("3EB0NOWEB6").await.map(|info| info.state),
+        Some(MediaState::Unavailable)
+    );
+    assert!(!fallback_asked(&h, "3EB0NOWEB6"));
+}
+
+/// Review 5, L1: a retry whose new link is the old one fetches it once:
+/// when that download fails, the old link isn't tried again.
+#[tokio::test]
+async fn a_retry_fetches_the_same_link_once() {
+    let mut h = Harness::start().await;
+    h.emit("3EB0VID008", "video/mp4", "mp4");
+    assert_eq!(h.outcome("3EB0VID008").await, Outcome::Skipped);
+    h.mock
+        .fault("/api/files/{*path}", Fault::status(500))
+        .expect("the fault applies");
+    h.app
+        .ensure_media(h.msg("3EB0VID008"), MediaVariant::Original)
+        .await
+        .expect_err("the server failed");
+    h.mock
+        .fault("/api/files/{*path}", Fault::status(500))
+        .expect("the fault applies");
+    let before = h.asked_for("3EB0VID008").len();
+    let error = h
+        .app
+        .ensure_media(h.msg("3EB0VID008"), MediaVariant::Original)
+        .await
+        .expect_err("the new link failed");
+    assert!(matches!(error, MediaError::Api(_)), "{error:?}");
+    let asked = h.asked_for("3EB0VID008")[before..].to_vec();
+    let files = asked
+        .iter()
+        .filter(|(_, path, _, _)| path.starts_with("/api/files/"))
+        .count();
+    assert_eq!(files, 1, "one GET of the file: {asked:?}");
+    assert!(fallback_asked(&h, "3EB0VID008"));
+}
+
+/// Review 5, L2: when asking for a new link fails and the old link's own
+/// download fails too, but not on the server's side, the old link's error
+/// is what comes back: here, a file too large for the cache.
+#[tokio::test]
+async fn a_retry_reports_the_old_links_own_error() {
+    let mut h = Harness::start().await;
+    h.emit("3EB0VID009", "video/mp4", "mp4");
+    assert_eq!(h.outcome("3EB0VID009").await, Outcome::Skipped);
+    h.mock
+        .fault("/api/files/{*path}", Fault::status(500))
+        .expect("the fault applies");
+    h.app
+        .ensure_media(h.msg("3EB0VID009"), MediaVariant::Original)
+        .await
+        .expect_err("the server failed");
+    h.mock
+        .fault(
+            "/api/{session}/chats/{chat}/messages/{id}",
+            Fault::status(400),
+        )
+        .expect("the fault applies");
+    h.app
+        .set_setting(CACHE_MAX_BYTES.to_owned(), json!(10))
+        .await
+        .expect("stores");
+    let error = h
+        .app
+        .ensure_media(h.msg("3EB0VID009"), MediaVariant::Original)
+        .await
+        .expect_err("too large");
+    assert!(matches!(error, MediaError::TooLarge), "{error:?}");
 }
 
 /// Review 4, L4: a retry tries the payload's link again only after the

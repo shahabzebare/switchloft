@@ -1,6 +1,7 @@
-//! `get_file` against two wiremock servers: the WAHA server, and another
-//! origin that stands in for S3 (spec M3-12, R5 and AC2). Real time, no
-//! sleeps.
+//! `get_file` (spec M3-12, R5 and AC2): which origins get the key, against
+//! two wiremock servers, the WAHA server and another origin that stands in
+//! for S3, in real time with no waits; and the timeouts, on a paused clock
+//! against raw socket servers in the test's runtime (see the section below).
 
 use std::num::NonZeroU32;
 

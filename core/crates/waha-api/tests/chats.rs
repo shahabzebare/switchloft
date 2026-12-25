@@ -637,15 +637,20 @@ fn fine_steps() -> FineSteps {
 }
 
 /// A server on a raw socket, on a 127.0.0.1 literal, in the test's runtime:
-/// it takes one connection, reads the request's head, waits for `release`,
-/// then answers 200 with `body`. Returns its base URL.
-async fn holding_server(body: Value, release: tokio::sync::oneshot::Receiver<()>) -> String {
+/// it takes one connection, reads the request's head, says so, waits for
+/// `release`, then answers 200 with `body`. Returns its base URL, and what
+/// fires once the request's head is in.
+async fn holding_server(
+    body: Value,
+    release: tokio::sync::oneshot::Receiver<()>,
+) -> (String, tokio::sync::oneshot::Receiver<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("binds");
     let base = format!("http://{}", listener.local_addr().expect("an address"));
+    let (arrived, head_in) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("a connection");
         let mut head = Vec::new();
@@ -656,6 +661,7 @@ async fn holding_server(body: Value, release: tokio::sync::oneshot::Receiver<()>
             }
             head.push(byte[0]);
         }
+        let _ = arrived.send(());
         // Held for as long as the sender lives: for ever, when it's kept.
         let _ = release.await;
         let body = body.to_string();
@@ -667,7 +673,15 @@ async fn holding_server(body: Value, release: tokio::sync::oneshot::Receiver<()>
         stream.flush().await.expect("flushes");
         std::future::pending::<()>().await;
     });
-    base
+    (base, head_in)
+}
+
+/// An hour of the paused clock at most, so a call that never ends fails
+/// the test.
+async fn soon<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(3600), future)
+        .await
+        .unwrap_or_else(|_| panic!("{what} never came"))
 }
 
 /// A client of `base` with the client's default request timeout (30 s),
@@ -692,13 +706,17 @@ async fn a_message_with_its_media_waits_past_the_request_timeout() {
     assert_eq!(waha_api::MEDIA_MESSAGE_TIMEOUT, Duration::from_secs(600));
     let _steps = fine_steps();
     let (release, held) = tokio::sync::oneshot::channel();
-    let base = holding_server(message_json(Value::Null), held).await;
+    let (base, head_in) = holding_server(message_json(Value::Null), held).await;
     let client = paused_client(&base);
     let call = tokio::spawn(async move {
         client
             .message("default", &chat(CHAT), &message_id(FULL_ID), true)
             .await
     });
+    // The request is at the server, so only the server holds the answer up.
+    soon("the request", head_in)
+        .await
+        .expect("the server reads it");
     tokio::time::sleep(Duration::from_secs(31)).await;
     assert!(!call.is_finished(), "it waits past the client's 30 s");
     release.send(()).expect("the server waits");
@@ -715,7 +733,7 @@ async fn a_message_with_its_media_waits_past_the_request_timeout() {
 async fn a_message_without_its_media_times_out_after_the_request_timeout() {
     let _steps = fine_steps();
     let (_release, held) = tokio::sync::oneshot::channel();
-    let base = holding_server(message_json(Value::Null), held).await;
+    let (base, _head_in) = holding_server(message_json(Value::Null), held).await;
     let client = paused_client(&base);
     let start = tokio::time::Instant::now();
     let error = tokio::time::timeout(
@@ -738,6 +756,47 @@ async fn a_message_without_its_media_times_out_after_the_request_timeout() {
     );
     assert!(
         waited >= Duration::from_secs(30) && waited < Duration::from_secs(31),
+        "{waited:?}"
+    );
+}
+
+/// Review 5, L3: a message with its media still times out, after
+/// [`waha_api::MEDIA_MESSAGE_TIMEOUT`] and not before.
+#[tokio::test(start_paused = true)]
+async fn a_message_with_its_media_times_out_after_the_media_timeout() {
+    let steps = fine_steps();
+    let (_release, held) = tokio::sync::oneshot::channel();
+    let (base, head_in) = holding_server(message_json(Value::Null), held).await;
+    let client = paused_client(&base);
+    let start = tokio::time::Instant::now();
+    let call = tokio::spawn(async move {
+        client
+            .message("default", &chat(CHAT), &message_id(FULL_ID), true)
+            .await
+    });
+    soon("the request", head_in)
+        .await
+        .expect("the server reads it");
+    // Nothing more goes over the socket: the clock may jump straight to the
+    // timeout now, instead of 600,000 steps of 1 ms.
+    drop(steps);
+    let error = soon("the media timeout", call)
+        .await
+        .expect("the task ends")
+        .expect_err("the media timeout");
+    let waited = start.elapsed();
+    assert!(
+        matches!(
+            error,
+            ApiError::Network {
+                kind: waha_api::NetworkKind::Timeout,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(
+        waited >= Duration::from_secs(600) && waited < Duration::from_secs(601),
         "{waited:?}"
     );
 }
