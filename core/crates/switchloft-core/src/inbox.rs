@@ -73,7 +73,13 @@ use crate::sync::remote::{Remote, RemoteError};
 use crate::unread;
 
 pub use switchloft_store::repo::Direction;
-pub use switchloft_store::repo::chats::{ChatCursor, ChatPk};
+/// Where an inbox page goes on.
+pub use switchloft_store::repo::chats::ChatCursor;
+/// A chat's row id: with `last_ts`, the inbox's order (spec M3-09, R11).
+pub use switchloft_store::repo::chats::ChatPk;
+/// Whether the inbox can list a chat of this id at all (spec M3-08, R2;
+/// used for M3-09, R11).
+pub use switchloft_store::repo::chats::listed_in_inbox;
 pub use switchloft_store::repo::messages::{MessageCursor, MessagePk};
 
 /// The most chats one inbox page has (R2).
@@ -140,6 +146,10 @@ pub enum ChatKind {
 pub struct ChatRow {
     /// The chat, by the id the store keeps it under.
     pub chat: ChatRef,
+    /// The chat's number in this computer's store. With `last_ts` it is the
+    /// inbox's order, both descending (newest first, then the higher `pk`).
+    /// It means nothing else.
+    pub pk: ChatPk,
     /// What it is.
     pub kind: ChatKind,
     /// Its name as the list shows it: see [`display_name`].
@@ -341,6 +351,10 @@ pub enum InboxError {
     /// The read receipts weren't sent (R8). The counts were reset.
     #[error(transparent)]
     Remote(#[from] RemoteError),
+    /// More chats were asked for than [`Inbox::chat_rows`] reads at once
+    /// (spec M3-09, R11).
+    #[error("at most {MAX_INBOX_LIMIT} chats at a time")]
+    TooManyChats,
 }
 
 /// The name the UI shows for `id` (R6, R7): `name`, a stored name, when
@@ -364,6 +378,28 @@ pub fn display_name(id: &ChatId, name: Option<&str>) -> String {
         | ChatId::Broadcast(user) => user.as_str().to_owned(),
         ChatId::Status => id.to_string(),
     }
+}
+
+/// The store's filter of an inbox query, and its cursor and limit: one
+/// filter for [`Inbox::inbox`] and [`Inbox::chat_rows`] (spec M3-09, R11).
+fn inbox_filter(query: InboxQuery) -> (InboxFilter, Option<ChatCursor>, u32) {
+    let InboxQuery {
+        sessions,
+        unread_only,
+        groups_only,
+        label_id,
+        archived,
+        cursor,
+        limit,
+    } = query;
+    let filter = InboxFilter {
+        sessions,
+        unread_only,
+        groups_only,
+        label_id,
+        archived,
+    };
+    (filter, cursor, limit)
 }
 
 /// Whether `text` is a number: digits only.
@@ -572,22 +608,7 @@ impl Inbox {
 
     /// One page of the inbox (R2, R6): see [`InboxQuery`].
     pub(crate) async fn inbox(&self, query: InboxQuery) -> Result<ChatPage, InboxError> {
-        let InboxQuery {
-            sessions,
-            unread_only,
-            groups_only,
-            label_id,
-            archived,
-            cursor,
-            limit,
-        } = query;
-        let filter = InboxFilter {
-            sessions,
-            unread_only,
-            groups_only,
-            label_id,
-            archived,
-        };
+        let (filter, cursor, limit) = inbox_filter(query);
         let limit = usize::try_from(limit.clamp(1, MAX_INBOX_LIMIT)).unwrap_or(1);
         let now = unix_ms(self.clock.now()) / 1000;
         let media = self.media.clone();
@@ -605,6 +626,41 @@ impl Inbox {
             })
         });
         Ok(page.await?)
+    }
+
+    /// The rows of `chats` that [`Self::inbox`] lists for `query`, on any of
+    /// its pages (spec M3-09, R11): by the same filter, without its cursor
+    /// and limit. They come in the inbox's order, each once. A chat that
+    /// isn't listed, or that is gone, is left out. At most
+    /// [`MAX_INBOX_LIMIT`] chats at a time.
+    pub(crate) async fn chat_rows(
+        &self,
+        query: InboxQuery,
+        chats: Vec<ChatRef>,
+    ) -> Result<Vec<ChatRow>, InboxError> {
+        if chats.len() > usize::try_from(MAX_INBOX_LIMIT).unwrap_or(usize::MAX) {
+            return Err(InboxError::TooManyChats);
+        }
+        if chats.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The inbox's own filter; its cursor and limit don't count.
+        let (filter, _, _) = inbox_filter(query);
+        let keys: Vec<(SessionKey, ChatId)> = chats
+            .into_iter()
+            .map(|chat| (chat.session, chat.chat_id))
+            .collect();
+        let now = unix_ms(self.clock.now()) / 1000;
+        let media = self.media.clone();
+        let rows = self.changes.store.read(move |conn| {
+            let stored = chats::inbox_chats(conn, &filter, &keys)?;
+            let mut names = Names::new(conn, &media);
+            stored
+                .into_iter()
+                .map(|stored| names.chat_row(stored, now))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        Ok(rows.await?)
     }
 
     /// One page of a thread (R3), oldest first: see [`MessagePage`].
@@ -1368,6 +1424,7 @@ impl<'r, 'c> Names<'r, 'c> {
         Ok(ChatRow {
             display_name: display_name(&chat_id, name.as_deref()),
             chat: ChatRef { session, chat_id },
+            pk: stored.pk,
             kind,
             avatar_path: None,
             session_color,

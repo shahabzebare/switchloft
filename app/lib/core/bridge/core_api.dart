@@ -5,6 +5,7 @@
 library;
 
 import '../../src/rust/api/caps.dart' as rust;
+import '../../src/rust/api/inbox.dart' as rust;
 import '../../src/rust/api/lifecycle.dart' as rust;
 import '../../src/rust/api/servers.dart' as rust;
 import '../../src/rust/api/sessions.dart' as rust;
@@ -56,6 +57,15 @@ abstract class CoreApi {
   /// What can be done with a session.
   Future<CapsDto> capabilities(SessionRef session);
 
+  /// One page of the inbox, newest first, as the core stores it (spec
+  /// M3-08). Ask for the next page with [ChatPage.next].
+  Future<ChatPage> inbox(InboxQuery query);
+
+  /// The rows of [chats] that [inbox] lists for [query], on any of its
+  /// pages, in its order (spec M3-09, R11). A chat it doesn't list, or that
+  /// is gone, is left out. At most 200 chats a call.
+  Future<List<ChatRowDto>> chatRows(InboxQuery query, List<ChatRef> chats);
+
   /// Every setting that was stored.
   Future<List<SettingDto>> getSettings();
 
@@ -103,6 +113,13 @@ class RustCoreApi implements CoreApi {
   @override
   Future<CapsDto> capabilities(SessionRef session) =>
       rust.capabilities(s: session);
+
+  @override
+  Future<ChatPage> inbox(InboxQuery query) => rust.inbox(q: query);
+
+  @override
+  Future<List<ChatRowDto>> chatRows(InboxQuery query, List<ChatRef> chats) =>
+      rust.chatRows(q: query, chats: chats);
 
   @override
   Future<List<SettingDto>> getSettings() => rust.getSettings();

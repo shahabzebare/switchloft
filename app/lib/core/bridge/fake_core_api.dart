@@ -7,11 +7,14 @@ import 'core_api.dart';
 ///
 /// The real app never uses it, so a release build leaves it out.
 class FakeCoreApi implements CoreApi {
-  /// A core with these servers, sessions and settings (JSON text by key).
+  /// A core with these servers, sessions, settings (JSON text by key) and
+  /// chats.
   FakeCoreApi({
     List<ServerDto> servers = const [],
     List<SessionDto> sessions = const [],
     Map<String, String> settings = const {},
+    List<ChatRowDto> chats = const [],
+    Map<ChatRef, Set<String>> chatLabels = const {},
     this.caps = const CapsDto(capabilities: []),
     this.appInfo = const AppInfo(
       appVersion: '0.0.0',
@@ -20,7 +23,9 @@ class FakeCoreApi implements CoreApi {
     ),
   }) : servers = [...servers],
        sessions = [...sessions],
-       settings = {...settings};
+       settings = {...settings},
+       chats = [...chats],
+       chatLabels = {...chatLabels};
 
   /// What [listServers] returns. The calls that change servers change it.
   final List<ServerDto> servers;
@@ -33,6 +38,29 @@ class FakeCoreApi implements CoreApi {
 
   /// What [capabilities] returns.
   CapsDto caps;
+
+  /// What [inbox] and [chatRows] list, in any order: they filter and sort
+  /// it as the core does (spec M3-08, R2). A test changes it, then pushes
+  /// the events that say so.
+  final List<ChatRowDto> chats;
+
+  /// The label ids of each chat, for [InboxQuery.labelId].
+  final Map<ChatRef, Set<String>> chatLabels;
+
+  /// Every query [inbox] got, in order.
+  final List<InboxQuery> inboxQueries = [];
+
+  /// Every [chatRows] call, in order.
+  final List<({InboxQuery query, List<ChatRef> chats})> chatRowsCalls = [];
+
+  /// What [inbox] waits for before it answers, while it is set: a test
+  /// holds a page with it. The page is read when it is asked for.
+  Completer<void>? holdInbox;
+
+  /// What the next [chatRows] call waits for before it answers, when it is
+  /// set. That call takes it, so the calls after it answer at once. Its
+  /// rows are read when it is asked for.
+  Completer<void>? holdChatRows;
 
   /// What [init] returns.
   final AppInfo appInfo;
@@ -159,6 +187,94 @@ class FakeCoreApi implements CoreApi {
   }
 
   @override
+  Future<ChatPage> inbox(InboxQuery query) async {
+    _failOnce();
+    inboxQueries.add(query);
+    final listed = _listed(query);
+    final after = _place(query.cursor);
+    final below = after == null
+        ? listed
+        : listed.where((row) => _isAbove(after, row)).toList();
+    final limit = query.limit.clamp(1, 200);
+    final items = below.take(limit).toList();
+    final page = ChatPage(
+      items: items,
+      next: below.length > limit ? _cursor(items.last) : null,
+    );
+    final hold = holdInbox;
+    if (hold != null) await hold.future;
+    return page;
+  }
+
+  @override
+  Future<List<ChatRowDto>> chatRows(
+    InboxQuery query,
+    List<ChatRef> chats,
+  ) async {
+    _failOnce();
+    chatRowsCalls.add((query: query, chats: [...chats]));
+    if (chats.length > 200) {
+      throw const BridgeError(
+        code: ErrorCode.invalidInput,
+        message: 'at most 200 chats at a time',
+      );
+    }
+    final asked = chats.toSet();
+    final rows = [
+      for (final row in _listed(query))
+        if (asked.contains(row.chat)) row,
+    ];
+    final hold = holdChatRows;
+    holdChatRows = null;
+    if (hold != null) await hold.future;
+    return rows;
+  }
+
+  /// What [query] lists of [chats], as the core orders it, without its
+  /// cursor and limit.
+  List<ChatRowDto> _listed(InboxQuery query) {
+    final sessions = query.sessions.toSet();
+    final listed = [
+      for (final row in chats)
+        if (row.kind != ChatKindDto.status &&
+            row.kind != ChatKindDto.channel &&
+            row.archived == query.archived &&
+            (!query.unreadOnly || row.unread > 0) &&
+            (!query.groupsOnly || row.kind == ChatKindDto.group) &&
+            (query.labelId == null ||
+                (chatLabels[row.chat]?.contains(query.labelId) ?? false)) &&
+            (sessions.isEmpty ||
+                sessions.contains(
+                  SessionRef(
+                    serverId: row.chat.serverId,
+                    name: row.chat.session,
+                  ),
+                )))
+          row,
+    ];
+    final seen = <ChatRef>{};
+    return listed.where((row) => seen.add(row.chat)).toList()
+      ..sort((a, b) => _isAbove(a.lastTsPk, b) ? -1 : 1);
+  }
+
+  /// The fake's own cursor: where a row sorts.
+  static Cursor _cursor(ChatRowDto row) =>
+      Cursor(value: 'fake:${row.lastTs}:${row.pk}');
+
+  /// Where [cursor] sorts, if it is one of this fake's.
+  static (int, int)? _place(Cursor? cursor) {
+    final parts = cursor?.value.split(':');
+    if (parts == null || parts.length != 3 || parts[0] != 'fake') {
+      return null;
+    }
+    return (int.parse(parts[1]), int.parse(parts[2]));
+  }
+
+  /// Whether [place] sorts above [row]: newer, or as new with a higher pk.
+  static bool _isAbove((int, int) place, ChatRowDto row) =>
+      place.$1 > row.lastTs || (place.$1 == row.lastTs && place.$2 > row.pk);
+
+  @override
   Future<List<SettingDto>> getSettings() async {
     _failOnce();
     return [
@@ -172,6 +288,11 @@ class FakeCoreApi implements CoreApi {
     _failOnce();
     settings[key] = valueJson;
   }
+}
+
+extension on ChatRowDto {
+  /// Where it sorts in the inbox.
+  (int, int) get lastTsPk => (lastTs, pk);
 }
 
 /// A server for a test: connected, with one session.
@@ -195,6 +316,50 @@ ServerDto fakeServer({
   connection: connection,
   insecureHttp: insecureHttp,
   sessionCount: sessionCount,
+);
+
+/// A chat row for a test: a direct chat of `server-1`'s `default` session,
+/// with a text from the other person as its preview.
+ChatRowDto fakeChat({
+  required int pk,
+  String? chatId,
+  String serverId = 'server-1',
+  String session = 'default',
+  ChatKindDto kind = ChatKindDto.direct,
+  String? displayName,
+  int? sessionColor = 0,
+  int lastTs = 1767139200,
+  PreviewDto? preview = const PreviewDto(
+    kind: MessageKindDto.text,
+    text: 'Hello',
+    fromMe: false,
+    revoked: false,
+  ),
+  int unread = 0,
+  int unreadMentions = 0,
+  bool archived = false,
+  bool muted = false,
+}) => ChatRowDto(
+  chat: ChatRef(
+    serverId: serverId,
+    session: session,
+    chatId:
+        chatId ??
+        (kind == ChatKindDto.group
+            ? '1203630000${pk.toString().padLeft(8, '0')}@g.us'
+            : '1555${pk.toString().padLeft(7, '0')}@c.us'),
+  ),
+  pk: pk,
+  kind: kind,
+  displayName: displayName ?? 'Chat $pk',
+  sessionName: session,
+  sessionColor: sessionColor,
+  lastTs: lastTs,
+  preview: preview,
+  unread: unread,
+  unreadMentions: unreadMentions,
+  archived: archived,
+  muted: muted,
 );
 
 /// A session for a test: it works, and has nothing unread.

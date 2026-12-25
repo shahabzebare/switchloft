@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'dto.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`
 
 /// A message's ticks.
 enum AckDto {
@@ -434,6 +434,12 @@ class ChatRowDto {
   /// The chat.
   final ChatRef chat;
 
+  /// The chat's number in this computer's store. With `last_ts` it is the
+  /// inbox's order, both descending (newest first, then the higher `pk`):
+  /// a list places a changed chat by them without a cursor. It means
+  /// nothing else.
+  final PlatformInt64 pk;
+
   /// What it is.
   final ChatKindDto kind;
 
@@ -471,6 +477,7 @@ class ChatRowDto {
 
   const ChatRowDto({
     required this.chat,
+    required this.pk,
     required this.kind,
     required this.displayName,
     this.avatarPath,
@@ -487,6 +494,7 @@ class ChatRowDto {
   @override
   int get hashCode =>
       chat.hashCode ^
+      pk.hashCode ^
       kind.hashCode ^
       displayName.hashCode ^
       avatarPath.hashCode ^
@@ -505,6 +513,7 @@ class ChatRowDto {
       other is ChatRowDto &&
           runtimeType == other.runtimeType &&
           chat == other.chat &&
+          pk == other.pk &&
           kind == other.kind &&
           displayName == other.displayName &&
           avatarPath == other.avatarPath &&
@@ -2386,6 +2395,31 @@ sealed class UiEvent with _$UiEvent {
     int? height,
   }) = UiEvent_MediaReady;
 
+  /// This chat is new, or its row changed (spec M3-09, R11): read it with
+  /// `chat_rows`. Only for chats the inbox can list: never a status chat or
+  /// a channel. A batch has the newest change of each chat.
+  const factory UiEvent.chatChanged({
+    /// The chat.
+    required ChatRef chat,
+
+    /// Its last message's time now, like [`ChatRowDto::last_ts`].
+    required PlatformInt64 lastTs,
+
+    /// Like [`ChatRowDto::pk`]: with `last_ts`, where it goes.
+    required PlatformInt64 pk,
+  }) = UiEvent_ChatChanged;
+
+  /// This chat is gone (spec M3-09, R11). A chat that comes back in the
+  /// same batch comes after its removal, as a [`UiEvent::ChatChanged`].
+  const factory UiEvent.chatRemoved({
+    /// The chat that is gone.
+    required ChatRef chat,
+
+    /// The chat of the same person that its messages are in now. A view
+    /// that shows the old one switches to it.
+    ChatRef? mergedInto,
+  }) = UiEvent_ChatRemoved;
+
   /// Something went wrong in the background, or `init` hasn't finished yet.
   const factory UiEvent.error(BridgeError field0) = UiEvent_Error;
 }
@@ -2397,7 +2431,15 @@ class UiEventBatch {
   /// Mostly one event for each thing that changed. A session that went and
   /// came back has its `SessionRemoved` first, then its `SessionUpsert`. One
   /// that also went again may have `SessionRemoved` twice: a removal of a
-  /// session that is gone already changes nothing.
+  /// session that is gone already changes nothing. A chat is the same, with
+  /// `ChatRemoved` and `ChatChanged` (spec M3-09, R11).
+  ///
+  /// Each thing keeps the place where it first changed, so a chat's
+  /// `ChatChanged` can come before a `SessionRemoved` of its session in
+  /// the same batch. A view drops a removed session's rows, also the ones
+  /// it reads after the removal, until a `SessionUpsert` of that session
+  /// comes: the store can still list them, as a session that the server's
+  /// list leaves out keeps its chats in case it comes back.
   final List<UiEvent> events;
 
   const UiEventBatch({required this.events});

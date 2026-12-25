@@ -95,6 +95,16 @@ check-fixtures:
 run:
     @if [ -f app/pubspec.yaml ]; then cd app && flutter run -d {{os()}}; else echo "skipped: the Flutter app arrives with P0-04 (#5)"; fi
 
+# ---- The inbox (M3-09) --------------------------------------------------------
+
+# Inbox: frame timings of 2,000 chats, 50 a page, in a profile build; printed and written to app/build/inbox-perf/frame-report.md (M3-09, AC5)
+inbox-perf:
+    cd app && flutter drive --profile -d {{os()}} --driver=test_driver/spike_driver.dart --target=integration_test/inbox_perf_test.dart
+
+# Inbox: screenshots in light and dark, English and Arabic, into app/build/spike-screenshots/ (M3-09, AC6)
+inbox-shots:
+    cd app && flutter drive -d {{os()}} --driver=test_driver/spike_driver.dart --target=integration_test/inbox_shots_test.dart
+
 # ---- Phase 0 spikes (spike code; #73 removes these recipes) -----------------
 # SPIKE_FIXTURE_DIR is the repo's fixture folder, as a Windows path in Git
 # Bash. The sandboxed macOS app can't read it; its debug and profile builds

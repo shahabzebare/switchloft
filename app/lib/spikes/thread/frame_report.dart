@@ -61,13 +61,22 @@ final class FrameReport {
   double shareOver(double budgetMs) =>
       frames == 0 ? 0 : countOver(budgetMs) / frames;
 
-  /// The numbers as Markdown: a percentile table, the frame count, and the
-  /// share over 16.7 ms. On a display faster than 60 Hz, also the share
-  /// over that display's own frame time.
+  /// The slowest build time, in milliseconds; 0 with no frames.
+  double get slowestBuild => _slowest(_buildUs);
+
+  /// The slowest raster time, in milliseconds; 0 with no frames.
+  double get slowestRaster => _slowest(_rasterUs);
+
+  /// The numbers as Markdown: a percentile table, the frame count, how
+  /// many frames are over 16.7 ms (a count, since a rounded share hides a
+  /// single slow frame), and the slowest build and raster times. On a
+  /// display faster than 60 Hz, also the frames over that display's own
+  /// frame time.
   String toMarkdown({required double refreshRate}) {
     String ms(double value) => value.toStringAsFixed(1);
     String share(double budget) =>
-        '${(shareOver(budget) * 100).toStringAsFixed(1)} %';
+        '${countOver(budget)} of $frames '
+        '(${(shareOver(budget) * 100).toStringAsFixed(1)} %)';
     final hz = refreshRate.round();
     final lines = [
       '| Phase | p50 (ms) | p90 (ms) | p99 (ms) |',
@@ -80,9 +89,14 @@ final class FrameReport {
       if (hz > 61)
         '- Frames with build or raster time over ${ms(1000 / hz)} ms '
             '(one frame at $hz Hz): ${share(1000 / hz)}',
+      '- Slowest frame: build ${ms(slowestBuild)} ms, '
+          'raster ${ms(slowestRaster)} ms',
     ];
     return lines.join('\n');
   }
+
+  static double _slowest(List<int> micros) =>
+      micros.isEmpty ? 0 : micros.reduce((a, b) => a > b ? a : b) / 1000;
 
   /// Nearest-rank percentiles, in milliseconds.
   static Percentiles _percentiles(List<int> micros) {
