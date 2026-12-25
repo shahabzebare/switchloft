@@ -13,6 +13,7 @@ use std::time::Duration;
 use reqwest::Method;
 use waha_types::{ChatId, MessageId, WaMessage, WahaVersion};
 
+use crate::client::ResponseRule;
 use crate::client::endpoint::{Param, endpoints};
 use crate::models::chat::{ChatSummary, MessagesQuery, ReadMessages, SortOrder};
 use crate::sessions::session_scope;
@@ -96,7 +97,8 @@ impl WahaClient {
     ///
     /// With `download_media`, the server downloads the message's media before
     /// it answers. That is also how to get a new link once the old one has
-    /// expired.
+    /// expired. Such a call is sent once, never retried, and may take
+    /// [`MEDIA_MESSAGE_TIMEOUT`] instead of the client's request timeout.
     ///
     /// # Errors
     ///
@@ -224,11 +226,18 @@ impl WahaClient {
         at: [&str; 3],
         download_media: bool,
     ) -> Result<WaMessage, ApiError> {
-        self.call(&MESSAGE, session_scope(at[0]), &at)
+        let call = self
+            .call(&MESSAGE, session_scope(at[0]), &at)
             .query([download_media_param(download_media)])
-            .query(self.merge_param())
-            .send()
-            .await
+            .query(self.merge_param());
+        let call = if download_media {
+            // WAHA downloads the whole file before it answers: once, and
+            // with the time that takes (spec M3-12).
+            call.rule(ResponseRule::Once).timeout(MEDIA_MESSAGE_TIMEOUT)
+        } else {
+            call
+        };
+        call.send().await
     }
 
     /// [`merge_param`] for the recorded version, as a query param (R6). It is

@@ -165,6 +165,25 @@ pub(crate) enum ResponseRule {
     Once,
 }
 
+/// How one request is sent: how its answer is read, and a timeout of its
+/// own, when it needs one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Sending {
+    pub(crate) rule: ResponseRule,
+    /// Replaces the client's request timeout for this request, as for a
+    /// message whose media WAHA downloads before it answers (spec M3-12).
+    pub(crate) timeout: Option<Duration>,
+}
+
+impl From<ResponseRule> for Sending {
+    fn from(rule: ResponseRule) -> Self {
+        Self {
+            rule,
+            timeout: None,
+        }
+    }
+}
+
 /// The REST client for one WAHA server. Cloning is cheap and shares the
 /// connection pool and rate limits.
 ///
@@ -285,7 +304,7 @@ impl WahaClient {
         path: &str,
         query: &[(&str, String)],
         body: Option<Vec<u8>>,
-        rule: ResponseRule,
+        how: Sending,
     ) -> Result<T, ApiError> {
         let url = path::join(&self.inner.base_url, path, query).map_err(|err| {
             ApiError::InvalidRequest {
@@ -293,7 +312,7 @@ impl WahaClient {
             }
         })?;
         let mut policy = self.inner.retry;
-        if rule == ResponseRule::Once {
+        if how.rule == ResponseRule::Once {
             policy.max_retries = 0;
         }
         let mut body = body;
@@ -312,7 +331,7 @@ impl WahaClient {
             } else {
                 body.take()
             };
-            self.attempt(&scope, &method, path, &url, body, rule)
+            self.attempt(&scope, &method, path, &url, body, how)
         })
         .instrument(span)
         .await
@@ -326,8 +345,12 @@ impl WahaClient {
         path: &str,
         url: &Url,
         body: Option<Vec<u8>>,
+        timeout: Option<Duration>,
     ) -> Result<reqwest::Request, ApiError> {
         let mut request = self.inner.http.request(method.clone(), url.clone());
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
         let is_ping = *method == Method::GET && path == PING_PATH;
         if let Some(key) = &self.inner.key_header
             && !is_ping
@@ -353,10 +376,11 @@ impl WahaClient {
         path: &str,
         url: &Url,
         body: Option<Vec<u8>>,
-        rule: ResponseRule,
+        how: Sending,
     ) -> Result<T, ApiError> {
+        let rule = how.rule;
         self.inner.limiters.acquire(scope).await;
-        let request = self.build_request(method, path, url, body)?;
+        let request = self.build_request(method, path, url, body, how.timeout)?;
         let response = match self.inner.http.execute(request).await {
             Ok(response) => response,
             Err(err) => return Err(self.network_error(method, path, &err, None)),

@@ -8,6 +8,14 @@
 //! origin never carries it there. Nothing is retried and nothing waits for
 //! the rate limit: a download is one request per hop.
 //!
+//! **Timeouts.** A file can be large and the link slow, so no total limits
+//! a download that moves. Each hop has [`FILE_HEADERS_TIMEOUT`] to answer
+//! with its headers, and the body [`FILE_IDLE_TIMEOUT`] between two chunks:
+//! a stall, never a long transfer, ends it. [`FILE_BACKSTOP_TIMEOUT`], a
+//! day, replaces the client's request timeout, which would cut every
+//! transfer longer than 30 s. The connect timeout is the client's. A
+//! timeout is [`ApiError::Network`] with [`NetworkKind::Timeout`].
+//!
 //! **Secrets.** A file URL can hold credentials (a presigned query), so no
 //! error and no log line names it, and an error keeps the status only, never
 //! the body: an S3 error body can repeat the signed request.
@@ -20,14 +28,10 @@ use reqwest::header::{CONTENT_TYPE, LOCATION};
 use reqwest::{Method, Url};
 
 use crate::error::{self, network_kind};
-use crate::{ApiError, WahaClient};
+use crate::{ApiError, NetworkKind, WahaClient};
 
 /// The header that carries the W3C trace context.
 const TRACEPARENT: &str = "traceparent";
-
-/// How long one hop of a file download may take, from connecting to the end
-/// of its body. The connect timeout is the client's.
-pub const FILE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// How many redirects a file download follows.
 pub const MAX_REDIRECTS: usize = 5;
@@ -71,6 +75,8 @@ pub struct FileBody {
     content_type: Option<String>,
     /// The answer's trace id, for an error while the body comes.
     trace_id: Option<String>,
+    /// How long the body may go without a chunk.
+    idle: Duration,
 }
 
 impl fmt::Debug for FileBody {
@@ -97,9 +103,17 @@ impl FileBody {
     ///
     /// # Errors
     ///
-    /// [`ApiError::Network`] when the body breaks off or times out.
+    /// [`ApiError::Network`] when the body breaks off, or no chunk came for
+    /// [`FILE_IDLE_TIMEOUT`] ([`NetworkKind::Timeout`]).
     pub async fn chunk(&mut self) -> Result<Option<Bytes>, ApiError> {
-        self.response.chunk().await.map_err(|err| {
+        let Ok(chunk) = tokio::time::timeout(self.idle, self.response.chunk()).await else {
+            tracing::debug!("a media file stalled");
+            return Err(ApiError::Network {
+                kind: NetworkKind::Timeout,
+                trace_id: self.trace_id.clone(),
+            });
+        };
+        chunk.map_err(|err| {
             let kind = network_kind(&err);
             tracing::debug!(?kind, "a media file broke off");
             ApiError::Network {
@@ -111,23 +125,15 @@ impl FileBody {
 }
 
 impl WahaClient {
-    /// [`WahaClient::get_file`] with these timeouts.
-    pub(crate) async fn get_file_with(
-        &self,
-        url: Url,
-        timeouts: FileTimeouts,
-    ) -> Result<FileBody, ApiError> {
-        let _ = timeouts;
-        self.get_file(url).await
-    }
-
     /// Starts the download of a media file at `url`: its headers are in, and
     /// [`FileBody::chunk`] reads the body.
     ///
     /// The key goes only to the server's own origin (see the module docs).
     /// Redirects are followed by hand, up to [`MAX_REDIRECTS`], with a
     /// relative `Location` resolved against the hop it came from. Each hop
-    /// has [`FILE_TIMEOUT`]. Nothing is retried.
+    /// has [`FILE_HEADERS_TIMEOUT`] for its headers, and the body
+    /// [`FILE_IDLE_TIMEOUT`] between chunks; no total limits a download that
+    /// moves (see the module docs). Nothing is retried.
     ///
     /// # Errors
     ///
@@ -138,8 +144,18 @@ impl WahaClient {
     ///   and trace id only, never the body. A redirect past the last one,
     ///   or without a `Location` it can follow, is `Rejected` with its 3xx
     ///   status.
-    /// - [`ApiError::Network`] when no whole answer came.
+    /// - [`ApiError::Network`] when no whole answer came, with
+    ///   [`NetworkKind::Timeout`] when the headers took too long.
     pub async fn get_file(&self, url: Url) -> Result<FileBody, ApiError> {
+        self.get_file_with(url, FileTimeouts::default()).await
+    }
+
+    /// [`WahaClient::get_file`] with these timeouts.
+    pub(crate) async fn get_file_with(
+        &self,
+        url: Url,
+        timeouts: FileTimeouts,
+    ) -> Result<FileBody, ApiError> {
         if !is_http(&url) {
             return Err(ApiError::InvalidRequest {
                 reason: "a file URL must be http or https",
@@ -155,11 +171,18 @@ impl WahaClient {
             let mut request = self
                 .http()
                 .request(Method::GET, url.clone())
-                .timeout(FILE_TIMEOUT);
+                .timeout(timeouts.total);
             if keyed && let Some(key) = self.key_header() {
                 request = request.header(WahaClient::key_header_name(), key.clone());
             }
-            let response = request.send().await.map_err(|err| {
+            let Ok(sent) = tokio::time::timeout(timeouts.headers, request.send()).await else {
+                tracing::debug!(hop, keyed, "a media file's headers didn't come in time");
+                return Err(ApiError::Network {
+                    kind: NetworkKind::Timeout,
+                    trace_id: None,
+                });
+            };
+            let response = sent.map_err(|err| {
                 let kind = network_kind(&err);
                 tracing::debug!(hop, keyed, ?kind, "a media file request failed");
                 ApiError::Network {
@@ -184,6 +207,7 @@ impl WahaClient {
                     response,
                     content_type,
                     trace_id,
+                    idle: timeouts.idle,
                 });
             }
             let next = response

@@ -41,7 +41,9 @@ pub use chats::{MEDIA_MESSAGE_TIMEOUT, merge_param};
 pub use client::endpoint::{ENDPOINTS, EndpointSpec};
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
 pub use error::{ApiError, ConfigError, NetworkKind};
-pub use files::{FILE_TIMEOUT, FileBody, MAX_REDIRECTS};
+pub use files::{
+    FILE_BACKSTOP_TIMEOUT, FILE_HEADERS_TIMEOUT, FILE_IDLE_TIMEOUT, FileBody, MAX_REDIRECTS,
+};
 pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};
 pub use models::people::{ContactPicture, ContactsSortBy, LidPair, NumberStatus, Picture};
 pub use models::send::{
