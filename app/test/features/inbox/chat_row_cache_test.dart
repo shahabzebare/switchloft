@@ -38,6 +38,17 @@ void main() {
     expect(cache.contains(a.chat), isFalse);
   });
 
+  test('peek is no read: it finds the row and keeps the order', () {
+    final cache = ChatRowCache(capacity: 2)
+      ..put(a)
+      ..put(b);
+    expect(cache.peek(a.chat), a);
+    expect(cache.peek(c.chat), isNull);
+    cache.put(c);
+    expect(cache.contains(a.chat), isFalse, reason: 'a was read longest ago');
+    expect(cache.peek(b.chat), b);
+  });
+
   test("a chat's new row replaces its old one, without growing", () {
     final newer = fakeChat(pk: 1, lastTs: 9, displayName: 'Renamed');
     final cache = ChatRowCache(capacity: 2)

@@ -427,6 +427,152 @@ void main() {
     expect(container.inbox.entries, hasLength(120));
   });
 
+  group('a page on its way (PR #240 review, Medium)', () {
+    test(
+      'its old row of a chat that changed meanwhile is not cached',
+      () async {
+        final fake = FakeCoreApi(chats: _chats(120));
+        final container = await _start(fake);
+        // pk 60 is on page 2.
+        final page = fake.holdInbox = Completer();
+        final loading = container.list.loadMore();
+        fake.holdInbox = null;
+        final moved = _changed(fake.chats, 60, lastTs: 9000, unread: 5);
+        fake.push([_told(moved)]);
+        await pumpEventQueue();
+        expect(container.pks.first, 60);
+        page.complete();
+        await loading;
+        expect(
+          container.inbox.row(moved.chat)?.unread,
+          5,
+          reason: 'the new row',
+        );
+        expect(container.inbox.row(moved.chat)?.lastTs, 9000);
+        expect(container.pks.where((pk) => pk == 60), hasLength(1));
+        expect(container.pks.first, 60);
+      },
+    );
+
+    test('a chat that moved below the loaded range meanwhile is placed once '
+        'the page has come', () async {
+      final fake = FakeCoreApi(chats: _chats(120));
+      final container = await _start(fake);
+      final page = fake.holdInbox = Completer();
+      final loading = container.list.loadMore();
+      fake.holdInbox = null;
+      // Loaded pk 100 moves into page 2's range, which was read before.
+      final moved = _changed(fake.chats, 100, lastTs: 1050);
+      fake.push([_told(moved)]);
+      await pumpEventQueue();
+      expect(container.pks, isNot(contains(100)), reason: 'below for now');
+      page.complete();
+      await loading;
+      await pumpEventQueue();
+      expect(container.pks.where((pk) => pk == 100), hasLength(1));
+      expect(container.pks.indexOf(100), container.pks.indexOf(50) - 1);
+      expect(container.inbox.entries, hasLength(100));
+    });
+  });
+
+  test('a batch of 200 reads places every chat where it goes (PR #240 '
+      'review, Low)', () async {
+    // An empty list with no page to come, as before a first sync: every
+    // chat told is read and placed.
+    final fake = FakeCoreApi(chats: _chats(10));
+    final container = await _start(fake);
+    expect(container.inbox.hasMore, isFalse);
+    final told = <UiEvent>[];
+    for (var n = 0; n < 200; n++) {
+      // Times that interleave with the loaded chats and each other, with
+      // ties in a second.
+      final row = fakeChat(pk: 1000 + n, lastTs: 995 + (n * 7) % 30);
+      fake.chats.add(row);
+      told.add(_told(row));
+    }
+    // Two loaded chats move too, one up and one down.
+    told
+      ..add(_told(_changed(fake.chats, 3, lastTs: 2000)))
+      ..add(_told(_changed(fake.chats, 9, lastTs: 990)));
+    fake.push(told);
+    await pumpEventQueue();
+    expect(fake.chatRowsCalls.map((call) => call.chats.length), [200, 2]);
+    final expected = [...fake.chats]
+      ..sort(
+        (a, b) => b.lastTs != a.lastTs
+            ? b.lastTs.compareTo(a.lastTs)
+            : b.pk.compareTo(a.pk),
+      );
+    expect(container.pks, [for (final row in expected) row.pk]);
+  });
+
+  test('no read token is kept for a chat with nothing in flight (PR #240 '
+      'review, Low)', () async {
+    final fake = FakeCoreApi(chats: _chats(120));
+    final container = await _start(fake);
+    // Removed chats, chats that land below, and chats read and placed.
+    fake.push([
+      for (var pk = 111; pk <= 120; pk++)
+        UiEvent.chatRemoved(chat: fakeChat(pk: pk).chat),
+      for (var pk = 101; pk <= 110; pk++)
+        _told(_changed(fake.chats, pk, lastTs: 1)),
+      for (var pk = 91; pk <= 100; pk++)
+        _told(_changed(fake.chats, pk, lastTs: 5000 + pk)),
+    ]);
+    await pumpEventQueue();
+    expect(container.pks.take(10), [for (var pk = 100; pk > 90; pk--) pk]);
+    expect(container.list.trackedReads, 0);
+
+    // One read held: its token stays while it is out.
+    final held = fake.holdChatRows = Completer();
+    fake.push([_told(_changed(fake.chats, 80, lastTs: 9000))]);
+    await pumpEventQueue();
+    fake.push([UiEvent.chatRemoved(chat: fakeChat(pk: 80).chat)]);
+    await pumpEventQueue();
+    expect(container.list.trackedReads, 1);
+    held.complete();
+    await pumpEventQueue();
+    expect(container.pks, isNot(contains(80)));
+    expect(container.list.trackedReads, 0);
+  });
+
+  group('a read that fails (PR #240 review, missing test)', () {
+    test('keeps the row as it was', () async {
+      final fake = FakeCoreApi(chats: _chats(3));
+      final container = await _start(fake);
+      final before = container.inbox.row(fakeChat(pk: 2).chat);
+      _changed(fake.chats, 2, lastTs: 9000, unread: 4);
+      fake.nextError = const BridgeError(
+        code: ErrorCode.store,
+        message: 'busy',
+      );
+      fake.push([_told(fake.chats[1])]);
+      await pumpEventQueue();
+      expect(container.pks, [3, 2, 1], reason: 'not removed, not moved');
+      expect(container.inbox.row(fakeChat(pk: 2).chat), before);
+      expect(container.list.trackedReads, 0);
+    });
+
+    test('a row without its DTO asks again when it shows again', () async {
+      final fake = FakeCoreApi(chats: _chats(3));
+      final container = await _start(fake);
+      final chat = fakeChat(pk: 2).chat;
+      container.inbox.cache.remove(chat);
+      fake.nextError = const BridgeError(
+        code: ErrorCode.store,
+        message: 'busy',
+      );
+      container.list.want(chat);
+      await container.list.fetchWanted();
+      expect(container.inbox.row(chat), isNull);
+      expect(container.pks, [3, 2, 1], reason: 'still listed');
+      container.list.want(chat);
+      await container.list.fetchWanted();
+      expect(container.inbox.row(chat)?.pk, 2);
+      expect(fake.chatRowsCalls.single.chats, [chat]);
+    });
+  });
+
   group('the filter (R5)', () {
     test('a change lists again from the first page', () async {
       final core = FakeCoreApi(chats: _chats(120));

@@ -324,6 +324,11 @@ class InboxController extends _$InboxController {
       ..ensureVisualUpdate();
   }
 
+  /// How many chats the controller keeps a read token for: none once
+  /// nothing is in flight (review L3 on PR #240).
+  @visibleForTesting
+  int get trackedReads => _reads.length;
+
   /// Reads the rows [want] asked for now, instead of after the frame.
   @visibleForTesting
   Future<void> fetchWanted() {
