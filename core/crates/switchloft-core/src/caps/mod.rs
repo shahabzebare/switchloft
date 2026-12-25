@@ -279,11 +279,16 @@ pub enum Action {
     /// offer: it says which routes start and stop take. Before it, they take
     /// the deprecated ones, which name the session in the body.
     LifecycleRoutes,
+    /// Download received media (spec M3-12). CORE servers before 2026.6.1
+    /// may lack media (research apps §0 item 6, §6.1), so their media is
+    /// `Unavailable`.
+    DownloadMedia,
 }
 
 impl Action {
-    /// Every action, in Plan §7 row order, then the session lifecycle.
-    pub const ALL: [Action; 35] = [
+    /// Every action, in Plan §7 row order, then the session lifecycle, then
+    /// what came after (media downloads).
+    pub const ALL: [Action; 36] = [
         Action::ChatsApi,
         Action::Merge,
         Action::GapFillAllMessages,
@@ -319,6 +324,7 @@ impl Action {
         Action::LogoutPurgeApps,
         Action::DeleteSession,
         Action::LifecycleRoutes,
+        Action::DownloadMedia,
     ];
 
     /// The action's stable name, as stored with learned answers: for
@@ -360,6 +366,7 @@ impl Action {
             Action::LogoutPurgeApps => "logout_purge_apps",
             Action::DeleteSession => "delete_session",
             Action::LifecycleRoutes => "lifecycle_routes",
+            Action::DownloadMedia => "download_media",
         }
     }
 

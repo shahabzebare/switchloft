@@ -767,6 +767,7 @@ fn every_kind_and_tick_has_its_dto() {
         MediaState::NotDownloaded,
         MediaState::Ready,
         MediaState::Failed,
+        MediaState::Unavailable,
     ] {
         assert_eq!(json_of(&media_state(state)), format!("{state:?}"));
     }
@@ -1299,4 +1300,111 @@ fn the_debug_of_an_input_hides_what_was_typed() {
     }
     assert!(format!("{add:?}").contains("req-1"));
     assert!(!format!("{empty:?}").contains("***"), "{empty:?}");
+}
+
+// ---- Media (spec M3-12) -------------------------------------------------------------
+
+use crate::dto::{MediaFileDto, MediaVariant};
+
+fn media_msg() -> MessageRef {
+    MessageRef {
+        session: key(),
+        id: MessageId::parse("false_15550001111@c.us_3EB0MEDIA").expect("an id"),
+    }
+}
+
+fn media_msg_dto() -> MsgRef {
+    MsgRef {
+        server_id: SERVER.to_owned(),
+        session: "default".to_owned(),
+        msg_id: "false_15550001111@c.us_3EB0MEDIA".to_owned(),
+    }
+}
+
+/// R10, R11: `MediaReady` reaches Dart with its message, variant, local path
+/// and size, and nothing else.
+#[test]
+fn media_ready_reaches_dart_with_a_local_path() {
+    for (variant, dto) in [
+        (media::MediaVariant::Original, MediaVariant::Original),
+        (media::MediaVariant::Thumb, MediaVariant::Thumb),
+        (media::MediaVariant::Preview, MediaVariant::Preview),
+    ] {
+        let ready = event(core::UiEvent::MediaReady {
+            msg: media_msg(),
+            variant,
+            path: "/cache/media/ab/abcd".to_owned(),
+            width: Some(64),
+            height: Some(48),
+        });
+        assert_eq!(
+            ready,
+            Some(UiEvent::MediaReady {
+                msg: media_msg_dto(),
+                variant: dto,
+                path: "/cache/media/ab/abcd".to_owned(),
+                width: Some(64),
+                height: Some(48),
+            })
+        );
+    }
+}
+
+/// R8: the variant Dart names is the core's, and a file comes back whole.
+#[test]
+fn a_media_variant_and_a_media_file_convert() {
+    assert_eq!(
+        media_variant(MediaVariant::Original),
+        media::MediaVariant::Original
+    );
+    assert_eq!(
+        media_variant(MediaVariant::Thumb),
+        media::MediaVariant::Thumb
+    );
+    assert_eq!(
+        media_variant(MediaVariant::Preview),
+        media::MediaVariant::Preview
+    );
+    let file = media_file(media::MediaFile {
+        path: "/cache/media/ab/abcd-thumb".to_owned(),
+        width: Some(640),
+        height: Some(480),
+        bytes: 1234,
+        mime: Some("image/jpeg".to_owned()),
+    });
+    assert_eq!(
+        file,
+        MediaFileDto {
+            path: "/cache/media/ab/abcd-thumb".to_owned(),
+            width: Some(640),
+            height: Some(480),
+            bytes: 1234,
+            mime: Some("image/jpeg".to_owned()),
+        }
+    );
+    assert_eq!(
+        json_of(&media_state(MediaState::Unavailable)),
+        json!("Unavailable")
+    );
+}
+
+/// R8: a message Dart names is the core's; one that isn't is invalid input,
+/// and the error doesn't repeat it.
+#[test]
+fn a_message_from_dart_is_the_cores_or_invalid_input() {
+    assert_eq!(message_ref(media_msg_dto()), Ok(media_msg()));
+    for bad in [
+        MsgRef {
+            msg_id: "3EB0MEDIA".to_owned(),
+            ..media_msg_dto()
+        },
+        MsgRef {
+            server_id: "nope".to_owned(),
+            ..media_msg_dto()
+        },
+    ] {
+        let error = message_ref(bad).expect_err("not a message");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(!error.message.contains("15550001111"), "{error:?}");
+    }
 }

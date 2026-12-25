@@ -51,6 +51,23 @@ void main() {
     state: ProbeStateDto.running,
   );
   const error = UiEvent.error(_storeError);
+  const photo = MsgRef(
+    serverId: 'server-1',
+    session: 'default',
+    msgId: 'false_15550001111@c.us_3EB0PHOTO',
+  );
+  const photoReady = UiEvent.mediaReady(
+    msg: photo,
+    variant: MediaVariant.original,
+    path: '/cache/media/ab/abcd',
+    width: 64,
+    height: 48,
+  );
+  const photoThumb = UiEvent.mediaReady(
+    msg: photo,
+    variant: MediaVariant.thumb,
+    path: '/cache/media/ab/abcd-thumb',
+  );
 
   group('a key', () {
     test('of each event: its type and the thing it is about', () {
@@ -69,6 +86,12 @@ void main() {
         const UiEventKey(UiEventType.probe, 'server-1'),
       );
       expect(UiEventKey.of(error), const UiEventKey(UiEventType.error));
+      for (final event in [photoReady, photoThumb]) {
+        expect(
+          UiEventKey.of(event),
+          const UiEventKey(UiEventType.media, photo),
+        );
+      }
     });
 
     test('is equal to a key with the same type and id', () {
@@ -89,6 +112,18 @@ void main() {
     );
     push([server2, server1, officeUp, probe, error]);
     expect(got, [server1]);
+  });
+
+  test("a message's media handler gets each of its files (spec M3-12)", () {
+    final got = <UiEvent>[];
+    dispatcher.listen(const UiEventKey(UiEventType.media, photo), got.add);
+    const other = UiEvent.mediaReady(
+      msg: MsgRef(serverId: 'server-1', session: 'default', msgId: 'other'),
+      variant: MediaVariant.original,
+      path: '/cache/media/cd/cdef',
+    );
+    push([other, photoReady, officeUp, photoThumb]);
+    expect(got, [photoReady, photoThumb]);
   });
 
   test('a session handler gets only its own session (AC4)', () {

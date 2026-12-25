@@ -165,7 +165,7 @@ switchloft/
 |---|---|---|
 | Bridge | flutter_rust_bridge | 2.13.0 |
 | Async runtime | tokio | 1.54.1 |
-| HTTP | reqwest (rustls) | 0.13.5 |
+| HTTP | reqwest (rustls) · url (media URL rules) · bytes (file chunks) | 0.13.5 · 2.5.9 · 1.12.2 |
 | TLS | rustls (aws-lc-rs provider) · rustls-platform-verifier (OS trust store) | 0.23.46 · 0.7.1 |
 | WebSocket | tokio-tungstenite (`rustls-tls-native-roots`; waha-ws passes its own rustls config) · futures-util (`sink`; also the tests' WebSocket client) | 0.30.0 · 0.3.34 |
 | JSON | serde · serde_json | 1.0.229 · 1.0.154 |

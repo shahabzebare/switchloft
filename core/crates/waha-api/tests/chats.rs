@@ -613,3 +613,209 @@ async fn merge_is_omitted_before_2026_3_1_and_when_the_version_is_unknown() {
         );
     }
 }
+
+// ---- A message with its media (spec M3-12, review M1) --------------------------------
+
+/// A task that wakes every millisecond of the paused clock, until dropped:
+/// while a socket's readiness is on its way from the kernel, the runtime has
+/// nothing to do, and a paused clock would jump straight to the next
+/// timeout. With it, those jumps are 1 ms.
+struct FineSteps(tokio::task::JoinHandle<()>);
+
+impl Drop for FineSteps {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn fine_steps() -> FineSteps {
+    FineSteps(tokio::spawn(async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }))
+}
+
+/// A server on a raw socket, on a 127.0.0.1 literal, in the test's runtime:
+/// it takes one connection, reads the request's head, says so, waits for
+/// `release`, then answers 200 with `body`. Returns its base URL, and what
+/// fires once the request's head is in.
+async fn holding_server(
+    body: Value,
+    release: tokio::sync::oneshot::Receiver<()>,
+) -> (String, tokio::sync::oneshot::Receiver<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    let (arrived, head_in) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("a connection");
+        let mut head = Vec::new();
+        let mut byte = [0; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).await.expect("reads") == 0 {
+                return;
+            }
+            head.push(byte[0]);
+        }
+        let _ = arrived.send(());
+        // Held for as long as the sender lives: for ever, when it's kept.
+        let _ = release.await;
+        let body = body.to_string();
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(answer.as_bytes()).await.expect("writes");
+        stream.flush().await.expect("flushes");
+        std::future::pending::<()>().await;
+    });
+    (base, head_in)
+}
+
+/// An hour of the paused clock at most, so a call that never ends fails
+/// the test.
+async fn soon<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(3600), future)
+        .await
+        .unwrap_or_else(|_| panic!("{what} never came"))
+}
+
+/// A client of `base` with the client's default request timeout (30 s),
+/// no retry, and a connect timeout past every timeout under test.
+fn paused_client(base: &str) -> WahaClient {
+    let mut config = ClientConfig::new(Url::parse(base).expect("a URL"));
+    let lots = NonZeroU32::new(10_000).expect("non-zero");
+    config.session_rate = RateLimit::new(lots, lots);
+    config.timeouts.connect = Duration::from_secs(300);
+    config.retry = RetryPolicy {
+        max_retries: 0,
+        min_delay: Duration::ZERO,
+    };
+    WahaClient::new(config).expect("client builds")
+}
+
+/// Review M1 (and H1, on a paused clock): with `downloadMedia=true` WAHA
+/// downloads the file before it answers, so that call waits past the
+/// client's 30 s request timeout, for [`waha_api::MEDIA_MESSAGE_TIMEOUT`].
+#[tokio::test(start_paused = true)]
+async fn a_message_with_its_media_waits_past_the_request_timeout() {
+    assert_eq!(waha_api::MEDIA_MESSAGE_TIMEOUT, Duration::from_secs(600));
+    let _steps = fine_steps();
+    let (release, held) = tokio::sync::oneshot::channel();
+    let (base, head_in) = holding_server(message_json(Value::Null), held).await;
+    let client = paused_client(&base);
+    let call = tokio::spawn(async move {
+        client
+            .message("default", &chat(CHAT), &message_id(FULL_ID), true)
+            .await
+    });
+    // The request is at the server, so only the server holds the answer up.
+    soon("the request", head_in)
+        .await
+        .expect("the server reads it");
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    assert!(!call.is_finished(), "it waits past the client's 30 s");
+    release.send(()).expect("the server waits");
+    let message = tokio::time::timeout(Duration::from_secs(3600), call)
+        .await
+        .expect("it answers")
+        .expect("the task ends");
+    message.expect("the message");
+}
+
+/// Review M1 (and H1): without media, the client's 30 s request timeout
+/// holds.
+#[tokio::test(start_paused = true)]
+async fn a_message_without_its_media_times_out_after_the_request_timeout() {
+    let _steps = fine_steps();
+    let (_release, held) = tokio::sync::oneshot::channel();
+    let (base, _head_in) = holding_server(message_json(Value::Null), held).await;
+    let client = paused_client(&base);
+    let start = tokio::time::Instant::now();
+    let error = tokio::time::timeout(
+        Duration::from_secs(3600),
+        client.message("default", &chat(CHAT), &message_id(FULL_ID), false),
+    )
+    .await
+    .expect("the client's own timeout fires first")
+    .expect_err("the client's timeout");
+    let waited = start.elapsed();
+    assert!(
+        matches!(
+            error,
+            ApiError::Network {
+                kind: waha_api::NetworkKind::Timeout,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(
+        waited >= Duration::from_secs(30) && waited < Duration::from_secs(31),
+        "{waited:?}"
+    );
+}
+
+/// Review 5, L3: a message with its media still times out, after
+/// [`waha_api::MEDIA_MESSAGE_TIMEOUT`] and not before.
+#[tokio::test(start_paused = true)]
+async fn a_message_with_its_media_times_out_after_the_media_timeout() {
+    let steps = fine_steps();
+    let (_release, held) = tokio::sync::oneshot::channel();
+    let (base, head_in) = holding_server(message_json(Value::Null), held).await;
+    let client = paused_client(&base);
+    let start = tokio::time::Instant::now();
+    let call = tokio::spawn(async move {
+        client
+            .message("default", &chat(CHAT), &message_id(FULL_ID), true)
+            .await
+    });
+    soon("the request", head_in)
+        .await
+        .expect("the server reads it");
+    // Nothing more goes over the socket: the clock may jump straight to the
+    // timeout now, instead of 600,000 steps of 1 ms.
+    drop(steps);
+    let error = soon("the media timeout", call)
+        .await
+        .expect("the task ends")
+        .expect_err("the media timeout");
+    let waited = start.elapsed();
+    assert!(
+        matches!(
+            error,
+            ApiError::Network {
+                kind: waha_api::NetworkKind::Timeout,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(
+        waited >= Duration::from_secs(600) && waited < Duration::from_secs(601),
+        "{waited:?}"
+    );
+}
+
+/// Review M1: a message with its media is asked for once, also after a 5xx:
+/// WAHA downloaded the file for it. Without media, a `GET` is retried as
+/// usual.
+#[tokio::test]
+async fn a_message_with_its_media_is_asked_for_once() {
+    let (server, client) = answering(refusal(500)).await;
+    let error = client
+        .message("default", &chat(CHAT), &message_id(FULL_ID), true)
+        .await
+        .expect_err("a server error");
+    assert_eq!(error.status(), Some(500));
+    assert_eq!(received(&server).await.len(), 1, "sent once");
+    client
+        .message("default", &chat(CHAT), &message_id(FULL_ID), false)
+        .await
+        .expect_err("a server error");
+    assert_eq!(received(&server).await.len(), 3, "retried once");
+}

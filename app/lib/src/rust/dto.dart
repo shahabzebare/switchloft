@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'dto.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`, `hash`, `hash`
 
 /// A message's ticks.
 enum AckDto {
@@ -140,6 +140,9 @@ enum ActionDto {
   /// Not an action to offer: whether the server has the routes of each
   /// session. Without them, start and stop still work.
   lifecycleRoutes,
+
+  /// Download received media. Without it, media shows as unavailable.
+  downloadMedia,
 }
 
 /// What the user filled in to add a server.
@@ -901,7 +904,7 @@ class InitConfig {
   /// For the database.
   final String appDataDir;
 
-  /// For downloaded media. Nothing uses it yet.
+  /// For downloaded media: the files are in its `media` folder.
   final String cacheDir;
 
   /// For the log files.
@@ -1069,10 +1072,11 @@ class MediaDto {
   /// Whether the file is here.
   final MediaStateDto state;
 
-  /// The file.
+  /// The file. Showing it from here doesn't count as a use for the
+  /// cache, which evicts the least recently used: `ensure_media` does.
   final String? path;
 
-  /// Its thumbnail's file.
+  /// Its thumbnail's file, when it was made.
   final String? thumbPath;
 
   const MediaDto({
@@ -1115,6 +1119,53 @@ class MediaDto {
           thumbPath == other.thumbPath;
 }
 
+/// A media file on this computer. Never a URL.
+class MediaFileDto {
+  /// Where it is: an absolute path.
+  final String path;
+
+  /// The original's width in pixels, for an image or a sticker, also for a
+  /// thumbnail or preview: what the bubble is laid out by.
+  final int? width;
+
+  /// The original's height in pixels, like `width`.
+  final int? height;
+
+  /// How many bytes this file has.
+  final PlatformInt64 bytes;
+
+  /// What this file is: the original's MIME type, or `image/jpeg` or
+  /// `image/png` for a thumbnail or preview.
+  final String? mime;
+
+  const MediaFileDto({
+    required this.path,
+    this.width,
+    this.height,
+    required this.bytes,
+    this.mime,
+  });
+
+  @override
+  int get hashCode =>
+      path.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      bytes.hashCode ^
+      mime.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MediaFileDto &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          width == other.width &&
+          height == other.height &&
+          bytes == other.bytes &&
+          mime == other.mime;
+}
+
 /// Whether a message's media file is here.
 enum MediaStateDto {
   /// Not downloaded yet.
@@ -1123,8 +1174,26 @@ enum MediaStateDto {
   /// Here: see [`MediaDto::path`].
   ready,
 
-  /// The server couldn't download it.
+  /// The server couldn't download it. `ensure_media` tries again.
   failed,
+
+  /// The server can't download media at all, as an old server of the free
+  /// tier. Don't offer it.
+  unavailable,
+}
+
+/// Which file of a message's media.
+enum MediaVariant {
+  /// The file as it was sent.
+  original,
+
+  /// A tiny copy, about 32 pixels on its long edge, to blur while the rest
+  /// loads. Images and stickers only.
+  thumb,
+
+  /// About 480 pixels on its long edge, for a bubble. Images and stickers
+  /// only.
+  preview,
 }
 
 /// WhatsApp's quota for new contacts.
@@ -2297,6 +2366,25 @@ sealed class UiEvent with _$UiEvent {
     /// How far it got.
     required ProbeStateDto state,
   }) = UiEvent_ProbeProgress;
+
+  /// A message's media file, or its thumbnail or preview, is on this
+  /// computer now (spec M3-12, R10). A batch has the newest of each file.
+  const factory UiEvent.mediaReady({
+    /// The message.
+    required MsgRef msg,
+
+    /// Which file.
+    required MediaVariant variant,
+
+    /// Where it is: an absolute path.
+    required String path,
+
+    /// Like [`MediaFileDto::width`].
+    int? width,
+
+    /// Like [`MediaFileDto::height`].
+    int? height,
+  }) = UiEvent_MediaReady;
 
   /// Something went wrong in the background, or `init` hasn't finished yet.
   const factory UiEvent.error(BridgeError field0) = UiEvent_Error;

@@ -20,7 +20,7 @@ use std::fmt;
 pub struct InitConfig {
     /// For the database.
     pub app_data_dir: String,
-    /// For downloaded media. Nothing uses it yet.
+    /// For downloaded media: the files are in its `media` folder.
     pub cache_dir: String,
     /// For the log files.
     pub logs_dir: String,
@@ -813,6 +813,8 @@ pub enum ActionDto {
     /// Not an action to offer: whether the server has the routes of each
     /// session. Without them, start and stop still work.
     LifecycleRoutes,
+    /// Download received media. Without it, media shows as unavailable.
+    DownloadMedia,
 }
 
 // ---- The inbox and its threads (spec M3-08) -----------------------------------------
@@ -988,7 +990,7 @@ pub enum Direction {
 }
 
 /// Names a stored message.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub struct MsgRef {
     /// The server's id.
@@ -1113,9 +1115,10 @@ pub struct MediaDto {
     pub duration_ms: Option<i64>,
     /// Whether the file is here.
     pub state: MediaStateDto,
-    /// The file.
+    /// The file. Showing it from here doesn't count as a use for the
+    /// cache, which evicts the least recently used: `ensure_media` does.
     pub path: Option<String>,
-    /// Its thumbnail's file.
+    /// Its thumbnail's file, when it was made.
     pub thumb_path: Option<String>,
 }
 
@@ -1127,8 +1130,43 @@ pub enum MediaStateDto {
     NotDownloaded,
     /// Here: see [`MediaDto::path`].
     Ready,
-    /// The server couldn't download it.
+    /// The server couldn't download it. `ensure_media` tries again.
     Failed,
+    /// The server can't download media at all, as an old server of the free
+    /// tier. Don't offer it.
+    Unavailable,
+}
+
+/// Which file of a message's media.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum MediaVariant {
+    /// The file as it was sent.
+    Original,
+    /// A tiny copy, about 32 pixels on its long edge, to blur while the rest
+    /// loads. Images and stickers only.
+    Thumb,
+    /// About 480 pixels on its long edge, for a bubble. Images and stickers
+    /// only.
+    Preview,
+}
+
+/// A media file on this computer. Never a URL.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct MediaFileDto {
+    /// Where it is: an absolute path.
+    pub path: String,
+    /// The original's width in pixels, for an image or a sticker, also for a
+    /// thumbnail or preview: what the bubble is laid out by.
+    pub width: Option<u32>,
+    /// The original's height in pixels, like `width`.
+    pub height: Option<u32>,
+    /// How many bytes this file has.
+    pub bytes: i64,
+    /// What this file is: the original's MIME type, or `image/jpeg` or
+    /// `image/png` for a thumbnail or preview.
+    pub mime: Option<String>,
 }
 
 /// A shared location.
@@ -1230,6 +1268,20 @@ pub enum UiEvent {
         step: ProbeStepDto,
         /// How far it got.
         state: ProbeStateDto,
+    },
+    /// A message's media file, or its thumbnail or preview, is on this
+    /// computer now (spec M3-12, R10). A batch has the newest of each file.
+    MediaReady {
+        /// The message.
+        msg: MsgRef,
+        /// Which file.
+        variant: MediaVariant,
+        /// Where it is: an absolute path.
+        path: String,
+        /// Like [`MediaFileDto::width`].
+        width: Option<u32>,
+        /// Like [`MediaFileDto::height`].
+        height: Option<u32>,
     },
     /// Something went wrong in the background, or `init` hasn't finished yet.
     Error(BridgeError),

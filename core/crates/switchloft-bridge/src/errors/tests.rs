@@ -322,3 +322,61 @@ fn a_store_failure_inside_a_sync_call_keeps_its_cause() {
         assert_eq!(error, own);
     }
 }
+
+/// Spec M3-12, R8: every media error has its code. A failed download is the
+/// server's, but for a network that failed; its text never repeats the
+/// server's words or a link.
+#[test]
+fn every_media_error_has_its_code() {
+    use switchloft_core::caps::Reason;
+    use switchloft_core::media::MediaError;
+
+    let cases = vec![
+        (MediaError::NotCached, ErrorCode::NotCached),
+        (MediaError::NoMedia, ErrorCode::InvalidInput),
+        (MediaError::NoVariant, ErrorCode::InvalidInput),
+        (
+            MediaError::Unavailable(Reason::TierLimit),
+            ErrorCode::Unsupported,
+        ),
+        (MediaError::NotConnected, ErrorCode::Unreachable),
+        (MediaError::Failed, ErrorCode::Server),
+        (MediaError::BadLink, ErrorCode::Server),
+        (MediaError::TooLarge, ErrorCode::Internal),
+        (MediaError::Store(StoreError::WriterGone), ErrorCode::Store),
+    ];
+    for (error, code) in cases {
+        let what = format!("{error:?}");
+        assert_eq!(BridgeError::from(error).code, code, "{what}");
+    }
+    // Listed one by one, not worked out the way the code does it.
+    let expected = [
+        ErrorCode::Server,      // Unauthorized: can be another host's
+        ErrorCode::Server,      // Forbidden: likewise
+        ErrorCode::Server,      // NotFound
+        ErrorCode::Server,      // Unsupported
+        ErrorCode::Server,      // ReachoutTimelock
+        ErrorCode::Server,      // MessageCapped
+        ErrorCode::Server,      // RateLimited
+        ErrorCode::Server,      // Rejected
+        ErrorCode::Server,      // Server
+        ErrorCode::Server,      // Decode
+        ErrorCode::Tls,         // Network: Tls
+        ErrorCode::Unreachable, // Network: Connect
+        ErrorCode::Unreachable, // Network: Dns
+        ErrorCode::Unreachable, // Network: Timeout
+        ErrorCode::Unreachable, // Network: Other
+        ErrorCode::Internal,    // InvalidRequest
+    ];
+    let sources = api_errors();
+    assert_eq!(sources.len(), expected.len());
+    for ((source, _), code) in sources.into_iter().zip(expected) {
+        let trace_id = source.trace_id().map(str::to_owned);
+        let what = format!("{source:?}");
+        let error = BridgeError::from(MediaError::Api(source));
+        assert_eq!(error.code, code, "{what}");
+        assert_eq!(error.trace_id, trace_id, "{what}");
+        assert!(!error.message.contains("15550001111"), "{error:?}");
+        assert!(!error.message.contains("hunter2"), "{error:?}");
+    }
+}

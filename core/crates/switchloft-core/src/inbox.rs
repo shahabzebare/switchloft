@@ -33,7 +33,8 @@
 //!
 //! **Nothing secret** (R9): no key, no server URL and no media URL is in
 //! anything here. A message's payload is read for its media's type and name
-//! and its quote's sender only.
+//! and its quote's sender only. Its media's file, when the cache has it, is
+//! a local path (spec M3-12).
 //!
 //! **Privacy:** what passes through here is message text, names and phone
 //! numbers. Nothing of it is logged.
@@ -46,7 +47,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use serde_json::Value;
+use switchloft_media::cache::{ContentHash, Variant};
 use switchloft_store::repo::chats::{self, Chat, HeadCursor, InboxFilter, StoredChat};
+use switchloft_store::repo::media as media_repo;
 use switchloft_store::repo::messages::{self, Message, StoredMessage};
 use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases, reactions, servers, sessions, settings};
 use switchloft_store::{ReadConn, StoreError};
@@ -60,6 +63,7 @@ use waha_types::{
 
 use crate::caps::{Action, Capability, Caps, ServerFacts, SessionFacts};
 use crate::events::{Changes, ChatRef};
+use crate::media::MediaLookup;
 use crate::normalize::without_device;
 use crate::sleep::{Clock, unix_ms};
 use crate::sync::SyncError;
@@ -311,8 +315,11 @@ pub enum MediaState {
     NotDownloaded,
     /// In the cache: see [`MediaInfo::path`].
     Ready,
-    /// The server couldn't download it.
+    /// The server couldn't download it. Asking for it again tries again.
     Failed,
+    /// The server can't download media at all, as a CORE server before
+    /// 2026.6.1 (spec M3-12, design notes). Nothing is fetched.
+    Unavailable,
 }
 
 /// Why a read of the inbox or a thread failed.
@@ -413,6 +420,8 @@ pub(crate) struct Inbox {
     changes: Changes,
     sync: SyncEngine,
     caps: Arc<Caps>,
+    /// What a message's media state is read from (spec M3-12).
+    media: MediaLookup,
     remote: Arc<dyn Remote>,
     clock: Arc<dyn Clock>,
     /// The head refresh that runs for each chat.
@@ -534,19 +543,22 @@ impl Drop for Inbox {
 
 impl Inbox {
     /// Reads through `changes`, pages history through `sync`, asks `caps`
-    /// whether a session can mark a chat read and `remote` to do it, and
-    /// tells by `clock` whether a chat is muted.
+    /// whether a session can mark a chat read and `remote` to do it, tells
+    /// by `clock` whether a chat is muted, and reads each message's media
+    /// state through `media`.
     pub(crate) fn new(
         changes: Changes,
         sync: SyncEngine,
         caps: Arc<Caps>,
         remote: Arc<dyn Remote>,
         clock: Arc<dyn Clock>,
+        media: MediaLookup,
     ) -> Self {
         Self {
             changes,
             sync,
             caps,
+            media,
             remote,
             clock,
             heads: Arc::default(),
@@ -578,9 +590,10 @@ impl Inbox {
         };
         let limit = usize::try_from(limit.clamp(1, MAX_INBOX_LIMIT)).unwrap_or(1);
         let now = unix_ms(self.clock.now()) / 1000;
+        let media = self.media.clone();
         let page = self.changes.store.read(move |conn| {
             let page = chats::inbox(conn, &filter, cursor, limit)?;
-            let mut names = Names::new(conn);
+            let mut names = Names::new(conn, &media);
             let items = page
                 .items
                 .into_iter()
@@ -1087,6 +1100,7 @@ impl Inbox {
         rows: Vec<StoredMessage>,
         bound: Option<MessageCursor>,
     ) -> Result<MessagePage, InboxError> {
+        let media = self.media.clone();
         let page = self.changes.store.read(move |conn| {
             let ChatRef { session, chat_id } = chat;
             let lower = rows.first().map(StoredMessage::cursor).or(bound);
@@ -1097,7 +1111,7 @@ impl Inbox {
             let older =
                 lower.filter(|lower| !at_start || oldest.is_some_and(|oldest| oldest < *lower));
             let newer = upper.filter(|upper| newest.is_some_and(|newest| newest > *upper));
-            let mut names = Names::new(conn);
+            let mut names = Names::new(conn, &media);
             let items = rows
                 .into_iter()
                 .map(|row| names.message(&session, &chat_id, row))
@@ -1117,6 +1131,12 @@ impl Inbox {
 /// name.
 struct Names<'r, 'c> {
     conn: &'r ReadConn<'c>,
+    /// What a message's media state is read from.
+    media: &'r MediaLookup,
+    /// Whether each server can download media (spec M3-12).
+    downloads: HashMap<ServerId, bool>,
+    /// Whether each session can read its messages, for a new media link.
+    reads: HashMap<SessionKey, bool>,
     accounts: HashMap<SessionKey, Option<Account>>,
     engines: HashMap<ServerId, Engine>,
     names: HashMap<(SessionKey, ChatId), Option<String>>,
@@ -1132,9 +1152,12 @@ struct Account {
 }
 
 impl<'r, 'c> Names<'r, 'c> {
-    fn new(conn: &'r ReadConn<'c>) -> Self {
+    fn new(conn: &'r ReadConn<'c>, media: &'r MediaLookup) -> Self {
         Self {
             conn,
+            media,
+            downloads: HashMap::new(),
+            reads: HashMap::new(),
             accounts: HashMap::new(),
             engines: HashMap::new(),
             names: HashMap::new(),
@@ -1208,6 +1231,94 @@ impl<'r, 'c> Names<'r, 'c> {
         id.map(|id| self.person(session, id))
             .transpose()
             .map(|person| person.map(|person| person.display_name))
+    }
+
+    /// A message's media (R7; spec M3-12): its file when the cache has its
+    /// row and the file is there. Else `Unavailable` when the server can't
+    /// download media, or there is no working link (none, or one found dead)
+    /// and the session can't ask for one (NOWEB without its store, GOWS with
+    /// its message storage off);
+    /// `Failed` when the server couldn't (its payload's `media.error`, or a
+    /// download that failed in this run); and `NotDownloaded` otherwise.
+    fn media_info(
+        &mut self,
+        session: &SessionKey,
+        id: &MessageId,
+        hash: Option<&str>,
+        media: Option<&WaMedia>,
+    ) -> Result<MediaInfo, StoreError> {
+        let mut info = media_info(media);
+        let hash = hash.and_then(ContentHash::parse);
+        let row = hash
+            .as_ref()
+            .map(|hash| media_repo::get(self.conn, hash.as_str()))
+            .transpose()?
+            .flatten();
+        // A read thread: the checks may block. A file deleted behind the
+        // cache's back, as an OS purge of cache folders does, isn't here.
+        let here = hash
+            .zip(row)
+            .map(|(hash, row)| (self.media.cache.path(&hash), hash, row))
+            .filter(|(path, _, _)| path.exists());
+        if let Some((path, hash, row)) = here {
+            let thumb = self.media.cache.variant_path(&hash, Variant::Thumb);
+            return Ok(MediaInfo {
+                mime: info.mime.or(row.mime),
+                size: row.bytes,
+                width: row.width,
+                height: row.height,
+                duration_ms: row.duration_ms,
+                state: MediaState::Ready,
+                path: Some(path.to_string_lossy().into_owned()),
+                thumb_path: thumb.exists().then(|| thumb.to_string_lossy().into_owned()),
+                ..info
+            });
+        }
+        // No working link: none in the payload, or one found dead.
+        let no_link =
+            media.is_none_or(|media| media.url.is_none()) || self.media.dead.contains(session, id);
+        if !self.can_download(session.server)? || (no_link && !self.can_read_messages(session)?) {
+            // Nothing can fetch it: no download at all, or no link and no
+            // way to ask for one, as on NOWEB without its store.
+            info.state = MediaState::Unavailable;
+        } else if self.media.failed.contains(session, id) {
+            info.state = MediaState::Failed;
+        }
+        Ok(info)
+    }
+
+    /// Whether the session can read its messages, which asking for a new
+    /// media link does: see [`MediaLookup::can_read_messages`]. A session or
+    /// server that isn't stored can, as far as anything says.
+    fn can_read_messages(&mut self, session: &SessionKey) -> Result<bool, StoreError> {
+        if let Some(can) = self.reads.get(session) {
+            return Ok(*can);
+        }
+        let server = servers::get(self.conn, session.server)?;
+        let row = sessions::get(self.conn, session)?;
+        let can = match server.zip(row) {
+            Some((server, row)) => self
+                .media
+                .can_read_messages(&ServerFacts::of(&server), row.config_json.as_deref())
+                .is_ok(),
+            None => true,
+        };
+        self.reads.insert(session.clone(), can);
+        Ok(can)
+    }
+
+    /// Whether the server can download media. A server that isn't stored
+    /// can, as far as anything says.
+    fn can_download(&mut self, server: ServerId) -> Result<bool, StoreError> {
+        if let Some(can) = self.downloads.get(&server) {
+            return Ok(*can);
+        }
+        let can = match servers::get(self.conn, server)? {
+            Some(row) => self.media.can_download(&ServerFacts::of(&row)).is_ok(),
+            None => true,
+        };
+        self.downloads.insert(server, can);
+        Ok(can)
     }
 
     /// What the server runs.
@@ -1352,6 +1463,7 @@ impl<'r, 'c> Names<'r, 'c> {
             edited_at,
             revoked,
             raw_json,
+            media_hash,
             ..
         } = row.message;
         let from_me = id.from_me();
@@ -1381,7 +1493,12 @@ impl<'r, 'c> Names<'r, 'c> {
             None
         };
         let reactions = self.reactions(session, row.pk)?;
-        let media = has_media.then(|| media_info(payload.as_ref().and_then(|p| p.media.as_ref())));
+        let media = if has_media {
+            let media = payload.as_ref().and_then(|payload| payload.media.as_ref());
+            Some(self.media_info(session, &id, media_hash.as_deref(), media)?)
+        } else {
+            None
+        };
         Ok(MessageView {
             pk: row.pk,
             id,
@@ -1503,8 +1620,9 @@ struct Quote<'a> {
     reply: Option<&'a WaReplyTo>,
 }
 
-/// What a message's payload says of its media. The file itself waits for
-/// the media cache (#75).
+/// What a message's payload says of its media: its type and name, and
+/// `Failed` for its `media.error`. The file's own fields come from the cache
+/// (see `Names::media_info`).
 fn media_info(media: Option<&WaMedia>) -> MediaInfo {
     let failed = media
         .and_then(|media| media.error.as_ref())

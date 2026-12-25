@@ -12,6 +12,7 @@ mod chats;
 mod determinism;
 mod errors;
 mod faults;
+mod files;
 mod fixtures;
 mod foreign;
 mod gen_fixtures;

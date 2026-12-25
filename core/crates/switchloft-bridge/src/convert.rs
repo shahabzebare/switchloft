@@ -11,6 +11,7 @@ use switchloft_core::inbox::{
     self, ChatCursor, ChatKind, ChatRow, MediaInfo, MediaState, MessageCursor, MessageRef,
     MessageView, Person, Preview, Quoted, ReactionCount,
 };
+use switchloft_core::media;
 use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
@@ -26,11 +27,12 @@ use crate::dto::{
     AckDto, ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatKindDto,
     ChatPage, ChatRef, ChatRowDto, ConnectionDto, Cursor, Direction, DisconnectReasonDto,
     EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto, InboxQuery, KeyProblemDto,
-    KeyScopeDto, MeDto, MediaDto, MediaStateDto, MessageCappingDto, MessageDto, MessageKindDto,
-    MessagePage, MsgRef, PersonDto, PreviewDto, ProbeStateDto, ProbeStepDto, QuotedDto,
-    ReachoutTimelockDto, ReactionDto, ServerDto, SessionActionDto, SessionDetailDto, SessionDto,
-    SessionRef, SessionStatusDto, SessionUnreadDto, StatusChangeDto, StatusDataDto, SupportDto,
-    TierDto, TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
+    KeyScopeDto, MeDto, MediaDto, MediaFileDto, MediaStateDto, MediaVariant, MessageCappingDto,
+    MessageDto, MessageKindDto, MessagePage, MsgRef, PersonDto, PreviewDto, ProbeStateDto,
+    ProbeStepDto, QuotedDto, ReachoutTimelockDto, ReactionDto, ServerDto, SessionActionDto,
+    SessionDetailDto, SessionDto, SessionRef, SessionStatusDto, SessionUnreadDto, StatusChangeDto,
+    StatusDataDto, SupportDto, TierDto, TimelockDto, UiEvent, UnreadSummaryDto,
+    UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -474,6 +476,57 @@ fn media_state(state: MediaState) -> MediaStateDto {
         MediaState::NotDownloaded => MediaStateDto::NotDownloaded,
         MediaState::Ready => MediaStateDto::Ready,
         MediaState::Failed => MediaStateDto::Failed,
+        MediaState::Unavailable => MediaStateDto::Unavailable,
+    }
+}
+
+/// The message Dart names.
+pub(crate) fn message_ref(msg: MsgRef) -> Result<MessageRef, BridgeError> {
+    let MsgRef {
+        server_id,
+        session: name,
+        msg_id,
+    } = msg;
+    let session = session_key(SessionRef { server_id, name })?;
+    // The error doesn't repeat the id: it holds a phone number.
+    let id = MessageId::parse(&msg_id)
+        .map_err(|_| BridgeError::new(ErrorCode::InvalidInput, "not a message id"))?;
+    Ok(MessageRef { session, id })
+}
+
+/// The core's variant for the one Dart names.
+pub(crate) fn media_variant(variant: MediaVariant) -> media::MediaVariant {
+    match variant {
+        MediaVariant::Original => media::MediaVariant::Original,
+        MediaVariant::Thumb => media::MediaVariant::Thumb,
+        MediaVariant::Preview => media::MediaVariant::Preview,
+    }
+}
+
+/// The variant Dart names for the core's.
+fn media_variant_dto(variant: media::MediaVariant) -> MediaVariant {
+    match variant {
+        media::MediaVariant::Original => MediaVariant::Original,
+        media::MediaVariant::Thumb => MediaVariant::Thumb,
+        media::MediaVariant::Preview => MediaVariant::Preview,
+    }
+}
+
+/// A media file, for Dart.
+pub(crate) fn media_file(file: media::MediaFile) -> MediaFileDto {
+    let media::MediaFile {
+        path,
+        width,
+        height,
+        bytes,
+        mime,
+    } = file;
+    MediaFileDto {
+        path,
+        width,
+        height,
+        bytes,
+        mime,
     }
 }
 
@@ -508,6 +561,19 @@ pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
         // The sync progress UI brings its DTO (#72), also for a jump's
         // progress in a chat (#71).
         core::UiEvent::SyncProgress { .. } => return None,
+        core::UiEvent::MediaReady {
+            msg,
+            variant,
+            path,
+            width,
+            height,
+        } => UiEvent::MediaReady {
+            msg: msg_ref(msg),
+            variant: media_variant_dto(variant),
+            path,
+            width,
+            height,
+        },
     })
 }
 
@@ -984,5 +1050,6 @@ fn action(action: Action) -> ActionDto {
         Action::LogoutPurgeApps => ActionDto::LogoutPurgeApps,
         Action::DeleteSession => ActionDto::DeleteSession,
         Action::LifecycleRoutes => ActionDto::LifecycleRoutes,
+        Action::DownloadMedia => ActionDto::DownloadMedia,
     }
 }

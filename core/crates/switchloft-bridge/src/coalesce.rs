@@ -32,7 +32,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::convert;
-use crate::dto::{SessionRef, UiEvent, UiEventBatch};
+use crate::dto::{MediaVariant, MsgRef, SessionRef, UiEvent, UiEventBatch};
 
 /// How long an event waits for others while the window is visible.
 pub(crate) const VISIBLE_INTERVAL: Duration = Duration::from_millis(16);
@@ -183,6 +183,8 @@ enum Key {
     Session(SessionRef),
     /// An `add_server` call.
     Call(String),
+    /// One file of a message's media.
+    Media(MsgRef, MediaVariant),
 }
 
 impl Key {
@@ -197,6 +199,7 @@ impl Key {
                 Self::Session(session.clone())
             }
             UiEvent::ProbeProgress { request_id, .. } => Self::Call(request_id.clone()),
+            UiEvent::MediaReady { msg, variant, .. } => Self::Media(msg.clone(), *variant),
             UiEvent::Error(_) => return None,
         })
     }
@@ -206,6 +209,7 @@ impl Key {
         match self {
             Self::Server(id) => Some(id),
             Self::Session(session) => Some(&session.server_id),
+            Self::Media(msg, _) => Some(&msg.server_id),
             Self::Call(_) => None,
         }
     }

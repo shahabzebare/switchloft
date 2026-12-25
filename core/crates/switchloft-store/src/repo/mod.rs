@@ -15,6 +15,7 @@
 pub mod accounts;
 pub mod aliases;
 pub mod chats;
+pub mod media;
 mod merge;
 pub mod messages;
 pub mod reactions;

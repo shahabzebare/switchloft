@@ -974,10 +974,7 @@ fn judge(caps: &Caps, server: &Server, row: &Session, state: Option<SyncState>) 
     let config = row.config_json.as_deref();
     let session_facts = SessionFacts::from_config_json(config);
     let can = |action| caps.can(&server_facts, Some(&session_facts), action);
-    let unavailable = storage_off(server.engine, config).or(match can(Action::ChatsApi) {
-        Capability::No(reason) => Some(Unavailable::Capability(reason)),
-        Capability::Yes | Capability::Unknown => None,
-    });
+    let unavailable = messages_unreadable(caps, &server_facts, config);
     let all_messages = can(Action::GapFillAllMessages) == Capability::Yes;
     Facts {
         status: row.status.clone(),
@@ -987,6 +984,26 @@ fn judge(caps: &Caps, server: &Server, row: &Session, state: Option<SyncState>) 
         unavailable,
         all_messages,
     }
+}
+
+/// Why a session can't read its chats and messages, if it can't (R9): its
+/// config turns its store off ([`storage_off`]), or the capability registry
+/// says no to the chats API. An answer that isn't a definite no can read.
+///
+/// The one rule for this: sync, media's new links (spec M3-12) and the
+/// inbox's media state all ask it.
+pub(crate) fn messages_unreadable(
+    caps: &Caps,
+    server: &ServerFacts,
+    config_json: Option<&str>,
+) -> Option<Unavailable> {
+    let session = SessionFacts::from_config_json(config_json);
+    storage_off(server.engine, config_json).or_else(|| {
+        match caps.can(server, Some(&session), Action::ChatsApi) {
+            Capability::No(reason) => Some(Unavailable::Capability(reason)),
+            Capability::Yes | Capability::Unknown => None,
+        }
+    })
 }
 
 /// Whether the session's config turns its store off (R9): NOWEB without

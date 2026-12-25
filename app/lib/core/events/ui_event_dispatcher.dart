@@ -21,6 +21,11 @@ enum UiEventType {
   /// [UiEvent_ProbeProgress], by request id.
   probe,
 
+  /// [UiEvent_MediaReady], by the [MsgRef] of its message: one key for each
+  /// of its files, so a bubble gets its original, thumbnail and preview
+  /// (spec M3-12). Nothing listens yet: the media bubbles come with #77.
+  media,
+
   /// [UiEvent_Error]. Errors have no id.
   error,
 }
@@ -54,14 +59,15 @@ final class UiEventKey {
       UiEventType.probe,
       requestId,
     ),
+    UiEvent_MediaReady(:final msg) => UiEventKey(UiEventType.media, msg),
     UiEvent_Error() => const UiEventKey(UiEventType.error),
   };
 
   /// What the events are about.
   final UiEventType type;
 
-  /// The thing they are about: a server id ([String]), a [SessionRef] or a
-  /// request id ([String]). Null for all of them.
+  /// The thing they are about: a server id ([String]), a [SessionRef], a
+  /// request id ([String]) or a [MsgRef]. Null for all of them.
   final Object? id;
 
   @override

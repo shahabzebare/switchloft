@@ -63,7 +63,11 @@ pub struct Timeouts {
     /// Time to open the connection, including TLS (default 10 s).
     pub connect: Duration,
     /// Time for the whole request, from connecting to the end of the
-    /// response body (default 30 s).
+    /// response body (default 30 s). Two kinds of request have timeouts of
+    /// their own instead: media files ([`WahaClient::get_file`], which
+    /// times out on a stall, not on a long transfer), and a message with its
+    /// media ([`WahaClient::message`] with `download_media`, which has
+    /// [`MEDIA_MESSAGE_TIMEOUT`](crate::MEDIA_MESSAGE_TIMEOUT)).
     pub request: Duration,
 }
 
@@ -163,6 +167,25 @@ pub(crate) enum ResponseRule {
     /// As [`Self::Usual`], but even a `GET` is sent only once: for requests
     /// that make WAHA ask WhatsApp each time (spec M1-06b, R2).
     Once,
+}
+
+/// How one request is sent: how its answer is read, and a timeout of its
+/// own, when it needs one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Sending {
+    pub(crate) rule: ResponseRule,
+    /// Replaces the client's request timeout for this request, as for a
+    /// message whose media WAHA downloads before it answers (spec M3-12).
+    pub(crate) timeout: Option<Duration>,
+}
+
+impl From<ResponseRule> for Sending {
+    fn from(rule: ResponseRule) -> Self {
+        Self {
+            rule,
+            timeout: None,
+        }
+    }
 }
 
 /// The REST client for one WAHA server. Cloning is cheap and shares the
@@ -285,7 +308,7 @@ impl WahaClient {
         path: &str,
         query: &[(&str, String)],
         body: Option<Vec<u8>>,
-        rule: ResponseRule,
+        how: Sending,
     ) -> Result<T, ApiError> {
         let url = path::join(&self.inner.base_url, path, query).map_err(|err| {
             ApiError::InvalidRequest {
@@ -293,7 +316,7 @@ impl WahaClient {
             }
         })?;
         let mut policy = self.inner.retry;
-        if rule == ResponseRule::Once {
+        if how.rule == ResponseRule::Once {
             policy.max_retries = 0;
         }
         let mut body = body;
@@ -312,7 +335,7 @@ impl WahaClient {
             } else {
                 body.take()
             };
-            self.attempt(&scope, &method, path, &url, body, rule)
+            self.attempt(&scope, &method, path, &url, body, how)
         })
         .instrument(span)
         .await
@@ -326,8 +349,12 @@ impl WahaClient {
         path: &str,
         url: &Url,
         body: Option<Vec<u8>>,
+        timeout: Option<Duration>,
     ) -> Result<reqwest::Request, ApiError> {
         let mut request = self.inner.http.request(method.clone(), url.clone());
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
         let is_ping = *method == Method::GET && path == PING_PATH;
         if let Some(key) = &self.inner.key_header
             && !is_ping
@@ -353,10 +380,11 @@ impl WahaClient {
         path: &str,
         url: &Url,
         body: Option<Vec<u8>>,
-        rule: ResponseRule,
+        how: Sending,
     ) -> Result<T, ApiError> {
+        let rule = how.rule;
         self.inner.limiters.acquire(scope).await;
-        let request = self.build_request(method, path, url, body)?;
+        let request = self.build_request(method, path, url, body, how.timeout)?;
         let response = match self.inner.http.execute(request).await {
             Ok(response) => response,
             Err(err) => return Err(self.network_error(method, path, &err, None)),
@@ -438,8 +466,29 @@ impl WahaClient {
         ApiError::Network { kind, trace_id }
     }
 
+    /// The server's base URL, as configured: no credentials, query or
+    /// fragment. Media URLs are resolved against it (spec M3-12, R5).
+    pub fn base_url(&self) -> &Url {
+        &self.inner.base_url
+    }
+
+    /// The HTTP client, for the file downloads (`files`).
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.inner.http
+    }
+
+    /// The key as its header value, when the client has one.
+    pub(crate) fn key_header(&self) -> Option<&HeaderValue> {
+        self.inner.key_header.as_ref()
+    }
+
+    /// The header the key goes in.
+    pub(crate) const fn key_header_name() -> &'static str {
+        API_KEY_HEADER
+    }
+
     /// The configured key, for masking echoes of it.
-    fn key(&self) -> Option<&str> {
+    pub(crate) fn key(&self) -> Option<&str> {
         self.inner.api_key.as_ref().map(ApiKey::expose)
     }
 
