@@ -16,10 +16,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 /// # Errors
 /// `NotCached` for a message that isn't stored, `InvalidInput` for a
 /// message that isn't one, has no media, or a thumbnail or preview of what
-/// isn't an image or a sticker, `Unsupported` when the server can't download
-/// media, `Unreachable` when it isn't connected, and `Server` when it
-/// couldn't download the file: the media is `Failed` then, and a new call
-/// tries again.
+/// isn't an image or a sticker, `Unsupported` when this media can't be
+/// downloaded here (the server can't download media, or the message has no
+/// working link and its session can't ask for one), `Unreachable` when the
+/// server isn't connected, and `Server` when it couldn't download the file:
+/// the media is `Failed` then, and a new call tries again.
 Future<MediaFileDto> ensureMedia({
   required MsgRef msg,
   required MediaVariant variant,

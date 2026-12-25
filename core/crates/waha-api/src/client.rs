@@ -63,7 +63,11 @@ pub struct Timeouts {
     /// Time to open the connection, including TLS (default 10 s).
     pub connect: Duration,
     /// Time for the whole request, from connecting to the end of the
-    /// response body (default 30 s).
+    /// response body (default 30 s). Two kinds of request have timeouts of
+    /// their own instead: media files ([`WahaClient::get_file`], which
+    /// times out on a stall, not on a long transfer), and a message with its
+    /// media ([`WahaClient::message`] with `download_media`, which has
+    /// [`MEDIA_MESSAGE_TIMEOUT`](crate::MEDIA_MESSAGE_TIMEOUT)).
     pub request: Duration,
 }
 
