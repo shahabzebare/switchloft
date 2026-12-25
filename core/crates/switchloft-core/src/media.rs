@@ -21,8 +21,13 @@
 //! `waha-api` fetches it with the key only on the server's own origin. When
 //! the link is null, or the file answers 404 or 410, the message is asked
 //! for again with `downloadMedia=true`, and the new link is fetched once
-//! (R6). A server runs at most [`DOWNLOADS_PER_SERVER`] downloads at once,
-//! fallback included (R4), and one message is never fetched twice at once.
+//! (R6). A retry of a failed download asks for a new link first, and falls
+//! back to the payload's link when that fails (R7). A session that can't
+//! read its messages (caps: no `ChatsApi`, as NOWEB without its store) is
+//! never asked: its payload's link is all there is, and without one its
+//! media is `Unavailable`. A server runs at most [`DOWNLOADS_PER_SERVER`]
+//! downloads at once, fallback included (R4), and one message is never
+//! fetched twice at once.
 //!
 //! **What is stored** (R1, R2). The file's row in `media`, and the message's
 //! `media_hash`. After each download the cache evicts the least recently
@@ -68,7 +73,7 @@ use tracing::Instrument;
 use waha_api::{ApiError, Url, WahaClient};
 use waha_types::{MessageId, ServerId, SessionKey, WaMedia, WaMessage};
 
-use crate::caps::{Action, Capability, Caps, Reason, ServerFacts};
+use crate::caps::{Action, Capability, Caps, Reason, ServerFacts, SessionFacts};
 use crate::events::{Changes, StoredMessage, UiEvent};
 use crate::inbox::MessageRef;
 use crate::servers::WeakServers;
@@ -252,6 +257,20 @@ impl MediaLookup {
     /// a definite no.
     pub(crate) fn can_download(&self, facts: &ServerFacts) -> Result<(), Reason> {
         match self.caps.can(facts, None, Action::DownloadMedia) {
+            Capability::No(reason) => Err(reason),
+            Capability::Yes | Capability::Unknown => Ok(()),
+        }
+    }
+
+    /// Whether a session can read its messages, which the fallback does
+    /// (`GET …/chats/{chat}/messages/{id}`, [`Action::ChatsApi`]): anything
+    /// but a definite no, such as NOWEB without its store.
+    pub(crate) fn can_read_messages(
+        &self,
+        server: &ServerFacts,
+        session: &SessionFacts,
+    ) -> Result<(), Reason> {
+        match self.caps.can(server, Some(session), Action::ChatsApi) {
             Capability::No(reason) => Err(reason),
             Capability::Yes | Capability::Unknown => Ok(()),
         }
@@ -994,9 +1013,16 @@ impl Inner {
             .map_err(|_| MediaError::NotConnected)
     }
 
-    /// Downloads the payload's link, and when there is none, it answers 404
-    /// or 410, or `fresh` asks for it, asks for the message again with its
-    /// media and downloads the new link once (R6, R7).
+    /// Downloads the file (R6, R7):
+    ///
+    /// - The payload's link first, unless this is a retry (`fresh`) and the
+    ///   session can ask for the message again.
+    /// - When there is no link, it answers 404 or 410, or this is such a
+    ///   retry: the message is asked for again with its media, and the new
+    ///   link downloaded once. Not where the session can't read messages,
+    ///   as NOWEB without its store: without a link the media is
+    ///   `Unavailable` then.
+    /// - A retry whose fallback failed tries the payload's link once more.
     async fn fetch(
         &self,
         msg: &MessageRef,
@@ -1007,9 +1033,14 @@ impl Inner {
         let client = self.client(msg.session.server).await?;
         let mime = media.and_then(|media| media.mimetype.clone());
         let link = media.and_then(|media| media.url.as_deref());
-        if let Some(link) = link.filter(|_| !fresh) {
+        let can_ask = self.can_read_messages(&msg.session).await?;
+        let mut link_tried = false;
+        if let Some(link) = link.filter(|_| !fresh || can_ask.is_err()) {
+            link_tried = true;
             match self.download(&client, link, limit).await {
-                Err(MediaError::Api(error)) if matches!(error.status(), Some(404 | 410)) => {
+                Err(MediaError::Api(error))
+                    if can_ask.is_ok() && matches!(error.status(), Some(404 | 410)) =>
+                {
                     tracing::debug!(
                         status = error.status(),
                         "the media link expired: asking for it again"
@@ -1018,6 +1049,48 @@ impl Inner {
                 result => return result.map(|fetched| Fetched { mime, ..fetched }),
             }
         }
+        if let Err(reason) = can_ask {
+            // No link, and no way to ask for one.
+            return Err(MediaError::Unavailable(reason));
+        }
+        match self.ask_again(&client, msg, limit, mime.clone()).await {
+            Ok(fetched) => Ok(fetched),
+            Err(error) => {
+                if let Some(link) = link.filter(|_| fresh && !link_tried) {
+                    tracing::debug!("asking for a new link failed: trying the old one");
+                    if let Ok(fetched) = self.download(&client, link, limit).await {
+                        return Ok(Fetched { mime, ..fetched });
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Whether the session can read its messages, by the capability
+    /// registry: see [`MediaLookup::can_read_messages`]. `Ok(Ok(()))` too
+    /// for a session that isn't stored.
+    async fn can_read_messages(
+        &self,
+        session: &SessionKey,
+    ) -> Result<Result<(), Reason>, MediaError> {
+        let servers = self.servers.upgrade().ok_or(MediaError::NotConnected)?;
+        let facts = servers.facts(session.clone()).await?;
+        Ok(match facts {
+            Some((server, session)) => self.lookup.can_read_messages(&server, &session),
+            None => Ok(()),
+        })
+    }
+
+    /// The fallback (R6): asks for the message again with its media, which
+    /// WAHA downloads first, and downloads its new link once.
+    async fn ask_again(
+        &self,
+        client: &WahaClient,
+        msg: &MessageRef,
+        limit: u64,
+        mime: Option<String>,
+    ) -> Result<Fetched, MediaError> {
         let again = client
             .message(&msg.session.name, msg.id.chat(), &msg.id, true)
             .await
@@ -1027,7 +1100,7 @@ impl Inner {
             return Err(MediaError::Failed);
         }
         let link = media.url.as_deref().ok_or(MediaError::Failed)?;
-        let fetched = self.download(&client, link, limit).await?;
+        let fetched = self.download(client, link, limit).await?;
         Ok(Fetched {
             mime: media.mimetype.clone().or(mime),
             ..fetched

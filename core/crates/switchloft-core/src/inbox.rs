@@ -1135,6 +1135,8 @@ struct Names<'r, 'c> {
     media: &'r MediaLookup,
     /// Whether each server can download media (spec M3-12).
     downloads: HashMap<ServerId, bool>,
+    /// Whether each session can read its messages, for a new media link.
+    reads: HashMap<SessionKey, bool>,
     accounts: HashMap<SessionKey, Option<Account>>,
     engines: HashMap<ServerId, Engine>,
     names: HashMap<(SessionKey, ChatId), Option<String>>,
@@ -1155,6 +1157,7 @@ impl<'r, 'c> Names<'r, 'c> {
             conn,
             media,
             downloads: HashMap::new(),
+            reads: HashMap::new(),
             accounts: HashMap::new(),
             engines: HashMap::new(),
             names: HashMap::new(),
@@ -1232,7 +1235,8 @@ impl<'r, 'c> Names<'r, 'c> {
 
     /// A message's media (R7; spec M3-12): its file when the cache has its
     /// row and the file is there, else `Unavailable` when the server can't
-    /// download media,
+    /// download media, or there is no link and the session can't ask for
+    /// one (NOWEB without its store),
     /// `Failed` when the server couldn't (its payload's `media.error`, or a
     /// download that failed in this run), and `NotDownloaded` otherwise.
     fn media_info(
@@ -1269,12 +1273,37 @@ impl<'r, 'c> Names<'r, 'c> {
                 ..info
             });
         }
-        if !self.can_download(session.server)? {
+        let no_link = media.is_none_or(|media| media.url.is_none());
+        if !self.can_download(session.server)? || (no_link && !self.can_read_messages(session)?) {
+            // Nothing can fetch it: no download at all, or no link and no
+            // way to ask for one, as on NOWEB without its store.
             info.state = MediaState::Unavailable;
         } else if self.media.failed.contains(session, id) {
             info.state = MediaState::Failed;
         }
         Ok(info)
+    }
+
+    /// Whether the session can read its messages, which asking for a new
+    /// media link does: see [`MediaLookup::can_read_messages`]. A session or
+    /// server that isn't stored can, as far as anything says.
+    fn can_read_messages(&mut self, session: &SessionKey) -> Result<bool, StoreError> {
+        if let Some(can) = self.reads.get(session) {
+            return Ok(*can);
+        }
+        let server = servers::get(self.conn, session.server)?;
+        let row = sessions::get(self.conn, session)?;
+        let can = match server.zip(row) {
+            Some((server, row)) => {
+                let facts = SessionFacts::from_config_json(row.config_json.as_deref());
+                self.media
+                    .can_read_messages(&ServerFacts::of(&server), &facts)
+                    .is_ok()
+            }
+            None => true,
+        };
+        self.reads.insert(session.clone(), can);
+        Ok(can)
     }
 
     /// Whether the server can download media. A server that isn't stored
