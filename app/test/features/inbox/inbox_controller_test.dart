@@ -650,6 +650,29 @@ void main() {
       await pumpEventQueue();
       expect(container.inbox.open, chats[5].chat);
     });
+
+    test('a failed read of the open chat beyond the first page drops only '
+        'that chat: the page still lists (PR #240 review, Low)', () async {
+      final core = FakeCoreApi(chats: _chats(120));
+      final chats = core.chats;
+      final container = await _start(core);
+      container.list.open(chats[5].chat);
+      final page = core.holdInbox = Completer();
+      container.list.toggleSession(
+        const SessionRef(serverId: 'server-1', name: 'default'),
+      );
+      await pumpEventQueue();
+      // The page was asked for; the read of the open chat comes next.
+      core
+        ..holdInbox = null
+        ..nextError = const BridgeError(code: ErrorCode.store, message: 'disk');
+      page.complete();
+      await pumpEventQueue();
+      expect(container.inbox.list.hasError, isFalse);
+      expect(container.inbox.entries, hasLength(inboxPageSize));
+      expect(container.inbox.open, isNull);
+      expect(container.inbox.selected, isNull);
+    });
   });
 
   group('the selection (R8)', () {
