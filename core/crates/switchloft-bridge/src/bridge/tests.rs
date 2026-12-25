@@ -1137,6 +1137,78 @@ async fn no_inbox_or_thread_dto_holds_the_key_or_a_server_url() {
     }
 }
 
+/// Spec M3-09, R11 (AC7): the chats the first sync stores reach Dart as
+/// `ChatChanged`, with their numbers, and `chat_rows` reads their rows:
+/// what the inbox lists, in its order, whatever order they are asked in.
+/// More than 200 chats, or a chat that isn't one, is `InvalidInput`.
+#[tokio::test]
+async fn synced_chats_are_told_and_chat_rows_reads_them() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let told = stream
+        .until("a changed chat", |event| {
+            matches!(event, UiEvent::ChatChanged { .. })
+        })
+        .await;
+    let Some(UiEvent::ChatChanged {
+        chat: changed, pk, ..
+    }) = told
+        .into_iter()
+        .find(|event| matches!(event, UiEvent::ChatChanged { .. }))
+    else {
+        unreachable!("until stops at one");
+    };
+    assert_eq!(changed.server_id, session.server_id);
+
+    let query = InboxQuery {
+        sessions: vec![session.clone()],
+        unread_only: false,
+        groups_only: false,
+        label_id: None,
+        archived: false,
+        cursor: None,
+        limit: 200,
+    };
+    let page = within("an inbox page", core.inbox(query.clone()))
+        .await
+        .expect("a page");
+    let row = page.items.iter().find(|row| row.chat == changed);
+    assert_eq!(
+        row.map(|row| row.pk),
+        Some(pk),
+        "the told number is its row's"
+    );
+    let mut asked: Vec<ChatRef> = page.items.iter().map(|row| row.chat.clone()).collect();
+    asked.reverse();
+    let rows = within("the rows", core.chat_rows(query.clone(), asked))
+        .await
+        .expect("rows");
+    assert_eq!(rows, page.items);
+
+    let many: Vec<ChatRef> = (0..201)
+        .map(|n| ChatRef {
+            chat_id: format!("5555557{n:04}@c.us"),
+            ..changed.clone()
+        })
+        .collect();
+    let error = core
+        .chat_rows(query.clone(), many)
+        .await
+        .expect_err("too many");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    let garbage = ChatRef {
+        chat_id: "not a chat".to_owned(),
+        ..changed
+    };
+    let error = core
+        .chat_rows(query, vec![garbage])
+        .await
+        .expect_err("not a chat");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+}
+
 /// Spec M3-08b, AC2 (R2): a thread's cursors are its chat's. Passed with
 /// another chat, either way, one is `InvalidInput`, like a cursor of the
 /// wrong kind. With its own chat it pages on as before.

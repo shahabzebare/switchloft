@@ -26,6 +26,9 @@ enum UiEventType {
   /// (spec M3-12). Nothing listens yet: the media bubbles come with #77.
   media,
 
+  /// [UiEvent_ChatChanged] and [UiEvent_ChatRemoved] (spec M3-09, R11).
+  chat,
+
   /// [UiEvent_Error]. Errors have no id.
   error,
 }
@@ -60,6 +63,8 @@ final class UiEventKey {
       requestId,
     ),
     UiEvent_MediaReady(:final msg) => UiEventKey(UiEventType.media, msg),
+    UiEvent_ChatChanged() ||
+    UiEvent_ChatRemoved() => const UiEventKey(UiEventType.chat),
     UiEvent_Error() => const UiEventKey(UiEventType.error),
   };
 

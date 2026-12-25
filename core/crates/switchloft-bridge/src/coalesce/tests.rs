@@ -696,3 +696,164 @@ async fn a_batch_has_the_newest_media_ready_of_each_file() {
         ]
     );
 }
+
+// ---- Chats (spec M3-09, R11) -------------------------------------------------
+
+/// A chat of `server`'s `default` session.
+fn chat_key(server: u64, id: &str) -> switchloft_core::events::ChatRef {
+    switchloft_core::events::ChatRef {
+        session: session_key(server, "default"),
+        chat_id: id.parse().expect("a chat id"),
+    }
+}
+
+/// Its DTO.
+fn chat_ref(server: u64, id: &str) -> crate::dto::ChatRef {
+    crate::dto::ChatRef {
+        server_id: server_id(server).to_string(),
+        session: "default".to_owned(),
+        chat_id: id.to_owned(),
+    }
+}
+
+/// The core's upsert of one chat, at `last_ts`, with the row id `pk`.
+fn chat_upsert(server: u64, id: &str, pk: i64, last_ts: i64) -> CoreEvent {
+    use switchloft_core::events::{Chat, StoredChat};
+    use switchloft_core::inbox::ChatPk;
+
+    let chat = chat_key(server, id);
+    CoreEvent::ChatsUpsert {
+        chats: vec![StoredChat {
+            pk: ChatPk::new(pk),
+            chat: Chat {
+                session: chat.session,
+                chat_id: chat.chat_id,
+                name: None,
+                avatar_media: None,
+                last_msg_pk: None,
+                last_ts,
+                unread: 0,
+                unread_mentions: 0,
+                archived: false,
+                pinned: false,
+                muted_until: None,
+                draft: None,
+                raw_json: None,
+            },
+        }],
+    }
+}
+
+fn chat_removed(server: u64, id: &str, merged_into: Option<&str>) -> CoreEvent {
+    CoreEvent::ChatRemoved {
+        chat: chat_key(server, id),
+        merged_into: merged_into.map(|into| chat_key(server, into)),
+    }
+}
+
+fn changed_dto(server: u64, id: &str, pk: i64, last_ts: i64) -> UiEvent {
+    UiEvent::ChatChanged {
+        chat: chat_ref(server, id),
+        last_ts,
+        pk,
+    }
+}
+
+fn removed_dto(server: u64, id: &str, merged_into: Option<&str>) -> UiEvent {
+    UiEvent::ChatRemoved {
+        chat: chat_ref(server, id),
+        merged_into: merged_into.map(|into| chat_ref(server, into)),
+    }
+}
+
+/// AC7 (R11): three changes of one chat in a batch are one `ChatChanged`,
+/// the newest, where the chat first changed. Another chat keeps its own.
+#[tokio::test(start_paused = true)]
+async fn a_batch_has_the_newest_change_of_each_chat() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let (a, b) = ("15550001111@c.us", "120363000000000001@g.us");
+    harness.core(chat_upsert(1, a, 4, 100)).await;
+    harness.core(chat_upsert(1, b, 5, 101)).await;
+    harness.core(chat_upsert(1, a, 4, 102)).await;
+    harness.core(chat_upsert(1, a, 4, 103)).await;
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(
+            16,
+            vec![changed_dto(1, a, 4, 103), changed_dto(1, b, 5, 101)]
+        )]
+    );
+}
+
+/// AC7 (R11): a chat removed and then back is both, in that order, so Dart
+/// drops the old row before it reads the new one. Back and gone again, it is
+/// gone.
+#[tokio::test(start_paused = true)]
+async fn a_chat_removed_and_back_keeps_its_order() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let a = "100000000000001@lid";
+    harness.core(chat_removed(1, a, None)).await;
+    harness.core(chat_upsert(1, a, 9, 200)).await;
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(16, vec![removed_dto(1, a, None), changed_dto(1, a, 9, 200)])]
+    );
+
+    harness.core(chat_removed(1, a, None)).await;
+    harness.core(chat_upsert(1, a, 9, 201)).await;
+    harness
+        .core(chat_removed(1, a, Some("15550001111@c.us")))
+        .await;
+    sleep(HOUR).await;
+    let told: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
+    let [batch] = <[_; 1]>::try_from(told).expect("one batch");
+    assert_eq!(
+        batch.last(),
+        Some(&removed_dto(1, a, Some("15550001111@c.us")))
+    );
+    let all_gone = batch
+        .iter()
+        .all(|event| matches!(event, UiEvent::ChatRemoved { .. }));
+    assert!(all_gone, "{batch:?}");
+}
+
+/// AC7 (R11): a chat that changed and then went is one removal.
+#[tokio::test(start_paused = true)]
+async fn a_change_then_a_removal_is_one_removal() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let (lid, phone) = ("100000000000001@lid", "15550001111@c.us");
+    harness.core(chat_upsert(1, lid, 3, 300)).await;
+    harness.core(chat_removed(1, lid, Some(phone))).await;
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(16, vec![removed_dto(1, lid, Some(phone))])]
+    );
+}
+
+/// AC7 (R11): a removed server's chat events are dropped, those that wait
+/// and those still on their way. Another server's stay.
+#[tokio::test(start_paused = true)]
+async fn a_removed_servers_chats_are_dropped() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let a = "15550001111@c.us";
+    harness.core(chat_upsert(1, a, 1, 400)).await;
+    harness.core(chat_upsert(2, a, 2, 401)).await;
+    harness
+        .events
+        .server_removed(server_id(1).to_string())
+        .await;
+    harness.core(chat_upsert(1, a, 1, 402)).await;
+    harness.core(chat_removed(1, a, None)).await;
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(16, vec![changed_dto(2, a, 2, 401)])]
+    );
+}

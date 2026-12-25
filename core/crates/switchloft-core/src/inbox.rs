@@ -73,7 +73,7 @@ use crate::sync::remote::{Remote, RemoteError};
 use crate::unread;
 
 pub use switchloft_store::repo::Direction;
-pub use switchloft_store::repo::chats::{ChatCursor, ChatPk};
+pub use switchloft_store::repo::chats::{ChatCursor, ChatPk, listed_in_inbox};
 pub use switchloft_store::repo::messages::{MessageCursor, MessagePk};
 
 /// The most chats one inbox page has (R2).
@@ -140,6 +140,10 @@ pub enum ChatKind {
 pub struct ChatRow {
     /// The chat, by the id the store keeps it under.
     pub chat: ChatRef,
+    /// The chat's number in this computer's store. With `last_ts` it is the
+    /// inbox's order, both descending (newest first, then the higher `pk`).
+    /// It means nothing else.
+    pub pk: ChatPk,
     /// What it is.
     pub kind: ChatKind,
     /// Its name as the list shows it: see [`display_name`].
@@ -341,6 +345,10 @@ pub enum InboxError {
     /// The read receipts weren't sent (R8). The counts were reset.
     #[error(transparent)]
     Remote(#[from] RemoteError),
+    /// More chats were asked for than [`Inbox::chat_rows`] reads at once
+    /// (spec M3-09, R11).
+    #[error("at most {MAX_INBOX_LIMIT} chats at a time")]
+    TooManyChats,
 }
 
 /// The name the UI shows for `id` (R6, R7): `name`, a stored name, when
@@ -605,6 +613,19 @@ impl Inbox {
             })
         });
         Ok(page.await?)
+    }
+
+    /// The rows of `chats` that [`Self::inbox`] lists for `query`, on any of
+    /// its pages (spec M3-09, R11): by the same filter, without its cursor
+    /// and limit. They come in the inbox's order, each once. A chat that
+    /// isn't listed, or that is gone, is left out. At most
+    /// [`MAX_INBOX_LIMIT`] chats at a time.
+    pub(crate) async fn chat_rows(
+        &self,
+        _query: InboxQuery,
+        _chats: Vec<ChatRef>,
+    ) -> Result<Vec<ChatRow>, InboxError> {
+        Ok(Vec::new())
     }
 
     /// One page of a thread (R3), oldest first: see [`MessagePage`].
@@ -1368,6 +1389,7 @@ impl<'r, 'c> Names<'r, 'c> {
         Ok(ChatRow {
             display_name: display_name(&chat_id, name.as_deref()),
             chat: ChatRef { session, chat_id },
+            pk: ChatPk::new(0),
             kind,
             avatar_path: None,
             session_color,

@@ -142,7 +142,7 @@ async fn run(
         tokio::select! {
             event = core.recv() => match event {
                 Some(event) => {
-                    if let Some(event) = convert::event(event) {
+                    for event in convert::event(event) {
                         pending.push(event);
                     }
                 }
@@ -200,7 +200,9 @@ impl Key {
             }
             UiEvent::ProbeProgress { request_id, .. } => Self::Call(request_id.clone()),
             UiEvent::MediaReady { msg, variant, .. } => Self::Media(msg.clone(), *variant),
-            UiEvent::Error(_) => return None,
+            UiEvent::ChatChanged { .. } | UiEvent::ChatRemoved { .. } | UiEvent::Error(_) => {
+                return None;
+            }
         })
     }
 

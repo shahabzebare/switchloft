@@ -340,7 +340,7 @@ pub enum SessionActionDto {
 }
 
 /// Names a chat.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub struct ChatRef {
     /// The server's id.
@@ -885,6 +885,11 @@ pub enum ChatKindDto {
 pub struct ChatRowDto {
     /// The chat.
     pub chat: ChatRef,
+    /// The chat's number in this computer's store. With `last_ts` it is the
+    /// inbox's order, both descending (newest first, then the higher `pk`):
+    /// a list places a changed chat by them without a cursor. It means
+    /// nothing else.
+    pub pk: i64,
     /// What it is.
     pub kind: ChatKindDto,
     /// Its name: the chat's own, else the phone number, else the LID's
@@ -1282,6 +1287,26 @@ pub enum UiEvent {
         width: Option<u32>,
         /// Like [`MediaFileDto::height`].
         height: Option<u32>,
+    },
+    /// This chat is new, or its row changed (spec M3-09, R11): read it with
+    /// `chat_rows`. Only for chats the inbox can list: never a status chat or
+    /// a channel. A batch has the newest change of each chat.
+    ChatChanged {
+        /// The chat.
+        chat: ChatRef,
+        /// Its last message's time now, like [`ChatRowDto::last_ts`].
+        last_ts: i64,
+        /// Like [`ChatRowDto::pk`]: with `last_ts`, where it goes.
+        pk: i64,
+    },
+    /// This chat is gone (spec M3-09, R11). A chat that comes back in the
+    /// same batch comes after its removal, as a [`UiEvent::ChatChanged`].
+    ChatRemoved {
+        /// The chat that is gone.
+        chat: ChatRef,
+        /// The chat of the same person that its messages are in now. A view
+        /// that shows the old one switches to it.
+        merged_into: Option<ChatRef>,
     },
     /// Something went wrong in the background, or `init` hasn't finished yet.
     Error(BridgeError),

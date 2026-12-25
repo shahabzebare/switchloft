@@ -347,12 +347,12 @@ fn each_status_brings_its_data() {
         });
         assert_eq!(
             json_of(&told),
-            json!({ "SessionStatus": {
+            json!([{ "SessionStatus": {
                 "session": { "server_id": SERVER, "name": "default" },
                 "status": expected_status,
                 "status_data": expected_data,
                 "status_at": 5,
-            } })
+            } }])
         );
     }
 }
@@ -373,39 +373,125 @@ fn a_passkey_challenge_and_unknown_data_never_reach_dart() {
 }
 
 #[test]
-fn the_other_events_name_their_session_and_chats_wait_for_the_inbox() {
+fn the_other_events_name_their_session_and_messages_wait_for_the_thread() {
     let gone = event(core::UiEvent::SessionRemoved { session: key() });
     let session = SessionRef {
         server_id: SERVER.to_owned(),
         name: "default".to_owned(),
     };
-    assert_eq!(gone, Some(UiEvent::SessionRemoved(session)));
+    assert_eq!(gone, [UiEvent::SessionRemoved(session)]);
     let changed = event(core::UiEvent::ServerChanged {
         server: server_view(None),
     });
-    assert_eq!(
-        changed,
-        Some(UiEvent::ServerChanged(server(server_view(None))))
-    );
+    assert_eq!(changed, [UiEvent::ServerChanged(server(server_view(None)))]);
     let view = session_view(SessionStatus::Working, Value::Null);
     let upsert = event(core::UiEvent::SessionUpsert {
         session: view.clone(),
     });
-    assert_eq!(upsert, Some(UiEvent::SessionUpsert(super::session(view))));
+    assert_eq!(upsert, [UiEvent::SessionUpsert(super::session(view))]);
 
-    let chats: Vec<StoredChat> = Vec::new();
-    assert_eq!(event(core::UiEvent::ChatsUpsert { chats }), None);
     let messages: Vec<StoredMessage> = Vec::new();
-    assert_eq!(event(core::UiEvent::MessagesUpsert { messages }), None);
-    let chat = core::ChatRef {
-        session: key(),
-        chat_id: "15550001111@c.us".parse().expect("an id"),
-    };
-    let removed = core::UiEvent::ChatRemoved {
-        chat,
+    assert_eq!(event(core::UiEvent::MessagesUpsert { messages }), []);
+}
+
+/// A stored chat of [`key`]'s session with this row id and time.
+fn stored_chat(id: &str, pk: i64, last_ts: i64) -> StoredChat {
+    use switchloft_core::events::Chat;
+    use switchloft_core::inbox::ChatPk;
+
+    StoredChat {
+        pk: ChatPk::new(pk),
+        chat: Chat {
+            session: key(),
+            chat_id: id.parse().expect("a chat id"),
+            name: Some("a name".to_owned()),
+            avatar_media: None,
+            last_msg_pk: None,
+            last_ts,
+            unread: 1,
+            unread_mentions: 0,
+            archived: false,
+            pinned: false,
+            muted_until: None,
+            draft: Some("a draft".to_owned()),
+            raw_json: Some("{}".to_owned()),
+        },
+    }
+}
+
+/// The DTO of a chat of [`key`]'s session.
+fn chat_dto(id: &str) -> ChatRef {
+    ChatRef {
+        server_id: SERVER.to_owned(),
+        session: "default".to_owned(),
+        chat_id: id.to_owned(),
+    }
+}
+
+/// Spec M3-09, R11 (AC7): each chat of an upsert that the inbox can list is
+/// one `ChatChanged`, in the upsert's order, with where it goes. A status
+/// chat and a channel send none, and none of the chat's own data goes with
+/// it: Dart reads its row.
+#[test]
+fn a_chats_upsert_tells_each_chat_the_inbox_can_list() {
+    let chats = vec![
+        stored_chat("15550001111@c.us", 4, 1_767_139_200),
+        stored_chat("status@broadcast", 5, 1_767_139_300),
+        stored_chat("120363000000000001@g.us", 6, 1_767_139_100),
+        stored_chat("120363000000000003@newsletter", 7, 1_767_139_400),
+    ];
+    let told = event(core::UiEvent::ChatsUpsert { chats });
+    assert_eq!(
+        told,
+        [
+            UiEvent::ChatChanged {
+                chat: chat_dto("15550001111@c.us"),
+                last_ts: 1_767_139_200,
+                pk: 4,
+            },
+            UiEvent::ChatChanged {
+                chat: chat_dto("120363000000000001@g.us"),
+                last_ts: 1_767_139_100,
+                pk: 6,
+            },
+        ]
+    );
+    let text = serde_json::to_string(&told).expect("serializes");
+    for private in ["a name", "a draft"] {
+        assert!(!text.contains(private), "{private}");
+    }
+    let none: Vec<StoredChat> = Vec::new();
+    assert_eq!(event(core::UiEvent::ChatsUpsert { chats: none }), []);
+}
+
+/// Spec M3-09, R11: a removed chat reaches Dart with the chat it was merged
+/// into, when there is one.
+#[test]
+fn a_chat_removal_reaches_dart_with_its_survivor() {
+    let lid = "100000000000001@lid";
+    let phone = "15550001111@c.us";
+    let merged = event(core::UiEvent::ChatRemoved {
+        chat: chat_of(lid),
+        merged_into: Some(chat_of(phone)),
+    });
+    assert_eq!(
+        merged,
+        [UiEvent::ChatRemoved {
+            chat: chat_dto(lid),
+            merged_into: Some(chat_dto(phone)),
+        }]
+    );
+    let gone = event(core::UiEvent::ChatRemoved {
+        chat: chat_of(phone),
         merged_into: None,
-    };
-    assert_eq!(event(removed), None);
+    });
+    assert_eq!(
+        gone,
+        [UiEvent::ChatRemoved {
+            chat: chat_dto(phone),
+            merged_into: None,
+        }]
+    );
 }
 
 /// The two lists have the same actions in the same order, by name.
@@ -530,6 +616,7 @@ fn chat_of(id: &str) -> core::ChatRef {
 fn chat_row() -> ChatRow {
     ChatRow {
         chat: chat_of("120363000000000001@g.us"),
+        pk: switchloft_core::inbox::ChatPk::new(9),
         kind: ChatKind::Group,
         display_name: "Switchloft Team".to_owned(),
         avatar_path: Some("/cache/avatars/team.jpg".to_owned()),
@@ -628,6 +715,7 @@ fn an_inbox_row_keeps_every_field() {
         page.items,
         [ChatRowDto {
             chat,
+            pk: 9,
             kind: ChatKindDto::Group,
             display_name: "Switchloft Team".to_owned(),
             avatar_path: Some("/cache/avatars/team.jpg".to_owned()),
@@ -1218,14 +1306,19 @@ fn nothing_that_goes_to_dart_has_a_field_for_a_key() {
             &thread(),
         )),
         json_of(&UiEventBatch {
-            events: vec![
-                UiEvent::ServerChanged(server(server_view(None))),
-                UiEvent::SessionUpsert(session(working)),
-                event(status).expect("for Dart"),
-                event(core::UiEvent::SessionRemoved { session: key() }).expect("for Dart"),
-                progress("req-1".to_owned(), ProbeStep::SaveKey, StepState::Running),
-                UiEvent::Error(problem),
-            ],
+            events: [
+                vec![
+                    UiEvent::ServerChanged(server(server_view(None))),
+                    UiEvent::SessionUpsert(session(working)),
+                ],
+                event(status),
+                event(core::UiEvent::SessionRemoved { session: key() }),
+                vec![
+                    progress("req-1".to_owned(), ProbeStep::SaveKey, StepState::Running),
+                    UiEvent::Error(problem),
+                ],
+            ]
+            .concat(),
         }),
     ];
     for sample in &samples {
@@ -1339,13 +1432,13 @@ fn media_ready_reaches_dart_with_a_local_path() {
         });
         assert_eq!(
             ready,
-            Some(UiEvent::MediaReady {
+            [UiEvent::MediaReady {
                 msg: media_msg_dto(),
                 variant: dto,
                 path: "/cache/media/ab/abcd".to_owned(),
                 width: Some(64),
                 height: Some(48),
-            })
+            }]
         );
     }
 }

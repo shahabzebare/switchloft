@@ -22,7 +22,7 @@ use tokio::sync::{RwLock, mpsc, oneshot};
 use tracing::Instrument;
 use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
 
-pub use switchloft_store::repo::chats::StoredChat;
+pub use switchloft_store::repo::chats::{Chat, StoredChat};
 pub use switchloft_store::repo::messages::StoredMessage;
 pub use switchloft_store::repo::reactions::Reaction;
 pub use switchloft_store::repo::servers::Server;

@@ -18,6 +18,20 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 Future<ChatPage> inbox({required InboxQuery q}) =>
     RustLib.instance.api.crateApiInboxInbox(q: q);
 
+/// The rows of `chats` that [`inbox`] lists for `q`, on any of its pages
+/// (spec M3-09): by the same filter, without its cursor and limit. They come
+/// in the inbox's order, each once. A chat that isn't listed, or that is
+/// gone, is left out. For a list that places a chat that changed, as
+/// `ChatChanged` says, without reading every page again.
+///
+/// # Errors
+/// `InvalidInput` for more than 200 chats, a session or a chat that isn't
+/// one, and `Store` when the database can't be read.
+Future<List<ChatRowDto>> chatRows({
+  required InboxQuery q,
+  required List<ChatRef> chats,
+}) => RustLib.instance.api.crateApiInboxChatRows(q: q, chats: chats);
+
 /// Marks a chat read: its unread counts go to 0. When the
 /// `privacy.send_read_receipts` setting is on, as it is when it was never
 /// set, and the session is working, the server sends read receipts too.

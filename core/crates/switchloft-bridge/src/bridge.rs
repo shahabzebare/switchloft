@@ -15,10 +15,10 @@ use tokio::sync::OnceCell;
 use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
-    AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, Cursor, Direction, ErrorCode,
-    InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessagePage, MsgRef, ServerDto,
-    ServerPatchInput, SessionActionDto, SessionDetailDto, SessionDto, SessionFilter, SessionRef,
-    SettingDto, UiEvent, UiEventBatch, UnreadSummaryDto,
+    AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, ChatRowDto, Cursor,
+    Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessagePage, MsgRef,
+    ServerDto, ServerPatchInput, SessionActionDto, SessionDetailDto, SessionDto, SessionFilter,
+    SessionRef, SettingDto, UiEvent, UiEventBatch, UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -236,6 +236,14 @@ impl Core {
         let query = convert::inbox_query(query)?;
         let page = self.app.inbox(query).await?;
         Ok(convert::chat_page(page))
+    }
+
+    pub(crate) async fn chat_rows(
+        &self,
+        _query: InboxQuery,
+        _chats: Vec<ChatRef>,
+    ) -> Result<Vec<ChatRowDto>, BridgeError> {
+        Ok(Vec::new())
     }
 
     pub(crate) async fn messages(
