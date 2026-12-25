@@ -540,11 +540,29 @@ fn bares(page: &MessagePage) -> Vec<String> {
         .collect()
 }
 
-/// Whether a page is in strict `(ts, pk)` order, oldest first.
-fn is_oldest_first(page: &MessagePage) -> bool {
-    page.items
-        .windows(2)
-        .all(|pair| (pair[0].ts, pair[0].pk) < (pair[1].ts, pair[1].pk))
+/// Where the stored row `pk` sorts: its cursor.
+async fn cursor_at(h: &Harness, pk: MessagePk) -> MessageCursor {
+    h.store
+        .read(move |conn| messages::cursor_of(conn, pk))
+        .await
+        .expect("reads")
+        .expect("stored")
+}
+
+/// Whether a page is in the store's strict `(ts, ord, pk)` order, oldest
+/// first (spec M3-06e).
+async fn is_oldest_first(h: &Harness, page: &MessagePage) -> bool {
+    let pks: Vec<MessagePk> = page.items.iter().map(|item| item.pk).collect();
+    let cursors = h
+        .store
+        .read(move |conn| {
+            pks.into_iter()
+                .map(|pk| messages::cursor_of(conn, pk))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .await
+        .expect("reads");
+    cursors.iter().all(Option::is_some) && cursors.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 // ---- Names (R6, R7) ----------------------------------------------------------
@@ -756,7 +774,7 @@ async fn paging_the_10k_chat_both_ways_returns_each_message_once() {
         )
         .await
         .expect("a page");
-        assert!(is_oldest_first(&page));
+        assert!(is_oldest_first(&h, &page).await);
         pages += 1;
         assert!(pages <= 200, "it ends");
         let mut ids: Vec<_> = page.items.iter().map(|item| item.pk).collect();
@@ -779,7 +797,7 @@ async fn paging_the_10k_chat_both_ways_returns_each_message_once() {
             .messages(chat.clone(), cursor, Direction::Newer, 500)
             .await
             .expect("a page");
-        assert!(is_oldest_first(&page));
+        assert!(is_oldest_first(&h, &page).await);
         forward.extend(page.items.iter().map(|item| item.pk));
         match page.newer {
             Some(newer) => cursor = Some(newer),
@@ -806,15 +824,13 @@ async fn a_short_sqlite_page_asks_waha_once() {
         .expect("a page");
     assert_eq!(newest.items.len(), 50);
     h.inbox.head_settled(&chat).await;
-    let from = |n: usize| MessageCursor {
-        ts: newest.items[n].ts,
-        pk: newest.items[n].pk,
-    };
+    let from_45 = cursor_at(&h, newest.items[45].pk).await;
+    let from_10 = cursor_at(&h, newest.items[10].pk).await;
 
     let asked = h.history_asks(tenk::CHAT_ID);
     let whole = h
         .inbox
-        .messages(chat.clone(), Some(from(45)), Direction::Older, 20)
+        .messages(chat.clone(), Some(from_45), Direction::Older, 20)
         .await
         .expect("a page");
     assert_eq!(whole.items.len(), 20);
@@ -822,11 +838,11 @@ async fn a_short_sqlite_page_asks_waha_once() {
 
     let short = h
         .inbox
-        .messages(chat.clone(), Some(from(10)), Direction::Older, 100)
+        .messages(chat.clone(), Some(from_10), Direction::Older, 100)
         .await
         .expect("a page");
     assert_eq!(short.items.len(), 100);
-    assert!(is_oldest_first(&short));
+    assert!(is_oldest_first(&h, &short).await);
     assert_eq!(h.history_asks(tenk::CHAT_ID), asked + 1, "one request");
     let request = h
         .mock
@@ -938,15 +954,8 @@ async fn an_older_page_waits_for_the_head_refresh_to_fill_its_hole() {
 
     let page = within(
         "the older page",
-        h.inbox.messages(
-            chat,
-            Some(MessageCursor {
-                ts: above.message.ts,
-                pk: above.pk,
-            }),
-            Direction::Older,
-            20,
-        ),
+        h.inbox
+            .messages(chat, Some(above.cursor()), Direction::Older, 20),
     )
     .await
     .expect("a page");
@@ -966,15 +975,8 @@ async fn a_newer_page_from_below_a_hole_waits_for_the_refresh() {
 
     let page = within(
         "the newer page",
-        h.inbox.messages(
-            h.chat(CHAT),
-            Some(MessageCursor {
-                ts: below.message.ts,
-                pk: below.pk,
-            }),
-            Direction::Newer,
-            20,
-        ),
+        h.inbox
+            .messages(h.chat(CHAT), Some(below.cursor()), Direction::Newer, 20),
     )
     .await
     .expect("a page");
@@ -1044,15 +1046,8 @@ async fn a_page_waits_once_for_a_refresh_that_fails() {
 
     let page = within(
         "the older page",
-        h.inbox.messages(
-            h.chat(CHAT),
-            Some(MessageCursor {
-                ts: above.message.ts,
-                pk: above.pk,
-            }),
-            Direction::Older,
-            20,
-        ),
+        h.inbox
+            .messages(h.chat(CHAT), Some(above.cursor()), Direction::Older, 20),
     )
     .await
     .expect("a page");
@@ -1271,10 +1266,10 @@ async fn a_thread_page_has_at_most_500_messages() {
     }
 }
 
-/// R3 with spec M3-06d, AC3: an older page whose history call ended at its
-/// last fetch with every row in a second the store may lack more of comes
-/// back empty, with `older` the cursor it was asked from. Asked again from
-/// there, the next page has messages of that second.
+/// R3: an older page that the store has nothing for, and whose history
+/// call WAHA fails, comes back empty short of the start, with `older` the
+/// cursor it was asked from. Asked again from there once WAHA is back, the
+/// next page has the older messages.
 #[tokio::test]
 async fn an_older_page_can_be_empty_and_says_to_ask_again_from_its_cursor() {
     let mut h = Harness::start(Seed::Builtin).await;
@@ -1282,18 +1277,14 @@ async fn an_older_page_can_be_empty_and_says_to_ask_again_from_its_cursor() {
     let chat = h.chat(CHAT);
     let at = START_S - 50_000;
     let newer = text(CHAT, "NEWER", at + 1);
-    let mut all: Vec<Value> = (0..2_000)
-        .map(|n| text(CHAT, &format!("SAME{n:04}"), at))
-        .collect();
-    all.push(text(CHAT, "OLDER", at - 1));
+    let mut all = texts(CHAT, "OLD", 5, at - 10);
     all.push(newer.clone());
     h.mock.store_messages(SESSION, all).expect("stores");
     h.store_history(&[newer]).await;
-    let newer = h.stored(&format!("false_{CHAT}_NEWER")).await;
-    let from = MessageCursor {
-        ts: newer.message.ts,
-        pk: newer.pk,
-    };
+    let from = h.stored(&format!("false_{CHAT}_NEWER")).await.cursor();
+    h.mock
+        .fault("/api/{session}/chats/{chat}/messages", Fault::status(500))
+        .expect("faults");
 
     let empty = within(
         "a page",
@@ -1311,8 +1302,8 @@ async fn an_older_page_can_be_empty_and_says_to_ask_again_from_its_cursor() {
     )
     .await
     .expect("a page");
-    assert!(!next.items.is_empty());
-    assert!(next.items.iter().all(|item| item.ts == at));
+    let expected: Vec<String> = (0..5).map(|n| format!("OLD{n:04}")).collect();
+    assert_eq!(bares(&next), expected);
 }
 
 // ---- M3-06e: what paging back stores sorts under its second (R2) ---------------
@@ -1429,15 +1420,11 @@ async fn messages_around_a_middle_message_has_two_radius_and_one_items() {
         .expect("a page");
     let expected: Vec<String> = (40..=60).map(|n| format!("M{n:04}")).collect();
     assert_eq!(bares(&page), expected);
-    assert!(is_oldest_first(&page));
+    assert!(is_oldest_first(&h, &page).await);
     assert_eq!(page.items[10].id, middle);
-    let cursor = |n: usize| {
-        Some(MessageCursor {
-            ts: page.items[n].ts,
-            pk: page.items[n].pk,
-        })
-    };
-    assert_eq!((page.older, page.newer), (cursor(0), cursor(20)));
+    let older = cursor_at(&h, page.items[0].pk).await;
+    let newer = cursor_at(&h, page.items[20].pk).await;
+    assert_eq!((page.older, page.newer), (Some(older), Some(newer)));
 
     let wide = h
         .inbox

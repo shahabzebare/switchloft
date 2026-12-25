@@ -45,11 +45,11 @@ pub struct Page<T, C> {
 /// Which way a message page reads from its cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
-    /// Older messages, newest first: `(ts, pk)` below the cursor. Without a
-    /// cursor, the newest page.
+    /// Older messages, newest first: `(ts, ord, pk)` below the cursor.
+    /// Without a cursor, the newest page.
     Older,
-    /// Newer messages, oldest first: `(ts, pk)` above the cursor. Without a
-    /// cursor, the oldest page.
+    /// Newer messages, oldest first: `(ts, ord, pk)` above the cursor.
+    /// Without a cursor, the oldest page.
     Newer,
 }
 

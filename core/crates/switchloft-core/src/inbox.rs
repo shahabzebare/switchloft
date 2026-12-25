@@ -9,15 +9,15 @@
 //! preview, or the overview's `lastMessage` while none is stored, and the
 //! local unread counts.
 //!
-//! **A thread** (R3) pages a chat's messages by `(ts, pk)`, oldest first on
-//! every page. Older pages go through [`SyncEngine::history_page`], which
-//! asks WAHA for what the store lacks. The newest page starts the chat's
-//! head refresh in the background, which calls
-//! [`SyncEngine::refresh_head`] until it reaches the stored messages (the
-//! note on #71 from M3-06b). Until then the store can have a hole under the
-//! newest pages, so a page that the store can't fill without crossing it,
-//! going down from above it or up from under it, or around a message,
-//! waits for the refresh first.
+//! **A thread** (R3) pages a chat's messages by `(ts, ord, pk)`, oldest
+//! first on every page. Older pages go through
+//! [`SyncEngine::history_page`], which asks WAHA for what the store lacks.
+//! The newest page starts the chat's head refresh in the background, which
+//! calls [`SyncEngine::refresh_head`] until it reaches the stored messages
+//! (the note on #71 from M3-06b). Until then the store can have a hole
+//! under the newest pages, so a page that the store can't fill without
+//! crossing it, going down from above it or up from under it, or around a
+//! message, waits for the refresh first.
 //!
 //! **Jumps.** [`Inbox::messages_around`] reads around a stored message
 //! (R4). [`Inbox::message_at_or_after`] finds the first message from a time
@@ -204,13 +204,12 @@ pub struct MessageRef {
 /// One page of a thread (R3, R4), oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MessagePage {
-    /// The messages, oldest first by `(ts, pk)`.
+    /// The messages, oldest first by `(ts, ord, pk)`.
     pub items: Vec<MessageView>,
     /// Where to page back from with [`Direction::Older`]: `None` when
     /// nothing older is stored and the chat's history reached its start. An
-    /// older page can be empty short of the start, when its history call
-    /// stopped at a second the store may lack more of (spec M3-06d, R1):
-    /// page back from here again.
+    /// older page can be empty short of the start, as when WAHA can't be
+    /// reached: page back from here again.
     pub older: Option<MessageCursor>,
     /// Where to page on from with [`Direction::Newer`]: `None` when nothing
     /// newer is stored. Newer messages come as events too.

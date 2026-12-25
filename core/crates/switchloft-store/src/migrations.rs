@@ -16,6 +16,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/008_history_start.sql")),
     M::up(include_str!("migrations/009_head_refresh.sql")),
     M::up(include_str!("migrations/010_uncounted_messages.sql")),
+    M::up(include_str!("migrations/011_message_order.sql")),
 ];
 
 /// The migration set.
@@ -23,7 +24,7 @@ pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRAT
 
 /// The schema version of every open store: `user_version` after every
 /// migration.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 #[cfg(test)]
 mod tests {
@@ -263,7 +264,8 @@ mod tests {
     /// every table: v1's, v2's search tables (spec M1-11), v5's accounts
     /// (spec M1-15b), v6's status history (spec M2-03), v7's marks of
     /// deleted sessions (spec M2-03b) and v10's uncounted messages (spec
-    /// M3-07b). v8 and v9 add columns only (spec M3-06, M3-06b).
+    /// M3-07b). v8, v9 and v11 add columns only (spec M3-06, M3-06b,
+    /// M3-06e).
     #[test]
     fn empty_file_migrates_to_the_latest_version() {
         let dir = TempDir::new("empty-file");
@@ -275,7 +277,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 10);
+        assert_eq!(MIGRATION_LIST.len(), 11);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -1405,6 +1407,14 @@ mod tests {
             Some(rusqlite::ErrorCode::ConstraintViolation),
             "{error}"
         );
+    }
+
+    /// Schema v11 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v11_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v11");
+        let conn = migrated(&dir, 11);
+        insta::assert_snapshot!("schema_v11", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

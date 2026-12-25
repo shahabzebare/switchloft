@@ -82,9 +82,11 @@ pub(crate) fn chat_ref(chat: ChatRef) -> Result<core::ChatRef, BridgeError> {
 /// What an inbox cursor starts with: its list, and the version of its text.
 const CHAT_CURSOR: &str = "c1";
 
-/// What a thread cursor starts with. `m2` names its chat after its keyset
-/// (spec M3-08b, R2); `m1`, from before, didn't, so it is refused.
-const MESSAGE_CURSOR: &str = "m2";
+/// What a thread cursor starts with. `m3`'s keyset has where a message
+/// sorts in its second (spec M3-06e), and names its chat after it, as `m2`
+/// did (spec M3-08b, R2). `m2` and `m1`, from before, are refused: Dart
+/// starts again from the newest page.
+const MESSAGE_CURSOR: &str = "m3";
 
 /// The core's query for the one Dart sends.
 pub(crate) fn inbox_query(query: InboxQuery) -> Result<inbox::InboxQuery, BridgeError> {
@@ -111,16 +113,17 @@ pub(crate) fn inbox_query(query: InboxQuery) -> Result<inbox::InboxQuery, Bridge
     })
 }
 
-/// A cursor's text: its kind, then the two numbers of its keyset, then
-/// what it is for, when it is for one chat only. Dart never reads it
-/// (design notes), so the keyset can change later with the version in the
-/// kind.
-fn cursor_text(kind: &str, ts: i64, pk: i64, scope: Option<&str>) -> Cursor {
-    let value = match scope {
-        Some(scope) => format!("{kind}:{ts}:{pk}:{scope}"),
-        None => format!("{kind}:{ts}:{pk}"),
-    };
-    Cursor { value }
+/// A cursor's text: its kind, then the numbers of its keyset, then what it
+/// is for, when it is for one chat only, each after a `:`. Dart never reads
+/// it (design notes), so the keyset can change later with the version in
+/// the kind.
+fn cursor_text<const N: usize>(kind: &str, keyset: [i64; N], scope: Option<&str>) -> Cursor {
+    let mut parts = vec![kind.to_owned()];
+    parts.extend(keyset.iter().map(ToString::to_string));
+    parts.extend(scope.map(str::to_owned));
+    Cursor {
+        value: parts.join(":"),
+    }
 }
 
 /// A cursor of `kind` that isn't one.
@@ -128,24 +131,24 @@ fn not_a_cursor() -> BridgeError {
     BridgeError::new(ErrorCode::InvalidInput, "not a cursor of this list")
 }
 
-/// The two numbers of a cursor of `kind`, and what it is for: the rest of
+/// The `N` numbers of a cursor of `kind`, and what it is for: the rest of
 /// its text, if there is any.
-fn cursor_parts<'c>(
+fn cursor_parts<'c, const N: usize>(
     kind: &str,
     cursor: &'c Cursor,
-) -> Result<(i64, i64, Option<&'c str>), BridgeError> {
-    let mut parts = cursor.value.splitn(4, ':');
+) -> Result<([i64; N], Option<&'c str>), BridgeError> {
+    let mut parts = cursor.value.splitn(N + 2, ':');
     if parts.next() != Some(kind) {
         return Err(not_a_cursor());
     }
-    let mut number = || {
-        parts
+    let mut keyset = [0; N];
+    for number in &mut keyset {
+        *number = parts
             .next()
             .and_then(|part| part.parse().ok())
-            .ok_or_else(not_a_cursor)
-    };
-    let (ts, pk) = (number()?, number()?);
-    Ok((ts, pk, parts.next()))
+            .ok_or_else(not_a_cursor)?;
+    }
+    Ok((keyset, parts.next()))
 }
 
 /// The text that names `chat` in its thread's cursors: the server, the
@@ -168,12 +171,12 @@ fn chat_scope(chat: &core::ChatRef) -> String {
 /// Where an inbox page goes on, for Dart.
 pub(crate) fn chat_cursor_dto(cursor: ChatCursor) -> Cursor {
     let ChatCursor { last_ts, pk } = cursor;
-    cursor_text(CHAT_CURSOR, last_ts, pk.get(), None)
+    cursor_text(CHAT_CURSOR, [last_ts, pk.get()], None)
 }
 
 /// The core's inbox cursor for the one Dart sends back.
 pub(crate) fn chat_cursor(cursor: Cursor) -> Result<ChatCursor, BridgeError> {
-    let (last_ts, pk, scope) = cursor_parts(CHAT_CURSOR, &cursor)?;
+    let ([last_ts, pk], scope) = cursor_parts(CHAT_CURSOR, &cursor)?;
     if scope.is_some() {
         return Err(not_a_cursor());
     }
@@ -186,8 +189,8 @@ pub(crate) fn chat_cursor(cursor: Cursor) -> Result<ChatCursor, BridgeError> {
 /// Where a thread page of `chat` goes on, for Dart. The cursor names the
 /// chat (spec M3-08b, R2).
 pub(crate) fn message_cursor_dto(cursor: MessageCursor, chat: &core::ChatRef) -> Cursor {
-    let MessageCursor { ts, pk } = cursor;
-    cursor_text(MESSAGE_CURSOR, ts, pk.get(), Some(&chat_scope(chat)))
+    let MessageCursor { ts, ord, pk } = cursor;
+    cursor_text(MESSAGE_CURSOR, [ts, ord, pk.get()], Some(&chat_scope(chat)))
 }
 
 /// The core's thread cursor for the one Dart sends back with `chat`. One
@@ -197,7 +200,7 @@ pub(crate) fn message_cursor(
     cursor: Cursor,
     chat: &core::ChatRef,
 ) -> Result<MessageCursor, BridgeError> {
-    let (ts, pk, scope) = cursor_parts(MESSAGE_CURSOR, &cursor)?;
+    let ([ts, ord, pk], scope) = cursor_parts(MESSAGE_CURSOR, &cursor)?;
     match scope {
         None => return Err(not_a_cursor()),
         // The error doesn't repeat either chat: their ids can be phone
@@ -212,6 +215,7 @@ pub(crate) fn message_cursor(
     }
     Ok(MessageCursor {
         ts,
+        ord,
         pk: inbox::MessagePk::new(pk),
     })
 }

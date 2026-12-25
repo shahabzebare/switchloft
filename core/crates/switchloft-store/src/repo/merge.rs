@@ -140,7 +140,7 @@ pub fn merge_into(
         return Ok(None);
     }
     let survivor = chats::get(conn, session, into)?;
-    // The last message is the one the thread shows last, by `(ts, pk)`. A
+    // The last message is the one the thread shows last, by `(ts, ord, pk)`. A
     // chat row that names a message adds nothing to that. One that names none
     // can know of a newer message that isn't stored.
     let thread = messages::page(conn, session, into, None, Direction::Older, 1)?;
@@ -687,9 +687,9 @@ mod tests {
         assert_eq!((chat.last_ts, chat.last_msg_pk), (50, Some(last)));
     }
 
-    /// Both chats end in the same second. A thread is read by `(ts, pk)`, so
-    /// its last message is the one with the higher row id, whichever chat it
-    /// was in.
+    /// Both chats end in the same second. A thread is read by `(ts, ord,
+    /// pk)`, and both rows sort at 0 in their second, so its last message
+    /// is the one with the higher row id, whichever chat it was in.
     #[test]
     fn merge_points_at_the_last_message_shown_when_both_chats_end_together() {
         for lid_is_stored_last in [true, false] {
@@ -713,6 +713,34 @@ mod tests {
                 "lid stored last: {lid_is_stored_last}"
             );
         }
+    }
+
+    /// Spec M3-06e, R2: both chats end in the same second, and the `@lid`
+    /// chat's last message is one a history page stored, under its second.
+    /// Its row id is the highest, but the thread shows it under the other,
+    /// so the other is the merged chat's last message.
+    #[test]
+    fn merge_points_at_the_last_message_shown_when_one_was_stored_below() {
+        let person = Person::new("merge-tie-below");
+        let shown = person.store(&person.pn, "AAAA", 50, "one");
+        person.store_chat(&Chat {
+            last_msg_pk: Some(shown),
+            ..support::chat(&person.key, &person.pn, 50)
+        });
+        let message = support::message_with_body(&person.key, &person.lid, "BBBB", 50, "two");
+        let below =
+            messages::upsert_at(&person.write(), &message, messages::Place::Below).expect("stores");
+        assert!(below.pk > shown);
+        person.store_chat(&Chat {
+            last_msg_pk: Some(below.pk),
+            ..support::chat(&person.key, &person.lid, 50)
+        });
+
+        let chat = person.merge().expect("merged").chat;
+
+        let thread: Vec<MessagePk> = person.thread(&person.pn).iter().map(|row| row.pk).collect();
+        assert_eq!(thread, [below.pk, shown]);
+        assert_eq!((chat.last_ts, chat.last_msg_pk), (50, Some(shown)));
     }
 
     /// The same, when the `@lid` chat ends with a copy that is dropped. Its
@@ -1177,6 +1205,7 @@ mod tests {
             person.thread(&person.pn),
             [messages::StoredMessage {
                 pk,
+                ord: 0,
                 message: Message {
                     ack: Some(Ack::Read),
                     temp_id: Some("tmp-1".to_owned()),
@@ -1210,7 +1239,11 @@ mod tests {
         person.merge().expect("merged");
         assert_eq!(
             person.thread(&person.pn),
-            [messages::StoredMessage { pk, message: kept }]
+            [messages::StoredMessage {
+                pk,
+                ord: 0,
+                message: kept
+            }]
         );
     }
 
@@ -1760,9 +1793,9 @@ mod tests {
     #[test]
     fn merge_queries_use_their_indexes() {
         const CHAT: &str =
-            "USING INDEX messages_by_chat_ts (server_id=? AND session=? AND chat_id=?)";
+            "USING INDEX messages_by_chat_order (server_id=? AND session=? AND chat_id=?)";
         const IN_CHAT: &str =
-            "USING COVERING INDEX messages_by_chat_ts (server_id=? AND session=? AND chat_id=?)";
+            "USING COVERING INDEX messages_by_chat_order (server_id=? AND session=? AND chat_id=?)";
         let dir = TempDir::new("merge-plans");
         let conn = support::migrated_conn(&dir);
         for (sql, expected) in [

@@ -16,8 +16,8 @@ const _msg = MsgRef(
 );
 // A thread's cursors name its chat (spec M3-08b, R2). Dart never reads
 // them.
-const _older = Cursor(value: 'm2:10:1:server:1@c.us:default');
-const _newer = Cursor(value: 'm2:20:2:server:1@c.us:default');
+const _older = Cursor(value: 'm3:10:0:1:server:1@c.us:default');
+const _newer = Cursor(value: 'm3:20:0:2:server:1@c.us:default');
 
 /// A person.
 PersonDto _person(String name) => PersonDto(id: '1@c.us', displayName: name);
