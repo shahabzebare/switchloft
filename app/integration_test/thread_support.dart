@@ -49,11 +49,17 @@ Future<FakeCoreApi> openSampleThread(
   List<Override> overrides = const [],
 }) async {
   await startApp(tester); // the Rust core and the 1280×800 window
-  final core = FakeCoreApi(
-    chats: [threadSampleChat],
-    sessions: [fakeSession()],
-    history: {threadSampleChat.chat: history},
-  );
+  final core =
+      FakeCoreApi(
+          chats: [threadSampleChat],
+          sessions: [fakeSession()],
+          history: {threadSampleChat.chat: history},
+        )
+        // As the real core does: an answer comes in a later event, never in
+        // the microtasks of the frame that asked. Otherwise a page could land
+        // between a scroll step and that frame's layout, and PageWatch would
+        // count the step as a move.
+        ..answerDelay = const Duration(milliseconds: 1);
   await tester.pumpWidget(
     RepaintBoundary(
       key: threadShotKey,

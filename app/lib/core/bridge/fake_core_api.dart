@@ -79,8 +79,16 @@ class FakeCoreApi implements CoreApi {
 
   /// How long the thread calls ([messages], [messagesAround],
   /// [messageAtOrAfter] and [messageRows]) wait before they answer, when
-  /// set. Not yet used.
+  /// set. The real core answers through the bridge in a later event, never
+  /// in the microtasks of the frame that asked; integration runs set this
+  /// so a page never lands between a scroll step and that frame's layout.
   Duration? answerDelay;
+
+  /// Waits [answerDelay], when it is set.
+  Future<void> _later() async {
+    final delay = answerDelay;
+    if (delay != null) await Future<void>.delayed(delay);
+  }
 
   /// What [messageAtOrAfter] waits for before it answers, while it is set.
   Completer<void>? holdMessageAtOrAfter;
@@ -341,6 +349,7 @@ class FakeCoreApi implements CoreApi {
     final page = _page(chat, items, bound: cursor);
     final hold = holdMessages;
     if (hold != null) await hold.future;
+    await _later();
     return page;
   }
 
@@ -361,13 +370,15 @@ class FakeCoreApi implements CoreApi {
       );
     }
     final side = radius.clamp(0, 250);
-    return _page(
+    final page = _page(
       chat,
       all.sublist(
         (at - side).clamp(0, at),
         (at + side + 1).clamp(at + 1, all.length),
       ),
     );
+    await _later();
+    return page;
   }
 
   @override
@@ -379,6 +390,7 @@ class FakeCoreApi implements CoreApi {
         .firstOrNull;
     final hold = holdMessageAtOrAfter;
     if (hold != null) await hold.future;
+    await _later();
     return found == null
         ? null
         : MsgRef(
@@ -406,6 +418,7 @@ class FakeCoreApi implements CoreApi {
     final hold = holdMessageRows;
     holdMessageRows = null;
     if (hold != null) await hold.future;
+    await _later();
     return rows;
   }
 
