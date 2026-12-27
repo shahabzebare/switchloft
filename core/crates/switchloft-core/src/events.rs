@@ -22,11 +22,16 @@ use tokio::sync::{RwLock, mpsc, oneshot};
 use tracing::Instrument;
 use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
 
+/// A chat's stored row, as [`StoredChat::chat`] has it.
+pub use switchloft_store::repo::chats::Chat;
+/// A stored chat and its row id, as [`UiEvent::ChatsUpsert`] has it.
 pub use switchloft_store::repo::chats::StoredChat;
 pub use switchloft_store::repo::messages::StoredMessage;
 pub use switchloft_store::repo::reactions::Reaction;
 pub use switchloft_store::repo::servers::Server;
 
+use crate::inbox::MessageRef;
+use crate::media::MediaVariant;
 use crate::servers::ServerState;
 use crate::sync::SyncPhase;
 
@@ -131,6 +136,21 @@ pub enum UiEvent {
         /// known: a gap-fill of every chat and a jump know it only at their
         /// end.
         total: u32,
+    },
+    /// A message's media file, or one of its variants, is in the cache now
+    /// (spec M3-12, R10). An original comes with a [`UiEvent::MessagePatch`]
+    /// of its message too. Never a URL: the file is on this computer.
+    MediaReady {
+        /// The message.
+        msg: MessageRef,
+        /// Which file.
+        variant: MediaVariant,
+        /// Where it is: an absolute path.
+        path: String,
+        /// The original's width in pixels, for an image or a sticker.
+        width: Option<u32>,
+        /// The original's height in pixels, for an image or a sticker.
+        height: Option<u32>,
     },
     /// This chat is gone.
     ChatRemoved {

@@ -85,6 +85,9 @@ pub struct SearchHit {
     pub chat_id: ChatId,
     /// When it was sent, in Unix seconds.
     pub ts: i64,
+    /// Where it sorts among its chat's messages of its second: see
+    /// [`StoredMessage::ord`](crate::repo::messages::StoredMessage::ord).
+    pub ord: i64,
     /// Up to 12 words of the normalized body (or sender name) around the
     /// match, with each matched word between [`SNIPPET_START`] and
     /// [`SNIPPET_END`], and `…` where text was cut.
@@ -96,13 +99,14 @@ impl SearchHit {
     pub fn cursor(&self) -> MessageCursor {
         MessageCursor {
             ts: self.ts,
+            ord: self.ord,
             pk: self.pk,
         }
     }
 }
 
 /// One search page. `?1` is the FTS5 expression; `?2` to `?5` the filters,
-/// NULL when unset; `?6`, `?7` the cursor; `?8` the fetch limit. Revoked
+/// NULL when unset; `?6` to `?8` the cursor; `?9` the fetch limit. Revoked
 /// messages are left out, and so is what is kept apart of an earlier account.
 ///
 /// It runs in two steps, so only the page's rows pay for a snippet.
@@ -112,10 +116,11 @@ impl SearchHit {
 /// (`CROSS JOIN` keeps the MATCH as the outer loop, so it runs once), gives
 /// the snippets for those rows only. Both steps run in one statement, so
 /// they see the same rows. Every match is still read and sorted by
-/// `(ts, pk)`, which no index can give.
+/// `(ts, ord, pk)`, which no index can give: the order of a chat's
+/// messages (spec M3-06e), so a chat's hits come in its thread's order.
 pub(crate) const SEARCH: &str = concat!(
     "WITH page AS MATERIALIZED (\
-     SELECT m.pk, m.server_id, m.session, m.chat_id, m.ts \
+     SELECT m.pk, m.server_id, m.session, m.chat_id, m.ts, m.ord \
      FROM messages_fts JOIN messages AS m ON m.pk = messages_fts.rowid \
      WHERE messages_fts MATCH ?1 \
      AND m.revoked = 0 AND ",
@@ -123,13 +128,13 @@ pub(crate) const SEARCH: &str = concat!(
     " AND (?2 IS NULL OR m.server_id = ?2) \
      AND (?3 IS NULL OR (m.server_id = ?3 AND m.session = ?4)) \
      AND (?5 IS NULL OR m.chat_id = ?5) \
-     AND (?6 IS NULL OR (m.ts, m.pk) < (?6, ?7)) \
-     ORDER BY m.ts DESC, m.pk DESC LIMIT ?8) \
-     SELECT page.pk, page.server_id, page.session, page.chat_id, page.ts, \
+     AND (?6 IS NULL OR (m.ts, m.ord, m.pk) < (?6, ?7, ?8)) \
+     ORDER BY m.ts DESC, m.ord DESC, m.pk DESC LIMIT ?9) \
+     SELECT page.pk, page.server_id, page.session, page.chat_id, page.ts, page.ord, \
      snippet(messages_fts, -1, char(2), char(3), '…', 12) \
      FROM messages_fts CROSS JOIN page ON page.pk = messages_fts.rowid \
      WHERE messages_fts MATCH ?1 \
-     ORDER BY page.ts DESC, page.pk DESC"
+     ORDER BY page.ts DESC, page.ord DESC, page.pk DESC"
 );
 
 /// The words of the query's first [`MAX_QUERY_CHARS`] characters, without
@@ -225,6 +230,7 @@ pub fn search(
                 query.session.as_ref().map(|key| key.name.as_str()),
                 query.chat.as_ref().map(ToString::to_string),
                 query.cursor.map(|cursor| cursor.ts),
+                query.cursor.map(|cursor| cursor.ord),
                 query.cursor.map(|cursor| cursor.pk.get()),
                 fetch_limit(limit),
             ],
@@ -245,6 +251,7 @@ struct RawHit {
     session: String,
     chat_id: String,
     ts: i64,
+    ord: i64,
     snippet: Option<String>,
 }
 
@@ -256,7 +263,8 @@ impl RawHit {
             session: row.get(2)?,
             chat_id: row.get(3)?,
             ts: row.get(4)?,
-            snippet: row.get(5)?,
+            ord: row.get(5)?,
+            snippet: row.get(6)?,
         })
     }
 
@@ -272,6 +280,7 @@ impl RawHit {
             },
             chat_id: ChatId::parse(&self.chat_id).map_err(|_| corrupt("messages", "chat_id"))?,
             ts: self.ts,
+            ord: self.ord,
             snippet: self.snippet.unwrap_or_default(),
         })
     }
@@ -286,7 +295,7 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
-    use crate::repo::messages::Message;
+    use crate::repo::messages::{self, Message, Place};
     use crate::repo::{MAX_PAGE_LIMIT, servers, sessions};
     use crate::search::NormalizeOptions;
     use crate::test_support::{self as support, TempDir};
@@ -617,7 +626,54 @@ mod tests {
         assert_eq!(found(Some(2), Some(&default), None), []);
     }
 
-    /// R5: pages run newest first by `(ts, pk)`, and the cursor continues
+    /// Spec M3-06e, R2: a chat's hits come in its thread's order. In one
+    /// second, the rows a history page stored under the others are the
+    /// oldest, though their row ids are the highest: a page of one hit at a
+    /// time picks its hit by that order, hands out its cursor and goes on
+    /// past it, each hit once.
+    #[test]
+    fn hits_in_one_second_come_in_the_threads_order() {
+        let dir = TempDir::new("search-thread-order");
+        let (conn, key) = seeded(&dir);
+        let write = WriteConn::new(&conn);
+        let mut stored = Vec::new();
+        for (bare, place) in [
+            ("A", Place::Above),
+            ("B", Place::Above),
+            ("X", Place::Below),
+            ("Y", Place::Below),
+        ] {
+            let message = support::message_with_body(&key, &chat_a(), bare, 7, "hello");
+            let at = messages::upsert_at(&write, &message, place).expect("stores");
+            crate::search::index_message(&write, at.pk, message.body.as_deref(), None)
+                .expect("indexes");
+            stored.push(at);
+        }
+        let (a, b, x, y) = (stored[0], stored[1], stored[2], stored[3]);
+
+        let all = run(&conn, &SearchQuery::new("hello", 10));
+        let cursors: Vec<MessageCursor> = all.items.iter().map(SearchHit::cursor).collect();
+        assert_eq!(cursors, [b, a, x, y]);
+        let mut paged = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = run(
+                &conn,
+                &SearchQuery {
+                    cursor,
+                    ..SearchQuery::new("hello", 1)
+                },
+            );
+            paged.extend(page.items.iter().map(SearchHit::cursor));
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(paged, [b, a, x, y]);
+    }
+
+    /// R5: pages run newest first by `(ts, ord, pk)`, and the cursor continues
     /// just past the last hit, through equal timestamps, with nothing
     /// repeated or skipped.
     #[test]
@@ -635,7 +691,7 @@ mod tests {
                 support::message_with_body(&key, &chat_a(), &format!("M{n:03}"), ts, body);
             let pk = store(&conn, &message, None);
             if n % 2 == 0 {
-                matching.push(MessageCursor { ts, pk });
+                matching.push(MessageCursor { ts, ord: 0, pk });
             }
         }
         conn.execute_batch("COMMIT").expect("commits");
@@ -700,6 +756,7 @@ mod tests {
                 session: key.clone(),
                 chat_id: group(),
                 ts: 1_767_139_200,
+                ord: 0,
                 snippet: "the \u{2}quick\u{3} brown fox".to_owned(),
             }]
         );
@@ -976,8 +1033,8 @@ mod tests {
     ///
     /// 1. `page`: the page's row ids. It starts from the FTS5 index (`M`: a
     ///    MATCH) and reads each matching message by its primary key; it
-    ///    never scans `messages`. The matches are sorted by `(ts, pk)` (the
-    ///    FTS5 rowid is the pk, not the time, so no index gives that order)
+    ///    never scans `messages`. The matches are sorted by `(ts, ord, pk)`
+    ///    (the FTS5 rowid is the pk, not the time, so no index gives that order)
     ///    and cut to the page. No snippet is computed here: SQLite computes
     ///    every result column before a row goes into the sorter, and
     ///    `snippet()` reads and tokenizes the whole message again.

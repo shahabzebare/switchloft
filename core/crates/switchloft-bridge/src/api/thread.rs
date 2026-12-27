@@ -8,12 +8,14 @@ use crate::dto::{BridgeError, ChatRef, Cursor, Direction, MessagePage, MsgRef};
 /// is the newest page, read from the database at once, and the chat's
 /// newest messages are fetched behind it: they come as events. An older
 /// page that the database has only part of is fetched from the server
-/// first. `limit` is 1 to 500.
+/// first, and can come back empty before the chat's start: page back from
+/// its `older` again. `limit` is 1 to 500.
 ///
 /// # Errors
-/// `InvalidInput` for a chat or cursor that isn't one, `NotFound` for a
-/// session that isn't stored, and `Store`. A server that can't be reached
-/// is no error: the page has what is stored.
+/// `InvalidInput` for a chat or cursor that isn't one, or a cursor of
+/// another chat (or of this chat named another way: see [`Cursor`]),
+/// `NotFound` for a session that isn't stored, and `Store`. A
+/// server that can't be reached is no error: the page has what is stored.
 pub async fn messages(
     chat: ChatRef,
     cursor: Option<Cursor>,

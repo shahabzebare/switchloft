@@ -272,6 +272,15 @@ pub(crate) static TABLE: &[Rule] = &[
         Some(WahaVersion::V2024_9_1),
         None,
     ),
+    // Spec M3-12, design notes: "CORE servers older than 2026.6.1 may lack
+    // media". Research apps §0 item 6: "Older servers can still report
+    // `tier: "CORE"` and lack former Plus features."
+    Rule::new(
+        Action::DownloadMedia,
+        [Y, Y, Y, Y],
+        None,
+        CORE_BEFORE_2026_6_1,
+    ),
 ];
 
 /// The rule for `action`. Tests check that every action has exactly one,
@@ -644,6 +653,31 @@ mod tests {
         for action in [Action::MultipleSessions, Action::SendMedia] {
             assert_eq!(row(action), [YES, YES, YES, YES], "{action:?}");
         }
+    }
+
+    /// Spec M3-12: received media downloads on every engine; CORE servers
+    /// before 2026.6.1 have a tier limit, like sending media.
+    #[test]
+    fn download_media_is_yes_on_every_engine_but_core_before_2026_6_1() {
+        assert_eq!(row(Action::DownloadMedia), [YES, YES, YES, YES]);
+        let caps = Caps::new();
+        for engine in ENGINES {
+            for old in ["2026.5.3", "2026.6.0", "2025.1.1"] {
+                let core = server(engine, Some(old), Tier::Core);
+                assert_eq!(
+                    caps.can(&core, None, Action::DownloadMedia),
+                    NO_TIER,
+                    "{engine:?} {old}"
+                );
+            }
+            let plus = server(engine, Some("2026.5.3"), Tier::Plus);
+            assert_eq!(caps.can(&plus, None, Action::DownloadMedia), YES);
+            let core = server(engine, Some("2026.6.1"), Tier::Core);
+            assert_eq!(caps.can(&core, None, Action::DownloadMedia), YES);
+            let unknown = server(engine, None, Tier::Core);
+            assert_eq!(caps.can(&unknown, None, Action::DownloadMedia), YES);
+        }
+        assert_eq!(Action::DownloadMedia.as_str(), "download_media");
     }
 
     /// Spec M2-02: research sessions §2.3 and §3.1 give every engine each

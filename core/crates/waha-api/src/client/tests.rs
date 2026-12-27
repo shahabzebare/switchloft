@@ -73,7 +73,7 @@ impl WahaClient {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<T, ApiError> {
-        self.execute(scope, method, path, query, None, ResponseRule::Usual)
+        self.execute(scope, method, path, query, None, ResponseRule::Usual.into())
             .await
     }
 
@@ -85,7 +85,7 @@ impl WahaClient {
         body: Option<&B>,
     ) -> Result<T, ApiError> {
         let body = body.map(|body| serde_json::to_vec(body).expect("the body is JSON"));
-        self.execute(scope, method, path, &[], body, ResponseRule::Usual)
+        self.execute(scope, method, path, &[], body, ResponseRule::Usual.into())
             .await
     }
 }
@@ -433,7 +433,7 @@ fn api_key_header_is_sensitive_and_never_in_the_url() {
     let client = client("https://h/waha");
     let target = url("https://h/waha/api/sessions");
     let request = client
-        .build_request(&Method::GET, "/api/sessions", &target, None)
+        .build_request(&Method::GET, "/api/sessions", &target, None, None)
         .expect("request builds");
     let header = request.headers().get("x-api-key").expect("key header");
     assert!(header.is_sensitive());
@@ -441,7 +441,7 @@ fn api_key_header_is_sensitive_and_never_in_the_url() {
     assert!(!request.url().as_str().contains(KEY));
     let ping = url("https://h/waha/ping");
     let request = client
-        .build_request(&Method::GET, "/ping", &ping, None)
+        .build_request(&Method::GET, "/ping", &ping, None, None)
         .expect("request builds");
     assert!(request.headers().get("x-api-key").is_none());
 }

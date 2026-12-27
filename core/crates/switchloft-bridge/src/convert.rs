@@ -11,6 +11,7 @@ use switchloft_core::inbox::{
     self, ChatCursor, ChatKind, ChatRow, MediaInfo, MediaState, MessageCursor, MessageRef,
     MessageView, Person, Preview, Quoted, ReactionCount,
 };
+use switchloft_core::media;
 use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
@@ -26,11 +27,12 @@ use crate::dto::{
     AckDto, ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatKindDto,
     ChatPage, ChatRef, ChatRowDto, ConnectionDto, Cursor, Direction, DisconnectReasonDto,
     EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto, InboxQuery, KeyProblemDto,
-    KeyScopeDto, MeDto, MediaDto, MediaStateDto, MessageCappingDto, MessageDto, MessageKindDto,
-    MessagePage, MsgRef, PersonDto, PreviewDto, ProbeStateDto, ProbeStepDto, QuotedDto,
-    ReachoutTimelockDto, ReactionDto, ServerDto, SessionActionDto, SessionDetailDto, SessionDto,
-    SessionRef, SessionStatusDto, SessionUnreadDto, StatusChangeDto, StatusDataDto, SupportDto,
-    TierDto, TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
+    KeyScopeDto, MeDto, MediaDto, MediaFileDto, MediaStateDto, MediaVariant, MessageCappingDto,
+    MessageDto, MessageKindDto, MessagePage, MsgRef, PersonDto, PreviewDto, ProbeStateDto,
+    ProbeStepDto, QuotedDto, ReachoutTimelockDto, ReactionDto, ServerDto, SessionActionDto,
+    SessionDetailDto, SessionDto, SessionRef, SessionStatusDto, SessionUnreadDto, StatusChangeDto,
+    StatusDataDto, SupportDto, TierDto, TimelockDto, UiEvent, UnreadSummaryDto,
+    UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -77,13 +79,27 @@ pub(crate) fn chat_ref(chat: ChatRef) -> Result<core::ChatRef, BridgeError> {
     })
 }
 
+/// The DTO of a chat.
+fn chat_ref_dto(chat: core::ChatRef) -> ChatRef {
+    let core::ChatRef { session, chat_id } = chat;
+    let SessionRef { server_id, name } = session_ref(session);
+    ChatRef {
+        server_id,
+        session: name,
+        chat_id: chat_id.to_string(),
+    }
+}
+
 // ---- The inbox and its threads (spec M3-08) -------------------------------------
 
 /// What an inbox cursor starts with: its list, and the version of its text.
 const CHAT_CURSOR: &str = "c1";
 
-/// What a thread cursor starts with.
-const MESSAGE_CURSOR: &str = "m1";
+/// What a thread cursor starts with. `m3`'s keyset has where a message
+/// sorts in its second (spec M3-06e), and names its chat after it, as `m2`
+/// did (spec M3-08b, R2). `m2` and `m1`, from before, are refused: Dart
+/// starts again from the newest page.
+const MESSAGE_CURSOR: &str = "m3";
 
 /// The core's query for the one Dart sends.
 pub(crate) fn inbox_query(query: InboxQuery) -> Result<inbox::InboxQuery, BridgeError> {
@@ -110,61 +126,109 @@ pub(crate) fn inbox_query(query: InboxQuery) -> Result<inbox::InboxQuery, Bridge
     })
 }
 
-/// A cursor's text: its kind, then the two numbers of its keyset. Dart
-/// never reads it (design notes), so the keyset can change later with the
-/// version in the kind.
-fn cursor_text(kind: &str, ts: i64, pk: i64) -> Cursor {
+/// A cursor's text: its kind, then the numbers of its keyset, then what it
+/// is for, when it is for one chat only, each after a `:`. Dart never reads
+/// it (design notes), so the keyset can change later with the version in
+/// the kind.
+fn cursor_text<const N: usize>(kind: &str, keyset: [i64; N], scope: Option<&str>) -> Cursor {
+    let mut parts = vec![kind.to_owned()];
+    parts.extend(keyset.iter().map(ToString::to_string));
+    parts.extend(scope.map(str::to_owned));
     Cursor {
-        value: format!("{kind}:{ts}:{pk}"),
+        value: parts.join(":"),
     }
 }
 
-/// The two numbers of a cursor of `kind`.
-fn cursor_parts(kind: &str, cursor: &Cursor) -> Result<(i64, i64), BridgeError> {
-    let invalid = || BridgeError::new(ErrorCode::InvalidInput, "not a cursor of this list");
-    let mut parts = cursor.value.split(':');
+/// A cursor of `kind` that isn't one.
+fn not_a_cursor() -> BridgeError {
+    BridgeError::new(ErrorCode::InvalidInput, "not a cursor of this list")
+}
+
+/// The `N` numbers of a cursor of `kind`, and what it is for: the rest of
+/// its text, if there is any.
+fn cursor_parts<'c, const N: usize>(
+    kind: &str,
+    cursor: &'c Cursor,
+) -> Result<([i64; N], Option<&'c str>), BridgeError> {
+    let mut parts = cursor.value.splitn(N + 2, ':');
     if parts.next() != Some(kind) {
-        return Err(invalid());
+        return Err(not_a_cursor());
     }
-    let mut number = || {
-        parts
+    let mut keyset = [0; N];
+    for number in &mut keyset {
+        *number = parts
             .next()
             .and_then(|part| part.parse().ok())
-            .ok_or_else(invalid)
-    };
-    let (ts, pk) = (number()?, number()?);
-    if parts.next().is_some() {
-        return Err(invalid());
+            .ok_or_else(not_a_cursor)?;
     }
-    Ok((ts, pk))
+    Ok((keyset, parts.next()))
+}
+
+/// The text that names `chat` in its thread's cursors: the server, the
+/// chat's id, then the session, whose name can hold anything. A server id
+/// has no `:`. A chat id has exactly one `@`: its user part may hold `:`
+/// but never `@`, and its suffix is one of a fixed set without `:`. So the
+/// chat id ends at the first `:` after its `@`, the text splits one way
+/// only, and no two chats have the same text.
+///
+/// It is of the chat as Dart names it, parsed but not resolved through the
+/// alias table: the same id in another form, such as `@s.whatsapp.net`,
+/// has the same text, but the `@lid` and `@c.us` ids of one person don't.
+/// With the chat named the other way, the cursor is `InvalidInput`, and
+/// Dart starts again from the newest page.
+fn chat_scope(chat: &core::ChatRef) -> String {
+    let core::ChatRef { session, chat_id } = chat;
+    format!("{}:{chat_id}:{}", session.server, session.name)
 }
 
 /// Where an inbox page goes on, for Dart.
 pub(crate) fn chat_cursor_dto(cursor: ChatCursor) -> Cursor {
     let ChatCursor { last_ts, pk } = cursor;
-    cursor_text(CHAT_CURSOR, last_ts, pk.get())
+    cursor_text(CHAT_CURSOR, [last_ts, pk.get()], None)
 }
 
 /// The core's inbox cursor for the one Dart sends back.
 pub(crate) fn chat_cursor(cursor: Cursor) -> Result<ChatCursor, BridgeError> {
-    let (last_ts, pk) = cursor_parts(CHAT_CURSOR, &cursor)?;
+    let ([last_ts, pk], scope) = cursor_parts(CHAT_CURSOR, &cursor)?;
+    if scope.is_some() {
+        return Err(not_a_cursor());
+    }
     Ok(ChatCursor {
         last_ts,
         pk: inbox::ChatPk::new(pk),
     })
 }
 
-/// Where a thread page goes on, for Dart.
-pub(crate) fn message_cursor_dto(cursor: MessageCursor) -> Cursor {
-    let MessageCursor { ts, pk } = cursor;
-    cursor_text(MESSAGE_CURSOR, ts, pk.get())
+/// Where a thread page of `chat` goes on, for Dart. The cursor names the
+/// chat (spec M3-08b, R2).
+pub(crate) fn message_cursor_dto(cursor: MessageCursor, chat: &core::ChatRef) -> Cursor {
+    let MessageCursor { ts, ord, pk } = cursor;
+    cursor_text(MESSAGE_CURSOR, [ts, ord, pk.get()], Some(&chat_scope(chat)))
 }
 
-/// The core's thread cursor for the one Dart sends back.
-pub(crate) fn message_cursor(cursor: Cursor) -> Result<MessageCursor, BridgeError> {
-    let (ts, pk) = cursor_parts(MESSAGE_CURSOR, &cursor)?;
+/// The core's thread cursor for the one Dart sends back with `chat`. One
+/// of another chat is `InvalidInput`, like one of the wrong kind (spec
+/// M3-08b, R2): its keyset would page `chat` from a place in another.
+pub(crate) fn message_cursor(
+    cursor: Cursor,
+    chat: &core::ChatRef,
+) -> Result<MessageCursor, BridgeError> {
+    let ([ts, ord, pk], scope) = cursor_parts(MESSAGE_CURSOR, &cursor)?;
+    match scope {
+        None => return Err(not_a_cursor()),
+        // The error doesn't repeat either chat: their ids can be phone
+        // numbers.
+        Some(scope) if scope != chat_scope(chat) => {
+            return Err(BridgeError::new(
+                ErrorCode::InvalidInput,
+                "a cursor of another chat",
+            ));
+        }
+        Some(_) => {}
+    }
     Ok(MessageCursor {
         ts,
+        ord,
         pk: inbox::MessagePk::new(pk),
     })
 }
@@ -216,9 +280,11 @@ pub(crate) fn chat_page(page: inbox::ChatPage) -> ChatPage {
     }
 }
 
-fn chat_row(row: ChatRow) -> ChatRowDto {
+/// An inbox row, with its session's name.
+pub(crate) fn chat_row(row: ChatRow) -> ChatRowDto {
     let ChatRow {
         chat,
+        pk,
         kind,
         display_name,
         avatar_path,
@@ -230,18 +296,14 @@ fn chat_row(row: ChatRow) -> ChatRowDto {
         archived,
         muted,
     } = row;
-    let core::ChatRef { session, chat_id } = chat;
-    let SessionRef { server_id, name } = session_ref(session);
+    let chat = chat_ref_dto(chat);
     ChatRowDto {
-        chat: ChatRef {
-            server_id,
-            session: name.clone(),
-            chat_id: chat_id.to_string(),
-        },
+        session_name: chat.session.clone(),
+        chat,
+        pk: pk.get(),
         kind: chat_kind(kind),
         display_name,
         avatar_path,
-        session_name: name,
         session_color,
         last_ts,
         preview: preview.map(self::preview),
@@ -271,8 +333,8 @@ fn preview(preview: Preview) -> PreviewDto {
     }
 }
 
-/// A thread page.
-pub(crate) fn message_page(page: inbox::MessagePage) -> MessagePage {
+/// A thread page of `chat`.
+pub(crate) fn message_page(page: inbox::MessagePage, chat: &core::ChatRef) -> MessagePage {
     let inbox::MessagePage {
         items,
         older,
@@ -280,8 +342,8 @@ pub(crate) fn message_page(page: inbox::MessagePage) -> MessagePage {
     } = page;
     MessagePage {
         items: items.into_iter().map(message).collect(),
-        older: older.map(message_cursor_dto),
-        newer: newer.map(message_cursor_dto),
+        older: older.map(|cursor| message_cursor_dto(cursor, chat)),
+        newer: newer.map(|cursor| message_cursor_dto(cursor, chat)),
     }
 }
 
@@ -423,14 +485,79 @@ fn media_state(state: MediaState) -> MediaStateDto {
         MediaState::NotDownloaded => MediaStateDto::NotDownloaded,
         MediaState::Ready => MediaStateDto::Ready,
         MediaState::Failed => MediaStateDto::Failed,
+        MediaState::Unavailable => MediaStateDto::Unavailable,
+    }
+}
+
+/// The message Dart names.
+pub(crate) fn message_ref(msg: MsgRef) -> Result<MessageRef, BridgeError> {
+    let MsgRef {
+        server_id,
+        session: name,
+        msg_id,
+    } = msg;
+    let session = session_key(SessionRef { server_id, name })?;
+    // The error doesn't repeat the id: it holds a phone number.
+    let id = MessageId::parse(&msg_id)
+        .map_err(|_| BridgeError::new(ErrorCode::InvalidInput, "not a message id"))?;
+    Ok(MessageRef { session, id })
+}
+
+/// The core's variant for the one Dart names.
+pub(crate) fn media_variant(variant: MediaVariant) -> media::MediaVariant {
+    match variant {
+        MediaVariant::Original => media::MediaVariant::Original,
+        MediaVariant::Thumb => media::MediaVariant::Thumb,
+        MediaVariant::Preview => media::MediaVariant::Preview,
+    }
+}
+
+/// The variant Dart names for the core's.
+fn media_variant_dto(variant: media::MediaVariant) -> MediaVariant {
+    match variant {
+        media::MediaVariant::Original => MediaVariant::Original,
+        media::MediaVariant::Thumb => MediaVariant::Thumb,
+        media::MediaVariant::Preview => MediaVariant::Preview,
+    }
+}
+
+/// A media file, for Dart.
+pub(crate) fn media_file(file: media::MediaFile) -> MediaFileDto {
+    let media::MediaFile {
+        path,
+        width,
+        height,
+        bytes,
+        mime,
+    } = file;
+    MediaFileDto {
+        path,
+        width,
+        height,
+        bytes,
+        mime,
     }
 }
 
 // ---- Events --------------------------------------------------------------------
 
-/// The event for Dart, or `None` for one that no screen shows yet.
-pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
-    Some(match event {
+/// The events for Dart: none for one that no screen shows yet.
+pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
+    let one = match event {
+        // Only where each chat goes: Dart reads the rows it shows with
+        // `chat_rows`, whose name, colour and preview need the store.
+        core::UiEvent::ChatsUpsert { chats } => return chat_changes(chats),
+        // Dart reads messages with `messages` (#71), whose DTOs need the
+        // store: a message's sender and quote. Their events come with the
+        // thread that keeps its list up to date (#73), and so do a message's
+        // patches (spec M3-05). Until then nothing is lost: everything is
+        // stored.
+        core::UiEvent::MessagesUpsert { .. } | core::UiEvent::MessagePatch { .. } => {
+            return Vec::new();
+        }
+        // The sync progress UI brings its DTO (#73), also for a jump's
+        // progress in a chat (#71).
+        core::UiEvent::SyncProgress { .. } => return Vec::new(),
         core::UiEvent::ServerChanged { server } => UiEvent::ServerChanged(self::server(server)),
         core::UiEvent::SessionUpsert { session } => UiEvent::SessionUpsert(self::session(session)),
         core::UiEvent::SessionStatus {
@@ -445,19 +572,42 @@ pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
             status_at,
         },
         core::UiEvent::SessionRemoved { session } => UiEvent::SessionRemoved(session_ref(session)),
-        // Dart reads chats and messages with `inbox` and `messages` (#71),
-        // whose DTOs need the store: a row's name, colour and preview, and a
-        // message's sender and quote. Their events come with the views that
-        // keep a list up to date (#72, #73), and so do a message's patches
-        // (spec M3-05). Until then nothing is lost: everything is stored.
-        core::UiEvent::ChatsUpsert { .. }
-        | core::UiEvent::ChatRemoved { .. }
-        | core::UiEvent::MessagesUpsert { .. }
-        | core::UiEvent::MessagePatch { .. } => return None,
-        // The sync progress UI brings its DTO (#72), also for a jump's
-        // progress in a chat (#71).
-        core::UiEvent::SyncProgress { .. } => return None,
-    })
+        core::UiEvent::ChatRemoved { chat, merged_into } => UiEvent::ChatRemoved {
+            chat: chat_ref_dto(chat),
+            merged_into: merged_into.map(chat_ref_dto),
+        },
+        core::UiEvent::MediaReady {
+            msg,
+            variant,
+            path,
+            width,
+            height,
+        } => UiEvent::MediaReady {
+            msg: msg_ref(msg),
+            variant: media_variant_dto(variant),
+            path,
+            width,
+            height,
+        },
+    };
+    vec![one]
+}
+
+/// One `ChatChanged` for each of `chats` that the inbox can list, in their
+/// order: where it goes, and nothing of the chat itself.
+fn chat_changes(chats: Vec<core::StoredChat>) -> Vec<UiEvent> {
+    chats
+        .into_iter()
+        .filter(|stored| inbox::listed_in_inbox(&stored.chat.chat_id))
+        .map(|stored| UiEvent::ChatChanged {
+            chat: chat_ref_dto(core::ChatRef {
+                session: stored.chat.session,
+                chat_id: stored.chat.chat_id,
+            }),
+            last_ts: stored.chat.last_ts,
+            pk: stored.pk.get(),
+        })
+        .collect()
 }
 
 /// How far the `add_server` call with this id got.
@@ -933,5 +1083,6 @@ fn action(action: Action) -> ActionDto {
         Action::LogoutPurgeApps => ActionDto::LogoutPurgeApps,
         Action::DeleteSession => ActionDto::DeleteSession,
         Action::LifecycleRoutes => ActionDto::LifecycleRoutes,
+        Action::DownloadMedia => ActionDto::DownloadMedia,
     }
 }

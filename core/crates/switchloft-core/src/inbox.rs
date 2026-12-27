@@ -9,15 +9,15 @@
 //! preview, or the overview's `lastMessage` while none is stored, and the
 //! local unread counts.
 //!
-//! **A thread** (R3) pages a chat's messages by `(ts, pk)`, oldest first on
-//! every page. Older pages go through [`SyncEngine::history_page`], which
-//! asks WAHA for what the store lacks. The newest page starts the chat's
-//! head refresh in the background, which calls
-//! [`SyncEngine::refresh_head`] until it reaches the stored messages (the
-//! note on #71 from M3-06b). Until then the store can have a hole under the
-//! newest pages, so a page that the store can't fill without crossing it,
-//! going down from above it or up from under it, or around a message,
-//! waits for the refresh first.
+//! **A thread** (R3) pages a chat's messages by `(ts, ord, pk)`, oldest
+//! first on every page. Older pages go through
+//! [`SyncEngine::history_page`], which asks WAHA for what the store lacks.
+//! The newest page starts the chat's head refresh in the background, which
+//! calls [`SyncEngine::refresh_head`] until it reaches the stored messages
+//! (the note on #71 from M3-06b). Until then the store can have a hole
+//! under the newest pages, so a page that the store can't fill without
+//! crossing it, going down from above it or up from under it, or around a
+//! message, waits for the refresh first.
 //!
 //! **Jumps.** [`Inbox::messages_around`] reads around a stored message
 //! (R4). [`Inbox::message_at_or_after`] finds the first message from a time
@@ -33,7 +33,8 @@
 //!
 //! **Nothing secret** (R9): no key, no server URL and no media URL is in
 //! anything here. A message's payload is read for its media's type and name
-//! and its quote's sender only.
+//! and its quote's sender only. Its media's file, when the cache has it, is
+//! a local path (spec M3-12).
 //!
 //! **Privacy:** what passes through here is message text, names and phone
 //! numbers. Nothing of it is logged.
@@ -46,7 +47,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use serde_json::Value;
+use switchloft_media::cache::{ContentHash, Variant};
 use switchloft_store::repo::chats::{self, Chat, HeadCursor, InboxFilter, StoredChat};
+use switchloft_store::repo::media as media_repo;
 use switchloft_store::repo::messages::{self, Message, StoredMessage};
 use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases, reactions, servers, sessions, settings};
 use switchloft_store::{ReadConn, StoreError};
@@ -60,6 +63,7 @@ use waha_types::{
 
 use crate::caps::{Action, Capability, Caps, ServerFacts, SessionFacts};
 use crate::events::{Changes, ChatRef};
+use crate::media::MediaLookup;
 use crate::normalize::without_device;
 use crate::sleep::{Clock, unix_ms};
 use crate::sync::SyncError;
@@ -69,7 +73,13 @@ use crate::sync::remote::{Remote, RemoteError};
 use crate::unread;
 
 pub use switchloft_store::repo::Direction;
-pub use switchloft_store::repo::chats::{ChatCursor, ChatPk};
+/// Where an inbox page goes on.
+pub use switchloft_store::repo::chats::ChatCursor;
+/// A chat's row id: with `last_ts`, the inbox's order (spec M3-09, R11).
+pub use switchloft_store::repo::chats::ChatPk;
+/// Whether the inbox can list a chat of this id at all (spec M3-08, R2;
+/// used for M3-09, R11).
+pub use switchloft_store::repo::chats::listed_in_inbox;
 pub use switchloft_store::repo::messages::{MessageCursor, MessagePk};
 
 /// The most chats one inbox page has (R2).
@@ -136,6 +146,10 @@ pub enum ChatKind {
 pub struct ChatRow {
     /// The chat, by the id the store keeps it under.
     pub chat: ChatRef,
+    /// The chat's number in this computer's store. With `last_ts` it is the
+    /// inbox's order, both descending (newest first, then the higher `pk`).
+    /// It means nothing else.
+    pub pk: ChatPk,
     /// What it is.
     pub kind: ChatKind,
     /// Its name as the list shows it: see [`display_name`].
@@ -204,10 +218,12 @@ pub struct MessageRef {
 /// One page of a thread (R3, R4), oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MessagePage {
-    /// The messages, oldest first by `(ts, pk)`.
+    /// The messages, oldest first by `(ts, ord, pk)`.
     pub items: Vec<MessageView>,
     /// Where to page back from with [`Direction::Older`]: `None` when
-    /// nothing older is stored and the chat's history reached its start.
+    /// nothing older is stored and the chat's history reached its start. An
+    /// older page can be empty short of the start, as when WAHA can't be
+    /// reached: page back from here again.
     pub older: Option<MessageCursor>,
     /// Where to page on from with [`Direction::Newer`]: `None` when nothing
     /// newer is stored. Newer messages come as events too.
@@ -309,8 +325,11 @@ pub enum MediaState {
     NotDownloaded,
     /// In the cache: see [`MediaInfo::path`].
     Ready,
-    /// The server couldn't download it.
+    /// The server couldn't download it. Asking for it again tries again.
     Failed,
+    /// The server can't download media at all, as a CORE server before
+    /// 2026.6.1 (spec M3-12, design notes). Nothing is fetched.
+    Unavailable,
 }
 
 /// Why a read of the inbox or a thread failed.
@@ -332,6 +351,10 @@ pub enum InboxError {
     /// The read receipts weren't sent (R8). The counts were reset.
     #[error(transparent)]
     Remote(#[from] RemoteError),
+    /// More chats were asked for than [`Inbox::chat_rows`] reads at once
+    /// (spec M3-09, R11).
+    #[error("at most {MAX_INBOX_LIMIT} chats at a time")]
+    TooManyChats,
 }
 
 /// The name the UI shows for `id` (R6, R7): `name`, a stored name, when
@@ -355,6 +378,28 @@ pub fn display_name(id: &ChatId, name: Option<&str>) -> String {
         | ChatId::Broadcast(user) => user.as_str().to_owned(),
         ChatId::Status => id.to_string(),
     }
+}
+
+/// The store's filter of an inbox query, and its cursor and limit: one
+/// filter for [`Inbox::inbox`] and [`Inbox::chat_rows`] (spec M3-09, R11).
+fn inbox_filter(query: InboxQuery) -> (InboxFilter, Option<ChatCursor>, u32) {
+    let InboxQuery {
+        sessions,
+        unread_only,
+        groups_only,
+        label_id,
+        archived,
+        cursor,
+        limit,
+    } = query;
+    let filter = InboxFilter {
+        sessions,
+        unread_only,
+        groups_only,
+        label_id,
+        archived,
+    };
+    (filter, cursor, limit)
 }
 
 /// Whether `text` is a number: digits only.
@@ -411,6 +456,8 @@ pub(crate) struct Inbox {
     changes: Changes,
     sync: SyncEngine,
     caps: Arc<Caps>,
+    /// What a message's media state is read from (spec M3-12).
+    media: MediaLookup,
     remote: Arc<dyn Remote>,
     clock: Arc<dyn Clock>,
     /// The head refresh that runs for each chat.
@@ -420,7 +467,24 @@ pub(crate) struct Inbox {
     /// What the next older page waits for after its check for a hole,
     /// before its read: a test's race.
     #[cfg(test)]
-    pause_before_read: Mutex<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>,
+    pause_before_read: Pause,
+    /// What the next older page waits for after it read its rows, before it
+    /// checks them for a hole: a test's race.
+    #[cfg(test)]
+    pause_after_read: Pause,
+}
+
+/// What a test makes a page wait for, once.
+#[cfg(test)]
+type Pause = Mutex<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>;
+
+/// Waits for what a test set in `pause`, if it set something.
+#[cfg(test)]
+async fn paused(pause: &Pause) {
+    let pause = lock(pause).take();
+    if let Some(pause) = pause {
+        pause.await;
+    }
 }
 
 /// The head refreshes that run, by chat.
@@ -456,6 +520,16 @@ struct Jump {
     chat: ChatRef,
     id: u64,
     cancelled: watch::Receiver<bool>,
+}
+
+/// What a jump reads of the store in one store call (R5).
+struct JumpRead {
+    /// The chat's first stored message at or after the jump's time.
+    found: Option<StoredMessage>,
+    /// The chat's oldest stored message.
+    oldest: Option<MessageCursor>,
+    /// Whether the chat's history reached its start.
+    at_start: bool,
 }
 
 /// How far one jump paged (R5): the messages so far, and when that was last
@@ -505,51 +579,42 @@ impl Drop for Inbox {
 
 impl Inbox {
     /// Reads through `changes`, pages history through `sync`, asks `caps`
-    /// whether a session can mark a chat read and `remote` to do it, and
-    /// tells by `clock` whether a chat is muted.
+    /// whether a session can mark a chat read and `remote` to do it, tells
+    /// by `clock` whether a chat is muted, and reads each message's media
+    /// state through `media`.
     pub(crate) fn new(
         changes: Changes,
         sync: SyncEngine,
         caps: Arc<Caps>,
         remote: Arc<dyn Remote>,
         clock: Arc<dyn Clock>,
+        media: MediaLookup,
     ) -> Self {
         Self {
             changes,
             sync,
             caps,
+            media,
             remote,
             clock,
             heads: Arc::default(),
             jumps: Arc::default(),
             #[cfg(test)]
             pause_before_read: Mutex::default(),
+            #[cfg(test)]
+            pause_after_read: Mutex::default(),
         }
     }
 
     /// One page of the inbox (R2, R6): see [`InboxQuery`].
     pub(crate) async fn inbox(&self, query: InboxQuery) -> Result<ChatPage, InboxError> {
-        let InboxQuery {
-            sessions,
-            unread_only,
-            groups_only,
-            label_id,
-            archived,
-            cursor,
-            limit,
-        } = query;
-        let filter = InboxFilter {
-            sessions,
-            unread_only,
-            groups_only,
-            label_id,
-            archived,
-        };
+        let (filter, cursor, limit) = inbox_filter(query);
         let limit = usize::try_from(limit.clamp(1, MAX_INBOX_LIMIT)).unwrap_or(1);
         let now = unix_ms(self.clock.now()) / 1000;
+        let media = self.media.clone();
         let page = self.changes.store.read(move |conn| {
             let page = chats::inbox(conn, &filter, cursor, limit)?;
-            let mut names = Names::new(conn);
+            let mut names = Names::new(conn, &media);
             let items = page
                 .items
                 .into_iter()
@@ -563,6 +628,41 @@ impl Inbox {
         Ok(page.await?)
     }
 
+    /// The rows of `chats` that [`Self::inbox`] lists for `query`, on any of
+    /// its pages (spec M3-09, R11): by the same filter, without its cursor
+    /// and limit. They come in the inbox's order, each once. A chat that
+    /// isn't listed, or that is gone, is left out. At most
+    /// [`MAX_INBOX_LIMIT`] chats at a time.
+    pub(crate) async fn chat_rows(
+        &self,
+        query: InboxQuery,
+        chats: Vec<ChatRef>,
+    ) -> Result<Vec<ChatRow>, InboxError> {
+        if chats.len() > usize::try_from(MAX_INBOX_LIMIT).unwrap_or(usize::MAX) {
+            return Err(InboxError::TooManyChats);
+        }
+        if chats.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The inbox's own filter; its cursor and limit don't count.
+        let (filter, _, _) = inbox_filter(query);
+        let keys: Vec<(SessionKey, ChatId)> = chats
+            .into_iter()
+            .map(|chat| (chat.session, chat.chat_id))
+            .collect();
+        let now = unix_ms(self.clock.now()) / 1000;
+        let media = self.media.clone();
+        let rows = self.changes.store.read(move |conn| {
+            let stored = chats::inbox_chats(conn, &filter, &keys)?;
+            let mut names = Names::new(conn, &media);
+            stored
+                .into_iter()
+                .map(|stored| names.chat_row(stored, now))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        Ok(rows.await?)
+    }
+
     /// One page of a thread (R3), oldest first: see [`MessagePage`].
     ///
     /// [`Direction::Older`] pages through [`SyncEngine::history_page`],
@@ -573,10 +673,11 @@ impl Inbox {
     /// to show. When a head refresh stopped short, a page from above where
     /// it stopped that the store can't fill above the hole first lets that
     /// refresh finish, so it doesn't page across the hole. The rows are
-    /// checked again once read: a refresh that runs meanwhile, such as the
-    /// one this page started, can leave that hole just then, and the page
-    /// then waits for it and reads again. A page waits for one refresh at
-    /// most: when it fails, the page has what the store has.
+    /// checked again once read, with where the refresh goes on, read in
+    /// the same store call: a refresh that runs meanwhile, such as the one
+    /// this page started, can leave that hole just then, and the page then
+    /// waits for it and reads again. A page waits for one refresh at most:
+    /// when it fails, the page has what the store has.
     /// [`Direction::Newer`] reads the store only: what is newer comes from
     /// the head refresh and the socket. A newer page from under that hole
     /// that would reach above it lets the refresh finish first too, and
@@ -611,18 +712,22 @@ impl Inbox {
                     waited = true;
                 }
                 #[cfg(test)]
-                {
-                    let pause = lock(&self.pause_before_read).take();
-                    if let Some(pause) = pause {
-                        pause.await;
-                    }
-                }
+                paused(&self.pause_before_read).await;
                 let mut page = self.sync.history_page(chat.clone(), cursor, limit).await?;
+                #[cfg(test)]
+                paused(&self.pause_after_read).await;
                 // A refresh that runs can have stored a page above the
                 // stored messages since the check, and left the hole under
-                // it: the rows tell. The newest page starts above them all.
+                // it: the rows tell, with the head cursor read right after
+                // them in the same store call (spec M3-08b, R1). Read after
+                // the page's await, a refresh that ended in between would
+                // hide the hole the rows cross. Each statement still has
+                // its own read transaction, so a refresh that ends between
+                // the two can hide it yet, as in `newer_rows` and `around`:
+                // a much smaller window. The newest page starts above them
+                // all.
                 let from = cursor.map_or(i64::MAX, |cursor| cursor.ts);
-                if !waited && spans_hole(self.head(&chat).await?, Some(from), &page.messages) {
+                if !waited && spans_hole(page.head, Some(from), &page.messages) {
                     self.head_over(&chat).await;
                     page = self.sync.history_page(chat.clone(), cursor, limit).await?;
                 }
@@ -675,7 +780,9 @@ impl Inbox {
     /// messages at a time, telling how far it got, until the store reaches
     /// `ts` or the history starts. History stays contiguous: no island is
     /// fetched around the date. When a page brings nothing more, as when
-    /// WAHA can't be reached, it answers with what the store has.
+    /// WAHA can't be reached, it answers with what the store has then: when
+    /// something else stored older messages meanwhile, such as the head
+    /// refresh of a chat with nothing stored, it pages on from them.
     ///
     /// A newer call for the same chat cancels this one: it returns
     /// [`InboxError::Cancelled`].
@@ -748,6 +855,13 @@ impl Inbox {
         *lock(&self.pause_before_read) = Some(Box::pin(pause));
     }
 
+    /// Makes the next older page wait for `pause` after it read its rows,
+    /// before it checks them for a hole.
+    #[cfg(test)]
+    pub(crate) fn pause_after_read(&self, pause: impl Future<Output = ()> + Send + 'static) {
+        *lock(&self.pause_after_read) = Some(Box::pin(pause));
+    }
+
     /// Returns once no head refresh of `chat` runs.
     #[cfg(test)]
     pub(crate) async fn head_settled(&self, chat: &ChatRef) {
@@ -770,16 +884,13 @@ impl Inbox {
         progress: &mut JumpProgress,
     ) -> Result<Option<MessageRef>, InboxError> {
         self.settle_head(chat, ts).await?;
+        let mut read = self.jump_read(chat, ts).await?;
         let found = loop {
-            let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
-            let read = self.changes.store.read(move |conn| {
-                Ok((
-                    messages::at_or_after(conn, &session, &chat_id, ts)?,
-                    messages::oldest(conn, &session, &chat_id)?,
-                    chats::history_start_reached(conn, &session, &chat_id)?,
-                ))
-            });
-            let (found, oldest, at_start) = read.await?;
+            let JumpRead {
+                found,
+                oldest,
+                at_start,
+            } = read;
             if at_start || oldest.is_some_and(|oldest| oldest.ts <= ts) {
                 break found;
             }
@@ -787,10 +898,20 @@ impl Inbox {
                 .sync
                 .history_page(chat.clone(), oldest, JUMP_PAGE)
                 .await?;
+            // What the store has now: the page's rows were read before its
+            // request, and something else may have stored the chat's
+            // messages since, such as its head refresh (spec M3-08b, R3).
+            read = self.jump_read(chat, ts).await?;
             if page.messages.is_empty() && !page.at_start {
-                // Nothing older came: WAHA failed, or the session can't
-                // serve chats. The store's answer is the best there is.
-                break found;
+                if read.oldest == oldest {
+                    // Nothing older came: WAHA failed, or the session can't
+                    // serve chats. The store's answer is the best there is.
+                    break read.found;
+                }
+                // Others stored older messages meanwhile, as the head
+                // refresh of a chat with nothing stored does: the request
+                // brought what they did. Page on from them.
+                continue;
             }
             progress.done += page.messages.len();
             self.sync
@@ -801,6 +922,22 @@ impl Inbox {
             session: chat.session.clone(),
             id: row.message.id,
         }))
+    }
+
+    /// What a jump to `ts` reads of the store in one store call: see
+    /// [`JumpRead`].
+    async fn jump_read(&self, chat: &ChatRef, ts: i64) -> Result<JumpRead, StoreError> {
+        let (session, chat_id) = (chat.session.clone(), chat.chat_id.clone());
+        self.changes
+            .store
+            .read(move |conn| {
+                Ok(JumpRead {
+                    found: messages::at_or_after(conn, &session, &chat_id, ts)?,
+                    oldest: messages::oldest(conn, &session, &chat_id)?,
+                    at_start: chats::history_start_reached(conn, &session, &chat_id)?,
+                })
+            })
+            .await
     }
 
     /// Takes the place of the chat's running jump, and cancels it.
@@ -1019,6 +1156,7 @@ impl Inbox {
         rows: Vec<StoredMessage>,
         bound: Option<MessageCursor>,
     ) -> Result<MessagePage, InboxError> {
+        let media = self.media.clone();
         let page = self.changes.store.read(move |conn| {
             let ChatRef { session, chat_id } = chat;
             let lower = rows.first().map(StoredMessage::cursor).or(bound);
@@ -1029,7 +1167,7 @@ impl Inbox {
             let older =
                 lower.filter(|lower| !at_start || oldest.is_some_and(|oldest| oldest < *lower));
             let newer = upper.filter(|upper| newest.is_some_and(|newest| newest > *upper));
-            let mut names = Names::new(conn);
+            let mut names = Names::new(conn, &media);
             let items = rows
                 .into_iter()
                 .map(|row| names.message(&session, &chat_id, row))
@@ -1049,6 +1187,12 @@ impl Inbox {
 /// name.
 struct Names<'r, 'c> {
     conn: &'r ReadConn<'c>,
+    /// What a message's media state is read from.
+    media: &'r MediaLookup,
+    /// Whether each server can download media (spec M3-12).
+    downloads: HashMap<ServerId, bool>,
+    /// Whether each session can read its messages, for a new media link.
+    reads: HashMap<SessionKey, bool>,
     accounts: HashMap<SessionKey, Option<Account>>,
     engines: HashMap<ServerId, Engine>,
     names: HashMap<(SessionKey, ChatId), Option<String>>,
@@ -1064,9 +1208,12 @@ struct Account {
 }
 
 impl<'r, 'c> Names<'r, 'c> {
-    fn new(conn: &'r ReadConn<'c>) -> Self {
+    fn new(conn: &'r ReadConn<'c>, media: &'r MediaLookup) -> Self {
         Self {
             conn,
+            media,
+            downloads: HashMap::new(),
+            reads: HashMap::new(),
             accounts: HashMap::new(),
             engines: HashMap::new(),
             names: HashMap::new(),
@@ -1142,6 +1289,94 @@ impl<'r, 'c> Names<'r, 'c> {
             .map(|person| person.map(|person| person.display_name))
     }
 
+    /// A message's media (R7; spec M3-12): its file when the cache has its
+    /// row and the file is there. Else `Unavailable` when the server can't
+    /// download media, or there is no working link (none, or one found dead)
+    /// and the session can't ask for one (NOWEB without its store, GOWS with
+    /// its message storage off);
+    /// `Failed` when the server couldn't (its payload's `media.error`, or a
+    /// download that failed in this run); and `NotDownloaded` otherwise.
+    fn media_info(
+        &mut self,
+        session: &SessionKey,
+        id: &MessageId,
+        hash: Option<&str>,
+        media: Option<&WaMedia>,
+    ) -> Result<MediaInfo, StoreError> {
+        let mut info = media_info(media);
+        let hash = hash.and_then(ContentHash::parse);
+        let row = hash
+            .as_ref()
+            .map(|hash| media_repo::get(self.conn, hash.as_str()))
+            .transpose()?
+            .flatten();
+        // A read thread: the checks may block. A file deleted behind the
+        // cache's back, as an OS purge of cache folders does, isn't here.
+        let here = hash
+            .zip(row)
+            .map(|(hash, row)| (self.media.cache.path(&hash), hash, row))
+            .filter(|(path, _, _)| path.exists());
+        if let Some((path, hash, row)) = here {
+            let thumb = self.media.cache.variant_path(&hash, Variant::Thumb);
+            return Ok(MediaInfo {
+                mime: info.mime.or(row.mime),
+                size: row.bytes,
+                width: row.width,
+                height: row.height,
+                duration_ms: row.duration_ms,
+                state: MediaState::Ready,
+                path: Some(path.to_string_lossy().into_owned()),
+                thumb_path: thumb.exists().then(|| thumb.to_string_lossy().into_owned()),
+                ..info
+            });
+        }
+        // No working link: none in the payload, or one found dead.
+        let no_link =
+            media.is_none_or(|media| media.url.is_none()) || self.media.dead.contains(session, id);
+        if !self.can_download(session.server)? || (no_link && !self.can_read_messages(session)?) {
+            // Nothing can fetch it: no download at all, or no link and no
+            // way to ask for one, as on NOWEB without its store.
+            info.state = MediaState::Unavailable;
+        } else if self.media.failed.contains(session, id) {
+            info.state = MediaState::Failed;
+        }
+        Ok(info)
+    }
+
+    /// Whether the session can read its messages, which asking for a new
+    /// media link does: see [`MediaLookup::can_read_messages`]. A session or
+    /// server that isn't stored can, as far as anything says.
+    fn can_read_messages(&mut self, session: &SessionKey) -> Result<bool, StoreError> {
+        if let Some(can) = self.reads.get(session) {
+            return Ok(*can);
+        }
+        let server = servers::get(self.conn, session.server)?;
+        let row = sessions::get(self.conn, session)?;
+        let can = match server.zip(row) {
+            Some((server, row)) => self
+                .media
+                .can_read_messages(&ServerFacts::of(&server), row.config_json.as_deref())
+                .is_ok(),
+            None => true,
+        };
+        self.reads.insert(session.clone(), can);
+        Ok(can)
+    }
+
+    /// Whether the server can download media. A server that isn't stored
+    /// can, as far as anything says.
+    fn can_download(&mut self, server: ServerId) -> Result<bool, StoreError> {
+        if let Some(can) = self.downloads.get(&server) {
+            return Ok(*can);
+        }
+        let can = match servers::get(self.conn, server)? {
+            Some(row) => self.media.can_download(&ServerFacts::of(&row)).is_ok(),
+            None => true,
+        };
+        self.downloads.insert(server, can);
+        Ok(can)
+    }
+
     /// What the server runs.
     fn engine(&mut self, server: ServerId) -> Result<Engine, StoreError> {
         if let Some(engine) = self.engines.get(&server) {
@@ -1189,6 +1424,7 @@ impl<'r, 'c> Names<'r, 'c> {
         Ok(ChatRow {
             display_name: display_name(&chat_id, name.as_deref()),
             chat: ChatRef { session, chat_id },
+            pk: stored.pk,
             kind,
             avatar_path: None,
             session_color,
@@ -1284,6 +1520,7 @@ impl<'r, 'c> Names<'r, 'c> {
             edited_at,
             revoked,
             raw_json,
+            media_hash,
             ..
         } = row.message;
         let from_me = id.from_me();
@@ -1313,7 +1550,12 @@ impl<'r, 'c> Names<'r, 'c> {
             None
         };
         let reactions = self.reactions(session, row.pk)?;
-        let media = has_media.then(|| media_info(payload.as_ref().and_then(|p| p.media.as_ref())));
+        let media = if has_media {
+            let media = payload.as_ref().and_then(|payload| payload.media.as_ref());
+            Some(self.media_info(session, &id, media_hash.as_deref(), media)?)
+        } else {
+            None
+        };
         Ok(MessageView {
             pk: row.pk,
             id,
@@ -1435,8 +1677,9 @@ struct Quote<'a> {
     reply: Option<&'a WaReplyTo>,
 }
 
-/// What a message's payload says of its media. The file itself waits for
-/// the media cache (#75).
+/// What a message's payload says of its media: its type and name, and
+/// `Failed` for its `media.error`. The file's own fields come from the cache
+/// (see `Names::media_info`).
 fn media_info(media: Option<&WaMedia>) -> MediaInfo {
     let failed = media
         .and_then(|media| media.error.as_ref())

@@ -9,7 +9,7 @@ import 'package:switchloft/core/bridge/core_providers.dart';
 import 'package:switchloft/core/bridge/fake_core_api.dart';
 import 'package:switchloft/core/l10n/l10n.dart';
 import 'package:switchloft/core/shell/app_shell.dart';
-import 'package:switchloft/features/inbox/ui/inbox_screen.dart';
+import 'package:switchloft/features/inbox/ui/inbox_page.dart';
 import 'package:switchloft/features/settings/state/locale.dart';
 import 'package:switchloft/features/settings/state/startup_settings.dart';
 
@@ -117,7 +117,7 @@ void main() {
     expect(_shellLanguage(tester), (_ar, TextDirection.rtl));
     final window = tester.getRect(find.byType(AppShell));
     final rail = tester.getRect(find.byKey(const ValueKey('rail')));
-    final content = tester.getRect(find.byType(InboxScreen));
+    final content = tester.getRect(find.byType(InboxPage));
     expect(rail.right, window.right);
     expect(rail.left, greaterThanOrEqualTo(content.right));
 

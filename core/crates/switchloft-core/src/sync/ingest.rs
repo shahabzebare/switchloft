@@ -4,7 +4,8 @@
 //! `message.any`, `group.v2.join`, `group.v2.update` and
 //! `group.v2.participants`, with [`Origin::Live`]), and pages of messages
 //! from REST ([`Ingest::page`], tagged [`Origin::GapFill`],
-//! [`Origin::Initial`] or [`Origin::History`]). It also takes the events
+//! [`Origin::Initial`] or [`Origin::History`], and [`Ingest::older_page`]
+//! for a page of older history). It also takes the events
 //! that change a stored message (`message.ack`, `message.ack.group`,
 //! `message.reaction`, `message.edited` and `message.revoked`), which
 //! `sync::patches` reads and applies (spec M3-05).
@@ -22,6 +23,12 @@
 //! message deleted for everyone its content back (R4). A copy that differs
 //! only in its payload (`raw_json`) changes nothing.
 //!
+//! **Where a new row sorts** among its chat's rows of its second (spec
+//! M3-06e): over them, newest last, but for a page of older history, whose
+//! rows go under them in the order the page has them, newest first
+//! ([`Place`]). A row that comes again keeps its place. The chat's last
+//! message is its newest by that order, `(ts, ord, pk)`.
+//!
 //! **Groups.** `group.v2.join` adds the group's chat with its subject,
 //! `group.v2.update` renames it, and `group.v2.participants` writes one
 //! [`MessageKind::System`] row with the action and the members' ids. An exact
@@ -38,7 +45,13 @@
 //! [`UiEvent::MessagesUpsert`], one [`UiEvent::MessagePatch`] per patched
 //! message and [`UiEvent::ChatsUpsert`], with each row once, by its pk, then
 //! what the hooks tell, and every new or changed row is published as an
-//! [`Ingested`].
+//! [`Ingested`]. A chat that a hook changed, such as by counting a message
+//! that changed nothing itself (#229), is in the `ChatsUpsert` too.
+//!
+//! **A caller's write** can go through the queue too
+//! ([`Ingest::write_in_order`]): it runs in a batch's transaction, in a
+//! savepoint, after every event and page queued before it and before every
+//! one queued after. The end of a first sync is one (spec M3-07c, R1).
 //!
 //! **Patches whose message isn't stored** wait for it. For an edit, a revoke
 //! or a reaction, the task also asks the session's server for the message
@@ -69,13 +82,14 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use switchloft_store::repo::aliases;
 use switchloft_store::repo::chats::{self, Chat, StoredChat};
-use switchloft_store::repo::messages::{self, Message, MessagePk};
+use switchloft_store::repo::messages::{self, Message, MessageCursor, MessagePk, Place};
 use switchloft_store::repo::reactions;
 use switchloft_store::repo::sessions;
 use switchloft_store::search;
@@ -109,8 +123,8 @@ pub const WINDOW: Duration = Duration::from_millis(16);
 /// of its messages, and is never split.
 pub const MAX_MESSAGES: usize = 500;
 
-/// How many items may wait for the task. With more, [`Ingest::event`] and
-/// [`Ingest::page`] wait too.
+/// How many items may wait for the task. With more, [`Ingest::event`],
+/// [`Ingest::page`] and [`Ingest::write_in_order`] wait too.
 const QUEUE_CAPACITY: usize = 1024;
 
 /// How many [`Ingested`] signals a slow receiver may miss before it lags.
@@ -160,6 +174,11 @@ pub trait TxHook: Send + Sync {
     /// message's chat is stored by then. An error rolls back the event or
     /// page the message came with.
     ///
+    /// Returns whether the hook changed the message's chat row. The batch's
+    /// [`UiEvent::ChatsUpsert`] then has the chat, as the batch leaves it,
+    /// also when the message itself changed nothing (#229). That holds
+    /// unless the event or page is rolled back.
+    ///
     /// # Errors
     ///
     /// Any [`StoreError`].
@@ -169,7 +188,7 @@ pub trait TxHook: Send + Sync {
         row: &StoredMessage,
         inserted: bool,
         origin: Origin,
-    ) -> Result<(), StoreError>;
+    ) -> Result<bool, StoreError>;
 
     /// Called once at the end of each batch's write, after every message and
     /// the batch's own events were read, in the same transaction: for work
@@ -186,7 +205,7 @@ pub trait TxHook: Send + Sync {
     }
 }
 
-/// Why a page wasn't stored.
+/// Why a page, or a write in order with the queue, wasn't stored.
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum IngestError {
@@ -210,6 +229,18 @@ impl From<StoreError> for IngestError {
 pub struct Ingest {
     queue: mpsc::Sender<Item>,
     signals: broadcast::Sender<Ingested>,
+    /// A hold on the task's next batch, in tests.
+    #[cfg(test)]
+    hold: Arc<std::sync::Mutex<Option<BatchHold>>>,
+}
+
+/// A hold on the next batch, before its write ([`Ingest::hold_next_batch`]).
+#[cfg(test)]
+struct BatchHold {
+    /// Told once the batch is held.
+    held: oneshot::Sender<()>,
+    /// Lets it go, as does an item queued meanwhile.
+    release: oneshot::Receiver<()>,
 }
 
 impl Ingest {
@@ -238,6 +269,8 @@ impl Ingest {
     ) -> Self {
         let (queue, items) = mpsc::channel(QUEUE_CAPACITY);
         let (signals, _) = broadcast::channel(SIGNAL_CAPACITY);
+        #[cfg(test)]
+        let hold = Arc::default();
         let pending = Arc::new(Pending::new(clock));
         let worker = Worker {
             changes,
@@ -249,9 +282,34 @@ impl Ingest {
             turns: HashMap::new(),
             queue: queue.downgrade(),
             signals: signals.clone(),
+            #[cfg(test)]
+            hold: Arc::clone(&hold),
         };
         tokio::spawn(worker.run(items));
-        Self { queue, signals }
+        Self {
+            queue,
+            signals,
+            #[cfg(test)]
+            hold,
+        }
+    }
+
+    /// Holds the task's next batch, once it is cut, before its write: until
+    /// `release` fires or is dropped, or another item is queued, which then
+    /// goes in the batch after it. `held` fires once the batch is held. A
+    /// hold that no batch used yet is replaced, and its `held` then errs.
+    #[cfg(test)]
+    pub(crate) fn hold_next_batch(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (held, is_held) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        *self
+            .hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(BatchHold {
+            held,
+            release: released,
+        });
+        (is_held, release)
     }
 
     /// Every row a batch stores new or changed, once it is committed. A
@@ -285,7 +343,10 @@ impl Ingest {
                 if messages.is_empty() {
                     return;
                 }
-                What::Messages(messages)
+                What::Messages {
+                    messages,
+                    place: Place::Above,
+                }
             }
             Event::GroupJoin(join) => {
                 let Some(group) = group(&join.group.id, join.group.subject) else {
@@ -307,7 +368,10 @@ impl Ingest {
                 let Some(row) = system(change, timestamp.div_euclid(1000)) else {
                     return;
                 };
-                What::Messages(vec![row])
+                What::Messages {
+                    messages: vec![row],
+                    place: Place::Above,
+                }
             }
             Event::MessageAck(ack) | Event::MessageAckGroup(ack) => {
                 let Some(patch) = Patch::ack(ack, timestamp) else {
@@ -345,12 +409,57 @@ impl Ingest {
         let _ = self.queue.send(Item { work, reply: None }).await;
     }
 
+    /// Runs `write` in a batch's transaction, in order with the queue: after
+    /// every event and page queued before it, and before every one queued
+    /// after (spec M3-07c, R1). Returns whether it ran: not for a session
+    /// that was deleted meanwhile, as for a page (spec M2-03b). Once queued,
+    /// it runs even when the caller stops waiting. The UI hears nothing of
+    /// it.
+    ///
+    /// `write` must not panic, which would fail the whole batch, nor change
+    /// a session's deleted mark or account: the batch reads each once. Never
+    /// call it from ingest's task or a hook, which would wait for itself.
+    ///
+    /// # Errors
+    ///
+    /// [`IngestError`]. Nothing of it is stored then.
+    pub(crate) async fn write_in_order(
+        &self,
+        session: SessionKey,
+        write: impl FnOnce(&WriteConn<'_>) -> Result<(), StoreError> + Send + Sync + 'static,
+    ) -> Result<bool, IngestError> {
+        let ran = Arc::new(AtomicBool::new(false));
+        let work = Work {
+            session,
+            // Never read outside `What::Messages`.
+            origin: Origin::Initial,
+            account: None,
+            what: What::Write {
+                write: Box::new(write),
+                ran: Arc::clone(&ran),
+            },
+        };
+        let (reply, answer) = oneshot::channel();
+        let item = Item {
+            work,
+            reply: Some(reply),
+        };
+        self.queue
+            .send(item)
+            .await
+            .map_err(|_| IngestError::Stopped)?;
+        answer.await.unwrap_or(Err(IngestError::Stopped))?;
+        // Set in the transaction, which is committed once the answer is Ok.
+        Ok(ran.load(Ordering::Acquire))
+    }
+
     /// Stores a page of messages from REST, and returns the rows that are new
     /// or changed once it is committed. A message without an id that can name
     /// it is left out; an empty page waits for what was queued before it.
     /// Once queued, the page is stored even when the caller stops waiting. A
     /// page of a session that was deleted meanwhile stores nothing (spec
-    /// M2-03b).
+    /// M2-03b). Each new row sorts over its chat's rows of its second
+    /// ([`Place::Above`]).
     ///
     /// # Errors
     ///
@@ -362,12 +471,43 @@ impl Ingest {
         origin: Origin,
         messages: Vec<WaMessage>,
     ) -> Result<Vec<Ingested>, IngestError> {
+        self.queue_page(session, engine, origin, Place::Above, messages)
+            .await
+    }
+
+    /// [`Ingest::page`] for a page of older history, newest first, as WAHA
+    /// sends it, stored as [`Origin::History`]: each new row sorts under
+    /// its chat's rows of its second, so they keep the page's order among
+    /// themselves ([`Place::Below`]; spec M3-06e, R1).
+    ///
+    /// # Errors
+    ///
+    /// [`IngestError`]. Nothing of the page is stored then.
+    pub(crate) async fn older_page(
+        &self,
+        session: SessionKey,
+        engine: Engine,
+        messages: Vec<WaMessage>,
+    ) -> Result<Vec<Ingested>, IngestError> {
+        self.queue_page(session, engine, Origin::History, Place::Below, messages)
+            .await
+    }
+
+    /// Queues a page whose new rows sort at `place`, and waits for it.
+    async fn queue_page(
+        &self,
+        session: SessionKey,
+        engine: Engine,
+        origin: Origin,
+        place: Place,
+        messages: Vec<WaMessage>,
+    ) -> Result<Vec<Ingested>, IngestError> {
         let messages = prepare(&session, engine, messages);
         let work = Work {
             session,
             origin,
             account: None,
-            what: What::Messages(messages),
+            what: What::Messages { messages, place },
         };
         let (reply, answer) = oneshot::channel();
         let item = Item {
@@ -394,16 +534,16 @@ fn engine_of(engine: Option<Engine>, environment: Option<&WahaEnvironment>) -> E
 
 // ---- What is queued ------------------------------------------------------------
 
-/// What [`Ingest::page`] waits for.
+/// What [`Ingest::page`] and [`Ingest::write_in_order`] wait for.
 type Reply = oneshot::Sender<Result<Vec<Ingested>, IngestError>>;
 
-/// One event or page, and who waits for it.
+/// One event, page or write, and who waits for it.
 struct Item {
     work: Work,
     reply: Option<Reply>,
 }
 
-/// One event or page, read and ready for the writer.
+/// One event, page or write, read and ready for the writer.
 struct Work {
     session: SessionKey,
     origin: Origin,
@@ -416,20 +556,33 @@ impl Work {
     /// How much of a batch it takes.
     fn size(&self) -> usize {
         match &self.what {
-            What::Messages(messages) => messages.len().max(1),
-            What::Group { .. } | What::Patch { .. } => 1,
+            What::Messages { messages, .. } => messages.len().max(1),
+            What::Group { .. } | What::Patch { .. } | What::Write { .. } => 1,
         }
     }
 }
 
 enum What {
-    /// Messages, in the order they came.
-    Messages(Vec<Prepared>),
+    /// Messages, in the order they came, and where their new rows sort.
+    Messages {
+        messages: Vec<Prepared>,
+        place: Place,
+    },
     /// A group's chat, with its name when the event has one.
     Group { id: ChatId, subject: Option<String> },
     /// A change to a stored message, from a server of `engine`.
     Patch { patch: Patch, engine: Engine },
+    /// A caller's write ([`Ingest::write_in_order`]), and where to say that
+    /// it ran.
+    Write {
+        write: OrderedWrite,
+        ran: Arc<AtomicBool>,
+    },
 }
+
+/// A caller's write that runs in order with the queue. `Sync`, as a batch
+/// is borrowed across an await before its write.
+type OrderedWrite = Box<dyn FnOnce(&WriteConn<'_>) -> Result<(), StoreError> + Send + Sync>;
 
 /// A message that patches wait for, to ask the session's server for once
 /// the batch's write is done (spec M3-05, R9).
@@ -654,11 +807,23 @@ struct Worker {
     /// still stops once every [`Ingest`] is dropped.
     queue: mpsc::WeakSender<Item>,
     signals: broadcast::Sender<Ingested>,
+    /// A hold on the next batch, in tests ([`Ingest::hold_next_batch`]).
+    #[cfg(test)]
+    hold: Arc<std::sync::Mutex<Option<BatchHold>>>,
 }
 
 impl Worker {
     async fn run(mut self, mut queue: mpsc::Receiver<Item>) {
-        while let Some(first) = queue.recv().await {
+        // An item that came while a test held the batch before it.
+        let mut next: Option<Item> = None;
+        loop {
+            let first = match next.take() {
+                Some(item) => item,
+                None => match queue.recv().await {
+                    Some(item) => item,
+                    None => break,
+                },
+            };
             let mut size = first.work.size();
             let mut batch = vec![first];
             let window = sleep_until(Instant::now() + WINDOW);
@@ -676,6 +841,10 @@ impl Worker {
                     () = &mut window => break,
                 }
             }
+            #[cfg(test)]
+            {
+                next = self.held(&mut queue).await;
+            }
             self.ingest(batch).await;
             // Forget the fetches that are done.
             while let Some(done) = self.fetching.try_join_next() {
@@ -685,6 +854,23 @@ impl Worker {
                     tracing::warn!("a fetch of a message that patches wait for panicked");
                 }
             }
+        }
+    }
+
+    /// Waits while a test holds the batch that was just cut
+    /// ([`Ingest::hold_next_batch`]). Returns an item that was queued
+    /// meanwhile, for the next batch.
+    #[cfg(test)]
+    async fn held(&self, queue: &mut mpsc::Receiver<Item>) -> Option<Item> {
+        let hold = self
+            .hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()?;
+        let _ = hold.held.send(());
+        tokio::select! {
+            _ = hold.release => None,
+            item = queue.recv() => item,
         }
     }
 
@@ -781,7 +967,12 @@ impl Worker {
             let Some(queue) = queue.upgrade() else {
                 return;
             };
-            let ingest = Ingest { queue, signals };
+            let ingest = Ingest {
+                queue,
+                signals,
+                #[cfg(test)]
+                hold: Arc::default(),
+            };
             let server = session.server;
             if let Err(error) = ingest
                 .page(session, engine, Origin::History, vec![message])
@@ -800,7 +991,7 @@ impl Worker {
     async fn learn_pairs(&self, works: &[Work]) {
         let mut sessions: Vec<(&SessionKey, Vec<(ChatId, ChatId)>)> = Vec::new();
         for work in works {
-            let What::Messages(messages) = &work.what else {
+            let What::Messages { messages, .. } = &work.what else {
                 continue;
             };
             let pairs = messages.iter().filter_map(|message| message.pair.clone());
@@ -830,13 +1021,13 @@ impl Worker {
 
 // ---- The write -----------------------------------------------------------------
 
-/// What one event or page stored.
+/// What one event, page or write stored.
 type Stored = Result<Vec<Ingested>, StoreError>;
 
-/// Stores a batch, each event or page in a savepoint of its own, and returns
-/// what each stored, with the UI's events: the batch's own, then the hooks'
-/// ([`TxHook::after_batch`]). What the waiting patches did in a savepoint
-/// that is rolled back is undone with it. When the whole write fails,
+/// Stores a batch, each event, page or write in a savepoint of its own, and
+/// returns what each stored, with the UI's events: the batch's own, then the
+/// hooks' ([`TxHook::after_batch`]). What the waiting patches did in a
+/// savepoint that is rolled back is undone with it. When the whole write fails,
 /// [`Worker::ingest`] undoes what they did in all of it.
 fn write_batch(
     conn: &WriteConn<'_>,
@@ -967,11 +1158,12 @@ impl Batch {
             return Ok(Vec::new());
         }
         match what {
-            What::Messages(messages) => {
+            What::Messages { messages, place } => {
                 let mut signals = Vec::new();
                 for prepared in messages {
                     let row = new_row(conn, &session, prepared)?;
-                    let stored = store_message(conn, row, origin, pending, hooks, touched)?;
+                    let at = Arrival { origin, place };
+                    let stored = store_message(conn, row, at, pending, hooks, touched)?;
                     signals.extend(stored);
                 }
                 Ok(signals)
@@ -982,6 +1174,11 @@ impl Batch {
             }
             What::Patch { patch, engine } => {
                 store_patch(conn, session, patch, engine, pending, touched)?;
+                Ok(Vec::new())
+            }
+            What::Write { write, ran } => {
+                write(conn)?;
+                ran.store(true, Ordering::Release);
                 Ok(Vec::new())
             }
         }
@@ -1049,24 +1246,39 @@ fn new_row(
     })
 }
 
-/// Stores a message by its `msg_id`, with its chat's last message and its
-/// text in the search index, applies the patches that waited for it, then
-/// runs the hooks with the row as those left it. Returns its signal when the
-/// row is new or changed. A changed row takes the payload [`merge`] gives it.
+/// Where a message came from, and where its row sorts if it is new.
+#[derive(Clone, Copy)]
+struct Arrival {
+    origin: Origin,
+    place: Place,
+}
+
+/// Stores a message by its `msg_id`, a new row at `at.place`, with its
+/// chat's last message and its text in the search index, applies the
+/// patches that waited for it, then runs the hooks with the row as those
+/// left it. The UI hears the chat when the message or the chat changed, or
+/// a hook changed the chat. Returns its signal when the row is new or
+/// changed. A changed row takes the payload [`merge`] gives it, and keeps
+/// its place.
 fn store_message(
     conn: &WriteConn<'_>,
     new: Message,
-    origin: Origin,
+    at: Arrival,
     pending: &Pending,
     hooks: &[Arc<dyn TxHook>],
     touched: &mut Touched,
 ) -> Result<Option<Ingested>, StoreError> {
+    let Arrival { origin, place } = at;
     let stored = messages::get(conn, &new.session, &new.id)?;
     let (row, inserted, changed) = match stored {
         None => {
-            let pk = messages::upsert(conn, &new)?;
+            let MessageCursor { pk, ord, .. } = messages::upsert_at(conn, &new, place)?;
             search::index_body(conn, pk, new.body.as_deref())?;
-            let row = StoredMessage { pk, message: new };
+            let row = StoredMessage {
+                pk,
+                ord,
+                message: new,
+            };
             (row, true, true)
         }
         Some(stored) => {
@@ -1085,6 +1297,7 @@ fn store_message(
                 }
                 let row = StoredMessage {
                     pk,
+                    ord: stored.ord,
                     message: merged,
                 };
                 (row, false, true)
@@ -1100,15 +1313,16 @@ fn store_message(
     } else {
         row
     };
+    let mut hook_changed_chat = false;
     for hook in hooks {
-        hook.after_upsert(conn, &row, inserted, origin)?;
+        hook_changed_chat |= hook.after_upsert(conn, &row, inserted, origin)?;
     }
     let message = row.message;
     let chat = ChatRef {
         session: message.session.clone(),
         chat_id: message.chat_id,
     };
-    if chat_changed || changed {
+    if chat_changed || changed || hook_changed_chat {
         touched.chats.push(chat.clone());
     }
     if !changed {
@@ -1183,9 +1397,9 @@ fn is_blank(text: Option<&str>) -> bool {
     text.is_none_or(str::is_empty)
 }
 
-/// Makes the message its chat's last one when it is the newest, by time and
-/// then by row, and adds the chat when there is none. Returns whether the chat
-/// changed.
+/// Makes the message its chat's last one when it is the newest, by the
+/// order the thread shows, `(ts, ord, pk)`, and adds the chat when there is
+/// none. Returns whether the chat changed.
 fn bump_chat(conn: &WriteConn<'_>, row: &StoredMessage) -> Result<bool, StoreError> {
     let message = &row.message;
     let chat = match chats::get(conn, &message.session, &message.chat_id)? {
@@ -1195,8 +1409,30 @@ fn bump_chat(conn: &WriteConn<'_>, row: &StoredMessage) -> Result<bool, StoreErr
             ..new_chat(&message.session, message.chat_id.clone())
         },
         Some(stored) => {
-            let last = stored.chat.last_msg_pk.map_or(i64::MIN, MessagePk::get);
-            if (message.ts, row.pk.get()) <= (stored.chat.last_ts, last) {
+            // The last message sorts where it is stored (spec M3-06e, R2),
+            // which matters only in its second. One that isn't stored sorts
+            // at 0, as it did by row id; a chat that names none, from its
+            // overview, has only its time.
+            let last = match stored.chat.last_msg_pk {
+                Some(pk) => {
+                    let ord = if message.ts == stored.chat.last_ts {
+                        messages::cursor_of(conn, pk)?.map_or(0, |cursor| cursor.ord)
+                    } else {
+                        0
+                    };
+                    MessageCursor {
+                        ts: stored.chat.last_ts,
+                        ord,
+                        pk,
+                    }
+                }
+                None => MessageCursor {
+                    ts: stored.chat.last_ts,
+                    ord: i64::MIN,
+                    pk: MessagePk::new(i64::MIN),
+                },
+            };
+            if row.cursor() <= last {
                 return Ok(false);
             }
             Chat {

@@ -244,6 +244,8 @@ fn every_inbox_error_has_its_code() {
     for (error, code, trace_id) in [
         (InboxError::NotCached, ErrorCode::NotCached, None),
         (InboxError::Cancelled, ErrorCode::Cancelled, None),
+        // Spec M3-09, R11: more chats than `chat_rows` reads at once.
+        (InboxError::TooManyChats, ErrorCode::InvalidInput, None),
         (
             InboxError::Store(StoreError::WriterGone),
             ErrorCode::Store,
@@ -294,6 +296,88 @@ fn every_inbox_error_has_its_code() {
         assert_eq!(error.code, code, "{error:?}");
         assert_eq!(error.trace_id.as_deref(), trace_id, "{error:?}");
         assert!(!error.message.is_empty());
+        assert!(!error.message.contains("15550001111"), "{error:?}");
+        assert!(!error.message.contains("hunter2"), "{error:?}");
+    }
+}
+
+/// Spec M3-08b, AC5 (R4): a store failure inside a sync call, also one that
+/// ingest shares with its whole batch, keeps the store error's cause in the
+/// message, as a store failure of its own does.
+#[test]
+fn a_store_failure_inside_a_sync_call_keeps_its_cause() {
+    use std::sync::Arc;
+
+    use switchloft_core::inbox::InboxError;
+
+    let failed = || StoreError::Io(std::io::Error::other("the disk is full"));
+    let own = BridgeError::from(failed());
+    assert!(own.message.contains("the disk is full"), "{own:?}");
+
+    for error in [
+        BridgeError::from(SyncError::Store(failed())),
+        BridgeError::from(SyncError::Ingest(IngestError::Store(Arc::new(failed())))),
+        BridgeError::from(InboxError::Sync(SyncError::Ingest(IngestError::Store(
+            Arc::new(failed()),
+        )))),
+    ] {
+        assert_eq!(error, own);
+    }
+}
+
+/// Spec M3-12, R8: every media error has its code. A failed download is the
+/// server's, but for a network that failed; its text never repeats the
+/// server's words or a link.
+#[test]
+fn every_media_error_has_its_code() {
+    use switchloft_core::caps::Reason;
+    use switchloft_core::media::MediaError;
+
+    let cases = vec![
+        (MediaError::NotCached, ErrorCode::NotCached),
+        (MediaError::NoMedia, ErrorCode::InvalidInput),
+        (MediaError::NoVariant, ErrorCode::InvalidInput),
+        (
+            MediaError::Unavailable(Reason::TierLimit),
+            ErrorCode::Unsupported,
+        ),
+        (MediaError::NotConnected, ErrorCode::Unreachable),
+        (MediaError::Failed, ErrorCode::Server),
+        (MediaError::BadLink, ErrorCode::Server),
+        (MediaError::TooLarge, ErrorCode::Internal),
+        (MediaError::Store(StoreError::WriterGone), ErrorCode::Store),
+    ];
+    for (error, code) in cases {
+        let what = format!("{error:?}");
+        assert_eq!(BridgeError::from(error).code, code, "{what}");
+    }
+    // Listed one by one, not worked out the way the code does it.
+    let expected = [
+        ErrorCode::Server,      // Unauthorized: can be another host's
+        ErrorCode::Server,      // Forbidden: likewise
+        ErrorCode::Server,      // NotFound
+        ErrorCode::Server,      // Unsupported
+        ErrorCode::Server,      // ReachoutTimelock
+        ErrorCode::Server,      // MessageCapped
+        ErrorCode::Server,      // RateLimited
+        ErrorCode::Server,      // Rejected
+        ErrorCode::Server,      // Server
+        ErrorCode::Server,      // Decode
+        ErrorCode::Tls,         // Network: Tls
+        ErrorCode::Unreachable, // Network: Connect
+        ErrorCode::Unreachable, // Network: Dns
+        ErrorCode::Unreachable, // Network: Timeout
+        ErrorCode::Unreachable, // Network: Other
+        ErrorCode::Internal,    // InvalidRequest
+    ];
+    let sources = api_errors();
+    assert_eq!(sources.len(), expected.len());
+    for ((source, _), code) in sources.into_iter().zip(expected) {
+        let trace_id = source.trace_id().map(str::to_owned);
+        let what = format!("{source:?}");
+        let error = BridgeError::from(MediaError::Api(source));
+        assert_eq!(error.code, code, "{what}");
+        assert_eq!(error.trace_id, trace_id, "{what}");
         assert!(!error.message.contains("15550001111"), "{error:?}");
         assert!(!error.message.contains("hunter2"), "{error:?}");
     }

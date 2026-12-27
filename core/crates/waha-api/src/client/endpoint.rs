@@ -9,13 +9,14 @@
 
 use std::ptr;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use waha_types::{Shape, WireType};
 
-use super::ResponseRule;
+use super::{ResponseRule, Sending};
 use crate::path::segment;
 use crate::{ApiError, Scope, WahaClient, WhatsAppTap};
 
@@ -186,6 +187,8 @@ pub(crate) struct Call<'a> {
     query: Vec<Param>,
     body: Option<Vec<u8>>,
     rule: ResponseRule,
+    /// Replaces the client's request timeout.
+    timeout: Option<Duration>,
     /// Why the request can't be sent.
     problem: Option<&'static str>,
 }
@@ -215,6 +218,7 @@ impl WahaClient {
             query: Vec::new(),
             body: None,
             rule: ResponseRule::Usual,
+            timeout: None,
             problem,
         }
     }
@@ -248,6 +252,14 @@ impl Call<'_> {
         Self { rule, ..self }
     }
 
+    /// A timeout for this request instead of the client's.
+    pub(crate) fn timeout(self, timeout: Duration) -> Self {
+        Self {
+            timeout: Some(timeout),
+            ..self
+        }
+    }
+
     /// Sends the request and decodes the answer. Only a `GET` is ever
     /// retried.
     ///
@@ -277,7 +289,10 @@ impl Call<'_> {
                 &self.path,
                 &self.query,
                 self.body,
-                self.rule,
+                Sending {
+                    rule: self.rule,
+                    timeout: self.timeout,
+                },
             )
             .await
     }

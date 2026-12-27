@@ -437,7 +437,7 @@ async fn corpus_results_are_newest_first_and_paging_repeats_nothing() {
         let cursors: Vec<MessageCursor> = hits.iter().map(SearchHit::cursor).collect();
         assert!(
             cursors.windows(2).all(|pair| pair[0] > pair[1]),
-            "{what}: strictly newest first by (ts, pk)"
+            "{what}: strictly newest first by (ts, ord, pk)"
         );
         let unique: HashSet<MessagePk> = hits.iter().map(|hit| hit.pk).collect();
         assert_eq!(unique.len(), hits.len(), "{what}: nothing repeated");

@@ -18,6 +18,10 @@
 //! ([`ReachesWhatsApp`]), which shows the account online for 90 s. A
 //! [`WhatsAppTap`] hears each such request, so the core's presence policy can
 //! act on it without the callers knowing (spec M3-19).
+//!
+//! Media files come through [`WahaClient::get_file`] (spec M3-12): the key
+//! goes only to the server's own origin, also across redirects, which it
+//! follows by hand.
 
 #![warn(missing_docs)]
 
@@ -26,6 +30,7 @@ mod chats;
 mod client;
 mod compat;
 mod error;
+mod files;
 mod models;
 mod pairing;
 mod path;
@@ -37,10 +42,13 @@ mod send;
 mod server;
 mod sessions;
 
-pub use chats::merge_param;
+pub use chats::{MEDIA_MESSAGE_TIMEOUT, merge_param};
 pub use client::endpoint::{ENDPOINTS, EndpointSpec, ReachesWhatsApp};
 pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient, WhatsAppTap};
 pub use error::{ApiError, ConfigError, NetworkKind};
+pub use files::{
+    FILE_BACKSTOP_TIMEOUT, FILE_HEADERS_TIMEOUT, FILE_IDLE_TIMEOUT, FileBody, MAX_REDIRECTS,
+};
 pub use models::chat::{ChatSummary, MessagesQuery, MessagesSortBy, ReadMessages, SortOrder};
 pub use models::people::{ContactPicture, ContactsSortBy, LidPair, NumberStatus, Picture};
 pub use models::send::{

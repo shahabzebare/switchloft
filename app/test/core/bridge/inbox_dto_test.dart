@@ -1,7 +1,7 @@
 // The inbox and thread functions of the bridge, and one DTO of every kind
-// they return (spec M3-08, AC5). A fake stands in for the Rust library: each
-// generated function must reach its own call with its arguments, and what
-// the call answers must come back whole.
+// they return (spec M3-08, AC5; M3-09, R11). A fake stands in for the Rust
+// library: each generated function must reach its own call with its
+// arguments, and what the call answers must come back whole.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:switchloft/src/rust/api/inbox.dart' as rust;
 import 'package:switchloft/src/rust/api/thread.dart' as rust;
@@ -14,8 +14,10 @@ const _msg = MsgRef(
   session: 'default',
   msgId: 'false_1@c.us_AAA',
 );
-const _older = Cursor(value: 'm1:10:1');
-const _newer = Cursor(value: 'm1:20:2');
+// A thread's cursors name its chat (spec M3-08b, R2). Dart never reads
+// them.
+const _older = Cursor(value: 'm3:10:0:1:server:1@c.us:default');
+const _newer = Cursor(value: 'm3:20:0:2:server:1@c.us:default');
 
 /// A person.
 PersonDto _person(String name) => PersonDto(id: '1@c.us', displayName: name);
@@ -76,6 +78,7 @@ final _chats = ChatPage(
     for (final (n, kind) in ChatKindDto.values.indexed)
       ChatRowDto(
         chat: _chat,
+        pk: 100 + n,
         kind: kind,
         displayName: 'Chat $n',
         avatarPath: '/cache/avatars/$n.jpg',
@@ -108,6 +111,7 @@ class _FakeBridge implements RustLibApi {
     calls.add((invocation.memberName, {...invocation.namedArguments}));
     return switch (invocation.memberName) {
       #crateApiInboxInbox => Future.value(_chats),
+      #crateApiInboxChatRows => Future.value(_chats.items),
       #crateApiThreadMessages => Future.value(_page),
       #crateApiThreadMessagesAround => Future.value(_page),
       #crateApiThreadMessageAtOrAfter => Future<MsgRef?>.value(_msg),
@@ -136,6 +140,7 @@ void main() {
       limit: 50,
     );
     await rust.inbox(q: query);
+    await rust.chatRows(q: query, chats: const [_chat]);
     await rust.messages(
       chat: _chat,
       cursor: _older,
@@ -148,6 +153,7 @@ void main() {
 
     expect(bridge.calls.map((call) => call.$1), [
       #crateApiInboxInbox,
+      #crateApiInboxChatRows,
       #crateApiThreadMessages,
       #crateApiThreadMessagesAround,
       #crateApiThreadMessageAtOrAfter,
@@ -155,6 +161,10 @@ void main() {
     ]);
     expect(bridge.calls.map((call) => call.$2), [
       {#q: query},
+      {
+        #q: query,
+        #chats: const [_chat],
+      },
       {#chat: _chat, #cursor: _older, #dir: Direction.older, #limit: 100},
       {#chat: _chat, #msg: _msg, #radius: 10},
       {#chat: _chat, #ts: 1767139200},
@@ -176,6 +186,7 @@ void main() {
     expect(page.items.map((row) => row.kind), ChatKindDto.values);
     final row = page.items[1];
     expect(row.chat, _chat);
+    expect(row.pk, 101);
     expect(row.displayName, 'Chat 1');
     expect(row.avatarPath, '/cache/avatars/1.jpg');
     expect(row.sessionName, 'default');

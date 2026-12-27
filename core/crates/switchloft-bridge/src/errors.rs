@@ -13,6 +13,7 @@ use switchloft_core::StoreError;
 use switchloft_core::app::SettingError;
 use switchloft_core::caps::Reason;
 use switchloft_core::inbox::InboxError;
+use switchloft_core::media::MediaError;
 use switchloft_core::servers::{
     AddServerError, ApiError, NetworkKind, ProbeStep, ServersError, UpdateServerError,
 };
@@ -34,17 +35,23 @@ impl BridgeError {
 }
 
 impl From<StoreError> for BridgeError {
-    /// With the cause, which the error's own text leaves out: a disk that is
-    /// full, or a database from a newer app. Neither repeats a stored value.
+    /// See [`store_error`].
     fn from(error: StoreError) -> Self {
-        let mut message = error.to_string();
-        let mut cause = error.source();
-        while let Some(error) = cause {
-            message = format!("{message}: {error}");
-            cause = error.source();
-        }
-        Self::new(ErrorCode::Store, message)
+        store_error(&error)
     }
+}
+
+/// A store error, with its cause, which the error's own text leaves out: a
+/// disk that is full, or a database from a newer app. Neither repeats a
+/// stored value.
+fn store_error(error: &StoreError) -> BridgeError {
+    let mut message = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        message = format!("{message}: {error}");
+        cause = error.source();
+    }
+    BridgeError::new(ErrorCode::Store, message)
 }
 
 impl From<SettingError> for BridgeError {
@@ -149,6 +156,7 @@ impl From<InboxError> for BridgeError {
         let code = match error {
             InboxError::NotCached => ErrorCode::NotCached,
             InboxError::Cancelled => ErrorCode::Cancelled,
+            InboxError::TooManyChats => ErrorCode::InvalidInput,
             InboxError::Store(error) => return error.into(),
             InboxError::Sync(error) => return error.into(),
             InboxError::Remote(error) => return error.into(),
@@ -159,18 +167,53 @@ impl From<InboxError> for BridgeError {
     }
 }
 
+impl From<MediaError> for BridgeError {
+    /// A failed download is the server's, but for a network that failed: a
+    /// 401 or 403 there can come from another host, such as S3, and says
+    /// nothing about the key.
+    fn from(error: MediaError) -> Self {
+        let code = match &error {
+            MediaError::NotCached => ErrorCode::NotCached,
+            MediaError::NoMedia | MediaError::NoVariant => ErrorCode::InvalidInput,
+            MediaError::Unavailable(_) => ErrorCode::Unsupported,
+            MediaError::NotConnected => ErrorCode::Unreachable,
+            MediaError::Failed | MediaError::BadLink => ErrorCode::Server,
+            MediaError::Api(source) => match source {
+                ApiError::Network {
+                    kind: NetworkKind::Tls,
+                    ..
+                } => ErrorCode::Tls,
+                ApiError::Network { .. } => ErrorCode::Unreachable,
+                ApiError::InvalidRequest { .. } => ErrorCode::Internal,
+                _ => ErrorCode::Server,
+            },
+            MediaError::Store(error) => return store_error(error),
+            // Too large for the cache, a full disk, an image that doesn't
+            // decode, or more cases.
+            _ => ErrorCode::Internal,
+        };
+        let trace_id = match &error {
+            MediaError::Api(source) => source.trace_id().map(str::to_owned),
+            _ => None,
+        };
+        Self {
+            trace_id,
+            ..Self::new(code, error)
+        }
+    }
+}
+
 impl From<SyncError> for BridgeError {
     fn from(error: SyncError) -> Self {
         let code = match error {
             SyncError::UnknownSession => ErrorCode::NotFound,
             SyncError::Unavailable(_) => ErrorCode::Unsupported,
             SyncError::Store(error) => return error.into(),
-            SyncError::Ingest(IngestError::Store(error)) => {
-                return Self::new(ErrorCode::Store, error);
-            }
+            // With its cause, as every store error (spec M3-08b, R4).
+            SyncError::Ingest(IngestError::Store(error)) => return store_error(&error),
             SyncError::Remote(error) => return error.into(),
-            // The pages stopped moving on: what the server sent makes no
-            // sense here.
+            // The server has more messages of one second than a gap-fill
+            // reads: the gap stays open there (spec M3-06c, R1).
             SyncError::Stalled => ErrorCode::Server,
             // Ingest stopped with the app, or `SyncError` got more cases.
             _ => ErrorCode::Internal,

@@ -342,7 +342,11 @@ impl Harness {
             Arc::clone(&remote),
             Arc::clone(&clock),
         );
-        let inbox = Inbox::new(changes, sync.clone(), caps, remote, clock);
+        let media = crate::media::MediaLookup::new(
+            switchloft_media::cache::MediaCache::new(dir.0.join("cache")),
+            Arc::clone(&caps),
+        );
+        let inbox = Inbox::new(changes, sync.clone(), caps, remote, clock, media);
         Self {
             mock,
             store,
@@ -540,11 +544,29 @@ fn bares(page: &MessagePage) -> Vec<String> {
         .collect()
 }
 
-/// Whether a page is in strict `(ts, pk)` order, oldest first.
-fn is_oldest_first(page: &MessagePage) -> bool {
-    page.items
-        .windows(2)
-        .all(|pair| (pair[0].ts, pair[0].pk) < (pair[1].ts, pair[1].pk))
+/// Where the stored row `pk` sorts: its cursor.
+async fn cursor_at(h: &Harness, pk: MessagePk) -> MessageCursor {
+    h.store
+        .read(move |conn| messages::cursor_of(conn, pk))
+        .await
+        .expect("reads")
+        .expect("stored")
+}
+
+/// Whether a page is in the store's strict `(ts, ord, pk)` order, oldest
+/// first (spec M3-06e).
+async fn is_oldest_first(h: &Harness, page: &MessagePage) -> bool {
+    let pks: Vec<MessagePk> = page.items.iter().map(|item| item.pk).collect();
+    let cursors = h
+        .store
+        .read(move |conn| {
+            pks.into_iter()
+                .map(|pk| messages::cursor_of(conn, pk))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .await
+        .expect("reads");
+    cursors.iter().all(Option::is_some) && cursors.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 // ---- Names (R6, R7) ----------------------------------------------------------
@@ -716,6 +738,238 @@ async fn the_inbox_pages_by_its_query() {
     assert_eq!(kinds, BTreeSet::from([ChatKind::Group as u8]));
 }
 
+/// Spec M3-08b, AC3: an inbox limit of 0 counts as 1: the page has the
+/// newest chat, and a cursor to the rest.
+#[tokio::test]
+async fn an_inbox_limit_of_0_counts_as_1() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let query = |limit| InboxQuery {
+        limit,
+        ..InboxQuery::default()
+    };
+    let all = h.inbox.inbox(query(50)).await.expect("a page");
+    assert!(all.items.len() >= 2, "{:?}", all.items);
+
+    let one = h.inbox.inbox(query(0)).await.expect("a page");
+    assert_eq!(one.items, all.items[..1]);
+    assert!(one.next.is_some(), "more to come");
+}
+
+// ---- Chat rows (spec M3-09, R11) ---------------------------------------------
+
+/// A chat of `session` for [`chat_world`].
+fn plain_chat(session: &SessionKey, id: &str, last_ts: i64) -> Chat {
+    Chat {
+        session: session.clone(),
+        chat_id: ChatId::parse(id).expect("an id"),
+        name: None,
+        avatar_media: None,
+        last_msg_pk: None,
+        last_ts,
+        unread: 0,
+        unread_mentions: 0,
+        archived: false,
+        pinned: false,
+        muted_until: None,
+        draft: None,
+        raw_json: None,
+    }
+}
+
+/// The builtin seed after its first sync, with more chats for every filter
+/// (an unread one, archived ones, a status chat, a channel and a second
+/// session with a group), and every stored chat. Returns the second session.
+async fn chat_world(h: &mut Harness) -> (SessionKey, Vec<ChatRef>) {
+    h.first_sync().await;
+    let work = SessionKey {
+        server: h.session.server,
+        name: "work".to_owned(),
+    };
+    let (key, other) = (h.session.clone(), work.clone());
+    h.store
+        .write(move |conn| {
+            let session = Session {
+                key: other.clone(),
+                status: SessionStatus::Working,
+                status_data_json: None,
+                status_at: None,
+                me_id: None,
+                me_lid: None,
+                me_pushname: None,
+                metadata_json: None,
+                config_json: None,
+                config_hash: None,
+                color: Some(1),
+                last_activity_at: None,
+                me_jid: None,
+                assigned_worker: None,
+                me_restrictions_json: None,
+            };
+            sessions_repo::upsert(conn, &session)?;
+            for (session, id, ts, unread, archived) in [
+                (&key, "55555550011@c.us", START_S + 5, 2, false),
+                (&key, "55555550012@c.us", START_S + 5, 0, true),
+                (&key, "120363000000000099@g.us", START_S + 4, 1, true),
+                (&key, "status@broadcast", START_S + 9, 3, false),
+                (&key, "120363000000000098@newsletter", START_S + 8, 1, false),
+                (&other, "55555550011@c.us", START_S + 5, 0, false),
+                (&other, "120363000000000097@g.us", START_S + 3, 4, false),
+            ] {
+                let chat = plain_chat(session, id, ts);
+                chats::upsert(conn, &chat)?;
+                chats::set_unread(conn, session, &chat.chat_id, unread, 0)?;
+                chats::set_archived(conn, session, &chat.chat_id, archived)?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("stores the chats");
+    let every = h
+        .store
+        .read(|conn| chats::page(conn, &chats::ChatFilter::All, None, 500))
+        .await
+        .expect("reads")
+        .items
+        .into_iter()
+        .map(|stored| ChatRef {
+            session: stored.chat.session,
+            chat_id: stored.chat.chat_id,
+        })
+        .collect();
+    (work, every)
+}
+
+/// AC7 (R11): for every filter and a set of sessions, `chat_rows` of every
+/// stored chat, in another order, with one that isn't stored, gives
+/// exactly the rows that `inbox` gives, in its order.
+#[tokio::test]
+async fn chat_rows_lists_exactly_what_the_inbox_lists() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    let (work, mut every) = chat_world(&mut h).await;
+    every.reverse();
+    every.push(h.chat("55555559999@c.us"));
+    let session_sets = [
+        Vec::new(),
+        vec![h.session.clone()],
+        vec![work.clone()],
+        vec![work.clone(), h.session.clone()],
+    ];
+    let mut listed = 0;
+    for sessions in session_sets {
+        for (unread_only, groups_only, archived) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, true, false),
+            (false, true, true),
+        ] {
+            // Nothing stores labels before #140, so a label lists nothing
+            // here: the store's own test covers labels.
+            for label_id in [None, Some("1".to_owned())] {
+                let query = InboxQuery {
+                    sessions: sessions.clone(),
+                    unread_only,
+                    groups_only,
+                    label_id,
+                    archived,
+                    cursor: None,
+                    limit: MAX_INBOX_LIMIT,
+                };
+                let page = h.inbox.inbox(query.clone()).await.expect("a page");
+                assert_eq!(page.next, None, "one page has them all");
+                // The cursor and limit of the query don't count.
+                let paged = InboxQuery {
+                    cursor: Some(ChatCursor {
+                        last_ts: 0,
+                        pk: ChatPk::new(0),
+                    }),
+                    limit: 1,
+                    ..query.clone()
+                };
+                let rows = h.inbox.chat_rows(paged, every.clone()).await.expect("rows");
+                assert_eq!(rows, page.items, "{query:?}");
+                listed += usize::from(!rows.is_empty());
+            }
+        }
+    }
+    assert!(listed >= 20, "most filters list something: {listed}");
+}
+
+/// R11: a chat that isn't stored, a status chat and a channel are left
+/// out, a chat asked for twice comes once, and no chats give no rows.
+#[tokio::test]
+async fn chat_rows_leaves_out_what_the_inbox_never_lists() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    chat_world(&mut h).await;
+    let group = h.chat(GROUP_CHAT);
+    let asked = vec![
+        h.chat("55555559999@c.us"),
+        h.chat("status@broadcast"),
+        h.chat("120363000000000098@newsletter"),
+        group.clone(),
+        group.clone(),
+    ];
+    let rows = h
+        .inbox
+        .chat_rows(InboxQuery::default(), asked)
+        .await
+        .expect("rows");
+    let chats: Vec<ChatRef> = rows.into_iter().map(|row| row.chat).collect();
+    assert_eq!(chats, [group]);
+    let none = h.inbox.chat_rows(InboxQuery::default(), Vec::new()).await;
+    assert_eq!(none.expect("rows"), Vec::new());
+}
+
+/// R11: at most 200 chats at a time; more is refused, not cut.
+#[tokio::test]
+async fn chat_rows_reads_at_most_200_chats() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let asked = |count: usize| -> Vec<ChatRef> {
+        (0..count)
+            .map(|n| h.chat(&format!("5555557{n:04}@c.us")))
+            .collect()
+    };
+    let at_most = h.inbox.chat_rows(InboxQuery::default(), asked(200)).await;
+    assert_eq!(at_most.expect("200 is allowed"), Vec::new());
+    let more = h.inbox.chat_rows(InboxQuery::default(), asked(201)).await;
+    assert!(matches!(more, Err(InboxError::TooManyChats)), "{more:?}");
+}
+
+/// R11: a row's `pk` is its chat's row id, and with `last_ts` it is the
+/// inbox's order: both descending, strictly.
+#[tokio::test]
+async fn a_rows_pk_is_its_chats_number_and_the_inbox_order() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    chat_world(&mut h).await;
+    let page = h
+        .inbox
+        .inbox(InboxQuery {
+            limit: MAX_INBOX_LIMIT,
+            ..InboxQuery::default()
+        })
+        .await
+        .expect("a page");
+    assert!(page.items.len() >= 4, "{:?}", page.items);
+    for row in &page.items {
+        let (session, id) = (row.chat.session.clone(), row.chat.chat_id.clone());
+        let stored = h
+            .store
+            .read(move |conn| chats::get(conn, &session, &id))
+            .await
+            .expect("reads")
+            .expect("stored");
+        assert_eq!(row.pk, stored.pk, "{:?}", row.chat);
+    }
+    let ordered = page
+        .items
+        .windows(2)
+        .all(|pair| (pair[0].last_ts, pair[0].pk) > (pair[1].last_ts, pair[1].pk));
+    assert!(ordered, "(last_ts, pk) descending");
+}
+
 // ---- A thread (R3) -----------------------------------------------------------
 
 /// AC2 (R3): paging the 10k chat back to its start, then forward to its
@@ -738,7 +992,7 @@ async fn paging_the_10k_chat_both_ways_returns_each_message_once() {
         )
         .await
         .expect("a page");
-        assert!(is_oldest_first(&page));
+        assert!(is_oldest_first(&h, &page).await);
         pages += 1;
         assert!(pages <= 200, "it ends");
         let mut ids: Vec<_> = page.items.iter().map(|item| item.pk).collect();
@@ -761,7 +1015,7 @@ async fn paging_the_10k_chat_both_ways_returns_each_message_once() {
             .messages(chat.clone(), cursor, Direction::Newer, 500)
             .await
             .expect("a page");
-        assert!(is_oldest_first(&page));
+        assert!(is_oldest_first(&h, &page).await);
         forward.extend(page.items.iter().map(|item| item.pk));
         match page.newer {
             Some(newer) => cursor = Some(newer),
@@ -788,15 +1042,13 @@ async fn a_short_sqlite_page_asks_waha_once() {
         .expect("a page");
     assert_eq!(newest.items.len(), 50);
     h.inbox.head_settled(&chat).await;
-    let from = |n: usize| MessageCursor {
-        ts: newest.items[n].ts,
-        pk: newest.items[n].pk,
-    };
+    let from_45 = cursor_at(&h, newest.items[45].pk).await;
+    let from_10 = cursor_at(&h, newest.items[10].pk).await;
 
     let asked = h.history_asks(tenk::CHAT_ID);
     let whole = h
         .inbox
-        .messages(chat.clone(), Some(from(45)), Direction::Older, 20)
+        .messages(chat.clone(), Some(from_45), Direction::Older, 20)
         .await
         .expect("a page");
     assert_eq!(whole.items.len(), 20);
@@ -804,11 +1056,11 @@ async fn a_short_sqlite_page_asks_waha_once() {
 
     let short = h
         .inbox
-        .messages(chat.clone(), Some(from(10)), Direction::Older, 100)
+        .messages(chat.clone(), Some(from_10), Direction::Older, 100)
         .await
         .expect("a page");
     assert_eq!(short.items.len(), 100);
-    assert!(is_oldest_first(&short));
+    assert!(is_oldest_first(&h, &short).await);
     assert_eq!(h.history_asks(tenk::CHAT_ID), asked + 1, "one request");
     let request = h
         .mock
@@ -920,15 +1172,8 @@ async fn an_older_page_waits_for_the_head_refresh_to_fill_its_hole() {
 
     let page = within(
         "the older page",
-        h.inbox.messages(
-            chat,
-            Some(MessageCursor {
-                ts: above.message.ts,
-                pk: above.pk,
-            }),
-            Direction::Older,
-            20,
-        ),
+        h.inbox
+            .messages(chat, Some(above.cursor()), Direction::Older, 20),
     )
     .await
     .expect("a page");
@@ -948,15 +1193,8 @@ async fn a_newer_page_from_below_a_hole_waits_for_the_refresh() {
 
     let page = within(
         "the newer page",
-        h.inbox.messages(
-            h.chat(CHAT),
-            Some(MessageCursor {
-                ts: below.message.ts,
-                pk: below.pk,
-            }),
-            Direction::Newer,
-            20,
-        ),
+        h.inbox
+            .messages(h.chat(CHAT), Some(below.cursor()), Direction::Newer, 20),
     )
     .await
     .expect("a page");
@@ -1026,15 +1264,8 @@ async fn a_page_waits_once_for_a_refresh_that_fails() {
 
     let page = within(
         "the older page",
-        h.inbox.messages(
-            h.chat(CHAT),
-            Some(MessageCursor {
-                ts: above.message.ts,
-                pk: above.pk,
-            }),
-            Direction::Older,
-            20,
-        ),
+        h.inbox
+            .messages(h.chat(CHAT), Some(above.cursor()), Direction::Older, 20),
     )
     .await
     .expect("a page");
@@ -1151,6 +1382,242 @@ async fn the_newest_page_read_while_its_refresh_leaves_a_hole_waits_for_it() {
     assert_eq!(bares(&page), expected);
 }
 
+/// Spec M3-08b, AC1 (R1): the head refresh that the newest page starts
+/// leaves a hole under its first page before the page reads its rows, then
+/// fills the hole and ends after the rows are read, where the page used to
+/// read the head cursor on its own. The page doesn't skip the hole: it reads
+/// the head cursor right after the rows, in one store call, so it sees the
+/// hole its rows cross.
+#[tokio::test]
+async fn the_newest_page_read_while_its_refresh_ends_does_not_skip_the_hole() {
+    let h = Harness::start(Seed::Builtin).await;
+    let all = texts(CHAT, "M", 300, START_S - 1_000);
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    // The oldest 200 are stored: the newest 100 are two pages of the head.
+    h.store_history(&all[..200]).await;
+    let head_page = |offset: Option<u32>| {
+        move |asked: &Asked| {
+            matches!(asked, Asked::Chat { chat, query }
+                if chat == CHAT && query.timestamp_lte.is_none() && query.offset == offset)
+        }
+    };
+    let (first_held, first_release) = h.probe.hold(head_page(None));
+    let (checked, before_read) = oneshot::channel();
+    let read = Arc::new(Notify::new());
+    {
+        let read = Arc::clone(&read);
+        h.inbox.pause_before_read(async move {
+            let _ = checked.send(());
+            read.notified().await;
+        });
+    }
+    let (rows_read, after_read) = oneshot::channel();
+    let go_on = Arc::new(Notify::new());
+    {
+        let go_on = Arc::clone(&go_on);
+        h.inbox.pause_after_read(async move {
+            let _ = rows_read.send(());
+            go_on.notified().await;
+        });
+    }
+    let chat = h.chat(CHAT);
+    let h = Arc::new(h);
+    let page = {
+        let (h, chat) = (Arc::clone(&h), chat.clone());
+        tokio::spawn(async move { h.inbox.messages(chat, None, Direction::Older, 100).await })
+    };
+    // The page checked for a hole while the refresh waited for its first
+    // page: there was none.
+    within("the refresh asks", first_held).await.expect("held");
+    within("the page checks", before_read)
+        .await
+        .expect("paused");
+    // The refresh stores its first page, and leaves the hole under it.
+    let (second_held, second_release) = h.probe.hold(head_page(Some(50)));
+    first_release.notify_one();
+    within("the refresh asks again", second_held)
+        .await
+        .expect("held");
+    // The page reads 50 rows above the hole and 50 under it.
+    read.notify_one();
+    within("the page reads", after_read).await.expect("paused");
+    // The refresh fills the hole and ends: its head cursor is gone.
+    second_release.notify_one();
+    within("the refresh", h.inbox.head_settled(&chat)).await;
+    go_on.notify_one();
+
+    let page = within("the newest page", page)
+        .await
+        .expect("ran")
+        .expect("a page");
+    let expected: Vec<String> = (200..300).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&page), expected);
+}
+
+/// Spec M3-08b, AC3: a thread page has at most 500 messages, however many
+/// are asked for, both ways.
+#[tokio::test]
+async fn a_thread_page_has_at_most_500_messages() {
+    let h = Harness::start(Seed::Builtin).await;
+    let all = texts(CHAT, "M", 600, START_S - 1_000);
+    for part in all.chunks(200) {
+        h.store_history(part).await;
+    }
+    let chat = h.chat(CHAT);
+    for limit in [501, 1_000, u32::MAX] {
+        let newest = within(
+            "the newest page",
+            h.inbox
+                .messages(chat.clone(), None, Direction::Older, limit),
+        )
+        .await
+        .expect("a page");
+        let expected: Vec<String> = (100..600).map(|n| format!("M{n:04}")).collect();
+        assert_eq!(bares(&newest), expected, "older, {limit}");
+        let oldest = h
+            .inbox
+            .messages(chat.clone(), None, Direction::Newer, limit)
+            .await
+            .expect("a page");
+        let expected: Vec<String> = (0..500).map(|n| format!("M{n:04}")).collect();
+        assert_eq!(bares(&oldest), expected, "newer, {limit}");
+    }
+}
+
+/// R3: an older page that the store has nothing for, and whose history
+/// call WAHA fails, comes back empty short of the start, with `older` the
+/// cursor it was asked from. Asked again from there once WAHA is back, the
+/// next page has the older messages.
+#[tokio::test]
+async fn an_older_page_can_be_empty_and_says_to_ask_again_from_its_cursor() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let chat = h.chat(CHAT);
+    let at = START_S - 50_000;
+    let newer = text(CHAT, "NEWER", at + 1);
+    let mut all = texts(CHAT, "OLD", 5, at - 10);
+    all.push(newer.clone());
+    h.mock.store_messages(SESSION, all).expect("stores");
+    h.store_history(&[newer]).await;
+    let from = h.stored(&format!("false_{CHAT}_NEWER")).await.cursor();
+    h.mock
+        .fault("/api/{session}/chats/{chat}/messages", Fault::status(500))
+        .expect("faults");
+
+    let empty = within(
+        "a page",
+        h.inbox
+            .messages(chat.clone(), Some(from), Direction::Older, 20),
+    )
+    .await
+    .expect("a page");
+
+    assert!(empty.items.is_empty(), "{:?}", bares(&empty));
+    assert_eq!(empty.older, Some(from), "ask again from here");
+    let next = within(
+        "the next page",
+        h.inbox.messages(chat, Some(from), Direction::Older, 20),
+    )
+    .await
+    .expect("a page");
+    let expected: Vec<String> = (0..5).map(|n| format!("OLD{n:04}")).collect();
+    assert_eq!(bares(&next), expected);
+}
+
+// ---- M3-06e: what paging back stores sorts under its second (R2) ---------------
+
+/// The chat's oldest stored message, by the store's order.
+async fn oldest_stored(h: &Harness, chat: &ChatRef) -> StoredMessage {
+    let chat = chat.clone();
+    h.store
+        .read(move |conn| {
+            let mut before = None;
+            let mut last = None;
+            loop {
+                let rows = messages::older_than(conn, &chat.session, &chat.chat_id, before, 500)?;
+                let Some(row) = rows.last() else {
+                    return Ok(last);
+                };
+                before = Some(row.cursor());
+                last = Some(row.clone());
+            }
+        })
+        .await
+        .expect("reads")
+        .expect("a message")
+}
+
+/// Spec M3-06e, AC4 (R2, case 4): WAHA's newest page split a second of 30
+/// messages: the store has 10 newer messages and the newest 5 of that
+/// second, its oldest stored ones. A page around the oldest stored message
+/// starts with it and says older ones may come. Paging back from there
+/// sees the other 25 of that second, then the older message.
+#[tokio::test]
+async fn paging_back_from_around_the_oldest_stored_message_sees_the_rest_of_its_second() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let chat = h.chat(CHAT);
+    let at = START_S - 50_000;
+    let mut all = vec![text(CHAT, "OLDER", at - 1)];
+    all.extend((0..30).map(|n| text(CHAT, &format!("SAME{n:04}"), at)));
+    all.extend(texts(CHAT, "NEW", 10, at + 1));
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    let newest: Vec<Value> = all[26..].iter().rev().cloned().collect();
+    h.store_history(&newest).await;
+    let oldest = oldest_stored(&h, &chat).await;
+    assert_eq!(oldest.message.ts, at);
+
+    let around = h
+        .inbox
+        .messages_around(chat.clone(), oldest.message.id.clone(), 5)
+        .await
+        .expect("a page");
+    assert_eq!(
+        around.items.first().map(|item| &item.id),
+        Some(&oldest.message.id)
+    );
+    let older = around.older.expect("older ones may come");
+    let page = within(
+        "an older page",
+        h.inbox.messages(chat, Some(older), Direction::Older, 50),
+    )
+    .await
+    .expect("a page");
+
+    let shown: BTreeSet<String> = bares(&page).into_iter().collect();
+    let mut expected: BTreeSet<String> = (0..25).map(|n| format!("SAME{n:04}")).collect();
+    expected.insert("OLDER".to_owned());
+    assert_eq!(shown, expected);
+    assert_eq!(page.items.len(), 26, "each once");
+    assert_eq!(page.items.first().map(|item| item.ts), Some(at - 1));
+}
+
+/// Spec M3-06e, AC5 (R2, case 5): the chat's oldest stored second has 150
+/// of its 3,000 messages, more than a jump's page, and five older messages
+/// come before it. A jump to the date of one of those reaches it: what the
+/// jump stores of the crowded second sorts under what the store had, so
+/// the chat's oldest stored message moves, and the jump pages on.
+#[tokio::test]
+async fn a_jump_to_a_date_before_a_crowded_oldest_second_reaches_it() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let chat = h.chat(CHAT);
+    let at = START_S - 50_000;
+    let mut all = texts(CHAT, "OLD", 5, at - 100);
+    all.extend((0..3_000).map(|n| text(CHAT, &format!("SAME{n:04}"), at)));
+    all.push(text(CHAT, "NEWER", at + 1));
+    h.mock.store_messages(SESSION, all.clone()).expect("stores");
+    let newest: Vec<Value> = all[all.len() - 151..].iter().rev().cloned().collect();
+    h.store_history(&newest).await;
+
+    let found = within("the jump", h.inbox.message_at_or_after(chat, at - 98))
+        .await
+        .expect("a jump")
+        .expect("a message");
+
+    assert_eq!(found.id.bare(), "OLD0002");
+}
+
 // ---- Jumps (R4, R5) ----------------------------------------------------------
 
 /// AC3 (R4): around a middle message, `radius` on each side and the message
@@ -1171,15 +1638,11 @@ async fn messages_around_a_middle_message_has_two_radius_and_one_items() {
         .expect("a page");
     let expected: Vec<String> = (40..=60).map(|n| format!("M{n:04}")).collect();
     assert_eq!(bares(&page), expected);
-    assert!(is_oldest_first(&page));
+    assert!(is_oldest_first(&h, &page).await);
     assert_eq!(page.items[10].id, middle);
-    let cursor = |n: usize| {
-        Some(MessageCursor {
-            ts: page.items[n].ts,
-            pk: page.items[n].pk,
-        })
-    };
-    assert_eq!((page.older, page.newer), (cursor(0), cursor(20)));
+    let older = cursor_at(&h, page.items[0].pk).await;
+    let newer = cursor_at(&h, page.items[20].pk).await;
+    assert_eq!((page.older, page.newer), (Some(older), Some(newer)));
 
     let wide = h
         .inbox
@@ -1189,6 +1652,31 @@ async fn messages_around_a_middle_message_has_two_radius_and_one_items() {
     assert_eq!(wide.items.len(), 101, "what is stored");
     assert!(wide.older.is_some(), "WAHA may have older ones");
     assert_eq!(wide.newer, None, "nothing newer is stored");
+}
+
+/// Spec M3-08b, AC3 (R4): a radius over 250 counts as 250: 250 messages on
+/// each side and the message itself, when more are stored both ways.
+#[tokio::test]
+async fn messages_around_has_at_most_250_on_each_side() {
+    let h = Harness::start(Seed::Builtin).await;
+    let all = texts(CHAT, "M", 601, START_S - 1_000);
+    for part in all.chunks(200) {
+        h.store_history(part).await;
+    }
+    let middle = MessageId::parse(&format!("false_{CHAT}_M0300")).expect("an id");
+    for radius in [251, 1_000, u32::MAX] {
+        let page = h
+            .inbox
+            .messages_around(h.chat(CHAT), middle.clone(), radius)
+            .await
+            .expect("a page");
+        let expected: Vec<String> = (50..=550).map(|n| format!("M{n:04}")).collect();
+        assert_eq!(bares(&page), expected, "{radius}");
+        assert!(
+            page.older.is_some() && page.newer.is_some(),
+            "more both ways"
+        );
+    }
 }
 
 /// R4: a message that isn't stored, or is stored in another chat, is
@@ -1302,6 +1790,48 @@ async fn a_newer_jump_in_the_chat_cancels_the_older_one() {
     assert!(matches!(older, Err(InboxError::Cancelled)), "{older:?}");
     assert!(newer.is_some());
     release.notify_one();
+}
+
+/// Spec M3-08b, AC4 (R3): a jump in a chat with nothing stored asks WAHA for
+/// the chat's newest messages. Meanwhile the chat opens: its head refresh
+/// stores the newest page, and the newest page of 100 the rest, so the
+/// jump's request brings nothing new. The jump still answers with the
+/// message at its time, which is stored now, not `None`.
+#[tokio::test]
+async fn a_jump_in_an_empty_chat_whose_head_is_stored_meanwhile_finds_the_message() {
+    let h = Harness::start(Seed::Builtin).await;
+    let first = START_S - 1_000;
+    h.mock
+        .store_messages(SESSION, texts(CHAT, "M", 300, first))
+        .expect("stores");
+    let (held, release) = h.probe.hold(|asked| {
+        matches!(asked, Asked::Chat { chat, query }
+            if chat == CHAT && query.limit == JUMP_PAGE && query.timestamp_lte.is_none())
+    });
+    let chat = h.chat(CHAT);
+    let h = Arc::new(h);
+    let jump = {
+        let (h, chat) = (Arc::clone(&h), chat.clone());
+        tokio::spawn(async move { h.inbox.message_at_or_after(chat, first + 290).await })
+    };
+    within("the jump asks", held).await.expect("held");
+
+    let newest = within(
+        "the newest page",
+        h.inbox.messages(chat.clone(), None, Direction::Older, 100),
+    )
+    .await
+    .expect("a page");
+    let expected: Vec<String> = (200..300).map(|n| format!("M{n:04}")).collect();
+    assert_eq!(bares(&newest), expected, "the chat's newest 100 are stored");
+    release.notify_one();
+
+    let found = within("the jump", jump)
+        .await
+        .expect("ran")
+        .expect("a jump")
+        .expect("the message");
+    assert_eq!(found.id.bare(), "M0290");
 }
 
 /// [`CHAT`] with 500 texts on WAHA, one a second, of which the store has

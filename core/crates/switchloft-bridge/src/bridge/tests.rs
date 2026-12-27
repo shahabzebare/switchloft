@@ -174,7 +174,7 @@ async fn init_twice_gives_the_same_info_and_starts_the_log() {
         AppInfo {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             core_version: switchloft_core::VERSION.to_owned(),
-            schema_version: 9,
+            schema_version: 12,
         }
     );
 
@@ -231,6 +231,21 @@ async fn a_failed_init_can_be_tried_again() {
         .init(dir.config(), Keys::in_memory(), no_logs)
         .await
         .expect("starts");
+}
+
+/// Spec M3-12: the media cache's folder must be absolute too.
+#[tokio::test]
+async fn a_relative_cache_folder_is_invalid_input() {
+    let dir = TempDir::new();
+    let relative = InitConfig {
+        cache_dir: "cache".to_owned(),
+        ..dir.config()
+    };
+    let error = Bridge::new()
+        .init(relative, Keys::in_memory(), no_logs)
+        .await
+        .expect_err("it would be wherever the app was started");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
 }
 
 /// A database from a newer app can't be opened. The message says so, or the
@@ -524,12 +539,17 @@ async fn capabilities_are_the_cores_answers_for_one_session() {
         name: name.to_owned(),
     };
     let caps = core.capabilities(session(SESSION)).await.expect("answers");
-    assert_eq!(caps.capabilities.len(), 35);
+    assert_eq!(caps.capabilities.len(), 36);
     let passkey = CapabilityDto {
         action: ActionDto::PasskeyPairing,
         support: SupportDto::Yes,
     };
     assert!(caps.capabilities.contains(&passkey), "GOWS on 2026.10.1");
+    let media = CapabilityDto {
+        action: ActionDto::DownloadMedia,
+        support: SupportDto::Yes,
+    };
+    assert!(caps.capabilities.contains(&media), "spec M3-12");
     let error = core
         .capabilities(session("gone"))
         .await
@@ -1201,4 +1221,285 @@ async fn no_inbox_or_thread_dto_holds_the_key_or_a_server_url() {
     ] {
         assert!(!text.contains(secret), "{secret} reached Dart");
     }
+}
+
+/// Whether `event` is a `ChatChanged`.
+fn is_chat_changed(event: &UiEvent) -> bool {
+    matches!(event, UiEvent::ChatChanged { .. })
+}
+
+/// Spec M3-09, R11 (AC7): the chats the first sync stores reach Dart as
+/// `ChatChanged`, with their numbers, and `chat_rows` reads their rows:
+/// what the inbox lists, in its order, whatever order they are asked in. The
+/// first sync goes on meanwhile, so the rows are compared with an inbox that
+/// two reads around them agree on.
+#[tokio::test]
+async fn synced_chats_are_told_and_chat_rows_reads_them() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let mut told = stream.until("a changed chat", is_chat_changed).await;
+
+    let query = InboxQuery {
+        sessions: vec![session.clone()],
+        unread_only: false,
+        groups_only: false,
+        label_id: None,
+        archived: false,
+        cursor: None,
+        limit: 200,
+    };
+    let (page, rows) = within("an inbox that holds still", async {
+        loop {
+            let before = core.inbox(query.clone()).await.expect("a page");
+            let mut asked: Vec<ChatRef> = before.items.iter().map(|row| row.chat.clone()).collect();
+            asked.reverse();
+            let rows = core.chat_rows(query.clone(), asked).await.expect("rows");
+            let after = core.inbox(query.clone()).await.expect("a page");
+            if before == after {
+                return (after, rows);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(!page.items.is_empty());
+    assert_eq!(rows, page.items);
+
+    // Each chat told and still listed has the told number. A chat can go
+    // after it was told, as the mock's LID chat merges into its phone chat.
+    loop {
+        let numbers: Vec<(i64, i64)> = told
+            .iter()
+            .filter_map(|event| match event {
+                UiEvent::ChatChanged { chat, pk, .. } => page
+                    .items
+                    .iter()
+                    .find(|row| row.chat == *chat)
+                    .map(|row| (row.pk, *pk)),
+                _ => None,
+            })
+            .collect();
+        if !numbers.is_empty() {
+            assert!(numbers.iter().all(|(row, told)| row == told), "{numbers:?}");
+            break;
+        }
+        told.extend(stream.until("a listed chat", is_chat_changed).await);
+    }
+}
+
+/// Spec M3-09, R11: `chat_rows` ignores the query's cursor, even one that
+/// isn't one, and refuses more than 200 chats before it reads any of them.
+/// A chat that isn't one is `InvalidInput`.
+#[tokio::test]
+async fn chat_rows_ignores_the_cursor_and_counts_first() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, _stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let query = InboxQuery {
+        sessions: Vec::new(),
+        unread_only: false,
+        groups_only: false,
+        label_id: None,
+        archived: false,
+        cursor: None,
+        limit: 200,
+    };
+    let chat = |chat_id: &str| ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: chat_id.to_owned(),
+    };
+    let asked = vec![chat("15550009999@c.us")];
+    let stale = InboxQuery {
+        cursor: Some(Cursor {
+            value: "c0:garbage".to_owned(),
+        }),
+        limit: 1,
+        ..query.clone()
+    };
+    let rows = core.chat_rows(stale, asked.clone()).await;
+    assert_eq!(rows.expect("the cursor doesn't count"), Vec::new());
+
+    let many: Vec<ChatRef> = (0..201).map(|_| chat("not a chat")).collect();
+    let error = core
+        .chat_rows(query.clone(), many)
+        .await
+        .expect_err("too many");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(error.message.contains("200"), "{error:?}");
+    let error = core
+        .chat_rows(query, vec![chat("not a chat")])
+        .await
+        .expect_err("not a chat");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+}
+
+/// Spec M3-08b, AC2 (R2): a thread's cursors are its chat's. Passed with
+/// another chat, either way, one is `InvalidInput`, like a cursor of the
+/// wrong kind. With its own chat it pages on as before.
+#[tokio::test]
+async fn a_cursor_of_another_chat_is_invalid_input() {
+    use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT};
+
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, _stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let chat = |id: &str| ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: id.to_owned(),
+    };
+    let newest = core.messages(chat(ENGLISH_CHAT), None, Direction::Older, 1);
+    let newest = within("the newest page", newest).await.expect("a page");
+    let last = newest.items.last().expect("a message").clone();
+    let msg = MsgRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        msg_id: last.msg_id.clone(),
+    };
+    let around = within("around", core.messages_around(chat(ENGLISH_CHAT), msg, 1))
+        .await
+        .expect("a page");
+    let older = newest.older.clone().expect("an older cursor");
+    let up = around.older.clone().expect("an older cursor");
+
+    for (cursor, direction) in [
+        (older.clone(), Direction::Older),
+        (older.clone(), Direction::Newer),
+        (up, Direction::Newer),
+    ] {
+        let page = core.messages(chat(ARABIC_CHAT), Some(cursor), direction, 5);
+        let error = page.await.expect_err("a cursor of another chat");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{direction:?}");
+    }
+
+    let page = core.messages(chat(ENGLISH_CHAT), Some(older), Direction::Older, 5);
+    let page = within("an older page", page).await.expect("a page");
+    assert!(!page.items.is_empty());
+    assert!(
+        page.items
+            .iter()
+            .all(|item| (item.ts, item.pk) < (last.ts, last.pk)),
+        "older than the newest"
+    );
+    let back = page.newer.clone().expect("a newer cursor");
+    let back = core.messages(chat(ENGLISH_CHAT), Some(back), Direction::Newer, 5);
+    let back = within("a newer page", back).await.expect("a page");
+    assert_eq!(back.items.last().map(|item| item.pk), Some(last.pk));
+}
+
+// ---- Media (spec M3-12) -------------------------------------------------------------
+
+/// Spec M3-12 (R8, R10, R11): a message's media reaches Dart as a file in
+/// the app's cache folder, with `MediaReady` for it and its thumbnail, and
+/// never as a URL. What isn't there, or isn't one, has its error.
+#[tokio::test]
+async fn media_reaches_dart_as_local_files() {
+    use waha_mock::seed::ENGLISH_CHAT;
+
+    use crate::dto::{MediaVariant, MessageKindDto};
+
+    let mock = mock().await;
+    let bare = "3EB0BRIDGE01";
+    let msg_id = format!("false_{ENGLISH_CHAT}_{bare}");
+    // There before the server is added: the first sync stores it, without
+    // its media.
+    let url = format!("{}/api/files/{SESSION}/{bare}.jpeg", mock.base_url());
+    mock.store_messages(
+        SESSION,
+        vec![json!({
+            "id": msg_id, "timestamp": mock.now_ms() / 1000, "from": ENGLISH_CHAT,
+            "fromMe": false, "to": ME, "body": null, "hasMedia": true,
+            "media": { "url": url, "mimetype": "image/jpeg", "error": null }, "_data": {},
+        })],
+    )
+    .expect("stores");
+    let dir = TempDir::new();
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let chat = ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: ENGLISH_CHAT.to_owned(),
+    };
+    let page = within(
+        "the newest page",
+        core.messages(chat, None, Direction::Older, 50),
+    )
+    .await
+    .expect("a page");
+    let shown = page
+        .items
+        .iter()
+        .find(|item| item.msg_id == msg_id)
+        .expect("the message is stored");
+    assert_eq!(shown.kind, MessageKindDto::Image);
+    let msg = MsgRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        msg_id: msg_id.clone(),
+    };
+
+    let cache = dir.sub("cache");
+    let mut told = Vec::new();
+    for variant in [MediaVariant::Original, MediaVariant::Thumb] {
+        let file = within("ensure_media", core.ensure_media(msg.clone(), variant))
+            .await
+            .expect("the file is here");
+        assert!(file.path.starts_with(&cache), "{}", file.path);
+        assert!(std::path::Path::new(&file.path).is_file());
+        assert_eq!((file.width, file.height), (Some(64), Some(64)));
+        let events = stream
+            .until("MediaReady", |event| {
+                matches!(event, UiEvent::MediaReady { msg: m, variant: v, .. }
+                    if *m == msg && *v == variant)
+            })
+            .await;
+        let ready = events.last().expect("the event");
+        assert_eq!(
+            *ready,
+            UiEvent::MediaReady {
+                msg: msg.clone(),
+                variant,
+                path: file.path.clone(),
+                width: Some(64),
+                height: Some(64),
+            }
+        );
+        told.push(json_of(&file));
+        told.push(json_of(ready));
+    }
+    let text = serde_json::to_string(&told).expect("serializes");
+    let host = mock.addr().to_string();
+    for secret in [
+        DEFAULT_API_KEY,
+        mock.base_url(),
+        host.as_str(),
+        "/api/files/",
+    ] {
+        assert!(!text.contains(secret), "{secret} reached Dart");
+    }
+
+    let missing = MsgRef {
+        msg_id: format!("false_{ENGLISH_CHAT}_NOPE"),
+        ..msg.clone()
+    };
+    let error = core
+        .ensure_media(missing, MediaVariant::Original)
+        .await
+        .expect_err("not stored");
+    assert_eq!(error.code, ErrorCode::NotCached);
+    let garbage = MsgRef {
+        msg_id: "NOPE".to_owned(),
+        ..msg
+    };
+    let error = core
+        .ensure_media(garbage, MediaVariant::Original)
+        .await
+        .expect_err("not an id");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
 }

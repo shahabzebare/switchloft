@@ -55,16 +55,43 @@ impl FileRegistry {
 }
 
 /// The JPEG that image files and the foreign origin serve, rendered once on
-/// a blocking thread and then shared.
+/// a blocking thread and then shared, and the sizes tests gave some files.
 pub(crate) struct Placeholder {
     jpeg: OnceCell<Bytes>,
+    /// File name → its size in bytes ([`crate::MockHandle::set_file_size`]).
+    sizes: Mutex<HashMap<String, usize>>,
 }
 
 impl Placeholder {
     pub(crate) fn new() -> Self {
         Self {
             jpeg: OnceCell::new(),
+            sizes: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Gives the file `name` this many bytes from now on.
+    pub(crate) fn set_size(&self, name: &str, bytes: usize) {
+        self.sizes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned(), bytes);
+    }
+
+    /// `bytes` bytes of the name, repeated, when the file has a size set.
+    fn sized(&self, name: &str) -> Option<Bytes> {
+        let size = *self
+            .sizes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)?;
+        let pattern = name.as_bytes();
+        let bytes = if pattern.is_empty() {
+            vec![0; size]
+        } else {
+            pattern.iter().copied().cycle().take(size).collect()
+        };
+        Some(Bytes::from(bytes))
     }
 
     pub(crate) async fn jpeg(&self) -> Result<Bytes, String> {
@@ -85,8 +112,12 @@ impl Placeholder {
             .cloned()
     }
 
-    /// The bytes for a file called `name` of type `mimetype`.
+    /// The bytes for a file called `name` of type `mimetype`: as many as
+    /// [`Placeholder::set_size`] gave it, else a stand-in by its type.
     pub(crate) async fn bytes_for(&self, name: &str, mimetype: &str) -> Result<Bytes, String> {
+        if let Some(bytes) = self.sized(name) {
+            return Ok(bytes);
+        }
         let lower = mimetype.to_ascii_lowercase();
         if lower.starts_with("image/jpeg") {
             self.jpeg().await
@@ -248,6 +279,31 @@ mod tests {
     fn messages_without_media_are_unchanged() {
         let stored = json!({ "hasMedia": false, "media": null });
         assert_eq!(present(&stored, true, &state(), 0), stored);
+    }
+
+    /// Spec M3-12, AC5: a file can have a given size, of its name repeated,
+    /// whatever its type; others keep their stand-ins.
+    #[tokio::test]
+    async fn a_file_with_a_size_has_that_many_bytes() {
+        let placeholder = Placeholder::new();
+        placeholder.set_size("default/big.pdf", 6 * 1024 * 1024 + 3);
+        placeholder.set_size("default/empty.jpg", 0);
+        let big = placeholder
+            .bytes_for("default/big.pdf", "application/pdf")
+            .await
+            .expect("bytes");
+        assert_eq!(big.len(), 6 * 1024 * 1024 + 3);
+        assert!(big.starts_with(b"default/big.pdfdefault/big.pdf"));
+        let empty = placeholder
+            .bytes_for("default/empty.jpg", "image/jpeg")
+            .await
+            .expect("bytes");
+        assert!(empty.is_empty());
+        let other = placeholder
+            .bytes_for("default/small.pdf", "application/pdf")
+            .await
+            .expect("bytes");
+        assert!(other.starts_with(b"waha-mock placeholder"));
     }
 
     #[tokio::test]

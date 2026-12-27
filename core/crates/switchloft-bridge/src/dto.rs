@@ -20,7 +20,7 @@ use std::fmt;
 pub struct InitConfig {
     /// For the database.
     pub app_data_dir: String,
-    /// For downloaded media. Nothing uses it yet.
+    /// For downloaded media: the files are in its `media` folder.
     pub cache_dir: String,
     /// For the log files.
     pub logs_dir: String,
@@ -340,7 +340,7 @@ pub enum SessionActionDto {
 }
 
 /// Names a chat.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub struct ChatRef {
     /// The server's id.
@@ -813,12 +813,17 @@ pub enum ActionDto {
     /// Not an action to offer: whether the server has the routes of each
     /// session. Without them, start and stop still work.
     LifecycleRoutes,
+    /// Download received media. Without it, media shows as unavailable.
+    DownloadMedia,
 }
 
 // ---- The inbox and its threads (spec M3-08) -----------------------------------------
 
 /// Where the next page of a list starts. Pass it back as it came: what it
-/// holds is the core's, and can change in a later version.
+/// holds is the core's, and can change in a later version. A thread's
+/// cursor is for its chat as it was named for that page only: after the
+/// chat is named another way, such as by the other id of a merged `@lid`
+/// and `@c.us` pair, start again from the newest page.
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub struct Cursor {
@@ -880,6 +885,11 @@ pub enum ChatKindDto {
 pub struct ChatRowDto {
     /// The chat.
     pub chat: ChatRef,
+    /// The chat's number in this computer's store. With `last_ts` it is the
+    /// inbox's order, both descending (newest first, then the higher `pk`):
+    /// a list places a changed chat by them without a cursor. It means
+    /// nothing else.
+    pub pk: i64,
     /// What it is.
     pub kind: ChatKindDto,
     /// Its name: the chat's own, else the phone number, else the LID's
@@ -985,7 +995,7 @@ pub enum Direction {
 }
 
 /// Names a stored message.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub struct MsgRef {
     /// The server's id.
@@ -1003,7 +1013,8 @@ pub struct MessagePage {
     /// The messages, oldest first.
     pub items: Vec<MessageDto>,
     /// Where to page back from with [`Direction::Older`]: none when the
-    /// chat's history starts here.
+    /// chat's history starts here. An older page can be empty before that:
+    /// page back from here again.
     pub older: Option<Cursor>,
     /// Where to page on from with [`Direction::Newer`]: none at the newest
     /// stored message. Newer ones come as events.
@@ -1109,9 +1120,10 @@ pub struct MediaDto {
     pub duration_ms: Option<i64>,
     /// Whether the file is here.
     pub state: MediaStateDto,
-    /// The file.
+    /// The file. Showing it from here doesn't count as a use for the
+    /// cache, which evicts the least recently used: `ensure_media` does.
     pub path: Option<String>,
-    /// Its thumbnail's file.
+    /// Its thumbnail's file, when it was made.
     pub thumb_path: Option<String>,
 }
 
@@ -1123,8 +1135,43 @@ pub enum MediaStateDto {
     NotDownloaded,
     /// Here: see [`MediaDto::path`].
     Ready,
-    /// The server couldn't download it.
+    /// The server couldn't download it. `ensure_media` tries again.
     Failed,
+    /// The server can't download media at all, as an old server of the free
+    /// tier. Don't offer it.
+    Unavailable,
+}
+
+/// Which file of a message's media.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum MediaVariant {
+    /// The file as it was sent.
+    Original,
+    /// A tiny copy, about 32 pixels on its long edge, to blur while the rest
+    /// loads. Images and stickers only.
+    Thumb,
+    /// About 480 pixels on its long edge, for a bubble. Images and stickers
+    /// only.
+    Preview,
+}
+
+/// A media file on this computer. Never a URL.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct MediaFileDto {
+    /// Where it is: an absolute path.
+    pub path: String,
+    /// The original's width in pixels, for an image or a sticker, also for a
+    /// thumbnail or preview: what the bubble is laid out by.
+    pub width: Option<u32>,
+    /// The original's height in pixels, like `width`.
+    pub height: Option<u32>,
+    /// How many bytes this file has.
+    pub bytes: i64,
+    /// What this file is: the original's MIME type, or `image/jpeg` or
+    /// `image/png` for a thumbnail or preview.
+    pub mime: Option<String>,
 }
 
 /// A shared location.
@@ -1186,13 +1233,23 @@ pub struct UiEventBatch {
     /// Mostly one event for each thing that changed. A session that went and
     /// came back has its `SessionRemoved` first, then its `SessionUpsert`. One
     /// that also went again may have `SessionRemoved` twice: a removal of a
-    /// session that is gone already changes nothing.
+    /// session that is gone already changes nothing. A chat is the same, with
+    /// `ChatRemoved` and `ChatChanged` (spec M3-09, R11).
+    ///
+    /// Each thing keeps the place where it first changed, so a chat's
+    /// `ChatChanged` can come before a `SessionRemoved` of its session in
+    /// the same batch. A view drops a removed session's rows, also the ones
+    /// it reads after the removal, until a `SessionUpsert` of that session
+    /// comes: the store can still list them, as a session that the server's
+    /// list leaves out keeps its chats in case it comes back.
     pub events: Vec<UiEvent>,
 }
 
-/// One change. Each event has everything there is to know about its thing, so
-/// the last one is enough, but for a `SessionRemoved`: see
-/// [`UiEventBatch::events`].
+/// One change. Most events have everything there is to know about their
+/// thing, so the last one is enough. A `ChatChanged` says only which chat
+/// changed and where it goes: read its row with `chat_rows`. A
+/// `SessionRemoved` or a `ChatRemoved` counts even when a newer event of its
+/// thing comes: see [`UiEventBatch::events`].
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub enum UiEvent {
@@ -1226,6 +1283,40 @@ pub enum UiEvent {
         step: ProbeStepDto,
         /// How far it got.
         state: ProbeStateDto,
+    },
+    /// A message's media file, or its thumbnail or preview, is on this
+    /// computer now (spec M3-12, R10). A batch has the newest of each file.
+    MediaReady {
+        /// The message.
+        msg: MsgRef,
+        /// Which file.
+        variant: MediaVariant,
+        /// Where it is: an absolute path.
+        path: String,
+        /// Like [`MediaFileDto::width`].
+        width: Option<u32>,
+        /// Like [`MediaFileDto::height`].
+        height: Option<u32>,
+    },
+    /// This chat is new, or its row changed (spec M3-09, R11): read it with
+    /// `chat_rows`. Only for chats the inbox can list: never a status chat or
+    /// a channel. A batch has the newest change of each chat.
+    ChatChanged {
+        /// The chat.
+        chat: ChatRef,
+        /// Its last message's time now, like [`ChatRowDto::last_ts`].
+        last_ts: i64,
+        /// Like [`ChatRowDto::pk`]: with `last_ts`, where it goes.
+        pk: i64,
+    },
+    /// This chat is gone (spec M3-09, R11). A chat that comes back in the
+    /// same batch comes after its removal, as a [`UiEvent::ChatChanged`].
+    ChatRemoved {
+        /// The chat that is gone.
+        chat: ChatRef,
+        /// The chat of the same person that its messages are in now. A view
+        /// that shows the old one switches to it.
+        merged_into: Option<ChatRef>,
     },
     /// Something went wrong in the background, or `init` hasn't finished yet.
     Error(BridgeError),

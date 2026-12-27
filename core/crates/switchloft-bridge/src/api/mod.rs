@@ -8,6 +8,7 @@
 pub mod caps;
 pub mod inbox;
 pub mod lifecycle;
+pub mod media;
 pub mod servers;
 pub mod sessions;
 pub mod settings;

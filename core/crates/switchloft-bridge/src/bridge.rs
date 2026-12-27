@@ -9,16 +9,17 @@ mod tests;
 use std::path::PathBuf;
 
 use switchloft_core::app::{App, Keys, WindowState};
+use switchloft_core::inbox::{InboxError, MAX_INBOX_LIMIT};
 use switchloft_core::servers::{AddServer, ServerPatch};
 use tokio::sync::OnceCell;
 
 use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
-    AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, Cursor, Direction, ErrorCode,
-    InboxQuery, InitConfig, MessagePage, MsgRef, ServerDto, ServerPatchInput, SessionActionDto,
-    SessionDetailDto, SessionDto, SessionFilter, SessionRef, SettingDto, UiEvent, UiEventBatch,
-    UnreadSummaryDto,
+    AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, ChatRowDto, Cursor,
+    Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessagePage, MsgRef,
+    ServerDto, ServerPatchInput, SessionActionDto, SessionDetailDto, SessionDto, SessionFilter,
+    SessionRef, SettingDto, UiEvent, UiEventBatch, UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -85,21 +86,28 @@ impl Core {
     ) -> Result<Self, BridgeError> {
         let InitConfig {
             app_data_dir,
-            cache_dir: _,
+            cache_dir,
             logs_dir,
             locale: _,
             platform,
         } = cfg;
-        let (data_dir, logs_dir) = (PathBuf::from(app_data_dir), PathBuf::from(logs_dir));
+        let (data_dir, cache_dir, logs_dir) = (
+            PathBuf::from(app_data_dir),
+            PathBuf::from(cache_dir),
+            PathBuf::from(logs_dir),
+        );
         // A relative one would depend on where the app was started from.
-        if !data_dir.is_absolute() || !logs_dir.is_absolute() {
+        if [&data_dir, &cache_dir, &logs_dir]
+            .iter()
+            .any(|dir| !dir.is_absolute())
+        {
             return Err(invalid("the app's folders must be absolute paths"));
         }
         // It touches the disk. It only fails by a panic, when the OS has no
         // thread for it, and the app runs without a log then.
         let _ = tokio::task::spawn_blocking(move || start_logs(logs_dir)).await;
 
-        let (app, changes) = App::start(&data_dir, keys).await?;
+        let (app, changes) = App::start_with(&data_dir, &cache_dir, keys).await?;
         let info = AppInfo {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             core_version: switchloft_core::VERSION.to_owned(),
@@ -239,6 +247,28 @@ impl Core {
         Ok(convert::chat_page(page))
     }
 
+    pub(crate) async fn chat_rows(
+        &self,
+        query: InboxQuery,
+        chats: Vec<ChatRef>,
+    ) -> Result<Vec<ChatRowDto>, BridgeError> {
+        // Counted before any is read: more is refused anyway.
+        if chats.len() > usize::try_from(MAX_INBOX_LIMIT).unwrap_or(usize::MAX) {
+            return Err(InboxError::TooManyChats.into());
+        }
+        // Its cursor doesn't count, so one that is stale is no error.
+        let query = convert::inbox_query(InboxQuery {
+            cursor: None,
+            ..query
+        })?;
+        let chats = chats
+            .into_iter()
+            .map(convert::chat_ref)
+            .collect::<Result<_, _>>()?;
+        let rows = self.app.chat_rows(query, chats).await?;
+        Ok(rows.into_iter().map(convert::chat_row).collect())
+    }
+
     pub(crate) async fn messages(
         &self,
         chat: ChatRef,
@@ -247,10 +277,12 @@ impl Core {
         limit: u32,
     ) -> Result<MessagePage, BridgeError> {
         let chat = convert::chat_ref(chat)?;
-        let cursor = cursor.map(convert::message_cursor).transpose()?;
+        let cursor = cursor
+            .map(|cursor| convert::message_cursor(cursor, &chat))
+            .transpose()?;
         let direction = convert::direction(direction);
-        let page = self.app.messages(chat, cursor, direction, limit).await?;
-        Ok(convert::message_page(page))
+        let page = self.app.messages(chat.clone(), cursor, direction, limit);
+        Ok(convert::message_page(page.await?, &chat))
     }
 
     pub(crate) async fn messages_around(
@@ -261,8 +293,8 @@ impl Core {
     ) -> Result<MessagePage, BridgeError> {
         let chat = convert::chat_ref(chat)?;
         let id = convert::message_id(msg, &chat)?;
-        let page = self.app.messages_around(chat, id, radius).await?;
-        Ok(convert::message_page(page))
+        let page = self.app.messages_around(chat.clone(), id, radius).await?;
+        Ok(convert::message_page(page, &chat))
     }
 
     pub(crate) async fn message_at_or_after(
@@ -278,6 +310,17 @@ impl Core {
     pub(crate) async fn mark_read(&self, chat: ChatRef) -> Result<(), BridgeError> {
         let chat = convert::chat_ref(chat)?;
         Ok(self.app.mark_read(chat).await?)
+    }
+
+    pub(crate) async fn ensure_media(
+        &self,
+        msg: MsgRef,
+        variant: MediaVariant,
+    ) -> Result<MediaFileDto, BridgeError> {
+        let msg = convert::message_ref(msg)?;
+        let variant = convert::media_variant(variant);
+        let file = self.app.ensure_media(msg, variant).await?;
+        Ok(convert::media_file(file))
     }
 
     pub(crate) async fn get_settings(&self) -> Result<Vec<SettingDto>, BridgeError> {

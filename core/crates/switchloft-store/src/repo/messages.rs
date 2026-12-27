@@ -3,6 +3,15 @@
 //!
 //! A full message id is unique per session, not globally: two of the user's
 //! sessions in the same group see the same id.
+//!
+//! A chat's messages sort by `(ts, ord, pk)` (spec M3-06e). `ord` places a
+//! row among its chat's rows of its second: a row stored [`Place::Above`]
+//! has 0, so the rows of a second sort as they were stored, newest last; a
+//! row stored [`Place::Below`] gets one less than the lowest of its second,
+//! so it sorts under every row stored before it. History pages store their
+//! rows below: WAHA sends them newest first, so what a page stores of a
+//! second the store already has some of is older than those, and a cursor
+//! handed out inside that second never hides it.
 
 use rusqlite::{OptionalExtension, Row};
 use waha_types::{Ack, ChatId, MessageId, SessionKey};
@@ -74,11 +83,14 @@ pub struct Message {
     pub raw_json: Option<String>,
 }
 
-/// A message and its row id.
+/// A message, its row id and where it sorts in its second.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredMessage {
     /// The row id.
     pub pk: MessagePk,
+    /// Where the row sorts among its chat's rows of its second, before
+    /// `pk`: 0, or under 0 for a row stored [`Place::Below`] (spec M3-06e).
+    pub ord: i64,
     /// The message.
     pub message: Message,
 }
@@ -88,9 +100,25 @@ impl StoredMessage {
     pub fn cursor(&self) -> MessageCursor {
         MessageCursor {
             ts: self.message.ts,
+            ord: self.ord,
             pk: self.pk,
         }
     }
+}
+
+/// Where a new row sorts among the stored rows of its chat's second (spec
+/// M3-06e). A stored row keeps its place when it is written again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// Over them: the rows of a second sort as they were stored, newest
+    /// last. For what the socket, gap-fill, the first sync and a head
+    /// refresh store (R3).
+    Above,
+    /// Under them, also under the ones stored below before it: for a page
+    /// of older history, which WAHA sends newest first. Rows stored one
+    /// after another this way keep their order among themselves, newest
+    /// first (R1).
+    Below,
 }
 
 /// A message's key, without its content: what a patch needs to find a
@@ -108,11 +136,15 @@ pub struct MessageKey {
     pub id: MessageId,
 }
 
-/// Where a message page continues: just past this `(ts, pk)`.
+/// Where a message page continues: just past this `(ts, ord, pk)`, the
+/// order a chat's messages sort in (spec M3-06e). The fields compare in
+/// that order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MessageCursor {
     /// The last message's `ts`.
     pub ts: i64,
+    /// Where the last message sorts in its second: [`StoredMessage::ord`].
+    pub ord: i64,
     /// The last message's row id.
     pub pk: MessagePk,
 }
@@ -123,29 +155,47 @@ macro_rules! message_columns {
     () => {
         "pk, server_id, session, chat_id, msg_id, temp_id, sender_id, ts, kind, body, \
          has_media, media_hash, quoted_msg_id, quoted_body, ack, edited_at, revoked, source, \
-         extra_json, raw_json"
+         extra_json, raw_json, ord"
     };
 }
 
-/// On a conflict, WAHA's columns are replaced. The app-owned ones
+/// The upsert of a message whose new row's `ord` is `$ord`. On a conflict,
+/// WAHA's columns are replaced, and `ord` is kept. The app-owned ones
 /// (`temp_id`, `media_hash`) take a new value but are never cleared: a NULL
 /// keeps the stored one.
-const UPSERT: &str = "INSERT INTO messages (server_id, session, chat_id, msg_id, short_id, \
-     temp_id, from_me, sender_id, ts, kind, body, has_media, media_hash, quoted_msg_id, \
-     quoted_body, ack, edited_at, revoked, source, extra_json, raw_json) \
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, \
-     ?19, ?20, ?21) \
-     ON CONFLICT (server_id, session, msg_id) DO UPDATE SET \
-     chat_id = excluded.chat_id, short_id = excluded.short_id, \
-     temp_id = COALESCE(excluded.temp_id, messages.temp_id), \
-     from_me = excluded.from_me, sender_id = excluded.sender_id, ts = excluded.ts, \
-     kind = excluded.kind, body = excluded.body, has_media = excluded.has_media, \
-     media_hash = COALESCE(excluded.media_hash, messages.media_hash), \
-     quoted_msg_id = excluded.quoted_msg_id, \
-     quoted_body = excluded.quoted_body, ack = excluded.ack, edited_at = excluded.edited_at, \
-     revoked = excluded.revoked, source = excluded.source, extra_json = excluded.extra_json, \
-     raw_json = excluded.raw_json \
-     RETURNING pk";
+macro_rules! upsert_sql {
+    ($ord:literal) => {
+        concat!(
+            "INSERT INTO messages (server_id, session, chat_id, msg_id, short_id, \
+             temp_id, from_me, sender_id, ts, kind, body, has_media, media_hash, quoted_msg_id, \
+             quoted_body, ack, edited_at, revoked, source, extra_json, raw_json, ord) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+             ?18, ?19, ?20, ?21, ",
+            $ord,
+            ") ON CONFLICT (server_id, session, msg_id) DO UPDATE SET \
+             chat_id = excluded.chat_id, short_id = excluded.short_id, \
+             temp_id = COALESCE(excluded.temp_id, messages.temp_id), \
+             from_me = excluded.from_me, sender_id = excluded.sender_id, ts = excluded.ts, \
+             kind = excluded.kind, body = excluded.body, has_media = excluded.has_media, \
+             media_hash = COALESCE(excluded.media_hash, messages.media_hash), \
+             quoted_msg_id = excluded.quoted_msg_id, quoted_body = excluded.quoted_body, \
+             ack = excluded.ack, edited_at = excluded.edited_at, \
+             revoked = excluded.revoked, source = excluded.source, \
+             extra_json = excluded.extra_json, raw_json = excluded.raw_json \
+             RETURNING pk, ord"
+        )
+    };
+}
+
+/// [`Place::Above`]: a new row sorts at 0, as it was stored.
+const UPSERT_ABOVE: &str = upsert_sql!("0");
+
+/// [`Place::Below`]: a new row sorts one under the lowest row of its chat's
+/// second, which is 0 at most.
+const UPSERT_BELOW: &str = upsert_sql!(
+    "(SELECT coalesce(min(ord), 0) - 1 FROM messages \
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 AND ts = ?9)"
+);
 
 const SET_TEMP_ID: &str =
     "UPDATE messages SET temp_id = ?4 WHERE server_id = ?1 AND session = ?2 AND msg_id = ?3";
@@ -187,42 +237,42 @@ pub(crate) const PAGE_OLDER_FIRST: &str = concat!(
     "SELECT ",
     message_columns!(),
     " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
-     ORDER BY ts DESC, pk DESC LIMIT ?4"
+     ORDER BY ts DESC, ord DESC, pk DESC LIMIT ?4"
 );
 
 pub(crate) const PAGE_OLDER_AFTER: &str = concat!(
     "SELECT ",
     message_columns!(),
     " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
-     AND (ts, pk) < (?4, ?5) ORDER BY ts DESC, pk DESC LIMIT ?6"
+     AND (ts, ord, pk) < (?4, ?5, ?6) ORDER BY ts DESC, ord DESC, pk DESC LIMIT ?7"
 );
 
 pub(crate) const PAGE_NEWER_FIRST: &str = concat!(
     "SELECT ",
     message_columns!(),
     " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
-     ORDER BY ts ASC, pk ASC LIMIT ?4"
+     ORDER BY ts ASC, ord ASC, pk ASC LIMIT ?4"
 );
 
 pub(crate) const PAGE_NEWER_AFTER: &str = concat!(
     "SELECT ",
     message_columns!(),
     " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
-     AND (ts, pk) > (?4, ?5) ORDER BY ts ASC, pk ASC LIMIT ?6"
+     AND (ts, ord, pk) > (?4, ?5, ?6) ORDER BY ts ASC, ord ASC, pk ASC LIMIT ?7"
 );
 
-/// `?4` and `?5` are the `(ts, pk)` to page back from, `?6` how many
-/// messages a page has before its oldest second is filled up, and `?7` the
+/// `?4` to `?6` are the `(ts, ord, pk)` to page back from, `?7` how many
+/// messages a page has before its oldest second is filled up, and `?8` the
 /// most rows it has all the same (spec M3-06b, R2).
 pub(crate) const OLDER_THAN: &str = concat!(
     "SELECT ",
     message_columns!(),
     " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
-     AND (ts, pk) < (?4, ?5) \
+     AND (ts, ord, pk) < (?4, ?5, ?6) \
      AND ts >= (SELECT min(ts) FROM (SELECT ts FROM messages \
-     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 AND (ts, pk) < (?4, ?5) \
-     ORDER BY ts DESC, pk DESC LIMIT ?6)) \
-     ORDER BY ts DESC, pk DESC LIMIT ?7"
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 AND (ts, ord, pk) < (?4, ?5, ?6) \
+     ORDER BY ts DESC, ord DESC, pk DESC LIMIT ?7)) \
+     ORDER BY ts DESC, ord DESC, pk DESC LIMIT ?8"
 );
 
 const COUNT_AT: &str = "SELECT count(*) FROM messages \
@@ -231,22 +281,27 @@ const COUNT_AT: &str = "SELECT count(*) FROM messages \
 const TS_BOUNDS: &str = "SELECT min(ts), max(ts) FROM messages \
      WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3";
 
-const OLDEST: &str = "SELECT ts, pk FROM messages \
-     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 ORDER BY ts ASC, pk ASC LIMIT 1";
+const OLDEST: &str = "SELECT ts, ord, pk FROM messages \
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
+     ORDER BY ts ASC, ord ASC, pk ASC LIMIT 1";
 
-const NEWEST: &str = "SELECT ts, pk FROM messages \
-     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 ORDER BY ts DESC, pk DESC LIMIT 1";
+const NEWEST: &str = "SELECT ts, ord, pk FROM messages \
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 \
+     ORDER BY ts DESC, ord DESC, pk DESC LIMIT 1";
+
+const CURSOR_OF: &str = "SELECT ts, ord, pk FROM messages WHERE pk = ?1";
 
 /// The first message of the chat sent at or after `?4` (spec M3-08, R5).
 pub(crate) const AT_OR_AFTER: &str = concat!(
     "SELECT ",
     message_columns!(),
     " FROM messages WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3 AND ts >= ?4 \
-     ORDER BY ts ASC, pk ASC LIMIT 1"
+     ORDER BY ts ASC, ord ASC, pk ASC LIMIT 1"
 );
 
 /// Inserts the message, or updates WAHA's columns of the stored one, which
-/// keeps its row id. The ack never moves backwards: the stored ack is
+/// keeps its row id and its place. A new row sorts [`Place::Above`]: see
+/// [`upsert_at`]. The ack never moves backwards: the stored ack is
 /// [`Ack::merge`]d with the new one, and a missing new ack keeps the stored
 /// one. Returns the row id.
 ///
@@ -267,6 +322,21 @@ pub(crate) const AT_OR_AFTER: &str = concat!(
 /// [`StoreError::Corrupt`] when the stored ack doesn't decode, or any SQLite
 /// error.
 pub fn upsert(conn: &WriteConn<'_>, message: &Message) -> Result<MessagePk, StoreError> {
+    Ok(upsert_at(conn, message, Place::Above)?.pk)
+}
+
+/// [`upsert`], with a new row sorting at `place` among its chat's rows of
+/// its second (spec M3-06e). A stored row keeps its place. Returns where
+/// the row sorts.
+///
+/// # Errors
+///
+/// As [`upsert`].
+pub fn upsert_at(
+    conn: &WriteConn<'_>,
+    message: &Message,
+    place: Place,
+) -> Result<MessageCursor, StoreError> {
     let server = message.session.server.to_string();
     let msg_id = message.id.canonical_string();
     // One writer, inside one operation: nothing changes the row between
@@ -281,7 +351,11 @@ pub fn upsert(conn: &WriteConn<'_>, message: &Message) -> Result<MessagePk, Stor
         .optional()?;
     let stored = ack_from_column(stored.flatten(), "messages")?;
     let ack = merge_ack(stored, message.ack);
-    let pk = conn.inner.prepare_cached(UPSERT)?.query_row(
+    let sql = match place {
+        Place::Above => UPSERT_ABOVE,
+        Place::Below => UPSERT_BELOW,
+    };
+    let (pk, ord) = conn.inner.prepare_cached(sql)?.query_row(
         rusqlite::params![
             server,
             message.session.name,
@@ -305,9 +379,13 @@ pub fn upsert(conn: &WriteConn<'_>, message: &Message) -> Result<MessagePk, Stor
             message.extra_json,
             message.raw_json,
         ],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    Ok(MessagePk(pk))
+    Ok(MessageCursor {
+        ts: message.ts,
+        ord,
+        pk: MessagePk(pk),
+    })
 }
 
 /// Links the message to an optimistic send's outbox id, or unlinks it with
@@ -495,7 +573,7 @@ pub fn set_ack(conn: &WriteConn<'_>, pk: MessagePk, ack: Ack) -> Result<bool, St
     Ok(true)
 }
 
-/// One page of a chat's messages from a `(ts, pk)` cursor. [`Direction::Older`]
+/// One page of a chat's messages from a `(ts, ord, pk)` cursor. [`Direction::Older`]
 /// pages newest first, [`Direction::Newer`] oldest first; the cursor row
 /// itself is never included. Pass the previous page's `next` to continue.
 /// `limit` is capped at [`MAX_PAGE_LIMIT`](crate::repo::MAX_PAGE_LIMIT); 0
@@ -537,6 +615,7 @@ pub fn page(
                 session.name,
                 chat,
                 cursor.ts,
+                cursor.ord,
                 cursor.pk.get(),
                 fetch
             ],
@@ -554,18 +633,16 @@ pub fn page(
                 session.name,
                 chat,
                 cursor.ts,
+                cursor.ord,
                 cursor.pk.get(),
                 fetch
             ],
         )?,
     };
-    Ok(into_page(rows, limit, |message| MessageCursor {
-        ts: message.message.ts,
-        pk: message.pk,
-    }))
+    Ok(into_page(rows, limit, StoredMessage::cursor))
 }
 
-/// The chat's messages before `before`, by `(ts, pk)`, or all of them with
+/// The chat's messages before `before`, by `(ts, ord, pk)`, or all of them with
 /// `None`, newest first (spec M3-06, R6): the newest `limit` of them, and
 /// then the others sent in the same second as the oldest of those. So a page
 /// ends in the middle of a second only when it would hold more than
@@ -588,7 +665,9 @@ pub fn older_than(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let (ts, pk) = before.map_or((i64::MAX, i64::MAX), |cursor| (cursor.ts, cursor.pk.get()));
+    let (ts, ord, pk) = before.map_or((i64::MAX, i64::MAX, i64::MAX), |cursor| {
+        (cursor.ts, cursor.ord, cursor.pk.get())
+    });
     query(
         conn,
         OLDER_THAN,
@@ -597,6 +676,7 @@ pub fn older_than(
             session.name,
             chat_id.to_string(),
             ts,
+            ord,
             pk,
             i64::try_from(limit).unwrap_or(i64::MAX),
             i64::try_from(MAX_PAGE_LIMIT).unwrap_or(i64::MAX),
@@ -651,7 +731,7 @@ pub fn ts_bounds(
     Ok(oldest.zip(newest))
 }
 
-/// The chat's oldest stored message by `(ts, pk)`, the order
+/// The chat's oldest stored message by `(ts, ord, pk)`, the order
 /// [`older_than`] pages in: a page whose last row is this one has every
 /// stored message before it (spec M3-06b, R2). `None` when it has none.
 ///
@@ -666,7 +746,8 @@ pub fn oldest(
     end(conn, OLDEST, session, chat_id)
 }
 
-/// The `(ts, pk)` that `sql`, [`OLDEST`] or [`NEWEST`], finds in the chat.
+/// The `(ts, ord, pk)` that `sql`, [`OLDEST`] or [`NEWEST`], finds in the
+/// chat.
 fn end(
     conn: &ReadConn<'_>,
     sql: &str,
@@ -682,17 +763,35 @@ fn end(
                 session.name,
                 chat_id.to_string()
             ],
-            |row| {
-                Ok(MessageCursor {
-                    ts: row.get(0)?,
-                    pk: MessagePk::new(row.get(1)?),
-                })
-            },
+            cursor_from_row,
         )
         .optional()?)
 }
 
-/// The chat's newest stored message by `(ts, pk)`: a page whose newest row
+/// A [`MessageCursor`] from a row of `ts, ord, pk`.
+fn cursor_from_row(row: &Row<'_>) -> rusqlite::Result<MessageCursor> {
+    Ok(MessageCursor {
+        ts: row.get(0)?,
+        ord: row.get(1)?,
+        pk: MessagePk::new(row.get(2)?),
+    })
+}
+
+/// Where the message with this row id sorts in its chat. `None` when there
+/// is none.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn cursor_of(conn: &ReadConn<'_>, pk: MessagePk) -> Result<Option<MessageCursor>, StoreError> {
+    Ok(conn
+        .inner
+        .prepare_cached(CURSOR_OF)?
+        .query_row([pk.get()], cursor_from_row)
+        .optional()?)
+}
+
+/// The chat's newest stored message by `(ts, ord, pk)`: a page whose newest row
 /// is this one has every stored message after it. `None` when it has none.
 ///
 /// # Errors
@@ -707,7 +806,7 @@ pub fn newest(
 }
 
 /// The chat's first stored message sent at or after `ts` (Unix seconds),
-/// by `(ts, pk)` (spec M3-08, R5). `None` when none is.
+/// by `(ts, ord, pk)` (spec M3-08, R5). `None` when none is.
 ///
 /// # Errors
 ///
@@ -747,7 +846,7 @@ pub struct Around {
 }
 
 /// Up to `radius` of the chat's stored messages on each side of `at`, by
-/// `(ts, pk)`, without `at` itself (spec M3-08, R4). `radius` is capped at
+/// `(ts, ord, pk)`, without `at` itself (spec M3-08, R4). `radius` is capped at
 /// [`MAX_PAGE_LIMIT`] a side.
 ///
 /// # Errors
@@ -815,6 +914,7 @@ struct RawMessage {
     source: Option<String>,
     extra_json: Option<String>,
     raw_json: Option<String>,
+    ord: i64,
 }
 
 impl RawMessage {
@@ -840,12 +940,14 @@ impl RawMessage {
             source: row.get(17)?,
             extra_json: row.get(18)?,
             raw_json: row.get(19)?,
+            ord: row.get(20)?,
         })
     }
 
     fn decode(self) -> Result<StoredMessage, StoreError> {
         Ok(StoredMessage {
             pk: MessagePk(self.pk),
+            ord: self.ord,
             message: Message {
                 session: SessionKey {
                     server: self
@@ -921,13 +1023,6 @@ mod tests {
         }
     }
 
-    fn cursor_of(message: &StoredMessage) -> MessageCursor {
-        MessageCursor {
-            ts: message.message.ts,
-            pk: message.pk,
-        }
-    }
-
     /// Checks a walk covers `total` messages once each, strictly in its
     /// direction's order.
     fn assert_walk(walked: &[StoredMessage], total: usize, direction: Direction) {
@@ -935,10 +1030,10 @@ mod tests {
         let pks: HashSet<MessagePk> = walked.iter().map(|m| m.pk).collect();
         assert_eq!(pks.len(), total, "{direction:?}: no duplicates");
         let ordered = walked.windows(2).all(|w| match direction {
-            Direction::Older => cursor_of(&w[0]) > cursor_of(&w[1]),
-            Direction::Newer => cursor_of(&w[0]) < cursor_of(&w[1]),
+            Direction::Older => w[0].cursor() > w[1].cursor(),
+            Direction::Newer => w[0].cursor() < w[1].cursor(),
         });
-        assert!(ordered, "{direction:?}: strict (ts, pk) order");
+        assert!(ordered, "{direction:?}: strict (ts, ord, pk) order");
     }
 
     /// Inserts one message per timestamp, in the order given, in one
@@ -950,6 +1045,121 @@ mod tests {
             upsert(&WriteConn::new(conn), &message).expect("inserts");
         }
         conn.execute_batch("COMMIT").expect("commits");
+    }
+
+    /// Stores `bare` at `ts` in `chat`, at `place`. Returns where it sorts.
+    fn place(
+        conn: &Connection,
+        key: &SessionKey,
+        chat: &ChatId,
+        bare: &str,
+        ts: i64,
+        place: Place,
+    ) -> MessageCursor {
+        let message = support::message(key, chat, bare, ts);
+        upsert_at(&WriteConn::new(conn), &message, place).expect("stores")
+    }
+
+    /// The bare ids of the chat's messages, newest first, by page.
+    fn bares_newest_first(conn: &Connection, key: &SessionKey, chat: &ChatId) -> Vec<String> {
+        walk(conn, key, chat, Direction::Older, 3)
+            .into_iter()
+            .map(|row| row.message.id.bare().to_owned())
+            .collect()
+    }
+
+    /// Spec M3-06e, R1, R3: a row stored [`Place::Above`] sorts over every
+    /// row of its chat's second, newest last, as before; one stored
+    /// [`Place::Below`] sorts under every row of its second stored before
+    /// it, so rows stored below one after another keep their order, newest
+    /// first. Other seconds and other chats don't change where a row goes.
+    /// Every page, older and newer, and every lookup sorts that way.
+    #[test]
+    fn a_row_stored_below_sorts_under_every_row_of_its_second_stored_before_it() {
+        let dir = TempDir::new("msg-below");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("22222222222");
+        let other = support::chat_id("33333333333");
+        let read = ReadConn::new(&conn);
+        place(&conn, &key, &chat, "A", 50, Place::Above);
+        place(&conn, &key, &chat, "B", 50, Place::Above);
+        place(&conn, &key, &other, "O", 50, Place::Below);
+        let x = place(&conn, &key, &chat, "X", 50, Place::Below);
+        place(&conn, &key, &chat, "Y", 50, Place::Below);
+        place(&conn, &key, &chat, "OLD", 49, Place::Below);
+        place(&conn, &key, &chat, "Z", 50, Place::Above);
+        place(&conn, &key, &chat, "NEW", 51, Place::Above);
+        let y = place(&conn, &key, &chat, "Y", 50, Place::Above);
+
+        assert_eq!((x.ord, y.ord), (-1, -2), "one under the lowest");
+        let order = ["NEW", "Z", "B", "A", "X", "Y", "OLD"];
+        assert_eq!(bares_newest_first(&conn, &key, &chat), order);
+        let mut oldest_first: Vec<String> = walk(&conn, &key, &chat, Direction::Newer, 2)
+            .into_iter()
+            .map(|row| row.message.id.bare().to_owned())
+            .collect();
+        oldest_first.reverse();
+        assert_eq!(oldest_first, order);
+        let mut back = Vec::new();
+        let mut before = None;
+        loop {
+            let rows = older_than(&read, &key, &chat, before, 1).expect("pages");
+            let Some(last) = rows.last() else { break };
+            before = Some(last.cursor());
+            back.extend(rows.iter().map(|row| row.message.id.bare().to_owned()));
+        }
+        assert_eq!(back, order);
+        let bare_of = |cursor: Option<MessageCursor>| {
+            let pk = cursor.expect("a row").pk;
+            get_by_pk(&read, pk)
+                .expect("reads")
+                .message
+                .id
+                .bare()
+                .to_owned()
+        };
+        assert_eq!(bare_of(oldest(&read, &key, &chat).expect("reads")), "OLD");
+        assert_eq!(bare_of(newest(&read, &key, &chat).expect("reads")), "NEW");
+        let first_of_50 = at_or_after(&read, &key, &chat, 50).expect("reads");
+        assert_eq!(
+            first_of_50.map(|row| row.message.id.bare().to_owned()),
+            Some("Y".to_owned())
+        );
+        let around = around(&read, &key, &chat, x, 1).expect("reads");
+        let side = |rows: &[StoredMessage]| -> Vec<String> {
+            rows.iter()
+                .map(|row| row.message.id.bare().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            (side(&around.older), side(&around.newer)),
+            (vec!["Y".to_owned()], vec!["A".to_owned()])
+        );
+        assert!(around.more_older && around.more_newer);
+    }
+
+    /// Spec M3-06e: a stored row keeps where it sorts when it is written
+    /// again, at either place; [`cursor_of`] tells where a row sorts, and
+    /// nothing for a row that isn't stored.
+    #[test]
+    fn a_stored_row_keeps_its_place() {
+        let dir = TempDir::new("msg-keeps-place");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("22222222222");
+        let read = ReadConn::new(&conn);
+        let a = place(&conn, &key, &chat, "A", 50, Place::Above);
+        let x = place(&conn, &key, &chat, "X", 50, Place::Below);
+
+        assert_eq!(place(&conn, &key, &chat, "A", 50, Place::Below), a);
+        assert_eq!(place(&conn, &key, &chat, "X", 50, Place::Above), x);
+        assert_eq!(cursor_of(&read, a.pk).expect("reads"), Some(a));
+        assert_eq!(cursor_of(&read, x.pk).expect("reads"), Some(x));
+        let row = get_by_pk(&read, x.pk).expect("reads");
+        assert_eq!((row.ord, row.cursor()), (-1, x));
+        let missing = MessagePk::new(x.pk.get() + 100);
+        assert_eq!(cursor_of(&read, missing).expect("reads"), None);
     }
 
     /// Spec M3-06, R6: a history page has the newest `limit` messages before
@@ -975,7 +1185,7 @@ mod tests {
             older_than(&ReadConn::new(&conn), &key, &chat, before, limit).expect("reads")
         };
         let times = |page: &[StoredMessage]| page.iter().map(|m| m.message.ts).collect::<Vec<_>>();
-        let after = |page: &[StoredMessage]| page.last().map(cursor_of);
+        let after = |page: &[StoredMessage]| page.last().map(StoredMessage::cursor);
 
         let first = read(None, 3);
         assert_eq!(times(&first), [40, 30, 30, 30, 30, 30], "second 30 whole");
@@ -992,15 +1202,15 @@ mod tests {
         );
         let in_order = newest_first
             .windows(2)
-            .all(|pair| cursor_of(&pair[0]) > cursor_of(&pair[1]));
-        assert!(in_order, "newest first by (ts, pk)");
+            .all(|pair| pair[0].cursor() > pair[1].cursor());
+        assert!(in_order, "newest first by (ts, ord, pk)");
 
         let mut walked = Vec::new();
         let mut before = None;
         loop {
             let page = read(before, 2);
             let Some(last) = page.last() else { break };
-            before = Some(cursor_of(last));
+            before = Some(last.cursor());
             walked.extend(page);
         }
         assert_walk(&walked, 10, Direction::Older);
@@ -1026,7 +1236,7 @@ mod tests {
         let first = read(None, 10);
         assert_eq!(first.len(), MAX_PAGE_LIMIT, "capped");
         assert_eq!((count(&first, 60), count(&first, 50)), (3, 497));
-        let second = read(first.last().map(cursor_of), 10);
+        let second = read(first.last().map(StoredMessage::cursor), 10);
         assert_eq!(second.len(), 103, "the rest of second 50");
         assert_eq!(count(&second, 50), 103);
         assert_eq!(
@@ -1041,7 +1251,7 @@ mod tests {
             let page = read(before, 10);
             assert!(page.len() <= MAX_PAGE_LIMIT, "{}", page.len());
             let Some(last) = page.last() else { break };
-            before = Some(cursor_of(last));
+            before = Some(last.cursor());
             walked.extend(page);
         }
         assert_walk(&walked, times.len(), Direction::Older);
@@ -1101,7 +1311,7 @@ mod tests {
         loop {
             let page = older_than(&read, &key, &chat, before, 100).expect("reads");
             let Some(row) = page.last() else { break };
-            last = Some(cursor_of(row));
+            last = Some(row.cursor());
             before = last;
         }
         assert_eq!(last.map(|cursor| cursor.ts), Some(10));
@@ -1125,13 +1335,13 @@ mod tests {
         insert_all(&conn, &key, &chat, &times);
         let last = walk(&conn, &key, &chat, Direction::Newer, 7)
             .last()
-            .map(cursor_of);
+            .map(StoredMessage::cursor);
         assert_eq!(last.map(|cursor| cursor.ts), Some(50));
         assert_eq!(newest(&read, &key, &chat).expect("reads"), last);
     }
 
     /// Spec M3-08, R5: the first message of one chat at or after a time, by
-    /// `(ts, pk)`. Nothing after the newest.
+    /// `(ts, ord, pk)`. Nothing after the newest.
     #[test]
     fn at_or_after_is_the_first_message_from_a_time() {
         let dir = TempDir::new("msg-at-or-after");
@@ -1183,14 +1393,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let read = |n: usize, radius| {
-            around(
-                &ReadConn::new(&conn),
-                &key,
-                &chat,
-                cursor_of(&all[n]),
-                radius,
-            )
-            .expect("reads")
+            around(&ReadConn::new(&conn), &key, &chat, all[n].cursor(), radius).expect("reads")
         };
 
         let middle = read(6, 2);
@@ -1251,6 +1454,7 @@ mod tests {
             get(&ReadConn::new(&conn), &key, &message.id).expect("reads"),
             Some(StoredMessage {
                 pk,
+                ord: 0,
                 message: message.clone()
             })
         );
@@ -1275,6 +1479,7 @@ mod tests {
             get(&ReadConn::new(&conn), &key, &message.id).expect("reads"),
             Some(StoredMessage {
                 pk,
+                ord: 0,
                 message: edited
             })
         );
@@ -1314,6 +1519,7 @@ mod tests {
             get(&ReadConn::new(&conn), &key, &message.id).expect("reads"),
             Some(StoredMessage {
                 pk,
+                ord: 0,
                 message: expected
             })
         );
@@ -1342,6 +1548,7 @@ mod tests {
             get(&ReadConn::new(&conn), &key, &message.id).expect("reads"),
             Some(StoredMessage {
                 pk,
+                ord: 0,
                 message: linked
             })
         );
@@ -1376,6 +1583,7 @@ mod tests {
             get(&ReadConn::new(&conn), &key, &from_ws.id).expect("reads"),
             Some(StoredMessage {
                 pk,
+                ord: 0,
                 message: Message {
                     temp_id: Some("tmp-1".to_owned()),
                     ..from_ws
@@ -1633,6 +1841,7 @@ mod tests {
                     get(&ReadConn::new(&conn), &key, &message.id).expect("reads"),
                     Some(StoredMessage {
                         pk,
+                        ord: 0,
                         message: Message {
                             ack: Some(merged),
                             ..message
@@ -1650,7 +1859,7 @@ mod tests {
     }
 
     /// AC6: 1 000 messages, about 7 per timestamp, inserted out of order.
-    /// Paging both ways visits each once, in strict `(ts, pk)` order.
+    /// Paging both ways visits each once, in strict `(ts, ord, pk)` order.
     #[test]
     fn messages_page_over_1000_shared_timestamps_has_no_gaps_or_duplicates() {
         let dir = TempDir::new("message-1000");
@@ -1679,7 +1888,7 @@ mod tests {
         let times: Vec<i64> = (0..120_i64).map(|n| (n * 47) % 120 / 5).collect();
         insert_all(&conn, &key, &chat, &times);
         let all = walk(&conn, &key, &chat, Direction::Newer, 500);
-        let middle = cursor_of(&all[60]);
+        let middle = all[60].cursor();
 
         let older = page(
             &ReadConn::new(&conn),
@@ -1770,10 +1979,10 @@ mod tests {
     fn message_queries_use_their_indexes() {
         // Pinned word for word (the SQLite build is bundled, so the text is
         // the same on every OS). The cursor pages must show the cursor as
-        // an index constraint (`ts<?`, `ts>?`): a deep page then seeks to
-        // the cursor instead of scanning every newer row. Nothing sorts in
-        // a TEMP B-TREE.
-        const CHAT: &str = "SEARCH messages USING INDEX messages_by_chat_ts \
+        // an index constraint (`(ts,ord)<(?,?)`, `(ts,ord)>(?,?)`): a deep
+        // page then seeks to the cursor instead of scanning every newer row.
+        // Nothing sorts in a TEMP B-TREE.
+        const CHAT: &str = "SEARCH messages USING INDEX messages_by_chat_order \
                             (server_id=? AND session=? AND chat_id=?";
         let dir = TempDir::new("message-plans");
         let conn = support::migrated_conn(&dir);
@@ -1791,24 +2000,24 @@ mod tests {
                     .to_owned(),
             ),
             (PAGE_OLDER_FIRST, format!("{CHAT})")),
-            (PAGE_OLDER_AFTER, format!("{CHAT} AND ts<?)")),
+            (PAGE_OLDER_AFTER, format!("{CHAT} AND (ts,ord)<(?,?))")),
             (PAGE_NEWER_FIRST, format!("{CHAT})")),
-            (PAGE_NEWER_AFTER, format!("{CHAT} AND ts>?)")),
+            (PAGE_NEWER_AFTER, format!("{CHAT} AND (ts,ord)>(?,?))")),
             (
                 COUNT_AT,
-                "SEARCH messages USING COVERING INDEX messages_by_chat_ts \
+                "SEARCH messages USING COVERING INDEX messages_by_chat_order \
                  (server_id=? AND session=? AND chat_id=? AND ts=?)"
                     .to_owned(),
             ),
             (
                 OLDEST,
-                "SEARCH messages USING COVERING INDEX messages_by_chat_ts \
+                "SEARCH messages USING COVERING INDEX messages_by_chat_order \
                  (server_id=? AND session=? AND chat_id=?)"
                     .to_owned(),
             ),
             (
                 NEWEST,
-                "SEARCH messages USING COVERING INDEX messages_by_chat_ts \
+                "SEARCH messages USING COVERING INDEX messages_by_chat_order \
                  (server_id=? AND session=? AND chat_id=?)"
                     .to_owned(),
             ),
@@ -1817,17 +2026,31 @@ mod tests {
             (
                 OLDER_THAN,
                 format!(
-                    "{CHAT} AND ts>? AND ts<?)\n\
+                    "{CHAT} AND ts>? AND (ts,ord)<(?,?))\n\
                      SCALAR SUBQUERY 2\n\
                      CO-ROUTINE (subquery-1)\n\
-                     SEARCH messages USING COVERING INDEX messages_by_chat_ts \
-                     (server_id=? AND session=? AND chat_id=? AND ts<?)\n\
+                     SEARCH messages USING COVERING INDEX messages_by_chat_order \
+                     (server_id=? AND session=? AND chat_id=? AND (ts,ord)<(?,?))\n\
                      SEARCH (subquery-1)"
                 ),
             ),
         ] {
             assert_eq!(support::query_plan(&conn, sql), expected);
         }
+        // Spec M3-06e: a row stored below reads its second's lowest `ord`
+        // from the index, without scanning the second. The steps after it
+        // look up the child rows of a message by its pk, for their foreign
+        // keys, as an upsert's update does.
+        assert_eq!(
+            support::query_plan(&conn, UPSERT_BELOW),
+            "SCALAR SUBQUERY 1\n\
+             SEARCH messages USING COVERING INDEX messages_by_chat_order \
+             (server_id=? AND session=? AND chat_id=? AND ts=?)\n\
+             SEARCH uncounted_messages USING INTEGER PRIMARY KEY (rowid=?)\n\
+             SEARCH message_search USING INTEGER PRIMARY KEY (rowid=?)\n\
+             SEARCH receipts USING COVERING INDEX sqlite_autoindex_receipts_1 (message_pk=?)\n\
+             SEARCH reactions USING COVERING INDEX sqlite_autoindex_reactions_1 (message_pk=?)"
+        );
     }
 
     proptest! {

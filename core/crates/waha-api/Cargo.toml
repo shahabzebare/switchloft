@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 waha-types.workspace = true
 backon.workspace = true
+# files: the chunks of a media file's body (spec M3-12).
+bytes.workspace = true
 # rustls only (aws-lc-rs provider, OS trust store); never native-tls (spec M1-03, R1).
 reqwest = { workspace = true, features = ["rustls"] }
 rustls.workspace = true
@@ -24,6 +26,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
+# `net` and `io-util`: raw socket servers for the file and media timeouts,
+# on a paused clock (spec M3-12).
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time", "test-util"] }
 tracing-subscriber.workspace = true
 wiremock.workspace = true

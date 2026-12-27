@@ -135,6 +135,13 @@ void main() {
     final ar = arbs['ar']!;
     for (final key in _messages(template)) {
       if (untranslated.contains(key)) continue;
+      // A pattern with no words, such as "{sender}: {text}" (spec M3-09,
+      // R4), has only its order and separator to translate.
+      final words = (template[key]! as String).replaceAll(
+        RegExp(r'\{\w+\}'),
+        '',
+      );
+      if (!words.contains(RegExp('[A-Za-z]'))) continue;
       var text = (ar[key] as String?) ?? '';
       text = text.replaceAll(RegExp(r'\{\w+\}'), '');
       text = text.replaceAll(RegExp(r'\{\w+, (plural|select),'), '');
