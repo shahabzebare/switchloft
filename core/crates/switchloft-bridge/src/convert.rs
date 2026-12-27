@@ -618,9 +618,10 @@ fn chat_changes(chats: Vec<core::StoredChat>) -> Vec<UiEvent> {
 
 /// One `MessagesChanged` for each chat of `messages` that the inbox can
 /// list, in the order each chat first comes, with its messages' row ids in
-/// theirs, each once. Past [`MAX_TOLD_MESSAGES`](crate::coalesce::MAX_TOLD_MESSAGES) row ids a chat's list is
-/// empty: Dart reads again what it shows. Nothing of the messages
-/// themselves goes with it.
+/// theirs, each once. Past
+/// [`MAX_TOLD_MESSAGES`](crate::coalesce::MAX_TOLD_MESSAGES) row ids a
+/// chat's list is empty: Dart reads again what it shows. Nothing of the
+/// messages themselves goes with it.
 fn message_changes(messages: Vec<core::StoredMessage>) -> Vec<UiEvent> {
     let mut chats: Vec<(core::ChatRef, Vec<i64>)> = Vec::new();
     let mut places: HashMap<core::ChatRef, usize> = HashMap::new();
@@ -633,10 +634,15 @@ fn message_changes(messages: Vec<core::StoredMessage>) -> Vec<UiEvent> {
             session: message.session,
             chat_id: message.chat_id,
         };
-        let place = *places.entry(chat.clone()).or_insert_with(|| {
-            chats.push((chat, Vec::new()));
-            chats.len() - 1
-        });
+        // Only a chat's first message clones its id.
+        let place = match places.get(&chat) {
+            Some(&place) => place,
+            None => {
+                places.insert(chat.clone(), chats.len());
+                chats.push((chat, Vec::new()));
+                chats.len() - 1
+            }
+        };
         if let Some((_, pks)) = chats.get_mut(place) {
             pks.push(pk.get());
         }

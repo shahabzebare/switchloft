@@ -65,8 +65,8 @@ pub(crate) const MAX_TOLD_MESSAGES: usize = 500;
 /// they first come; none, meaning "every message", past
 /// [`MAX_TOLD_MESSAGES`].
 pub(crate) fn told_messages(pks: Vec<i64>) -> Vec<i64> {
-    let mut seen = HashSet::new();
-    let mut told = Vec::new();
+    let mut seen = HashSet::with_capacity(pks.len());
+    let mut told = Vec::with_capacity(pks.len().min(MAX_TOLD_MESSAGES));
     for pk in pks {
         if seen.insert(pk) {
             if told.len() == MAX_TOLD_MESSAGES {
@@ -331,8 +331,9 @@ impl Pending {
 
 /// Puts a newer event about the same thing over the one that waits, or into
 /// it: a status into its whole session, and a chat's changed messages into
-/// those that wait. Drops a status of a session that is gone. Returns the event instead when it has to come after the one that
-/// waits: a session or a chat that is back after its removal.
+/// those that wait. Drops a status of a session that is gone. Returns the
+/// event instead when it has to come after the one that waits: a session or
+/// a chat that is back after its removal.
 #[must_use = "an event it returns goes after the one that waits"]
 fn merge(before: &mut UiEvent, event: UiEvent) -> Option<UiEvent> {
     match (before, event) {

@@ -758,12 +758,12 @@ impl Inbox {
         self.page(chat, rows, cursor).await
     }
 
-    /// The messages of `pks` that are stored in `chat`, each as [`Self::messages`]
-    /// builds it, in the chat's order, oldest first, each once (spec M3-10,
-    /// R10): for a thread that reads again only the messages that changed. A
-    /// row id of another chat, or of no message, is left out. The store
-    /// only, in one read. At most [`MAX_MESSAGE_ROWS`] row ids, counted
-    /// before anything is read.
+    /// The messages of `pks` that are stored in `chat`, each as
+    /// [`Self::messages`] builds it, in the chat's order, oldest first, each
+    /// once (spec M3-10, R10): for a thread that reads again only the
+    /// messages that changed. A row id of another chat, or of no message, is
+    /// left out. The store only, in one read. At most [`MAX_MESSAGE_ROWS`]
+    /// row ids, counted before anything is read.
     pub(crate) async fn message_rows(
         &self,
         chat: ChatRef,
@@ -775,10 +775,11 @@ impl Inbox {
         if pks.is_empty() {
             return Ok(Vec::new());
         }
-        let chat = self.canonical(chat).await?;
         let media = self.media.clone();
         let rows = self.changes.store.read(move |conn| {
             let ChatRef { session, chat_id } = chat;
+            // By the id the store keeps the chat under, in the same read.
+            let chat_id = aliases::canonical(conn, &session, &chat_id)?;
             let stored = messages::of_chat(conn, &session, &chat_id, &pks)?;
             let mut names = Names::new(conn, &media);
             stored

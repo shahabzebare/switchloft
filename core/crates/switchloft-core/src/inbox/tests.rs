@@ -2131,9 +2131,27 @@ async fn message_rows_are_what_messages_returns_for_the_asked_messages() {
 async fn message_rows_reads_at_most_200_messages() {
     let h = Harness::start(Seed::Builtin).await;
     h.store_history(&texts(CHAT, "M", 3, START_S - 100)).await;
-    let asked = |count: i64| -> Vec<MessagePk> { (1..=count).map(MessagePk::new).collect() };
+    let mut stored = Vec::new();
+    for n in 0..3 {
+        stored.push(h.stored(&format!("false_{CHAT}_M{n:04}")).await.pk);
+    }
+    // The stored ones, and made-up row ids of no message after them.
+    let asked = |count: i64| -> Vec<MessagePk> {
+        let made_up = (1..).map(|n| MessagePk::new(10_000_000 + n));
+        stored
+            .iter()
+            .copied()
+            .chain(made_up)
+            .take(count as usize)
+            .collect()
+    };
     let at_most = h.inbox.message_rows(h.chat(CHAT), asked(200)).await;
-    assert_eq!(at_most.expect("200 is allowed").len(), 3);
+    let read: Vec<MessagePk> = at_most
+        .expect("200 is allowed")
+        .iter()
+        .map(|row| row.pk)
+        .collect();
+    assert_eq!(read, stored);
     let more = h.inbox.message_rows(h.chat(CHAT), asked(201)).await;
     assert!(matches!(more, Err(InboxError::TooManyMessages)), "{more:?}");
 }

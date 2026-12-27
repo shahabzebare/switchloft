@@ -1221,7 +1221,10 @@ async fn synced_messages_are_told_and_message_rows_reads_them() {
         session: session.name.clone(),
         chat_id: ENGLISH_CHAT.to_owned(),
     };
-    let of_chat = |event: &UiEvent| matches!(event, UiEvent::MessagesChanged { chat: told, pks } if *told == chat && !pks.is_empty());
+    let of_chat = |event: &UiEvent| match event {
+        UiEvent::MessagesChanged { chat: told, pks } => *told == chat && !pks.is_empty(),
+        _ => false,
+    };
     let told = stream.until("the chat's messages", of_chat).await;
     let mut pks: Vec<i64> = told
         .iter()
