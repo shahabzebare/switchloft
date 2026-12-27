@@ -292,6 +292,55 @@ void main() {
       expect(container.pks.last, message.pk);
     });
 
+    test('a message told of that is stored inside the shown range, as by a '
+        'gap-fill, is read and goes where it sorts (review L1)', () async {
+      final container = await _start(core);
+      final late = fakeMessage(
+        pk: 5000,
+        ts: history[369].ts,
+        body: 'late',
+        chatId: _chat.chatId,
+      );
+      core.history[_chat]!.insert(370, late);
+      core.push([
+        fakeMessagesChanged(_chat, [5000]),
+      ]);
+      await pumpEventQueue();
+      final at = container.pks.indexOf(5000);
+      expect(at, isNonNegative);
+      expect(container.pks[at - 1], 370);
+      expect(container.pks[at + 1], 371);
+    });
+
+    test('an empty list pages the shown range again from its cursor: a '
+        'message stored inside it, which nobody told, goes where it sorts '
+        '(review L1)', () async {
+      final container = await _start(core);
+      await container.controller.loadOlder();
+      final cursor = container.thread.window.olderCursor;
+      // A merge filed another chat's message into this one.
+      final merged = fakeMessage(
+        pk: 5001,
+        ts: history[319].ts,
+        body: 'merged',
+        chatId: _chat.chatId,
+      );
+      core.history[_chat]!.insert(320, merged);
+      core.messagesCalls.clear();
+      core.push([fakeMessagesChanged(_chat, const [])]);
+      await pumpEventQueue();
+      expect(
+        core.messagesCalls.any(
+          (call) => call.dir == Direction.newer && call.cursor == cursor,
+        ),
+        isTrue,
+      );
+      final at = container.pks.indexOf(5001);
+      expect(at, isNonNegative);
+      expect(container.pks[at - 1], 320);
+      expect(container.pks[at + 1], 321);
+    });
+
     test('a newer answer wins over an older one', () async {
       final container = await _start(core);
       core.history[_chat]![389] = fakeMessage(
