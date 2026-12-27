@@ -426,6 +426,22 @@ async fn while_idle_each_read_heard_on_its_own_gets_its_own_offline() {
     );
 }
 
+/// R3: what the policy hears before it wakes is merged. Two requests of one
+/// session heard together while the app is not in use get one offline.
+#[tokio::test(start_paused = true)]
+async fn while_idle_two_reads_heard_before_the_policy_wakes_get_one_offline() {
+    let harness = Harness::new().await;
+    let [first, _] = &harness.mocks;
+    harness.go_idle().await;
+    let signals = &harness.app.presence().signals;
+    signals.reached(harness.key(0, SESSION));
+    signals.reached(harness.key(0, SESSION));
+    until("the offline after the reads", || calls(first).len() == 2).await;
+    settle(&harness.app).await;
+    advance(&harness.app, Duration::from_secs(1)).await;
+    assert_eq!(calls(first), [offline(SESSION), offline(SESSION)]);
+}
+
 /// R3, R5: while the app is in use (focused, with recent input), a request
 /// that reaches WhatsApp is followed by nothing: the user is there.
 #[tokio::test(start_paused = true)]

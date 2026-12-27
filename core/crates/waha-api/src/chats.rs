@@ -24,8 +24,8 @@ endpoints! {
         .query(&["limit", "offset", "ids", "merge"])
         .response::<Vec<ChatSummary>>();
     // With `downloadMedia=true`, WAHA downloads each file from WhatsApp
-    // before it answers (spec M3-12), so those calls reach WhatsApp (M3-19,
-    // R3).
+    // before it answers (research receiving §5.6, `WAHA_API_DOWNLOAD_MEDIA`),
+    // so those calls reach WhatsApp (M3-19, R3).
     MESSAGES = EndpointSpec::new(Method::GET, "/api/{session}/chats/{chatId}/messages")
         .query(&[
             "limit",
