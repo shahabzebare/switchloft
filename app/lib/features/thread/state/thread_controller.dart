@@ -14,6 +14,11 @@ part 'thread_controller.g.dart';
 /// How long a jump's target stays highlighted (spec M3-10, R4, R5).
 const Duration kJumpHighlight = Duration(seconds: 2);
 
+/// The most messages a thread keeps: [kMessageWindowCap]. Tests set a
+/// smaller one.
+@Riverpod(keepAlive: true)
+int threadWindowCap(Ref ref) => kMessageWindowCap;
+
 /// How a new window is placed when the view lays it out afresh.
 enum ThreadPlacement {
   /// At the bottom: the newest message shows.
@@ -249,7 +254,7 @@ class ThreadController extends _$ThreadController {
   @override
   ThreadState build(ChatRef chat) {
     _repository = ref.watch(threadRepositoryProvider);
-    _window = MessageWindow();
+    _window = MessageWindow(cap: ref.watch(threadWindowCapProvider));
     final dispatcher = ref.watch(uiEventDispatcherProvider);
     final listener = dispatcher.listen(
       UiEventKey(UiEventType.messages, chat),

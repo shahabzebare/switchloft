@@ -1,0 +1,78 @@
+// GENERATED CODE - DO NOT MODIFY BY HAND
+
+part of 'window_focus.dart';
+
+// **************************************************************************
+// RiverpodGenerator
+// **************************************************************************
+
+// GENERATED CODE - DO NOT MODIFY BY HAND
+// ignore_for_file: type=lint, type=warning
+/// What the core is told about the window (spec M3-10, R7).
+
+@ProviderFor(WindowFocus)
+final windowFocusProvider = WindowFocusProvider._();
+
+/// What the core is told about the window (spec M3-10, R7).
+final class WindowFocusProvider
+    extends $NotifierProvider<WindowFocus, ({ChatRef? chat, bool visible})> {
+  /// What the core is told about the window (spec M3-10, R7).
+  WindowFocusProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'windowFocusProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$windowFocusHash();
+
+  @$internal
+  @override
+  WindowFocus create() => WindowFocus();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(({ChatRef? chat, bool visible}) value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<({ChatRef? chat, bool visible})>(
+        value,
+      ),
+    );
+  }
+}
+
+String _$windowFocusHash() => r'4e5d2f5dcfcbbe3c0691bc39f2b59069412b16b5';
+
+/// What the core is told about the window (spec M3-10, R7).
+
+abstract class _$WindowFocus
+    extends $Notifier<({ChatRef? chat, bool visible})> {
+  ({ChatRef? chat, bool visible}) build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref =
+        this.ref
+            as $Ref<
+              ({ChatRef? chat, bool visible}),
+              ({ChatRef? chat, bool visible})
+            >;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<
+                ({ChatRef? chat, bool visible}),
+                ({ChatRef? chat, bool visible})
+              >,
+              ({ChatRef? chat, bool visible}),
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}

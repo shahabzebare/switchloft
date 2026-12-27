@@ -8,6 +8,54 @@ part of 'thread_controller.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
+/// The most messages a thread keeps: [kMessageWindowCap]. Tests set a
+/// smaller one.
+
+@ProviderFor(threadWindowCap)
+final threadWindowCapProvider = ThreadWindowCapProvider._();
+
+/// The most messages a thread keeps: [kMessageWindowCap]. Tests set a
+/// smaller one.
+
+final class ThreadWindowCapProvider extends $FunctionalProvider<int, int, int>
+    with $Provider<int> {
+  /// The most messages a thread keeps: [kMessageWindowCap]. Tests set a
+  /// smaller one.
+  ThreadWindowCapProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'threadWindowCapProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$threadWindowCapHash();
+
+  @$internal
+  @override
+  $ProviderElement<int> $createElement($ProviderPointer pointer) =>
+      $ProviderElement(pointer);
+
+  @override
+  int create(Ref ref) {
+    return threadWindowCap(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(int value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<int>(value),
+    );
+  }
+}
+
+String _$threadWindowCapHash() => r'2f581f1ef8096a2d4b7650106f2b68c2439a67a3';
+
 /// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
 ///
 /// It opens at the newest page, pages older and newer as the view asks
@@ -85,7 +133,7 @@ final class ThreadControllerProvider
   }
 }
 
-String _$threadControllerHash() => r'efc5ed5bed8aa1c81feb8f426119329875926f91';
+String _$threadControllerHash() => r'6d9817d904d1e28201568ae4d09419efcbe0907f';
 
 /// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
 ///
