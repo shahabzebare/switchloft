@@ -1,0 +1,381 @@
+// A chat's thread on a FakeCoreApi (spec M3-10): the newest page, paging
+// both ways (R2), jumps (R4, R5), the core's MessagesChanged (R8, R10),
+// new messages and their count (R6), and the cap (R9).
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:switchloft/core/bridge/core_api.dart';
+import 'package:switchloft/core/bridge/core_providers.dart';
+import 'package:switchloft/core/bridge/fake_core_api.dart';
+import 'package:switchloft/core/bridge/fake_history.dart';
+import 'package:switchloft/features/thread/data/thread_repository.dart';
+import 'package:switchloft/features/thread/state/message_window.dart';
+import 'package:switchloft/features/thread/state/thread_controller.dart';
+
+const _chat = ChatRef(
+  serverId: 'server-1',
+  session: 'default',
+  chatId: '15550000001@c.us',
+);
+
+final _end = DateTime(2026, 12, 20, 18);
+
+/// The thread of [_chat] on [core], once its first page has come.
+Future<ProviderContainer> _start(FakeCoreApi core) async {
+  final container = ProviderContainer(
+    overrides: [coreApiProvider.overrideWithValue(core)],
+  );
+  addTearDown(container.dispose);
+  container.listen(threadControllerProvider(_chat), (_, _) {});
+  await pumpEventQueue();
+  return container;
+}
+
+extension on ProviderContainer {
+  ThreadState get thread => read(threadControllerProvider(_chat));
+  ThreadController get controller =>
+      read(threadControllerProvider(_chat).notifier);
+  List<int> get pks => [for (final m in thread.window.messages) m.pk];
+}
+
+/// A message after the history's newest, as the core would store it.
+MessageDto _newMessage(List<MessageDto> history, {String body = 'new'}) =>
+    fakeMessage(
+      pk: history.last.pk + 1,
+      ts: history.last.ts + 60,
+      body: body,
+      chatId: _chat.chatId,
+    );
+
+MsgRef _ref(MessageDto message) => MsgRef(
+  serverId: _chat.serverId,
+  session: _chat.session,
+  msgId: message.msgId,
+);
+
+void main() {
+  late List<MessageDto> history;
+  late FakeCoreApi core;
+
+  setUp(() {
+    history = fakeHistory(_chat, count: 400, end: _end);
+    core = FakeCoreApi(history: {_chat: history});
+  });
+
+  group('pages (R2)', () {
+    test('opens with the newest page: messages(chat, null, Older, 50), at '
+        'the bottom', () async {
+      final container = await _start(core);
+      expect(core.messagesCalls.single.cursor, isNull);
+      expect(core.messagesCalls.single.dir, Direction.older);
+      expect(core.messagesCalls.single.limit, kThreadPageSize);
+      expect(container.thread.status, const AsyncData<void>(null));
+      expect(container.pks, [for (var pk = 351; pk <= 400; pk++) pk]);
+      expect(container.thread.live, isTrue);
+      expect(container.thread.placement, ThreadPlacement.bottom);
+      expect(container.thread.generation, 1);
+    });
+
+    test(
+      'a first page that fails is the error, and a retry loads it',
+      () async {
+        core.nextError = const BridgeError(code: ErrorCode.store, message: 'x');
+        final container = await _start(core);
+        expect(container.thread.status, isA<AsyncError<void>>());
+        container.controller.retry();
+        await pumpEventQueue();
+        expect(container.thread.status, const AsyncData<void>(null));
+        expect(container.thread.window.length, kThreadPageSize);
+      },
+    );
+
+    test('loadOlder adds the page before, from the older cursor, once at a '
+        'time', () async {
+      final container = await _start(core);
+      final cursor = container.thread.window.olderCursor;
+      final layout = container.thread.layout;
+      unawaited(container.controller.loadOlder());
+      expect(container.thread.loadingOlder, isTrue);
+      await container.controller.loadOlder();
+      await pumpEventQueue();
+      expect(core.messagesCalls, hasLength(2));
+      expect(core.messagesCalls.last.cursor, cursor);
+      expect(container.pks.first, 301);
+      expect(container.thread.loadingOlder, isFalse);
+      expect(
+        container.thread.layout.older.sublist(0, layout.older.length),
+        layout.older,
+        reason: 'the loaded entries keep their indices',
+      );
+    });
+
+    test('loadNewer pages newer after a jump, until the newest', () async {
+      final container = await _start(core);
+      final result = await container.controller.jumpToMessage(
+        _ref(history[300]),
+      );
+      expect(result, JumpResult.jumped);
+      expect(container.thread.live, isFalse);
+      while (!container.thread.live) {
+        await container.controller.loadNewer();
+      }
+      expect(container.pks.last, 400);
+      expect(core.messagesCalls.last.dir, Direction.newer);
+    });
+  });
+
+  group('jumps (R4, R5)', () {
+    test('a jump to a date asks for the first message from local midnight, '
+        'loads 25 on each side of it, and highlights it', () async {
+      final container = await _start(core);
+      final target = history[120];
+      final time = DateTime.fromMillisecondsSinceEpoch(target.ts * 1000);
+      final day = DateTime(time.year, time.month, time.day, 15);
+      final midnight = DateTime(time.year, time.month, time.day);
+      final first = history.firstWhere(
+        (m) => m.ts >= midnight.millisecondsSinceEpoch ~/ 1000,
+      );
+      final hold = core.holdMessageAtOrAfter = Completer<void>();
+      final jump = container.controller.jumpToDate(day);
+      await pumpEventQueue();
+      expect(container.thread.jumping, isTrue, reason: 'R4: the progress');
+      core.holdMessageAtOrAfter = null;
+      hold.complete();
+      expect(await jump, JumpResult.jumped);
+      expect(
+        core.messageAtOrAfterCalls.single.ts,
+        midnight.millisecondsSinceEpoch ~/ 1000,
+      );
+      expect(core.messagesAroundCalls.single.radius, kQuoteRadius);
+      expect(core.messagesAroundCalls.single.msg.msgId, first.msgId);
+      expect(container.thread.jumping, isFalse);
+      expect(container.thread.highlighted, first.pk);
+      expect(container.thread.placement, ThreadPlacement.jump);
+      expect(container.thread.generation, 2);
+      expect(container.thread.layout.newer.first, first.pk);
+    });
+
+    test('a date after the newest message jumps nowhere', () async {
+      final container = await _start(core);
+      final result = await container.controller.jumpToDate(
+        _end.add(const Duration(days: 3)),
+      );
+      expect(result, JumpResult.noneThatNew);
+      expect(container.thread.generation, 1);
+      expect(container.thread.jumping, isFalse);
+    });
+
+    test('a quote of a message that is not stored is NotCached: nothing '
+        'moves', () async {
+      final container = await _start(core);
+      final result = await container.controller.jumpToMessage(
+        const MsgRef(serverId: 'server-1', session: 'default', msgId: 'gone'),
+      );
+      expect(result, JumpResult.notCached);
+      expect(container.thread.generation, 1);
+      expect(container.pks.last, 400);
+    });
+
+    test('showLatest goes back to the newest page, at the bottom', () async {
+      final container = await _start(core);
+      await container.controller.jumpToMessage(_ref(history[10]));
+      await container.controller.showLatest();
+      expect(container.thread.live, isTrue);
+      expect(container.thread.placement, ThreadPlacement.bottom);
+      expect(container.pks.last, 400);
+      expect(container.thread.generation, 3);
+    });
+  });
+
+  group("the core's MessagesChanged (R8, R10)", () {
+    test('a changed message that shows is read with messageRows and '
+        'replaced in place: the layout stays', () async {
+      final container = await _start(core);
+      final layout = container.thread.layout;
+      final edited = fakeMessage(
+        pk: 390,
+        ts: history[389].ts,
+        body: 'edited',
+        chatId: _chat.chatId,
+      );
+      core.history[_chat]![389] = edited;
+      core.push([
+        fakeMessagesChanged(_chat, [390]),
+      ]);
+      await pumpEventQueue();
+      expect(core.messageRowsCalls.single.pks, [390]);
+      expect(container.thread.window.message(390)?.body, 'edited');
+      expect(container.thread.layout, same(layout));
+    });
+
+    test('another chat\'s changes are not read', () async {
+      await _start(core);
+      core.push([
+        fakeMessagesChanged(
+          const ChatRef(
+            serverId: 'server-1',
+            session: 'default',
+            chatId: '15550000002@c.us',
+          ),
+          [1],
+        ),
+      ]);
+      await pumpEventQueue();
+      expect(core.messageRowsCalls, isEmpty);
+    });
+
+    test(
+      'a new message goes at the bottom while the newest page is loaded',
+      () async {
+        final container = await _start(core);
+        final message = _newMessage(history);
+        core.history[_chat]!.add(message);
+        core.push([
+          fakeMessagesChanged(_chat, [message.pk]),
+        ]);
+        await pumpEventQueue();
+        expect(container.pks.last, message.pk);
+        expect(container.thread.layout.newer.last, message.pk);
+        expect(container.thread.liveVersion, 1);
+        expect(container.thread.newCount, 0, reason: 'at the bottom');
+      },
+    );
+
+    test('new messages while the user reads older ones count for the '
+        'button (R6), until the bottom shows', () async {
+      final container = await _start(core);
+      final shown = history[360].pk;
+      container.controller.viewportChanged(
+        ThreadViewport(
+          firstVisible: shown,
+          lastVisible: shown + 5,
+          atBottom: false,
+        ),
+      );
+      for (var i = 0; i < 5; i++) {
+        final message = _newMessage(core.history[_chat]!);
+        core.history[_chat]!.add(message);
+        core.push([
+          fakeMessagesChanged(_chat, [message.pk]),
+        ]);
+        await pumpEventQueue();
+      }
+      expect(container.thread.newCount, 5);
+      container.controller.viewportChanged(
+        const ThreadViewport(
+          firstVisible: 400,
+          lastVisible: 405,
+          atBottom: true,
+        ),
+      );
+      expect(container.thread.newCount, 0);
+    });
+
+    test('an empty list reads every loaded message again, 200 a call, and '
+        'looks for newer ones', () async {
+      final container = await _start(core);
+      for (var i = 0; i < 4; i++) {
+        await container.controller.loadOlder();
+      }
+      expect(container.thread.window.length, 250);
+      final message = _newMessage(history);
+      core.history[_chat]!.add(message);
+      core.push([fakeMessagesChanged(_chat, const [])]);
+      await pumpEventQueue();
+      final read = [for (final call in core.messageRowsCalls) ...call.pks];
+      expect(read.toSet(), {for (var pk = 151; pk <= 400; pk++) pk});
+      expect(
+        core.messageRowsCalls.every((call) => call.pks.length <= 200),
+        isTrue,
+      );
+      expect(container.pks.last, message.pk);
+    });
+
+    test('a newer answer wins over an older one', () async {
+      final container = await _start(core);
+      core.history[_chat]![389] = fakeMessage(
+        pk: 390,
+        ts: history[389].ts,
+        body: 'first',
+        chatId: _chat.chatId,
+      );
+      final hold = core.holdMessageRows = Completer<void>();
+      core.push([
+        fakeMessagesChanged(_chat, [390]),
+      ]);
+      await pumpEventQueue();
+      core.history[_chat]![389] = fakeMessage(
+        pk: 390,
+        ts: history[389].ts,
+        body: 'second',
+        chatId: _chat.chatId,
+      );
+      core.push([
+        fakeMessagesChanged(_chat, [390]),
+      ]);
+      await pumpEventQueue();
+      expect(container.thread.window.message(390)?.body, 'second');
+      hold.complete();
+      await pumpEventQueue();
+      expect(container.thread.window.message(390)?.body, 'second');
+    });
+
+    test('changes that come while the first page is on its way are read '
+        'after it', () async {
+      final hold = core.holdMessages = Completer<void>();
+      final container = ProviderContainer(
+        overrides: [coreApiProvider.overrideWithValue(core)],
+      );
+      addTearDown(container.dispose);
+      container.listen(threadControllerProvider(_chat), (_, _) {});
+      await pumpEventQueue();
+      core.history[_chat]![399] = fakeMessage(
+        pk: 400,
+        ts: history[399].ts,
+        body: 'patched',
+        chatId: _chat.chatId,
+      );
+      core.push([
+        fakeMessagesChanged(_chat, [400]),
+      ]);
+      await pumpEventQueue();
+      core.holdMessages = null;
+      hold.complete();
+      await pumpEventQueue();
+      expect(container.thread.window.message(400)?.body, 'patched');
+    });
+  });
+
+  group('the cap (R9)', () {
+    test('paging older past 600 drops the newest pages, re-anchored on a '
+        'message that shows', () async {
+      history = fakeHistory(_chat, count: 2000, end: _end);
+      core = FakeCoreApi(history: {_chat: history});
+      final container = await _start(core);
+      var reanchors = 0;
+      while (reanchors == 0) {
+        final top = container.thread.window.messages.take(3).toList();
+        container.controller.viewportChanged(
+          ThreadViewport(
+            firstVisible: top.first.pk,
+            lastVisible: top.last.pk,
+            atBottom: false,
+            anchor: (pk: top.last.pk, shift: -50),
+          ),
+        );
+        final before = container.thread.anchorVersion;
+        await container.controller.loadOlder();
+        if (container.thread.anchorVersion > before) reanchors++;
+        expect(
+          container.thread.window.length,
+          lessThanOrEqualTo(kMessageWindowCap),
+        );
+        if (core.messagesCalls.length > 30) break;
+      }
+      expect(reanchors, greaterThan(0));
+      expect(container.thread.anchorShift, -50);
+      expect(container.thread.live, isFalse);
+    });
+  });
+}
