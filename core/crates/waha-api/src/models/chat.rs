@@ -71,6 +71,7 @@ pub struct MessagesQuery {
     /// Whether the server downloads each message's media before it answers.
     /// Always sent, because the server's own default
     /// (`WAHA_API_DOWNLOAD_MEDIA`) is `true` unless its owner changed it.
+    /// With `true`, the request reaches WhatsApp (spec M3-19, R3).
     pub download_media: bool,
 }
 
