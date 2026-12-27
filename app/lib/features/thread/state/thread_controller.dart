@@ -321,6 +321,9 @@ class ThreadController extends _$ThreadController {
   Future<void> _loadOlder(int generation) async {
     state = state.copyWith(loadingOlder: true);
     final since = _clock;
+    // The page goes before this message; if the oldest changes meanwhile (a
+    // trim dropped it), the page no longer joins the window.
+    final from = _window.oldest?.pk;
     _inFlight++;
     try {
       var cursor = _window.olderCursor;
@@ -335,7 +338,7 @@ class ThreadController extends _$ThreadController {
       }
       if (cursor == null || !_isCurrent(generation)) return;
       final page = await _repository.older(chat, cursor);
-      if (!_isCurrent(generation)) return;
+      if (!_isCurrent(generation) || _window.oldest?.pk != from) return;
       _window.addOlder(page);
       if (page.items.isEmpty && page.older != null) _olderStalled = true;
       _changed();
@@ -370,6 +373,8 @@ class ThreadController extends _$ThreadController {
   Future<void> _loadNewer(int generation) async {
     state = state.copyWith(loadingNewer: true);
     final since = _clock;
+    // As in _loadOlder: the page goes after this message, or nowhere.
+    final from = _window.newest?.pk;
     _inFlight++;
     try {
       var cursor = _window.newerCursor;
@@ -381,7 +386,9 @@ class ThreadController extends _$ThreadController {
           _msg(newest),
           radius: 0,
         )).newer;
-        if (cursor == null && _isCurrent(generation)) {
+        if (cursor == null &&
+            _isCurrent(generation) &&
+            _window.newest?.pk == from) {
           // Nothing newer is stored: the window is live again.
           _window.addNewer(const MessagePage(items: []));
           _changed();
@@ -390,7 +397,7 @@ class ThreadController extends _$ThreadController {
       }
       if (cursor == null || !_isCurrent(generation)) return;
       final page = await _repository.newer(chat, cursor);
-      if (!_isCurrent(generation)) return;
+      if (!_isCurrent(generation) || _window.newest?.pk != from) return;
       _window.addNewer(page);
       if (_window.reachedNewest) _remember(_window.newest);
       _changed();
@@ -447,6 +454,8 @@ class ThreadController extends _$ThreadController {
       return await _jumpTo(jump, msg);
     } on BridgeError catch (error) {
       return _jumpFailed(jump, error);
+    } on Object catch (error) {
+      return _jumpBroke(jump, error);
     }
   }
 
@@ -460,6 +469,8 @@ class ThreadController extends _$ThreadController {
       return await _jumpTo(jump, msg);
     } on BridgeError catch (error) {
       return _jumpFailed(jump, error);
+    } on Object catch (error) {
+      return _jumpBroke(jump, error);
     }
   }
 
@@ -491,6 +502,16 @@ class ThreadController extends _$ThreadController {
       setHighlighted: true,
     );
     return JumpResult.jumped;
+  }
+
+  /// A jump failed with something other than the core's error: it ends,
+  /// so paging goes on. Only the error's type is logged: its text can hold
+  /// a message's.
+  JumpResult _jumpBroke(int jump, Object error) {
+    debugPrint('a jump in the thread failed: ${error.runtimeType}');
+    if (!ref.mounted || jump != _jump) return JumpResult.cancelled;
+    state = state.copyWith(jumping: false);
+    return JumpResult.failed;
   }
 
   JumpResult _jumpFailed(int jump, BridgeError error) {
@@ -684,27 +705,54 @@ class ThreadController extends _$ThreadController {
   }
 
   /// Looks for messages after the newest loaded one: a cursor at it, then
-  /// the page after it.
+  /// the page after it. New messages can go at the bottom from their own
+  /// events meanwhile, so the page's messages are placed against the window
+  /// as it is when the page comes: those after its newest go at the end,
+  /// with the page's newer cursor; the others where they sort, or in place
+  /// when they are loaded.
   Future<void> _findNewer(int generation) async {
     final newest = _window.newest;
     if (newest == null) return;
+    final before = _key(newest);
+    _inFlight++;
     try {
       final around = await _repository.around(chat, _msg(newest), radius: 0);
       final cursor = around.newer;
       if (cursor == null || !_isCurrent(generation)) return;
       final page = await _repository.newer(chat, cursor);
       if (!_isCurrent(generation) || !_window.reachedNewest) return;
-      final known = _newestKnown;
+      final now = _window.newest;
+      final last = now == null ? before : _key(now);
       final fresh = [
         for (final m in page.items)
-          if (known == null || _isAfter(m, known)) m,
+          if (!_window.contains(m.pk) && _isAfter(m, before)) m,
       ];
-      _window.addNewer(
-        MessagePage(items: page.items, older: page.older, newer: page.newer),
-      );
-      _arrived(fresh.length, appended: page.items.isNotEmpty);
+      final after = [
+        for (final m in page.items)
+          if (_isAfter(m, last)) m,
+      ];
+      final placed = _window.update(page.items);
+      var inserted = false;
+      for (final m in page.items) {
+        if (!_isAfter(m, last) && _window.insertWithin(m)) inserted = true;
+      }
+      if (after.isNotEmpty || page.newer != null) {
+        _window.addNewer(
+          MessagePage(items: after, older: page.older, newer: page.newer),
+        );
+      }
+      page.items.forEach(_remember);
+      if (after.isNotEmpty || inserted || fresh.isNotEmpty) {
+        _arrived(fresh.length, appended: after.isNotEmpty);
+      } else if (placed) {
+        state = state.copyWith(revision: state.revision + 1);
+      }
+      _trim();
     } on Object catch (error) {
       debugPrint('the thread could not look for new messages: $error');
+    } finally {
+      _inFlight--;
+      _settle();
     }
   }
 

@@ -461,11 +461,15 @@ void main() {
         n1.pk,
         n2.pk,
       ]);
-      final newer = [
-        for (final key in container.thread.layout.newer)
+      // The slivers show them in the same order: the centre sliver from its
+      // far end, then the one below it.
+      final layout = container.thread.layout;
+      final shown = [
+        for (final key in [...layout.older.reversed, ...layout.newer])
           if (!ThreadLayout.isDay(key)) key,
       ];
-      expect(newer, [n1.pk, n2.pk]);
+      expect(shown, container.pks);
+      expect(layout.newer.last, n2.pk);
     });
 
     test('a jump that fails with something other than a BridgeError ends: '
