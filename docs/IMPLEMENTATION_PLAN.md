@@ -165,7 +165,7 @@ switchloft/
 |---|---|---|
 | Bridge | flutter_rust_bridge | 2.13.0 |
 | Async runtime | tokio | 1.54.1 |
-| HTTP | reqwest (rustls) | 0.13.5 |
+| HTTP | reqwest (rustls) · url (media URL rules) · bytes (file chunks) | 0.13.5 · 2.5.9 · 1.12.2 |
 | TLS | rustls (aws-lc-rs provider) · rustls-platform-verifier (OS trust store) | 0.23.46 · 0.7.1 |
 | WebSocket | tokio-tungstenite (`rustls-tls-native-roots`; waha-ws passes its own rustls config) · futures-util (`sink`; also the tests' WebSocket client) | 0.30.0 · 0.3.34 |
 | JSON | serde · serde_json | 1.0.229 · 1.0.154 |
@@ -232,7 +232,7 @@ Crate naming: `waha-*` crates model the WAHA protocol (`waha-types`, `waha-api`,
 | `deleted_sessions` | server_id, name, deleted_at (Unix ms): the sessions a Delete removed (schema v7, M2-03b). While a session's row is here, nothing that comes for it late (an event on the socket or in ingest's window, a page) stores rows, an account or aliases under its name; the check is in the same write. Storing the session again (a status or a list entry that brings it back) deletes the row, and so do removing the server and the app's next start |
 | `chats` | pk, server_id, session, chat_id (canonical), kind, name, avatar_media, last_msg_pk, last_ts, unread, unread_mentions, archived, pinned, muted_until, draft, raw_json, head_newest and head_offset (where a head refresh that stopped before the stored messages goes on, also after a restart; both NULL otherwise; schema v9, M3-06b) |
 | `chat_aliases` | server_id, session, alias_id, chat_id: @lid ↔ @c.us merges |
-| `messages` | pk, server_id, session, chat_id, msg_id (full, unique), short_id, temp_id, from_me, sender_id, ts, kind, body, has_media, media_hash, quoted_msg_id, quoted_body, ack, edited_at, revoked, source, extra_json (poll/location/vcard), raw_json |
+| `messages` | pk, server_id, session, chat_id, msg_id (full, unique), short_id, temp_id, from_me, sender_id, ts, kind, body, has_media, media_hash, quoted_msg_id, quoted_body, ack, edited_at, revoked, source, extra_json (poll/location/vcard), raw_json, ord (schema v11, M3-06e). A chat's messages sort by (ts, ord, pk). A row that the socket, gap-fill, the first sync or a head refresh stores has ord 0, so it sorts newest last in its second; a row that a history page stores goes under every row of its chat's second stored before it, in the page's order (ord below 0), so a cursor inside a second never hides what paging back stores of it |
 | `messages_fts` | FTS5 (external content) over normalized body + sender name, tokenizer `unicode61 remove_diacritics 2` |
 | `reactions` | message_pk, sender_id, emoji, ts |
 | `receipts` | message_pk, participant, ack, ts (group read details) |
@@ -242,6 +242,7 @@ Crate naming: `waha-*` crates model the WAHA protocol (`waha-types`, `waha-api`,
 | `media` | hash, mime, bytes, path, width, height, duration_ms, waveform (blob), source_url, last_access_at |
 | `outbox` | temp_id, server_id, session, chat_id, kind, payload_json, file_path, state, attempts, last_error, server_msg_id, created_at |
 | `sync_state` | server_id, session, last_event_ts, last_overview_at, gap_fill_cursor |
+| `uncounted_messages` | message_pk: the messages a session's first sync stored without counting them as unread, while it runs (schema v10, M3-07b). The message's socket copy deletes its row and counts it once; the end of the first sync deletes the rest. A row goes with its message |
 | `settings` | key, value_json |
 | `events_log` (v1.0) | ring buffer: id, server_id, session, event, ts, summary, payload_json (capped by age/size) |
 

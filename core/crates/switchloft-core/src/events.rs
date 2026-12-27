@@ -22,11 +22,16 @@ use tokio::sync::{RwLock, mpsc, oneshot};
 use tracing::Instrument;
 use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
 
+/// A chat's stored row, as [`StoredChat::chat`] has it.
+pub use switchloft_store::repo::chats::Chat;
+/// A stored chat and its row id, as [`UiEvent::ChatsUpsert`] has it.
 pub use switchloft_store::repo::chats::StoredChat;
 pub use switchloft_store::repo::messages::StoredMessage;
 pub use switchloft_store::repo::reactions::Reaction;
 pub use switchloft_store::repo::servers::Server;
 
+use crate::inbox::MessageRef;
+use crate::media::MediaVariant;
 use crate::servers::ServerState;
 use crate::sync::SyncPhase;
 
@@ -111,18 +116,41 @@ pub enum UiEvent {
     /// How this session's sync goes (spec M3-06, R8): sent when its phase
     /// changes, and within a phase at most every 250 ms, but for its last
     /// event, `done == total`, which always comes (spec M3-06b, R3).
+    ///
+    /// With a `chat`, it is how far paging back through that chat's history
+    /// got, for a jump to a date (spec M3-08, R5): the same timing, and the
+    /// session's phase stays what it is.
     SyncProgress {
         /// The session.
         session: SessionKey,
+        /// The chat whose history is paged for a jump, as the store keeps
+        /// its id. `None` for the session's own sync.
+        chat: Option<ChatId>,
         /// Its phase now.
         phase: SyncPhase,
         /// How much of the phase is done: chats for a first sync and for a
         /// gap-fill chat by chat, messages for a gap-fill of every chat at
-        /// once. 0 when a phase starts.
+        /// once and for a jump. 0 when a phase starts.
         done: u32,
         /// How much there is to do, in the same unit. 0 while it isn't
-        /// known: a gap-fill of every chat knows it only at its end.
+        /// known: a gap-fill of every chat and a jump know it only at their
+        /// end.
         total: u32,
+    },
+    /// A message's media file, or one of its variants, is in the cache now
+    /// (spec M3-12, R10). An original comes with a [`UiEvent::MessagePatch`]
+    /// of its message too. Never a URL: the file is on this computer.
+    MediaReady {
+        /// The message.
+        msg: MessageRef,
+        /// Which file.
+        variant: MediaVariant,
+        /// Where it is: an absolute path.
+        path: String,
+        /// The original's width in pixels, for an image or a sticker.
+        width: Option<u32>,
+        /// The original's height in pixels, for an image or a sticker.
+        height: Option<u32>,
     },
     /// This chat is gone.
     ChatRemoved {

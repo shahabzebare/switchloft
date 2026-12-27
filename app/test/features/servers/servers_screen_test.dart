@@ -11,7 +11,7 @@ import 'package:switchloft/core/routing/router.dart';
 import 'package:switchloft/core/shell/destinations.dart';
 import 'package:switchloft/core/theme/tokens.dart';
 import 'package:switchloft/core/widgets/empty_state.dart';
-import 'package:switchloft/features/inbox/ui/inbox_screen.dart';
+import 'package:switchloft/features/inbox/ui/inbox_page.dart';
 import 'package:switchloft/features/servers/ui/add_server_dialog.dart';
 import 'package:switchloft/features/servers/ui/server_card.dart';
 import 'package:switchloft/features/servers/ui/sessions_pane.dart';
@@ -344,6 +344,9 @@ void main() {
       tester,
     ) async {
       final core = await pumpSelected(tester);
+      // The Inbox, the first screen, lists the sessions for its chips once
+      // (M3-09): count from here.
+      final listed = core.sessionLists;
       final builds = <Key?, int>{};
       debugOnRebuildDirtyWidget = (element, _) {
         if (element.widget is SessionStatusChip) {
@@ -365,12 +368,15 @@ void main() {
       expect(builds, {const ValueKey('session-chip-server-1/support'): 1});
       expect(chip(tester, 'support').status, const SessionStatusDto.failed());
       expect(chip(tester, 'default').status, const SessionStatusDto.working());
-      expect(core.sessionLists, 1, reason: 'never by reloading');
+      expect(core.sessionLists, listed, reason: 'never by reloading');
     });
 
     testWidgets('a SessionUpsert adds a row and a SessionRemoved drops one, '
         'live', (tester) async {
       final core = await pumpSelected(tester);
+      // The Inbox, the first screen, lists the sessions for its chips once
+      // (M3-09): count from here.
+      final listed = core.sessionLists;
       core.push([
         UiEvent.sessionUpsert(session('new', pushName: 'New desk')),
         const UiEvent.sessionRemoved(
@@ -381,7 +387,7 @@ void main() {
       expect(row('new'), findsOneWidget);
       expect(find.text('New desk'), findsOneWidget);
       expect(row('qr'), findsNothing);
-      expect(core.sessionLists, 1, reason: 'never by reloading');
+      expect(core.sessionLists, listed, reason: 'never by reloading');
     });
 
     // The core owns the count. After it stores a new or removed session, it
@@ -392,6 +398,9 @@ void main() {
     testWidgets('the card counts what the pane lists, as the core tells it '
         '(R1, R2)', (tester) async {
       final core = await pumpSelected(tester);
+      // The Inbox, the first screen, lists the sessions for its chips once
+      // (M3-09): count from here.
+      final listed = core.sessionLists;
       Finder count(int n) =>
           _inCard('server-1', find.text(_en.serversSessionCount(n)));
       expect(count(3), findsOneWidget);
@@ -413,7 +422,7 @@ void main() {
       await tester.pump();
       expect(row('qr'), findsNothing);
       expect(count(3), findsOneWidget);
-      expect(core.sessionLists, 1, reason: 'never by reloading');
+      expect(core.sessionLists, listed, reason: 'never by reloading');
     });
 
     testWidgets('a STARTING session shows a spinner in its chip', (
@@ -544,7 +553,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.descendant(
-          of: find.byType(InboxScreen),
+          of: find.byType(InboxPage),
           matching: find.text(_en.serversAddFirstTitle),
         ),
         findsOneWidget,

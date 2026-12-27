@@ -347,12 +347,12 @@ fn each_status_brings_its_data() {
         });
         assert_eq!(
             json_of(&told),
-            json!({ "SessionStatus": {
+            json!([{ "SessionStatus": {
                 "session": { "server_id": SERVER, "name": "default" },
                 "status": expected_status,
                 "status_data": expected_data,
                 "status_at": 5,
-            } })
+            } }])
         );
     }
 }
@@ -373,39 +373,125 @@ fn a_passkey_challenge_and_unknown_data_never_reach_dart() {
 }
 
 #[test]
-fn the_other_events_name_their_session_and_chats_wait_for_the_inbox() {
+fn the_other_events_name_their_session_and_messages_wait_for_the_thread() {
     let gone = event(core::UiEvent::SessionRemoved { session: key() });
     let session = SessionRef {
         server_id: SERVER.to_owned(),
         name: "default".to_owned(),
     };
-    assert_eq!(gone, Some(UiEvent::SessionRemoved(session)));
+    assert_eq!(gone, [UiEvent::SessionRemoved(session)]);
     let changed = event(core::UiEvent::ServerChanged {
         server: server_view(None),
     });
-    assert_eq!(
-        changed,
-        Some(UiEvent::ServerChanged(server(server_view(None))))
-    );
+    assert_eq!(changed, [UiEvent::ServerChanged(server(server_view(None)))]);
     let view = session_view(SessionStatus::Working, Value::Null);
     let upsert = event(core::UiEvent::SessionUpsert {
         session: view.clone(),
     });
-    assert_eq!(upsert, Some(UiEvent::SessionUpsert(super::session(view))));
+    assert_eq!(upsert, [UiEvent::SessionUpsert(super::session(view))]);
 
-    let chats: Vec<StoredChat> = Vec::new();
-    assert_eq!(event(core::UiEvent::ChatsUpsert { chats }), None);
     let messages: Vec<StoredMessage> = Vec::new();
-    assert_eq!(event(core::UiEvent::MessagesUpsert { messages }), None);
-    let chat = core::ChatRef {
-        session: key(),
-        chat_id: "15550001111@c.us".parse().expect("an id"),
-    };
-    let removed = core::UiEvent::ChatRemoved {
-        chat,
+    assert_eq!(event(core::UiEvent::MessagesUpsert { messages }), []);
+}
+
+/// A stored chat of [`key`]'s session with this row id and time.
+fn stored_chat(id: &str, pk: i64, last_ts: i64) -> StoredChat {
+    use switchloft_core::events::Chat;
+    use switchloft_core::inbox::ChatPk;
+
+    StoredChat {
+        pk: ChatPk::new(pk),
+        chat: Chat {
+            session: key(),
+            chat_id: id.parse().expect("a chat id"),
+            name: Some("a name".to_owned()),
+            avatar_media: None,
+            last_msg_pk: None,
+            last_ts,
+            unread: 1,
+            unread_mentions: 0,
+            archived: false,
+            pinned: false,
+            muted_until: None,
+            draft: Some("a draft".to_owned()),
+            raw_json: Some("{}".to_owned()),
+        },
+    }
+}
+
+/// The DTO of a chat of [`key`]'s session.
+fn chat_dto(id: &str) -> ChatRef {
+    ChatRef {
+        server_id: SERVER.to_owned(),
+        session: "default".to_owned(),
+        chat_id: id.to_owned(),
+    }
+}
+
+/// Spec M3-09, R11 (AC7): each chat of an upsert that the inbox can list is
+/// one `ChatChanged`, in the upsert's order, with where it goes. A status
+/// chat and a channel send none, and none of the chat's own data goes with
+/// it: Dart reads its row.
+#[test]
+fn a_chats_upsert_tells_each_chat_the_inbox_can_list() {
+    let chats = vec![
+        stored_chat("15550001111@c.us", 4, 1_767_139_200),
+        stored_chat("status@broadcast", 5, 1_767_139_300),
+        stored_chat("120363000000000001@g.us", 6, 1_767_139_100),
+        stored_chat("120363000000000003@newsletter", 7, 1_767_139_400),
+    ];
+    let told = event(core::UiEvent::ChatsUpsert { chats });
+    assert_eq!(
+        told,
+        [
+            UiEvent::ChatChanged {
+                chat: chat_dto("15550001111@c.us"),
+                last_ts: 1_767_139_200,
+                pk: 4,
+            },
+            UiEvent::ChatChanged {
+                chat: chat_dto("120363000000000001@g.us"),
+                last_ts: 1_767_139_100,
+                pk: 6,
+            },
+        ]
+    );
+    let text = serde_json::to_string(&told).expect("serializes");
+    for private in ["a name", "a draft"] {
+        assert!(!text.contains(private), "{private}");
+    }
+    let none: Vec<StoredChat> = Vec::new();
+    assert_eq!(event(core::UiEvent::ChatsUpsert { chats: none }), []);
+}
+
+/// Spec M3-09, R11: a removed chat reaches Dart with the chat it was merged
+/// into, when there is one.
+#[test]
+fn a_chat_removal_reaches_dart_with_its_survivor() {
+    let lid = "100000000000001@lid";
+    let phone = "15550001111@c.us";
+    let merged = event(core::UiEvent::ChatRemoved {
+        chat: chat_of(lid),
+        merged_into: Some(chat_of(phone)),
+    });
+    assert_eq!(
+        merged,
+        [UiEvent::ChatRemoved {
+            chat: chat_dto(lid),
+            merged_into: Some(chat_dto(phone)),
+        }]
+    );
+    let gone = event(core::UiEvent::ChatRemoved {
+        chat: chat_of(phone),
         merged_into: None,
-    };
-    assert_eq!(event(removed), None);
+    });
+    assert_eq!(
+        gone,
+        [UiEvent::ChatRemoved {
+            chat: chat_dto(phone),
+            merged_into: None,
+        }]
+    );
 }
 
 /// The two lists have the same actions in the same order, by name.
@@ -504,6 +590,637 @@ fn an_id_from_dart_that_is_not_one_is_invalid_input() {
     assert!(!error.message.contains("15550001111"), "{error:?}");
 }
 
+// ---- The inbox and its threads (spec M3-08) -----------------------------------------
+
+use proptest::prelude::*;
+use switchloft_core::inbox::{
+    ChatKind, ChatRow, MediaInfo, MediaState, MessagePk, MessageView, Person, Preview, Quoted,
+    ReactionCount,
+};
+use switchloft_core::sync::kinds::MessageKind;
+use waha_types::Ack;
+
+use crate::dto::{
+    AckDto, ChatKindDto, ChatRowDto, MediaDto, MediaStateDto, MessageDto, MessageKindDto,
+    PersonDto, PreviewDto, QuotedDto, ReactionDto,
+};
+
+fn chat_of(id: &str) -> core::ChatRef {
+    core::ChatRef {
+        session: key(),
+        chat_id: id.parse().expect("a chat id"),
+    }
+}
+
+/// An inbox row with every field set.
+fn chat_row() -> ChatRow {
+    ChatRow {
+        chat: chat_of("120363000000000001@g.us"),
+        pk: switchloft_core::inbox::ChatPk::new(9),
+        kind: ChatKind::Group,
+        display_name: "Switchloft Team".to_owned(),
+        avatar_path: Some("/cache/avatars/team.jpg".to_owned()),
+        session_color: Some(4),
+        last_ts: 1_767_139_200,
+        preview: Some(Preview {
+            kind: MessageKind::Voice,
+            text: Some("listen".to_owned()),
+            from_me: false,
+            sender_name: Some("Alex Rivera".to_owned()),
+            ack: Some(Ack::Device),
+            revoked: false,
+        }),
+        unread: 3,
+        unread_mentions: 1,
+        archived: true,
+        muted: true,
+    }
+}
+
+/// The chat of [`message_view`].
+fn thread() -> core::ChatRef {
+    core::ChatRef {
+        session: key(),
+        chat_id: ChatId::parse("120363000000000001@g.us").expect("an id"),
+    }
+}
+
+/// A message with every field set.
+fn message_view() -> MessageView {
+    let id = "false_120363000000000001@g.us_3EB0AAAA_15550002222@c.us";
+    let quoted = "true_120363000000000001@g.us_3EB0BBBB";
+    MessageView {
+        pk: MessagePk::new(42),
+        id: id.parse().expect("a message id"),
+        from_me: false,
+        sender: Some(Person {
+            id: "15550002222@c.us".parse().expect("an id"),
+            display_name: "+15550002222".to_owned(),
+        }),
+        ts: 1_767_139_200,
+        kind: MessageKind::Image,
+        body: Some("the plan".to_owned()),
+        mentions: vec![Person {
+            id: "15550001111@c.us".parse().expect("an id"),
+            display_name: "Me".to_owned(),
+        }],
+        ack: Some(Ack::Read),
+        failed: false,
+        edited: true,
+        revoked: false,
+        quoted: Some(Quoted {
+            msg: Some(MessageRef {
+                session: key(),
+                id: quoted.parse().expect("a message id"),
+            }),
+            sender_name: Some("Me".to_owned()),
+            body: Some("send it".to_owned()),
+            kind: MessageKind::Text,
+        }),
+        reactions: vec![ReactionCount {
+            emoji: "👍".to_owned(),
+            count: 2,
+            mine: true,
+        }],
+        media: Some(MediaInfo {
+            mime: Some("image/jpeg".to_owned()),
+            filename: Some("plan.jpg".to_owned()),
+            size: Some(1_024),
+            width: Some(640),
+            height: Some(480),
+            duration_ms: None,
+            state: MediaState::Ready,
+            path: Some("/cache/media/ab/abcdef".to_owned()),
+            thumb_path: Some("/cache/media/ab/abcdef-thumb".to_owned()),
+        }),
+    }
+}
+
+/// R6: an inbox row reaches Dart with every field, and its session's name.
+#[test]
+fn an_inbox_row_keeps_every_field() {
+    let page = chat_page(inbox::ChatPage {
+        items: vec![chat_row()],
+        next: Some(ChatCursor {
+            last_ts: 1_767_139_200,
+            pk: switchloft_core::inbox::ChatPk::new(7),
+        }),
+    });
+    let chat = ChatRef {
+        server_id: SERVER.to_owned(),
+        session: "default".to_owned(),
+        chat_id: "120363000000000001@g.us".to_owned(),
+    };
+    assert_eq!(
+        page.items,
+        [ChatRowDto {
+            chat,
+            pk: 9,
+            kind: ChatKindDto::Group,
+            display_name: "Switchloft Team".to_owned(),
+            avatar_path: Some("/cache/avatars/team.jpg".to_owned()),
+            session_name: "default".to_owned(),
+            session_color: Some(4),
+            last_ts: 1_767_139_200,
+            preview: Some(PreviewDto {
+                kind: MessageKindDto::Voice,
+                text: Some("listen".to_owned()),
+                from_me: false,
+                sender_name: Some("Alex Rivera".to_owned()),
+                ack: Some(AckDto::Device),
+                revoked: false,
+            }),
+            unread: 3,
+            unread_mentions: 1,
+            archived: true,
+            muted: true,
+        }]
+    );
+    let next = page.next.expect("a cursor");
+    assert_eq!(
+        chat_cursor(next),
+        Ok(ChatCursor {
+            last_ts: 1_767_139_200,
+            pk: switchloft_core::inbox::ChatPk::new(7),
+        })
+    );
+}
+
+/// R7: a message reaches Dart with every field. What later tasks fill is
+/// empty.
+#[test]
+fn a_message_keeps_every_field() {
+    let cursor = |pk| MessageCursor {
+        ts: 1_767_139_200,
+        ord: -3,
+        pk: MessagePk::new(pk),
+    };
+    let page = message_page(
+        inbox::MessagePage {
+            items: vec![message_view()],
+            older: Some(cursor(42)),
+            newer: None,
+        },
+        &thread(),
+    );
+    let person = |id: &str, name: &str| PersonDto {
+        id: id.to_owned(),
+        display_name: name.to_owned(),
+    };
+    assert_eq!(
+        page.items,
+        [MessageDto {
+            pk: 42,
+            msg_id: "false_120363000000000001@g.us_3EB0AAAA_15550002222@c.us".to_owned(),
+            from_me: false,
+            sender: Some(person("15550002222@c.us", "+15550002222")),
+            ts: 1_767_139_200,
+            kind: MessageKindDto::Image,
+            body: Some("the plan".to_owned()),
+            mentions: vec![person("15550001111@c.us", "Me")],
+            ack: Some(AckDto::Read),
+            failed: false,
+            edited: true,
+            revoked: false,
+            quoted: Some(QuotedDto {
+                msg: Some(MsgRef {
+                    server_id: SERVER.to_owned(),
+                    session: "default".to_owned(),
+                    msg_id: "true_120363000000000001@g.us_3EB0BBBB".to_owned(),
+                }),
+                sender_name: Some("Me".to_owned()),
+                body: Some("send it".to_owned()),
+                kind: MessageKindDto::Text,
+            }),
+            reactions: vec![ReactionDto {
+                emoji: "👍".to_owned(),
+                count: 2,
+                mine: true,
+            }],
+            media: Some(MediaDto {
+                mime: Some("image/jpeg".to_owned()),
+                filename: Some("plan.jpg".to_owned()),
+                size: Some(1_024),
+                width: Some(640),
+                height: Some(480),
+                duration_ms: None,
+                state: MediaStateDto::Ready,
+                path: Some("/cache/media/ab/abcdef".to_owned()),
+                thumb_path: Some("/cache/media/ab/abcdef-thumb".to_owned()),
+            }),
+            location: None,
+            vcards: None,
+            poll: None,
+            system: None,
+        }]
+    );
+    assert_eq!(page.newer, None);
+    let older = page.older.map(|older| message_cursor(older, &thread()));
+    assert_eq!(older, Some(Ok(cursor(42))));
+}
+
+/// The kinds, ticks, chat kinds, media states and directions have their
+/// DTOs, by name.
+#[test]
+fn every_kind_and_tick_has_its_dto() {
+    for kind in MessageKind::ALL {
+        let dto = message_kind(kind);
+        let name = json_of(&dto);
+        let expected = match kind {
+            MessageKind::VCard => "VCard".to_owned(),
+            kind => format!("{kind:?}"),
+        };
+        assert_eq!(name, expected);
+    }
+    for ack in [
+        Ack::Error,
+        Ack::Pending,
+        Ack::Server,
+        Ack::Device,
+        Ack::Read,
+        Ack::Played,
+    ] {
+        assert_eq!(json_of(&self::ack(ack)), format!("{ack:?}"));
+    }
+    for kind in [
+        ChatKind::Direct,
+        ChatKind::Group,
+        ChatKind::Channel,
+        ChatKind::Broadcast,
+        ChatKind::Status,
+    ] {
+        assert_eq!(json_of(&chat_kind(kind)), format!("{kind:?}"));
+    }
+    for state in [
+        MediaState::NotDownloaded,
+        MediaState::Ready,
+        MediaState::Failed,
+        MediaState::Unavailable,
+    ] {
+        assert_eq!(json_of(&media_state(state)), format!("{state:?}"));
+    }
+    assert_eq!(direction(Direction::Older), inbox::Direction::Older);
+    assert_eq!(direction(Direction::Newer), inbox::Direction::Newer);
+}
+
+/// R1, design notes: a cursor is opaque to Dart, and comes back as it
+/// went, at either end of the ranges.
+#[test]
+fn a_cursor_comes_back_as_it_went() {
+    use switchloft_core::inbox::ChatPk;
+
+    for (ts, ord, pk) in [
+        (0, 0, 1),
+        (-5, -1, 2),
+        (1_767_139_200, -40, 9_000),
+        (i64::MIN, i64::MIN, i64::MAX),
+    ] {
+        let chat = ChatCursor {
+            last_ts: ts,
+            pk: ChatPk::new(pk),
+        };
+        assert_eq!(chat_cursor(chat_cursor_dto(chat)), Ok(chat));
+        let message = MessageCursor {
+            ts,
+            ord,
+            pk: MessagePk::new(pk),
+        };
+        let dto = message_cursor_dto(message, &thread());
+        assert_eq!(message_cursor(dto, &thread()), Ok(message));
+    }
+}
+
+/// A cursor that isn't one, or one of the other list, is `InvalidInput`.
+#[test]
+fn a_cursor_that_is_not_one_is_invalid_input() {
+    use switchloft_core::inbox::ChatPk;
+
+    let chat = chat_cursor_dto(ChatCursor {
+        last_ts: 1,
+        pk: ChatPk::new(2),
+    });
+    let message = message_cursor_dto(
+        MessageCursor {
+            ts: 1,
+            ord: 0,
+            pk: MessagePk::new(2),
+        },
+        &thread(),
+    );
+    assert_ne!(chat.value, message.value);
+    let text = |value: &str| Cursor {
+        value: value.to_owned(),
+    };
+    for bad in [
+        text(""),
+        text("garbage"),
+        text("c1:1"),
+        text("c1:1:2:3"),
+        text("c1:x:2"),
+        message.clone(),
+    ] {
+        let error = chat_cursor(bad.clone()).expect_err("not a chat cursor");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{bad:?}");
+    }
+    // `m1:` is the format before a cursor named its chat (spec M3-08b, R2),
+    // and `m2:` the one before its keyset had where a message sorts in its
+    // second (spec M3-06e).
+    let scope = chat_scope(&thread());
+    for bad in [
+        text(""),
+        text("m1:1:x"),
+        text("m1:1:2"),
+        text(&format!("m2:1:2:{scope}")),
+        text("m3:1:0:2"),
+        text("m3:1:0:2:"),
+        text(&format!("m3:1:2:{scope}")),
+        text(&format!("m3:x:0:2:{scope}")),
+        text(&format!("m3:1:x:2:{scope}")),
+        text(&format!("m3::0:2:{scope}")),
+        text(&format!("m3:1::2:{scope}")),
+        text(&format!("m3:1:0::{scope}")),
+        chat,
+    ] {
+        let error = message_cursor(bad.clone(), &thread()).expect_err("not a message cursor");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{bad:?}");
+    }
+}
+
+/// Spec M3-08b, AC2 (R2): a thread cursor names its chat. With another
+/// chat, the same chat of another session, or of another server, it is
+/// `InvalidInput`, like a cursor of the wrong kind. With its own chat it
+/// comes back as it went, also when Dart names the chat in another form of
+/// the same id.
+#[test]
+fn a_message_cursor_of_another_chat_is_invalid_input() {
+    let chat = |server: &str, session: &str, id: &str| core::ChatRef {
+        session: SessionKey {
+            server: server.parse().expect("a ULID"),
+            name: session.to_owned(),
+        },
+        chat_id: ChatId::parse(id).expect("an id"),
+    };
+    let mine = chat(SERVER, "default", "15550001111@c.us");
+    let at = MessageCursor {
+        ts: 1_767_139_200,
+        ord: -7,
+        pk: MessagePk::new(42),
+    };
+    let cursor = message_cursor_dto(at, &mine);
+    assert_eq!(message_cursor(cursor.clone(), &mine), Ok(at));
+    let same = chat(SERVER, "default", "15550001111@s.whatsapp.net");
+    assert_eq!(message_cursor(cursor.clone(), &same), Ok(at));
+
+    for other in [
+        chat(SERVER, "default", "15550002222@c.us"),
+        chat(SERVER, "default", "15550001111@lid"),
+        chat(SERVER, "work", "15550001111@c.us"),
+        chat("01JD2V6Q9ZKX3Y8B5N7M4P1R0V", "default", "15550001111@c.us"),
+    ] {
+        let error = message_cursor(cursor.clone(), &other).expect_err("of another chat");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{other:?}");
+        assert!(!error.message.contains("15550001111"), "{error:?}");
+    }
+}
+
+/// Spec M3-08b, R2: where a device's `:` in a chat id meets a `:` in a
+/// session name, two chats still have different cursors. The chat id comes
+/// before the session name in the text for this: the other way round, both
+/// of these would be `x:1:2@lid`.
+#[test]
+fn a_device_and_a_session_name_never_run_together() {
+    let chat = |name: &str, id: &str| core::ChatRef {
+        session: SessionKey {
+            server: SERVER.parse().expect("a ULID"),
+            name: name.to_owned(),
+        },
+        chat_id: ChatId::parse(id).expect("an id"),
+    };
+    let (one, two) = (chat("x", "1:2@lid"), chat("x:1", "2@lid"));
+    assert_ne!(chat_scope(&one), chat_scope(&two));
+    let at = MessageCursor {
+        ts: 1,
+        ord: 0,
+        pk: MessagePk::new(2),
+    };
+    let error = message_cursor(message_cursor_dto(at, &one), &two).expect_err("another chat");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+}
+
+/// A chat of a session, from few letters, so that two chats often share
+/// parts: a user part that can hold `:`, as a device's does, and a session
+/// name that can hold `:` and `@`.
+fn arb_chat() -> impl Strategy<Value = core::ChatRef> {
+    let server = prop_oneof![Just(SERVER), Just("01JD2V6Q9ZKX3Y8B5N7M4P1R0V")];
+    let suffix = prop_oneof![
+        Just("c.us"),
+        Just("s.whatsapp.net"),
+        Just("lid"),
+        Just("g.us")
+    ];
+    (server, "[0-9:]{1,4}", suffix, "[0-9a-z:@.]{0,5}").prop_map(|(server, user, suffix, name)| {
+        core::ChatRef {
+            session: SessionKey {
+                server: server.parse().expect("a ULID"),
+                name,
+            },
+            chat_id: ChatId::parse(&format!("{user}@{suffix}")).expect("an id"),
+        }
+    })
+}
+
+/// A chat, and one that differs from it in one part only, or in both its
+/// chat id and its session name, where the text between them could move.
+fn arb_neighbours() -> impl Strategy<Value = (core::ChatRef, core::ChatRef)> {
+    (arb_chat(), arb_chat(), 0..4_u8).prop_map(|(mine, other, part)| {
+        let mut near = mine.clone();
+        match part {
+            0 => near.session.server = other.session.server,
+            1 => near.session.name = other.session.name,
+            2 => near.chat_id = other.chat_id,
+            _ => {
+                near.session.name = other.session.name;
+                near.chat_id = other.chat_id;
+            }
+        }
+        (mine, near)
+    })
+}
+
+/// Two chats whose user part and session name, joined by `:`, are one text
+/// split at another `:`: the session `n` with the chat `a:b@s`, and the
+/// session `n:a` with the chat `b@s`, either way round. Put the session
+/// name before the chat id, and both would be `<server>:n:a:b@s`.
+fn arb_shifted() -> impl Strategy<Value = (core::ChatRef, core::ChatRef)> {
+    let suffix = prop_oneof![Just("c.us"), Just("lid"), Just("g.us")];
+    (
+        "[0-9:]{1,2}",
+        "[0-9]{1,2}",
+        "[0-9a-z:@.]{0,3}",
+        suffix,
+        any::<bool>(),
+    )
+        .prop_map(|(a, b, n, suffix, swap)| {
+            let chat = |name: String, id: String| core::ChatRef {
+                session: SessionKey {
+                    server: SERVER.parse().expect("a ULID"),
+                    name,
+                },
+                chat_id: ChatId::parse(&id).expect("an id"),
+            };
+            let one = chat(n.clone(), format!("{a}:{b}@{suffix}"));
+            let two = chat(format!("{n}:{a}"), format!("{b}@{suffix}"));
+            if swap { (two, one) } else { (one, two) }
+        })
+}
+
+proptest! {
+    /// Spec M3-08b, R2: any text sent back as a thread cursor is a cursor or
+    /// `InvalidInput`, never a panic.
+    #[test]
+    fn any_text_is_a_thread_cursor_or_invalid_input(
+        text in "\\PC{0,40}|m3:-?[0-9]{0,3}:-?[0-9]{0,3}:[0-9]{0,3}:[0-9A-Z]{0,26}:\\PC{0,20}",
+        chat in arb_chat(),
+    ) {
+        if let Err(error) = message_cursor(Cursor { value: text }, &chat) {
+            prop_assert_eq!(error.code, ErrorCode::InvalidInput);
+        }
+    }
+
+    /// Spec M3-08b, R2, with spec M3-06e: text with this chat's scope is a
+    /// cursor only when its three numbers parse and nothing follows the
+    /// scope.
+    #[test]
+    fn a_cursor_with_its_chats_scope_is_taken_only_whole(
+        ts in "-?[0-9]{0,3}",
+        ord in "-?[0-9]{0,3}",
+        pk in "-?[0-9]{0,3}",
+        tail in prop_oneof![Just(String::new()), "\\PC{1,10}"],
+        chat in arb_chat(),
+    ) {
+        let text = format!("m3:{ts}:{ord}:{pk}:{}{tail}", chat_scope(&chat));
+        let whole = tail.is_empty()
+            && ts.parse::<i64>().is_ok()
+            && ord.parse::<i64>().is_ok()
+            && pk.parse::<i64>().is_ok();
+        let result = message_cursor(Cursor { value: text }, &chat);
+        if whole {
+            let at = MessageCursor {
+                ts: ts.parse().expect("parsed above"),
+                ord: ord.parse().expect("parsed above"),
+                pk: MessagePk::new(pk.parse().expect("parsed above")),
+            };
+            prop_assert_eq!(result, Ok(at));
+        } else {
+            prop_assert_eq!(result.map_err(|error| error.code), Err(ErrorCode::InvalidInput));
+        }
+    }
+
+    /// Spec M3-08b, R2: a thread cursor comes back as it went with its own
+    /// chat, and is `InvalidInput` with any other, whose id the error
+    /// doesn't repeat. The other chat differs in one part, in both its chat
+    /// id and its session name, or is the same text split at another `:`
+    /// ([`arb_shifted`]). So no two chats share a cursor's text, even when a
+    /// user part holds `:` and a session name holds `:` and `@`.
+    #[test]
+    fn a_thread_cursor_is_for_its_own_chat_only(
+        ts in any::<i64>(),
+        ord in any::<i64>(),
+        pk in any::<i64>(),
+        (mine, other) in prop_oneof![arb_neighbours(), arb_shifted()],
+    ) {
+        let at = MessageCursor { ts, ord, pk: MessagePk::new(pk) };
+        let cursor = message_cursor_dto(at, &mine);
+        prop_assert_eq!(message_cursor(cursor.clone(), &mine), Ok(at));
+        if other != mine {
+            let result = message_cursor(cursor, &other);
+            prop_assert!(
+                matches!(
+                    &result,
+                    Err(error) if error.code == ErrorCode::InvalidInput && !error.message.contains('@')
+                ),
+                "{:?}",
+                result
+            );
+        }
+    }
+}
+
+/// R2: Dart's query reaches the core as it was, its sessions and cursor
+/// parsed.
+#[test]
+fn an_inbox_query_reaches_the_core() {
+    use switchloft_core::inbox::ChatPk;
+
+    let cursor = ChatCursor {
+        last_ts: 10,
+        pk: ChatPk::new(3),
+    };
+    let query = InboxQuery {
+        sessions: vec![SessionRef {
+            server_id: SERVER.to_owned(),
+            name: "default".to_owned(),
+        }],
+        unread_only: true,
+        groups_only: true,
+        label_id: Some("7".to_owned()),
+        archived: true,
+        cursor: Some(chat_cursor_dto(cursor)),
+        limit: 25,
+    };
+    assert_eq!(
+        inbox_query(query.clone()),
+        Ok(inbox::InboxQuery {
+            sessions: vec![key()],
+            unread_only: true,
+            groups_only: true,
+            label_id: Some("7".to_owned()),
+            archived: true,
+            cursor: Some(cursor),
+            limit: 25,
+        })
+    );
+    let elsewhere = InboxQuery {
+        sessions: vec![SessionRef {
+            server_id: "not a server".to_owned(),
+            name: "default".to_owned(),
+        }],
+        ..query
+    };
+    let error = inbox_query(elsewhere).expect_err("not a server");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+}
+
+/// R4: the message Dart names is in the chat's session, or it is
+/// `InvalidInput`; and a stored message goes to Dart by its session.
+#[test]
+fn a_message_reference_is_in_its_chats_session() {
+    let chat = chat_of("15550002222@c.us");
+    let id = "false_15550002222@c.us_3EB0AAAA";
+    let msg = |server_id: &str, session: &str, msg_id: &str| MsgRef {
+        server_id: server_id.to_owned(),
+        session: session.to_owned(),
+        msg_id: msg_id.to_owned(),
+    };
+    assert_eq!(
+        message_id(msg(SERVER, "default", id), &chat),
+        Ok(id.parse().expect("an id"))
+    );
+    for bad in [
+        msg(SERVER, "work", id),
+        msg("01JD2V6Q9ZKX3Y8B5N7M4P1R0V", "default", id),
+        msg(SERVER, "default", "3EB0AAAA"),
+    ] {
+        let error = message_id(bad, &chat).expect_err("not this session's");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+    let stored = MessageRef {
+        session: key(),
+        id: id.parse().expect("an id"),
+    };
+    assert_eq!(msg_ref(stored), msg(SERVER, "default", id));
+}
+
 // ---- No key for Dart (AC3) ---------------------------------------------------------
 
 /// The names no field that goes to Dart may have.
@@ -576,15 +1293,32 @@ fn nothing_that_goes_to_dart_has_a_field_for_a_key() {
             value_json: "\"ar\"".to_owned(),
         }]),
         json_of(&problem),
+        json_of(&chat_page(inbox::ChatPage {
+            items: vec![chat_row()],
+            next: None,
+        })),
+        json_of(&message_page(
+            inbox::MessagePage {
+                items: vec![message_view()],
+                older: None,
+                newer: None,
+            },
+            &thread(),
+        )),
         json_of(&UiEventBatch {
-            events: vec![
-                UiEvent::ServerChanged(server(server_view(None))),
-                UiEvent::SessionUpsert(session(working)),
-                event(status).expect("for Dart"),
-                event(core::UiEvent::SessionRemoved { session: key() }).expect("for Dart"),
-                progress("req-1".to_owned(), ProbeStep::SaveKey, StepState::Running),
-                UiEvent::Error(problem),
-            ],
+            events: [
+                vec![
+                    UiEvent::ServerChanged(server(server_view(None))),
+                    UiEvent::SessionUpsert(session(working)),
+                ],
+                event(status),
+                event(core::UiEvent::SessionRemoved { session: key() }),
+                vec![
+                    progress("req-1".to_owned(), ProbeStep::SaveKey, StepState::Running),
+                    UiEvent::Error(problem),
+                ],
+            ]
+            .concat(),
         }),
     ];
     for sample in &samples {
@@ -659,4 +1393,111 @@ fn the_debug_of_an_input_hides_what_was_typed() {
     }
     assert!(format!("{add:?}").contains("req-1"));
     assert!(!format!("{empty:?}").contains("***"), "{empty:?}");
+}
+
+// ---- Media (spec M3-12) -------------------------------------------------------------
+
+use crate::dto::{MediaFileDto, MediaVariant};
+
+fn media_msg() -> MessageRef {
+    MessageRef {
+        session: key(),
+        id: MessageId::parse("false_15550001111@c.us_3EB0MEDIA").expect("an id"),
+    }
+}
+
+fn media_msg_dto() -> MsgRef {
+    MsgRef {
+        server_id: SERVER.to_owned(),
+        session: "default".to_owned(),
+        msg_id: "false_15550001111@c.us_3EB0MEDIA".to_owned(),
+    }
+}
+
+/// R10, R11: `MediaReady` reaches Dart with its message, variant, local path
+/// and size, and nothing else.
+#[test]
+fn media_ready_reaches_dart_with_a_local_path() {
+    for (variant, dto) in [
+        (media::MediaVariant::Original, MediaVariant::Original),
+        (media::MediaVariant::Thumb, MediaVariant::Thumb),
+        (media::MediaVariant::Preview, MediaVariant::Preview),
+    ] {
+        let ready = event(core::UiEvent::MediaReady {
+            msg: media_msg(),
+            variant,
+            path: "/cache/media/ab/abcd".to_owned(),
+            width: Some(64),
+            height: Some(48),
+        });
+        assert_eq!(
+            ready,
+            [UiEvent::MediaReady {
+                msg: media_msg_dto(),
+                variant: dto,
+                path: "/cache/media/ab/abcd".to_owned(),
+                width: Some(64),
+                height: Some(48),
+            }]
+        );
+    }
+}
+
+/// R8: the variant Dart names is the core's, and a file comes back whole.
+#[test]
+fn a_media_variant_and_a_media_file_convert() {
+    assert_eq!(
+        media_variant(MediaVariant::Original),
+        media::MediaVariant::Original
+    );
+    assert_eq!(
+        media_variant(MediaVariant::Thumb),
+        media::MediaVariant::Thumb
+    );
+    assert_eq!(
+        media_variant(MediaVariant::Preview),
+        media::MediaVariant::Preview
+    );
+    let file = media_file(media::MediaFile {
+        path: "/cache/media/ab/abcd-thumb".to_owned(),
+        width: Some(640),
+        height: Some(480),
+        bytes: 1234,
+        mime: Some("image/jpeg".to_owned()),
+    });
+    assert_eq!(
+        file,
+        MediaFileDto {
+            path: "/cache/media/ab/abcd-thumb".to_owned(),
+            width: Some(640),
+            height: Some(480),
+            bytes: 1234,
+            mime: Some("image/jpeg".to_owned()),
+        }
+    );
+    assert_eq!(
+        json_of(&media_state(MediaState::Unavailable)),
+        json!("Unavailable")
+    );
+}
+
+/// R8: a message Dart names is the core's; one that isn't is invalid input,
+/// and the error doesn't repeat it.
+#[test]
+fn a_message_from_dart_is_the_cores_or_invalid_input() {
+    assert_eq!(message_ref(media_msg_dto()), Ok(media_msg()));
+    for bad in [
+        MsgRef {
+            msg_id: "3EB0MEDIA".to_owned(),
+            ..media_msg_dto()
+        },
+        MsgRef {
+            server_id: "nope".to_owned(),
+            ..media_msg_dto()
+        },
+    ] {
+        let error = message_ref(bad).expect_err("not a message");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(!error.message.contains("15550001111"), "{error:?}");
+    }
 }

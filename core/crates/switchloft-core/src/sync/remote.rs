@@ -1,6 +1,7 @@
 //! What sync asks WAHA (spec M3-06): the chat list, a chat's messages and
 //! every chat's messages, through the REST client of the session's server's
-//! socket (Plan §2: the UI never calls WAHA itself).
+//! socket (Plan §2: the UI never calls WAHA itself). The inbox marks a chat
+//! read the same way (spec M3-08, R8).
 //!
 //! Like ingest's fetches (spec M3-05, R9), a call holds the servers only
 //! while it looks up the client, never while it waits for the answer, and a
@@ -55,6 +56,10 @@ pub(crate) trait Remote: Send + Sync {
         limit: u32,
         offset: u32,
     ) -> Call<Vec<WaMessage>>;
+
+    /// `POST /api/{session}/chats/{chat}/messages/read`, with the server's
+    /// own `messages` and `days` (spec M3-08, R8). It sends read receipts.
+    fn read_chat(&self, session: &SessionKey, chat: &ChatId) -> Call<()>;
 }
 
 /// [`Remote`] over the servers' sockets.
@@ -140,6 +145,16 @@ impl Remote for ServersRemote {
         Box::pin(async move {
             let (client, _turn) = connect.await?;
             Ok(client.all_messages(&name, gte, limit, offset).await?)
+        })
+    }
+
+    fn read_chat(&self, session: &SessionKey, chat: &ChatId) -> Call<()> {
+        let connect = self.connect(session);
+        let (name, chat) = (session.name.clone(), chat.clone());
+        Box::pin(async move {
+            let (client, _turn) = connect.await?;
+            client.read_chat(&name, &chat, None, None).await?;
+            Ok(())
         })
     }
 }

@@ -345,7 +345,7 @@ mod tests {
     /// none of them. Another server's rows, media and settings stay.
     #[test]
     fn deleting_a_server_cascades_to_every_child_table() {
-        const CHILD_TABLES: [&str; 17] = [
+        const CHILD_TABLES: [&str; 18] = [
             "sessions",
             "session_accounts",
             "session_status_history",
@@ -363,6 +363,7 @@ mod tests {
             "chat_labels",
             "outbox",
             "sync_state",
+            "uncounted_messages",
         ];
         let dir = TempDir::new("server-cascade");
         let conn = support::migrated_conn(&dir);

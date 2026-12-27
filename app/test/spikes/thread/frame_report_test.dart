@@ -41,6 +41,10 @@ void main() {
     expect(report.build.p99, 0);
     expect(report.shareOver(16.7), 0);
     expect(report.countOver(16.7), 0);
+    expect(
+      report.toMarkdown(refreshRate: 60),
+      contains('Slowest frame: build 0.0 ms, raster 0.0 ms'),
+    );
   });
 
   test('build and raster lists must match', () {
@@ -59,9 +63,27 @@ void main() {
     expect(md, contains('| Build | 5.0 | 9.0 | 9.9 |'));
     expect(md, contains('| Raster | 10.0 | 18.0 | 19.8 |'));
     expect(md, contains('Frames measured: 100'));
-    expect(md, contains('over 16.7 ms: 17.0 %'));
-    expect(md, contains('over 8.3 ms (one frame at 120 Hz): 59.0 %'));
+    expect(md, contains('over 16.7 ms: 17 of 100 (17.0 %)'));
+    expect(
+      md,
+      contains('over 8.3 ms (one frame at 120 Hz): 59 of 100 (59.0 %)'),
+    );
+    expect(md, contains('Slowest frame: build 10.0 ms, raster 20.0 ms'));
   });
+
+  test(
+    'one slow frame in thousands still shows in the markdown (M3-09, AC5)',
+    () {
+      // A rounded share alone reads 0.0 % for 1 frame in 3,000.
+      final report = FrameReport.fromMicros(
+        buildUs: [for (var i = 0; i < 3000; i++) i == 1234 ? 17 * ms : 2 * ms],
+        rasterUs: [for (var i = 0; i < 3000; i++) ms],
+      );
+      final md = report.toMarkdown(refreshRate: 60);
+      expect(md, contains('over 16.7 ms: 1 of 3000 (0.0 %)'));
+      expect(md, contains('Slowest frame: build 17.0 ms, raster 1.0 ms'));
+    },
+  );
 
   test('at 60 Hz the markdown has one budget line', () {
     final report = FrameReport.fromMicros(buildUs: [ms], rasterUs: [ms]);

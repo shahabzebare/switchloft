@@ -19,6 +19,21 @@ abstract final class SwitchloftFonts {
   static const String mono = 'JetBrainsMono';
 }
 
+/// Switchloft's sizes that more than one widget, or a list's layout, relies
+/// on.
+abstract final class SwitchloftSizes {
+  /// The height of one row of the inbox's chat list (spec M3-09, R2): the
+  /// list's fixed `itemExtent`, so it never measures a row.
+  static const double chatRow = 72;
+
+  /// The width of the inbox's chat list pane (spec M3-09, R1).
+  static const double chatListPane = 360;
+
+  /// The width of the inbox's details drawer when it is open (spec M3-09,
+  /// R1).
+  static const double detailsDrawer = 320;
+}
+
 /// Switchloft's colors, one instance per theme: [light] and [dark].
 ///
 /// Widgets read them with `context.colors` (core/theme/theme.dart), never as

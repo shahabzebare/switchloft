@@ -1,0 +1,40 @@
+//! The unified inbox, and marking a chat read (spec M3-08).
+
+use crate::bridge::BRIDGE;
+use crate::dto::{BridgeError, ChatPage, ChatRef, ChatRowDto, InboxQuery};
+
+/// One page of the inbox, as it is stored: nothing is asked of a server.
+/// The chats come newest first; status updates and channels are never in
+/// it. Ask for the next page with [`ChatPage::next`].
+///
+/// # Errors
+/// `InvalidInput` for a session or cursor that isn't one, and `Store` when
+/// the database can't be read.
+pub async fn inbox(q: InboxQuery) -> Result<ChatPage, BridgeError> {
+    BRIDGE.core()?.inbox(q).await
+}
+
+/// The rows of `chats` that [`inbox`] lists for `q`, on any of its pages
+/// (spec M3-09): by the same filter. Its cursor and limit don't count, even
+/// a cursor that is no longer one. They come in the inbox's order, each
+/// once. A chat that isn't listed, or that is gone, is left out. For a list
+/// that places a chat that changed, as `ChatChanged` says, without reading
+/// every page again.
+///
+/// # Errors
+/// `InvalidInput` for more than 200 chats, a session or a chat that isn't
+/// one, and `Store` when the database can't be read.
+pub async fn chat_rows(q: InboxQuery, chats: Vec<ChatRef>) -> Result<Vec<ChatRowDto>, BridgeError> {
+    BRIDGE.core()?.chat_rows(q, chats).await
+}
+
+/// Marks a chat read: its unread counts go to 0. When the
+/// `privacy.send_read_receipts` setting is on, as it is when it was never
+/// set, and the session is working, the server sends read receipts too.
+///
+/// # Errors
+/// `InvalidInput` for a chat that isn't one, `Store`, or what the server
+/// answered to the receipts. The counts were reset unless it is `Store`.
+pub async fn mark_read(chat: ChatRef) -> Result<(), BridgeError> {
+    BRIDGE.core()?.mark_read(chat).await
+}

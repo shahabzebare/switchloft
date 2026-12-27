@@ -15,6 +15,7 @@
 pub mod accounts;
 pub mod aliases;
 pub mod chats;
+pub mod media;
 mod merge;
 pub mod messages;
 pub mod reactions;
@@ -24,6 +25,7 @@ pub mod sessions;
 pub mod settings;
 pub mod status_history;
 pub mod sync_state;
+pub mod uncounted;
 
 use waha_types::{Ack, Engine, Tier};
 
@@ -44,11 +46,11 @@ pub struct Page<T, C> {
 /// Which way a message page reads from its cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
-    /// Older messages, newest first: `(ts, pk)` below the cursor. Without a
-    /// cursor, the newest page.
+    /// Older messages, newest first: `(ts, ord, pk)` below the cursor.
+    /// Without a cursor, the newest page.
     Older,
-    /// Newer messages, oldest first: `(ts, pk)` above the cursor. Without a
-    /// cursor, the oldest page.
+    /// Newer messages, oldest first: `(ts, ord, pk)` above the cursor.
+    /// Without a cursor, the oldest page.
     Newer,
 }
 

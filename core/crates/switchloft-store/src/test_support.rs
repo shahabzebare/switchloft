@@ -315,6 +315,23 @@ pub(crate) fn fill_every_child_table(conn: &Connection, server: ServerId) {
         )
         .expect("fills deleted_sessions");
     }
+    // Schema v10 (spec M3-07b) adds uncounted_messages, which hangs off a
+    // message.
+    let has_uncounted: bool = conn
+        .query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE name = 'uncounted_messages'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("reads the schema");
+    if has_uncounted {
+        conn.execute(
+            "INSERT INTO uncounted_messages (message_pk) \
+             VALUES ((SELECT pk FROM messages WHERE server_id = ?1))",
+            [&id],
+        )
+        .expect("fills uncounted_messages");
+    }
 }
 
 /// `EXPLAIN QUERY PLAN` for `sql`, one step per line.

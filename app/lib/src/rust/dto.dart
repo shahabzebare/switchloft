@@ -9,7 +9,28 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'dto.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`
+
+/// A message's ticks.
+enum AckDto {
+  /// Sending failed.
+  error,
+
+  /// Not on the server yet: a clock.
+  pending,
+
+  /// On WhatsApp's server: one grey tick.
+  server,
+
+  /// On the recipient's device: two grey ticks.
+  device,
+
+  /// Read: two blue ticks.
+  read,
+
+  /// A voice note or video played.
+  played,
+}
 
 /// What a session may be able to do. `switchloft_core::caps::Action` says
 /// what each one needs.
@@ -119,6 +140,9 @@ enum ActionDto {
   /// Not an action to offer: whether the server has the routes of each
   /// session. Without them, start and stop still work.
   lifecycleRoutes,
+
+  /// Download received media. Without it, media shows as unavailable.
+  downloadMedia,
 }
 
 /// What the user filled in to add a server.
@@ -334,6 +358,47 @@ class CapsDto {
           capabilities == other.capabilities;
 }
 
+/// What a chat is.
+enum ChatKindDto {
+  /// One person.
+  direct,
+
+  /// A group.
+  group,
+
+  /// A channel.
+  channel,
+
+  /// A broadcast list.
+  broadcast,
+
+  /// Status updates.
+  status,
+}
+
+/// One page of the inbox.
+class ChatPage {
+  /// The chats, newest last message first.
+  final List<ChatRowDto> items;
+
+  /// Where the next page starts: none when this is the last. A chat that
+  /// gets a new message moves above it, and comes as an event.
+  final Cursor? next;
+
+  const ChatPage({required this.items, this.next});
+
+  @override
+  int get hashCode => items.hashCode ^ next.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatPage &&
+          runtimeType == other.runtimeType &&
+          items == other.items &&
+          next == other.next;
+}
+
 /// Names a chat.
 class ChatRef {
   /// The server's id.
@@ -362,6 +427,104 @@ class ChatRef {
           serverId == other.serverId &&
           session == other.session &&
           chatId == other.chatId;
+}
+
+/// One row of the inbox.
+class ChatRowDto {
+  /// The chat.
+  final ChatRef chat;
+
+  /// The chat's number in this computer's store. With `last_ts` it is the
+  /// inbox's order, both descending (newest first, then the higher `pk`):
+  /// a list places a changed chat by them without a cursor. It means
+  /// nothing else.
+  final PlatformInt64 pk;
+
+  /// What it is.
+  final ChatKindDto kind;
+
+  /// Its name: the chat's own, else the phone number, else the LID's
+  /// number. "Switchloft" and every other text are the app's to translate.
+  final String displayName;
+
+  /// The avatar's file on this computer. None until the avatar cache
+  /// stores one.
+  final String? avatarPath;
+
+  /// The session's name.
+  final String sessionName;
+
+  /// The session's color: an index into the six session colors.
+  final int? sessionColor;
+
+  /// The last message's time; 0 without one.
+  final PlatformInt64 lastTs;
+
+  /// The last message, when one is known.
+  final PreviewDto? preview;
+
+  /// Unread messages, counted on this computer.
+  final int unread;
+
+  /// Unread mentions of the account.
+  final int unreadMentions;
+
+  /// Archived in the app.
+  final bool archived;
+
+  /// Muted now.
+  final bool muted;
+
+  const ChatRowDto({
+    required this.chat,
+    required this.pk,
+    required this.kind,
+    required this.displayName,
+    this.avatarPath,
+    required this.sessionName,
+    this.sessionColor,
+    required this.lastTs,
+    this.preview,
+    required this.unread,
+    required this.unreadMentions,
+    required this.archived,
+    required this.muted,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^
+      pk.hashCode ^
+      kind.hashCode ^
+      displayName.hashCode ^
+      avatarPath.hashCode ^
+      sessionName.hashCode ^
+      sessionColor.hashCode ^
+      lastTs.hashCode ^
+      preview.hashCode ^
+      unread.hashCode ^
+      unreadMentions.hashCode ^
+      archived.hashCode ^
+      muted.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatRowDto &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          pk == other.pk &&
+          kind == other.kind &&
+          displayName == other.displayName &&
+          avatarPath == other.avatarPath &&
+          sessionName == other.sessionName &&
+          sessionColor == other.sessionColor &&
+          lastTs == other.lastTs &&
+          preview == other.preview &&
+          unread == other.unread &&
+          unreadMentions == other.unreadMentions &&
+          archived == other.archived &&
+          muted == other.muted;
 }
 
 @freezed
@@ -400,6 +563,39 @@ sealed class ConnectionDto with _$ConnectionDto {
 
   /// This build can't use what is stored about the server.
   const factory ConnectionDto.unusable() = ConnectionDto_Unusable;
+}
+
+/// Where the next page of a list starts. Pass it back as it came: what it
+/// holds is the core's, and can change in a later version. A thread's
+/// cursor is for its chat as it was named for that page only: after the
+/// chat is named another way, such as by the other id of a merged `@lid`
+/// and `@c.us` pair, start again from the newest page.
+class Cursor {
+  /// The place, as text only the core reads.
+  final String value;
+
+  const Cursor({required this.value});
+
+  @override
+  int get hashCode => value.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Cursor &&
+          runtimeType == other.runtimeType &&
+          value == other.value;
+}
+
+/// Which way a thread page reads from its cursor.
+enum Direction {
+  /// Older messages, from [`MessagePage::older`]. Without a cursor: the
+  /// newest page.
+  older,
+
+  /// Newer messages, from [`MessagePage::newer`]. Without a cursor: the
+  /// oldest stored page.
+  newer,
 }
 
 @freezed
@@ -521,6 +717,12 @@ enum ErrorCode {
 
   /// The quota for new contacts is used up (475). The same holds.
   messageCapped,
+
+  /// The message isn't stored here, so nothing can be read around it.
+  notCached,
+
+  /// A newer call for the same chat took over. Nothing to show.
+  cancelled,
 }
 
 @freezed
@@ -647,13 +849,71 @@ class FailureDto {
           rawJson == other.rawJson;
 }
 
+/// Which chats an `inbox` page lists, and from where. Status updates and
+/// channels are never in it.
+class InboxQuery {
+  /// Only these sessions' chats; every session's when empty.
+  final List<SessionRef> sessions;
+
+  /// Only chats with unread messages.
+  final bool unreadOnly;
+
+  /// Only groups.
+  final bool groupsOnly;
+
+  /// Only chats with the label of this WAHA id, in their own session.
+  final String? labelId;
+
+  /// `true` lists only archived chats; `false` leaves them out.
+  final bool archived;
+
+  /// [`ChatPage::next`] of the page before; none for the first page.
+  final Cursor? cursor;
+
+  /// How many chats, at most 200. 0 counts as 1.
+  final int limit;
+
+  const InboxQuery({
+    required this.sessions,
+    required this.unreadOnly,
+    required this.groupsOnly,
+    this.labelId,
+    required this.archived,
+    this.cursor,
+    required this.limit,
+  });
+
+  @override
+  int get hashCode =>
+      sessions.hashCode ^
+      unreadOnly.hashCode ^
+      groupsOnly.hashCode ^
+      labelId.hashCode ^
+      archived.hashCode ^
+      cursor.hashCode ^
+      limit.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is InboxQuery &&
+          runtimeType == other.runtimeType &&
+          sessions == other.sessions &&
+          unreadOnly == other.unreadOnly &&
+          groupsOnly == other.groupsOnly &&
+          labelId == other.labelId &&
+          archived == other.archived &&
+          cursor == other.cursor &&
+          limit == other.limit;
+}
+
 /// What Flutter passes to `init`. The folders are absolute paths, and are
 /// created when they are missing.
 class InitConfig {
   /// For the database.
   final String appDataDir;
 
-  /// For downloaded media. Nothing uses it yet.
+  /// For downloaded media: the files are in its `media` folder.
   final String cacheDir;
 
   /// For the log files.
@@ -722,6 +982,51 @@ sealed class KeyScopeDto with _$KeyScopeDto {
   }) = KeyScopeDto_Session;
 }
 
+/// A shared location.
+class LocationDto {
+  /// Degrees north.
+  final double latitude;
+
+  /// Degrees east.
+  final double longitude;
+
+  /// The place's name.
+  final String? name;
+
+  /// Its address.
+  final String? address;
+
+  /// Whether it is a live location.
+  final bool live;
+
+  const LocationDto({
+    required this.latitude,
+    required this.longitude,
+    this.name,
+    this.address,
+    required this.live,
+  });
+
+  @override
+  int get hashCode =>
+      latitude.hashCode ^
+      longitude.hashCode ^
+      name.hashCode ^
+      address.hashCode ^
+      live.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LocationDto &&
+          runtimeType == other.runtimeType &&
+          latitude == other.latitude &&
+          longitude == other.longitude &&
+          name == other.name &&
+          address == other.address &&
+          live == other.live;
+}
+
 /// Who is logged in to a session.
 class MeDto {
   /// The account's WhatsApp id, `…@c.us`.
@@ -751,6 +1056,153 @@ class MeDto {
           lid == other.lid &&
           jid == other.jid &&
           pushName == other.pushName;
+}
+
+/// A message's media. Files are on this computer: never a URL.
+class MediaDto {
+  /// The MIME type.
+  final String? mime;
+
+  /// The file name, for documents.
+  final String? filename;
+
+  /// The size in bytes, once the file is here.
+  final PlatformInt64? size;
+
+  /// The width in pixels, once the file is here.
+  final int? width;
+
+  /// The height in pixels, once the file is here.
+  final int? height;
+
+  /// How long it plays, in milliseconds, once the file is here.
+  final PlatformInt64? durationMs;
+
+  /// Whether the file is here.
+  final MediaStateDto state;
+
+  /// The file. Showing it from here doesn't count as a use for the
+  /// cache, which evicts the least recently used: `ensure_media` does.
+  final String? path;
+
+  /// Its thumbnail's file, when it was made.
+  final String? thumbPath;
+
+  const MediaDto({
+    this.mime,
+    this.filename,
+    this.size,
+    this.width,
+    this.height,
+    this.durationMs,
+    required this.state,
+    this.path,
+    this.thumbPath,
+  });
+
+  @override
+  int get hashCode =>
+      mime.hashCode ^
+      filename.hashCode ^
+      size.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      durationMs.hashCode ^
+      state.hashCode ^
+      path.hashCode ^
+      thumbPath.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MediaDto &&
+          runtimeType == other.runtimeType &&
+          mime == other.mime &&
+          filename == other.filename &&
+          size == other.size &&
+          width == other.width &&
+          height == other.height &&
+          durationMs == other.durationMs &&
+          state == other.state &&
+          path == other.path &&
+          thumbPath == other.thumbPath;
+}
+
+/// A media file on this computer. Never a URL.
+class MediaFileDto {
+  /// Where it is: an absolute path.
+  final String path;
+
+  /// The original's width in pixels, for an image or a sticker, also for a
+  /// thumbnail or preview: what the bubble is laid out by.
+  final int? width;
+
+  /// The original's height in pixels, like `width`.
+  final int? height;
+
+  /// How many bytes this file has.
+  final PlatformInt64 bytes;
+
+  /// What this file is: the original's MIME type, or `image/jpeg` or
+  /// `image/png` for a thumbnail or preview.
+  final String? mime;
+
+  const MediaFileDto({
+    required this.path,
+    this.width,
+    this.height,
+    required this.bytes,
+    this.mime,
+  });
+
+  @override
+  int get hashCode =>
+      path.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      bytes.hashCode ^
+      mime.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MediaFileDto &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          width == other.width &&
+          height == other.height &&
+          bytes == other.bytes &&
+          mime == other.mime;
+}
+
+/// Whether a message's media file is here.
+enum MediaStateDto {
+  /// Not downloaded yet.
+  notDownloaded,
+
+  /// Here: see [`MediaDto::path`].
+  ready,
+
+  /// The server couldn't download it. `ensure_media` tries again.
+  failed,
+
+  /// The server can't download media at all, as an old server of the free
+  /// tier. Don't offer it.
+  unavailable,
+}
+
+/// Which file of a message's media.
+enum MediaVariant {
+  /// The file as it was sent.
+  original,
+
+  /// A tiny copy, about 32 pixels on its long edge, to blur while the rest
+  /// loads. Images and stickers only.
+  thumb,
+
+  /// About 480 pixels on its long edge, for a bubble. Images and stickers
+  /// only.
+  preview,
 }
 
 /// WhatsApp's quota for new contacts.
@@ -798,6 +1250,328 @@ class MessageCappingDto {
           cycleEnd == other.cycleEnd;
 }
 
+/// A message.
+class MessageDto {
+  /// The local row id: the key of its bubble.
+  final PlatformInt64 pk;
+
+  /// Its WhatsApp id, for [`MsgRef::msg_id`].
+  final String msgId;
+
+  /// Whether the account sent it.
+  final bool fromMe;
+
+  /// Who sent it, when that is known: also the account, for its own.
+  final PersonDto? sender;
+
+  /// When it was sent.
+  final PlatformInt64 ts;
+
+  /// What it is.
+  final MessageKindDto kind;
+
+  /// Its text or caption.
+  final String? body;
+
+  /// Whom it mentions. Empty until the engines' mentions are read.
+  final List<PersonDto> mentions;
+
+  /// Its ticks.
+  final AckDto? ack;
+
+  /// Whether sending it failed.
+  final bool failed;
+
+  /// Whether it was edited.
+  final bool edited;
+
+  /// Whether it was deleted for everyone.
+  final bool revoked;
+
+  /// The message it answers.
+  final QuotedDto? quoted;
+
+  /// Its reactions, one per emoji.
+  final List<ReactionDto> reactions;
+
+  /// Its media, when it has some.
+  final MediaDto? media;
+
+  /// A shared location. A later task fills it.
+  final LocationDto? location;
+
+  /// Shared contacts, as vCard text. A later task fills it.
+  final List<String>? vcards;
+
+  /// A poll. A later task fills it.
+  final PollDto? poll;
+
+  /// What a system line says. A later task fills it.
+  final SystemDto? system;
+
+  const MessageDto({
+    required this.pk,
+    required this.msgId,
+    required this.fromMe,
+    this.sender,
+    required this.ts,
+    required this.kind,
+    this.body,
+    required this.mentions,
+    this.ack,
+    required this.failed,
+    required this.edited,
+    required this.revoked,
+    this.quoted,
+    required this.reactions,
+    this.media,
+    this.location,
+    this.vcards,
+    this.poll,
+    this.system,
+  });
+
+  @override
+  int get hashCode =>
+      pk.hashCode ^
+      msgId.hashCode ^
+      fromMe.hashCode ^
+      sender.hashCode ^
+      ts.hashCode ^
+      kind.hashCode ^
+      body.hashCode ^
+      mentions.hashCode ^
+      ack.hashCode ^
+      failed.hashCode ^
+      edited.hashCode ^
+      revoked.hashCode ^
+      quoted.hashCode ^
+      reactions.hashCode ^
+      media.hashCode ^
+      location.hashCode ^
+      vcards.hashCode ^
+      poll.hashCode ^
+      system.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MessageDto &&
+          runtimeType == other.runtimeType &&
+          pk == other.pk &&
+          msgId == other.msgId &&
+          fromMe == other.fromMe &&
+          sender == other.sender &&
+          ts == other.ts &&
+          kind == other.kind &&
+          body == other.body &&
+          mentions == other.mentions &&
+          ack == other.ack &&
+          failed == other.failed &&
+          edited == other.edited &&
+          revoked == other.revoked &&
+          quoted == other.quoted &&
+          reactions == other.reactions &&
+          media == other.media &&
+          location == other.location &&
+          vcards == other.vcards &&
+          poll == other.poll &&
+          system == other.system;
+}
+
+/// What a message is.
+enum MessageKindDto {
+  /// Text without media.
+  text,
+
+  /// An image.
+  image,
+
+  /// A video.
+  video,
+
+  /// A voice note.
+  voice,
+
+  /// Any other audio.
+  audio,
+
+  /// A file of any other type.
+  document,
+
+  /// A sticker.
+  sticker,
+
+  /// A shared location.
+  location,
+
+  /// Shared contacts.
+  vCard,
+
+  /// A poll.
+  poll,
+
+  /// A line the app writes itself, such as a member who joined a group.
+  system,
+
+  /// A message this build can't show.
+  unknown,
+}
+
+/// One page of a thread, oldest first.
+class MessagePage {
+  /// The messages, oldest first.
+  final List<MessageDto> items;
+
+  /// Where to page back from with [`Direction::Older`]: none when the
+  /// chat's history starts here. An older page can be empty before that:
+  /// page back from here again.
+  final Cursor? older;
+
+  /// Where to page on from with [`Direction::Newer`]: none at the newest
+  /// stored message. Newer ones come as events.
+  final Cursor? newer;
+
+  const MessagePage({required this.items, this.older, this.newer});
+
+  @override
+  int get hashCode => items.hashCode ^ older.hashCode ^ newer.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MessagePage &&
+          runtimeType == other.runtimeType &&
+          items == other.items &&
+          older == other.older &&
+          newer == other.newer;
+}
+
+/// Names a stored message.
+class MsgRef {
+  /// The server's id.
+  final String serverId;
+
+  /// The session's name.
+  final String session;
+
+  /// The message's WhatsApp id, `{fromMe}_{chat}_{id}[_{participant}]`.
+  final String msgId;
+
+  const MsgRef({
+    required this.serverId,
+    required this.session,
+    required this.msgId,
+  });
+
+  @override
+  int get hashCode => serverId.hashCode ^ session.hashCode ^ msgId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MsgRef &&
+          runtimeType == other.runtimeType &&
+          serverId == other.serverId &&
+          session == other.session &&
+          msgId == other.msgId;
+}
+
+/// A person, with the name to show.
+class PersonDto {
+  /// Their WhatsApp id.
+  final String id;
+
+  /// Their name: see [`ChatRowDto::display_name`].
+  final String displayName;
+
+  const PersonDto({required this.id, required this.displayName});
+
+  @override
+  int get hashCode => id.hashCode ^ displayName.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PersonDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          displayName == other.displayName;
+}
+
+/// A poll.
+class PollDto {
+  /// The question.
+  final String question;
+
+  /// The answers to pick from.
+  final List<String> options;
+
+  const PollDto({required this.question, required this.options});
+
+  @override
+  int get hashCode => question.hashCode ^ options.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PollDto &&
+          runtimeType == other.runtimeType &&
+          question == other.question &&
+          options == other.options;
+}
+
+/// A chat's last message, as its inbox row shows it.
+class PreviewDto {
+  /// What it is.
+  final MessageKindDto kind;
+
+  /// Its text or caption.
+  final String? text;
+
+  /// Whether the account sent it.
+  final bool fromMe;
+
+  /// Who sent it, in a group, when it isn't the account.
+  final String? senderName;
+
+  /// Its ticks.
+  final AckDto? ack;
+
+  /// Whether it was deleted for everyone.
+  final bool revoked;
+
+  const PreviewDto({
+    required this.kind,
+    this.text,
+    required this.fromMe,
+    this.senderName,
+    this.ack,
+    required this.revoked,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      text.hashCode ^
+      fromMe.hashCode ^
+      senderName.hashCode ^
+      ack.hashCode ^
+      revoked.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PreviewDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          text == other.text &&
+          fromMe == other.fromMe &&
+          senderName == other.senderName &&
+          ack == other.ack &&
+          revoked == other.revoked;
+}
+
 /// How far a step got.
 enum ProbeStateDto {
   /// It started.
@@ -831,6 +1605,38 @@ enum ProbeStepDto {
   connect,
 }
 
+/// The message a message answers.
+class QuotedDto {
+  /// The quoted message, when it is stored in the same chat: jump to it
+  /// with `messages_around`.
+  final MsgRef? msg;
+
+  /// Who sent it, when that is known.
+  final String? senderName;
+
+  /// Its text.
+  final String? body;
+
+  /// What it is.
+  final MessageKindDto kind;
+
+  const QuotedDto({this.msg, this.senderName, this.body, required this.kind});
+
+  @override
+  int get hashCode =>
+      msg.hashCode ^ senderName.hashCode ^ body.hashCode ^ kind.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is QuotedDto &&
+          runtimeType == other.runtimeType &&
+          msg == other.msg &&
+          senderName == other.senderName &&
+          body == other.body &&
+          kind == other.kind;
+}
+
 /// WhatsApp's block on messages to new contacts.
 class ReachoutTimelockDto {
   /// WhatsApp's name for this kind of block.
@@ -860,6 +1666,36 @@ class ReachoutTimelockDto {
           enforcementType == other.enforcementType &&
           isActive == other.isActive &&
           endsAt == other.endsAt;
+}
+
+/// One emoji's reactions.
+class ReactionDto {
+  /// The emoji.
+  final String emoji;
+
+  /// How many reacted with it.
+  final int count;
+
+  /// Whether the account is one of them.
+  final bool mine;
+
+  const ReactionDto({
+    required this.emoji,
+    required this.count,
+    required this.mine,
+  });
+
+  @override
+  int get hashCode => emoji.hashCode ^ count.hashCode ^ mine.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReactionDto &&
+          runtimeType == other.runtimeType &&
+          emoji == other.emoji &&
+          count == other.count &&
+          mine == other.mine;
 }
 
 /// A server.
@@ -1427,6 +2263,28 @@ sealed class SupportDto with _$SupportDto {
   const factory SupportDto.unknown() = SupportDto_Unknown;
 }
 
+/// What a system line says.
+class SystemDto {
+  /// What happened, for example `join`.
+  final String action;
+
+  /// Whom it happened to.
+  final List<PersonDto> participants;
+
+  const SystemDto({required this.action, required this.participants});
+
+  @override
+  int get hashCode => action.hashCode ^ participants.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SystemDto &&
+          runtimeType == other.runtimeType &&
+          action == other.action &&
+          participants == other.participants;
+}
+
 /// A WAHA tier.
 enum TierDto {
   /// WAHA Core.
@@ -1518,6 +2376,50 @@ sealed class UiEvent with _$UiEvent {
     required ProbeStateDto state,
   }) = UiEvent_ProbeProgress;
 
+  /// A message's media file, or its thumbnail or preview, is on this
+  /// computer now (spec M3-12, R10). A batch has the newest of each file.
+  const factory UiEvent.mediaReady({
+    /// The message.
+    required MsgRef msg,
+
+    /// Which file.
+    required MediaVariant variant,
+
+    /// Where it is: an absolute path.
+    required String path,
+
+    /// Like [`MediaFileDto::width`].
+    int? width,
+
+    /// Like [`MediaFileDto::height`].
+    int? height,
+  }) = UiEvent_MediaReady;
+
+  /// This chat is new, or its row changed (spec M3-09, R11): read it with
+  /// `chat_rows`. Only for chats the inbox can list: never a status chat or
+  /// a channel. A batch has the newest change of each chat.
+  const factory UiEvent.chatChanged({
+    /// The chat.
+    required ChatRef chat,
+
+    /// Its last message's time now, like [`ChatRowDto::last_ts`].
+    required PlatformInt64 lastTs,
+
+    /// Like [`ChatRowDto::pk`]: with `last_ts`, where it goes.
+    required PlatformInt64 pk,
+  }) = UiEvent_ChatChanged;
+
+  /// This chat is gone (spec M3-09, R11). A chat that comes back in the
+  /// same batch comes after its removal, as a [`UiEvent::ChatChanged`].
+  const factory UiEvent.chatRemoved({
+    /// The chat that is gone.
+    required ChatRef chat,
+
+    /// The chat of the same person that its messages are in now. A view
+    /// that shows the old one switches to it.
+    ChatRef? mergedInto,
+  }) = UiEvent_ChatRemoved;
+
   /// Something went wrong in the background, or `init` hasn't finished yet.
   const factory UiEvent.error(BridgeError field0) = UiEvent_Error;
 }
@@ -1529,7 +2431,15 @@ class UiEventBatch {
   /// Mostly one event for each thing that changed. A session that went and
   /// came back has its `SessionRemoved` first, then its `SessionUpsert`. One
   /// that also went again may have `SessionRemoved` twice: a removal of a
-  /// session that is gone already changes nothing.
+  /// session that is gone already changes nothing. A chat is the same, with
+  /// `ChatRemoved` and `ChatChanged` (spec M3-09, R11).
+  ///
+  /// Each thing keeps the place where it first changed, so a chat's
+  /// `ChatChanged` can come before a `SessionRemoved` of its session in
+  /// the same batch. A view drops a removed session's rows, also the ones
+  /// it reads after the removal, until a `SessionUpsert` of that session
+  /// comes: the store can still list them, as a session that the server's
+  /// list leaves out keeps its chats in case it comes back.
   final List<UiEvent> events;
 
   const UiEventBatch({required this.events});

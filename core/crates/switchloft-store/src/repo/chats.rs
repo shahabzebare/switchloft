@@ -102,6 +102,24 @@ pub struct ChatCursor {
     pub pk: ChatPk,
 }
 
+/// Which chats an inbox page lists (spec M3-08, R2). Status updates
+/// (`status@broadcast`) and channels (`@newsletter`) are never in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InboxFilter {
+    /// Only the chats of these sessions. Every session's when empty, but for
+    /// what is kept apart of an earlier account
+    /// ([`accounts`](crate::repo::accounts)).
+    pub sessions: Vec<SessionKey>,
+    /// Only chats with unread messages.
+    pub unread_only: bool,
+    /// Only groups.
+    pub groups_only: bool,
+    /// Only chats with the label of this WAHA id, in their own session.
+    pub label_id: Option<String>,
+    /// `true` lists only archived chats; `false` leaves them out.
+    pub archived: bool,
+}
+
 /// Which chats a page lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatFilter {
@@ -223,6 +241,69 @@ pub(crate) const PAGE_SESSION_AFTER: &str = concat!(
     " FROM chats WHERE server_id = ?1 AND session = ?2 AND (last_ts, pk) < (?3, ?4) \
      ORDER BY last_ts DESC, pk DESC LIMIT ?5"
 );
+
+/// The inbox's filters (spec M3-08, R2), after the conditions on the
+/// session: no status updates and no channels; `?3` is 1 for archived chats
+/// and 0 for the others, `?4` 1 for chats with unread messages only, `?5` 1
+/// for groups only, and `?6` a label's WAHA id, or NULL for any.
+macro_rules! inbox_filters {
+    () => {
+        " AND kind NOT IN ('status', 'newsletter') AND archived = ?3 \
+         AND (?4 = 0 OR unread > 0) AND (?5 = 0 OR kind = 'group') \
+         AND (?6 IS NULL OR EXISTS (SELECT 1 FROM chat_labels AS cl \
+         JOIN labels AS l ON l.pk = cl.label_pk WHERE cl.chat_pk = chats.pk AND l.id = ?6 \
+         AND l.server_id = chats.server_id AND l.session = chats.session)) \
+         ORDER BY last_ts DESC, pk DESC LIMIT ?7"
+    };
+}
+
+/// The unified inbox below the cursor `(?1, ?2)`, without what is kept apart
+/// of an earlier account.
+pub(crate) const INBOX_ALL: &str = concat!(
+    "SELECT ",
+    chat_columns!(),
+    " FROM chats WHERE (last_ts, pk) < (?1, ?2) AND ",
+    of_a_current_account!("session"),
+    inbox_filters!()
+);
+
+/// One session's inbox (`?8`, `?9`) below the cursor `(?1, ?2)`.
+pub(crate) const INBOX_SESSION: &str = concat!(
+    "SELECT ",
+    chat_columns!(),
+    " FROM chats WHERE server_id = ?8 AND session = ?9 AND (last_ts, pk) < (?1, ?2)",
+    inbox_filters!()
+);
+
+/// One chat of the unified inbox, by its key (`?8`, `?9`, `?10`): what
+/// [`INBOX_ALL`] lists of it, with its filters. `(?1, ?2)` is above every
+/// chat and `?7` is 1.
+pub(crate) const INBOX_ALL_CHAT: &str = concat!(
+    "SELECT ",
+    chat_columns!(),
+    " FROM chats WHERE server_id = ?8 AND session = ?9 AND chat_id = ?10 \
+     AND (last_ts, pk) < (?1, ?2) AND ",
+    of_a_current_account!("session"),
+    inbox_filters!()
+);
+
+/// One chat of one session's inbox, by its key (`?8`, `?9`, `?10`): what
+/// [`INBOX_SESSION`] lists of it, with its filters. `(?1, ?2)` is above
+/// every chat and `?7` is 1.
+pub(crate) const INBOX_SESSION_CHAT: &str = concat!(
+    "SELECT ",
+    chat_columns!(),
+    " FROM chats WHERE server_id = ?8 AND session = ?9 AND chat_id = ?10 \
+     AND (last_ts, pk) < (?1, ?2)",
+    inbox_filters!()
+);
+
+/// Whether the inbox can list a chat of this id (spec M3-08, R2): status
+/// updates and channels it never lists, whatever its filter. The same rule
+/// as the inbox's SQL, by the stored `kind`.
+pub fn listed_in_inbox(chat_id: &ChatId) -> bool {
+    !matches!(kind(chat_id), "status" | "newsletter")
+}
 
 /// The stored `kind` for a chat id.
 pub(crate) fn kind(chat_id: &ChatId) -> &'static str {
@@ -676,6 +757,141 @@ pub fn page(
     }))
 }
 
+/// One page of the inbox (spec M3-08, R2): the chats `filter` lets through,
+/// newest `last_ts` first, ties broken by the higher row id, from below
+/// `after`. A chat that is new or moves up later is above the cursor, so the
+/// next pages neither repeat nor skip a chat that was there. `limit` is
+/// capped at [`MAX_PAGE_LIMIT`](crate::repo::MAX_PAGE_LIMIT); 0 gives an
+/// empty page.
+///
+/// The chats of several sessions are read session by session, each on its
+/// index, and merged.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn inbox(
+    conn: &ReadConn<'_>,
+    filter: &InboxFilter,
+    after: Option<ChatCursor>,
+    limit: usize,
+) -> Result<Page<StoredChat, ChatCursor>, StoreError> {
+    let limit = page_limit(limit);
+    if limit == 0 {
+        return Ok(Page {
+            items: Vec::new(),
+            next: None,
+        });
+    }
+    let fetch = fetch_limit(limit);
+    // No chat is at `i64::MAX`: the first page starts above every one.
+    let (ts, pk) = after.map_or((i64::MAX, i64::MAX), |after| {
+        (after.last_ts, after.pk.get())
+    });
+    let InboxFilter {
+        sessions,
+        unread_only,
+        groups_only,
+        label_id,
+        archived,
+    } = filter;
+    let rows = if sessions.is_empty() {
+        query(
+            conn,
+            INBOX_ALL,
+            rusqlite::params![ts, pk, archived, unread_only, groups_only, label_id, fetch],
+        )?
+    } else {
+        let mut sessions: Vec<&SessionKey> = sessions.iter().collect();
+        sessions.sort();
+        sessions.dedup();
+        let mut rows = Vec::new();
+        for key in sessions {
+            rows.extend(query(
+                conn,
+                INBOX_SESSION,
+                rusqlite::params![
+                    ts,
+                    pk,
+                    archived,
+                    unread_only,
+                    groups_only,
+                    label_id,
+                    fetch,
+                    key.server.to_string(),
+                    key.name
+                ],
+            )?);
+        }
+        // Each session's rows are in order: the newest of all of them, one
+        // past the page, are the page.
+        rows.sort_by_key(|row| std::cmp::Reverse((row.chat.last_ts, row.pk)));
+        rows.truncate(limit.saturating_add(1));
+        rows
+    };
+    Ok(into_page(rows, limit, |chat| ChatCursor {
+        last_ts: chat.chat.last_ts,
+        pk: chat.pk,
+    }))
+}
+
+/// The chats of `chats` that [`inbox`] lists for `filter` (spec M3-09,
+/// R11), on any of its pages: its filter, without a cursor or a limit. They
+/// come in the inbox's order, newest `last_ts` first, ties broken by the
+/// higher row id, each once. A chat that isn't stored, or that `filter`
+/// doesn't list, is left out.
+///
+/// Each chat is one lookup on the chats' key.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn inbox_chats(
+    conn: &ReadConn<'_>,
+    filter: &InboxFilter,
+    chats: &[(SessionKey, ChatId)],
+) -> Result<Vec<StoredChat>, StoreError> {
+    let InboxFilter {
+        sessions,
+        unread_only,
+        groups_only,
+        label_id,
+        archived,
+    } = filter;
+    let mut rows = Vec::new();
+    for (session, chat_id) in chats {
+        // The inbox's own choice of query for this chat's session.
+        let sql = if sessions.is_empty() {
+            INBOX_ALL_CHAT
+        } else if sessions.contains(session) {
+            INBOX_SESSION_CHAT
+        } else {
+            continue;
+        };
+        rows.extend(query(
+            conn,
+            sql,
+            rusqlite::params![
+                i64::MAX,
+                i64::MAX,
+                archived,
+                unread_only,
+                groups_only,
+                label_id,
+                1,
+                session.server.to_string(),
+                session.name,
+                chat_id.to_string()
+            ],
+        )?);
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse((row.chat.last_ts, row.pk)));
+    rows.dedup_by_key(|row| row.pk);
+    Ok(rows)
+}
+
 /// Runs a chat query and decodes its rows.
 fn query(
     conn: &ReadConn<'_>,
@@ -761,7 +977,7 @@ impl RawChat {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     use rusqlite::Connection;
 
@@ -1180,6 +1396,468 @@ mod tests {
         assert!(capped.next.is_some());
     }
 
+    // ---- The inbox (spec M3-08, R2; AC1) -----------------------------------------
+
+    /// Every inbox page of `filter` from the top, in page order.
+    fn inbox_pages(conn: &Connection, filter: &InboxFilter, limit: usize) -> Vec<StoredChat> {
+        let mut out = Vec::new();
+        let mut after = None;
+        loop {
+            let page = inbox(&ReadConn::new(conn), filter, after, limit).expect("pages");
+            assert!(page.items.len() <= limit);
+            out.extend(page.items);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return out,
+            }
+        }
+    }
+
+    /// The ids of the chats in every inbox page of `filter`, in page order.
+    fn inbox_ids(conn: &Connection, filter: &InboxFilter) -> Vec<String> {
+        inbox_pages(conn, filter, 2)
+            .into_iter()
+            .map(|row| row.chat.chat_id.to_string())
+            .collect()
+    }
+
+    /// Stores the chat `id` of `session` with this last message time, and
+    /// returns its row id.
+    fn store_chat(conn: &Connection, session: &SessionKey, id: &str, last_ts: i64) -> ChatPk {
+        let id = ChatId::parse(id).expect("a chat id");
+        upsert(&WriteConn::new(conn), &support::chat(session, &id, last_ts)).expect("stores")
+    }
+
+    /// R2: status updates and channels are never in the inbox; people,
+    /// groups and broadcast lists are, newest first.
+    #[test]
+    fn the_inbox_leaves_out_status_updates_and_channels() {
+        let dir = TempDir::new("inbox-kinds");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        for (id, ts) in [
+            ("15550001111@c.us", 6),
+            ("status@broadcast", 5),
+            ("100000000000001@lid", 4),
+            ("120363000000000003@newsletter", 3),
+            ("120363000000000002@g.us", 2),
+            ("1234567890@broadcast", 1),
+        ] {
+            store_chat(&conn, &key, id, ts);
+        }
+        assert_eq!(
+            inbox_ids(&conn, &InboxFilter::default()),
+            [
+                "15550001111@c.us",
+                "100000000000001@lid",
+                "120363000000000002@g.us",
+                "1234567890@broadcast"
+            ]
+        );
+    }
+
+    /// R2: the sessions asked for, in one order across them, each chat once
+    /// at any page size. None means every session's, but for what is kept
+    /// apart of an earlier account.
+    #[test]
+    fn the_inbox_lists_the_sessions_asked_for_in_one_order() {
+        let dir = TempDir::new("inbox-sessions");
+        let conn = support::migrated_conn(&dir);
+        let one = support::seed_session(&conn);
+        let two = support::session_key(one.server, "work");
+        let three = support::session_key(one.server, "shop");
+        let apart = support::session_key(one.server, "\u{1}7");
+        for key in [&two, &three] {
+            crate::repo::sessions::upsert(&WriteConn::new(&conn), &support::session(key.clone()))
+                .expect("stores");
+        }
+        let mut expected = Vec::new();
+        for n in 0..12_i64 {
+            let session = [&one, &two, &three][usize::try_from(n % 3).expect("small")];
+            // Shared times across the sessions: the higher pk first.
+            let pk = store_chat(&conn, session, &format!("1555000{n:04}@c.us"), n / 2);
+            if session != &two {
+                expected.push((n / 2, pk));
+            }
+        }
+        store_chat(&conn, &apart, "15550009999@c.us", 100);
+        expected.sort_by(|a, b| b.cmp(a));
+        let filter = InboxFilter {
+            sessions: vec![three.clone(), one.clone(), three.clone()],
+            ..InboxFilter::default()
+        };
+        for limit in [1, 2, 3, 5, 8, 100] {
+            let got: Vec<(i64, ChatPk)> = inbox_pages(&conn, &filter, limit)
+                .iter()
+                .map(|row| (row.chat.last_ts, row.pk))
+                .collect();
+            assert_eq!(got, expected, "limit {limit}");
+        }
+        let every = inbox_pages(&conn, &InboxFilter::default(), 5);
+        assert_eq!(
+            every.len(),
+            12,
+            "the three sessions, without the one kept apart"
+        );
+        assert!(every.iter().all(|row| row.chat.session != apart));
+        let elsewhere = InboxFilter {
+            sessions: vec![support::session_key(support::server_id(9), "default")],
+            ..InboxFilter::default()
+        };
+        assert_eq!(inbox_ids(&conn, &elsewhere), Vec::<String>::new());
+    }
+
+    /// R2: `unread_only` lists the chats with unread messages, mentions or
+    /// not.
+    #[test]
+    fn the_inbox_can_list_only_unread_chats() {
+        let dir = TempDir::new("inbox-unread");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let w = WriteConn::new(&conn);
+        for (number, ts, unread) in [("1", 3, 2), ("2", 2, 0), ("3", 1, 1)] {
+            let id = support::chat_id(number);
+            upsert(&w, &support::chat(&key, &id, ts)).expect("stores");
+            set_unread(&w, &key, &id, unread, 0).expect("sets");
+        }
+        let unread = InboxFilter {
+            unread_only: true,
+            ..InboxFilter::default()
+        };
+        assert_eq!(inbox_ids(&conn, &unread), ["1@c.us", "3@c.us"]);
+        assert_eq!(inbox_ids(&conn, &InboxFilter::default()).len(), 3);
+    }
+
+    /// R2: `groups_only` lists the groups.
+    #[test]
+    fn the_inbox_can_list_only_groups() {
+        let dir = TempDir::new("inbox-groups");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        store_chat(&conn, &key, "120363000000000001@g.us", 3);
+        store_chat(&conn, &key, "15550001111@c.us", 2);
+        store_chat(&conn, &key, "120363000000000002@g.us", 1);
+        let groups = InboxFilter {
+            groups_only: true,
+            ..InboxFilter::default()
+        };
+        assert_eq!(
+            inbox_ids(&conn, &groups),
+            ["120363000000000001@g.us", "120363000000000002@g.us"]
+        );
+    }
+
+    /// R2: `label_id` lists the chats with that label of their own session.
+    #[test]
+    fn the_inbox_can_list_only_the_chats_of_a_label() {
+        let dir = TempDir::new("inbox-label");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let work = support::session_key(key.server, "work");
+        crate::repo::sessions::upsert(&WriteConn::new(&conn), &support::session(work.clone()))
+            .expect("stores");
+        let tagged = store_chat(&conn, &key, "1@c.us", 4);
+        store_chat(&conn, &key, "2@c.us", 3);
+        let other_label = store_chat(&conn, &key, "3@c.us", 2);
+        let other_session = store_chat(&conn, &work, "4@c.us", 1);
+        let server = key.server.to_string();
+        conn.execute_batch(&format!(
+            "INSERT INTO labels (pk, server_id, session, id, name) VALUES
+                 (1, '{server}', 'default', '7', 'New'),
+                 (2, '{server}', 'default', '8', 'Paid'),
+                 (3, '{server}', 'work', '7', 'New');
+             INSERT INTO chat_labels (chat_pk, label_pk) VALUES
+                 ({tagged}, 1), ({tagged}, 2), ({other_label}, 2), ({other_session}, 3);",
+            tagged = tagged.get(),
+            other_label = other_label.get(),
+            other_session = other_session.get(),
+        ))
+        .expect("labels the chats");
+        let label = |id: &str, sessions: Vec<SessionKey>| InboxFilter {
+            sessions,
+            label_id: Some(id.to_owned()),
+            ..InboxFilter::default()
+        };
+        assert_eq!(
+            inbox_ids(&conn, &label("7", Vec::new())),
+            ["1@c.us", "4@c.us"]
+        );
+        assert_eq!(inbox_ids(&conn, &label("7", vec![key.clone()])), ["1@c.us"]);
+        assert_eq!(
+            inbox_ids(&conn, &label("8", Vec::new())),
+            ["1@c.us", "3@c.us"]
+        );
+        assert_eq!(
+            inbox_ids(&conn, &label("9", Vec::new())),
+            Vec::<String>::new()
+        );
+    }
+
+    /// R2: `archived: false` hides the archived chats, and `true` shows only
+    /// them.
+    #[test]
+    fn the_inbox_hides_archived_chats_or_shows_only_them() {
+        let dir = TempDir::new("inbox-archived");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let w = WriteConn::new(&conn);
+        for (number, ts, archived) in [("1", 3, false), ("2", 2, true), ("3", 1, false)] {
+            let id = support::chat_id(number);
+            upsert(&w, &support::chat(&key, &id, ts)).expect("stores");
+            set_archived(&w, &key, &id, archived).expect("sets");
+        }
+        assert_eq!(
+            inbox_ids(&conn, &InboxFilter::default()),
+            ["1@c.us", "3@c.us"]
+        );
+        let archived = InboxFilter {
+            archived: true,
+            ..InboxFilter::default()
+        };
+        assert_eq!(inbox_ids(&conn, &archived), ["2@c.us"]);
+    }
+
+    /// Spec M3-09, R11: the inbox's kind rule outside SQL is the SQL's own.
+    /// Each kind of id is listed by the inbox exactly when
+    /// `listed_in_inbox` says so.
+    #[test]
+    fn listed_in_inbox_is_the_inbox_sqls_rule() {
+        let dir = TempDir::new("inbox-listed");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let ids = [
+            "15550001111@c.us",
+            "status@broadcast",
+            "100000000000001@lid",
+            "120363000000000003@newsletter",
+            "120363000000000002@g.us",
+            "1234567890@broadcast",
+        ];
+        for (ts, id) in (1_i64..).zip(ids) {
+            store_chat(&conn, &key, id, ts);
+        }
+        let listed = inbox_ids(&conn, &InboxFilter::default());
+        for id in ids {
+            let chat_id = ChatId::parse(id).expect("a chat id");
+            assert_eq!(
+                listed_in_inbox(&chat_id),
+                listed.iter().any(|listed| listed == id),
+                "{id}"
+            );
+        }
+    }
+
+    /// The sessions of [`inbox_world`]: the seeded one, a second, and one
+    /// kept apart of an earlier account.
+    struct World {
+        one: SessionKey,
+        work: SessionKey,
+        apart: SessionKey,
+        /// Every stored chat's key.
+        chats: Vec<(SessionKey, ChatId)>,
+    }
+
+    /// Chats for every filter of the inbox: each kind, two in one second,
+    /// unread, archived, labelled, in two sessions and one kept apart.
+    fn inbox_world(conn: &Connection) -> World {
+        let one = support::seed_session(conn);
+        let work = support::session_key(one.server, "work");
+        let apart = support::session_key(one.server, "\u{1}7");
+        crate::repo::sessions::upsert(&WriteConn::new(conn), &support::session(work.clone()))
+            .expect("stores");
+        let w = WriteConn::new(conn);
+        let mut chats = Vec::new();
+        let mut pks = HashMap::new();
+        // (session, id, last_ts, unread, archived)
+        for (session, id, ts, unread, archived) in [
+            (&one, "1@c.us", 10, 2, false),
+            (&one, "120363000000000001@g.us", 9, 1, false),
+            (&one, "100000000000001@lid", 9, 0, false),
+            (&one, "status@broadcast", 8, 4, false),
+            (&one, "120363000000000003@newsletter", 7, 1, false),
+            (&one, "1234567890@broadcast", 6, 0, false),
+            (&one, "2@c.us", 5, 0, true),
+            (&one, "120363000000000002@g.us", 4, 3, true),
+            (&work, "1@c.us", 10, 0, false),
+            (&work, "3@c.us", 3, 1, false),
+            (&work, "120363000000000004@g.us", 2, 0, false),
+            (&apart, "1@c.us", 11, 5, false),
+        ] {
+            let chat_id = ChatId::parse(id).expect("a chat id");
+            let pk = upsert(&w, &support::chat(session, &chat_id, ts)).expect("stores");
+            set_unread(&w, session, &chat_id, unread, 0).expect("sets");
+            set_archived(&w, session, &chat_id, archived).expect("sets");
+            pks.insert((session.name.clone(), id), pk.get());
+            chats.push((session.clone(), chat_id));
+        }
+        let server = one.server.to_string();
+        conn.execute_batch(&format!(
+            "INSERT INTO labels (pk, server_id, session, id, name) VALUES
+                 (1, '{server}', 'default', '7', 'New'),
+                 (2, '{server}', 'default', '8', 'Paid'),
+                 (3, '{server}', 'work', '7', 'New');
+             INSERT INTO chat_labels (chat_pk, label_pk) VALUES
+                 ({a}, 1), ({b}, 2), ({c}, 3);",
+            a = pks[&("default".to_owned(), "1@c.us")],
+            b = pks[&("default".to_owned(), "2@c.us")],
+            c = pks[&("work".to_owned(), "3@c.us")],
+        ))
+        .expect("labels the chats");
+        World {
+            one,
+            work,
+            apart,
+            chats,
+        }
+    }
+
+    /// Spec M3-09, R11 (AC7): for every filter, `inbox_chats` of every
+    /// stored chat, in any order, with one that isn't stored and one twice,
+    /// is what the inbox's pages list, in their order.
+    #[test]
+    fn inbox_chats_lists_what_the_inbox_lists() {
+        let dir = TempDir::new("inbox-chats");
+        let conn = support::migrated_conn(&dir);
+        let world = inbox_world(&conn);
+        let elsewhere = support::session_key(support::server_id(9), "default");
+        let mut asked = world.chats.clone();
+        asked.reverse();
+        asked.push(world.chats[0].clone());
+        asked.push((world.one.clone(), support::chat_id("15559999999")));
+        let session_sets = [
+            Vec::new(),
+            vec![world.one.clone()],
+            vec![world.work.clone()],
+            vec![world.work.clone(), world.one.clone(), world.work.clone()],
+            vec![world.apart.clone()],
+            vec![elsewhere],
+        ];
+        // Every other stored chat and one that isn't stored: the inbox's
+        // pages without the chats not asked for (review L3).
+        let mut every_other: Vec<(SessionKey, ChatId)> =
+            world.chats.iter().step_by(2).cloned().collect();
+        every_other.push((world.work.clone(), support::chat_id("15559999998")));
+        let mut listed_some = 0;
+        // Filters whose list has chats both in and out of `every_other`.
+        let mut parted = 0;
+        for sessions in &session_sets {
+            for unread_only in [false, true] {
+                for groups_only in [false, true] {
+                    for label_id in [None, Some("7"), Some("8"), Some("9")] {
+                        for archived in [false, true] {
+                            let filter = InboxFilter {
+                                sessions: sessions.clone(),
+                                unread_only,
+                                groups_only,
+                                label_id: label_id.map(str::to_owned),
+                                archived,
+                            };
+                            let expected: Vec<StoredChat> = inbox_pages(&conn, &filter, 3);
+                            let got =
+                                inbox_chats(&ReadConn::new(&conn), &filter, &asked).expect("reads");
+                            assert_eq!(got, expected, "{filter:?}");
+                            let part = inbox_chats(&ReadConn::new(&conn), &filter, &every_other)
+                                .expect("reads");
+                            let in_some: Vec<StoredChat> = expected
+                                .iter()
+                                .filter(|row| {
+                                    every_other.contains(&(
+                                        row.chat.session.clone(),
+                                        row.chat.chat_id.clone(),
+                                    ))
+                                })
+                                .cloned()
+                                .collect();
+                            assert_eq!(part, in_some, "every other chat: {filter:?}");
+                            parted +=
+                                usize::from(!in_some.is_empty() && in_some.len() < expected.len());
+                            listed_some += usize::from(!expected.is_empty());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(parted > 0, "the subset leaves out some listed chats");
+        assert!(
+            listed_some > 20,
+            "the world lists something for most filters"
+        );
+    }
+
+    /// Spec M3-09, R11: no chats asked, none listed.
+    #[test]
+    fn inbox_chats_of_no_chats_is_empty() {
+        let dir = TempDir::new("inbox-chats-none");
+        let conn = support::migrated_conn(&dir);
+        inbox_world(&conn);
+        let got = inbox_chats(&ReadConn::new(&conn), &InboxFilter::default(), &[]);
+        assert_eq!(got.expect("reads"), Vec::new());
+    }
+
+    /// AC1 (R2): chats that arrive between two pages, newer or older than
+    /// the cursor, don't move it: the next pages go on where the last one
+    /// ended, and each chat that was there comes once. A new chat below the
+    /// cursor comes in its place; the ones above it come as events.
+    #[test]
+    fn the_inbox_cursor_stays_stable_while_new_chats_arrive() {
+        for unified in [true, false] {
+            let dir = TempDir::new("inbox-stable");
+            let conn = support::migrated_conn(&dir);
+            let key = support::seed_session(&conn);
+            for n in 0..20_i64 {
+                // Two chats a second, so the cursor sits inside a second.
+                store_chat(&conn, &key, &format!("1555000{n:04}@c.us"), 100 + n / 2);
+            }
+            let filter = InboxFilter {
+                sessions: if unified {
+                    Vec::new()
+                } else {
+                    vec![key.clone()]
+                },
+                ..InboxFilter::default()
+            };
+            let before: Vec<ChatPk> = inbox_pages(&conn, &filter, 100)
+                .iter()
+                .map(|row| row.pk)
+                .collect();
+            let first = inbox(&ReadConn::new(&conn), &filter, None, 5).expect("pages");
+            let mut seen = first.items;
+            let mut after = first.next;
+            let mut n = 0;
+            while let Some(cursor) = after {
+                // Before each page: a new chat at the top, one in the
+                // second of the cursor, and one below every chat, as a
+                // message or the overview brings them.
+                store_chat(&conn, &key, &format!("1666000{n:04}@c.us"), 1_000 + n);
+                store_chat(&conn, &key, &format!("1888000{n:04}@c.us"), cursor.last_ts);
+                store_chat(&conn, &key, &format!("1777000{n:04}@c.us"), n - 100);
+                n += 1;
+                let page = inbox(&ReadConn::new(&conn), &filter, Some(cursor), 5).expect("pages");
+                seen.extend(page.items);
+                after = page.next;
+            }
+            let kept: Vec<ChatPk> = seen
+                .iter()
+                .map(|row| row.pk)
+                .filter(|pk| before.contains(pk))
+                .collect();
+            assert_eq!(kept, before, "each chat that was there, once, in order");
+            let ids: Vec<String> = seen
+                .iter()
+                .map(|row| row.chat.chat_id.to_string())
+                .collect();
+            // The cursor's second orders by row id: a new chat there is
+            // above the cursor too.
+            for above in ["1666", "1888"] {
+                assert!(!ids.iter().any(|id| id.starts_with(above)), "{ids:?}");
+            }
+            let below = ids.iter().filter(|id| id.starts_with("1777")).count();
+            assert!(below > 0, "a chat below the cursor comes: {ids:?}");
+            let unique: HashSet<ChatPk> = seen.iter().map(|row| row.pk).collect();
+            assert_eq!(unique.len(), seen.len(), "no chat twice");
+        }
+    }
+
     #[test]
     fn chat_queries_use_their_indexes() {
         // Pinned word for word (the SQLite build is bundled, so the text is
@@ -1189,6 +1867,13 @@ mod tests {
         // TEMP B-TREE.
         const SESSION: &str = "SEARCH chats USING INDEX chats_by_session_last_ts \
                                (server_id=? AND session=?";
+        const LABEL: &str = "CORRELATED SCALAR SUBQUERY 1\n\
+                             SEARCH l USING COVERING INDEX sqlite_autoindex_labels_1 \
+                             (server_id=? AND session=? AND id=?)\n\
+                             SEARCH cl USING COVERING INDEX sqlite_autoindex_chat_labels_1 \
+                             (chat_pk=? AND label_pk=?)";
+        const KEY: &str = "SEARCH chats USING INDEX sqlite_autoindex_chats_1 \
+                           (server_id=? AND session=? AND chat_id=?)";
         let dir = TempDir::new("chat-plans");
         let conn = support::migrated_conn(&dir);
         for (sql, expected) in [
@@ -1206,6 +1891,17 @@ mod tests {
             // Spec M3-07, design notes: the totals are one query on the
             // session's index, never a scan of every chat.
             (UNREAD_TOTALS, format!("{SESSION})")),
+            // Spec M3-08, R2: the inbox seeks to its cursor on the index of
+            // its order, and looks up a label only for the chats it reads.
+            (
+                INBOX_ALL,
+                format!("SEARCH chats USING INDEX chats_by_last_ts (last_ts<?)\n{LABEL}"),
+            ),
+            (INBOX_SESSION, format!("{SESSION} AND last_ts<?)\n{LABEL}")),
+            // Spec M3-09, R11: one chat of the inbox is one lookup on the
+            // chats' key, with no sort.
+            (INBOX_ALL_CHAT, format!("{KEY}\n{LABEL}")),
+            (INBOX_SESSION_CHAT, format!("{KEY}\n{LABEL}")),
             (
                 UNREAD_BY_SESSION,
                 "SCAN s USING COVERING INDEX sqlite_autoindex_sessions_1\n\

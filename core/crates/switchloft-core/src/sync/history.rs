@@ -3,7 +3,7 @@
 //!
 //! **History** pages back by time, never by offset: offsets move as new
 //! messages arrive. The store answers first, from the oldest message of the
-//! page before, by `(ts, pk)`. A page has at most 500 rows, so it can end
+//! page before, by `(ts, ord, pk)`. A page has at most 500 rows, so it can end
 //! inside a second, and the next one goes on there (spec M3-06b, R2). When
 //! the store has fewer messages than the page needs, or the page reaches the
 //! second of its oldest message, which may have more that it doesn't have,
@@ -18,7 +18,7 @@
 //! oldest second has more of it to come (R2). A page from WAHA that adds no
 //! row to the chat, such as one whose messages name another chat or have no
 //! id, ends the call with what the store has: asking again would send the
-//! same query (R10). So does a fourth page in one call.
+//! same query (R10). So does a fourth page in one call ([`MAX_FETCHES`]).
 //!
 //! **A crowded second** (spec M3-06b, R2). When more stored messages share
 //! the bound's second than a page holds, WAHA's page of that second can be
@@ -26,8 +26,28 @@
 //! past them: offsets hold within one filter, since what arrives is newer
 //! than the bound. It does so while the store has at least as many messages
 //! of that second as were paged through; else WAHA's order isn't the
-//! store's, and the call ends as above. These pages don't count towards the
-//! four.
+//! store's, and the call ends as above. These pages don't count towards
+//! [`MAX_FETCHES`], but have a cap of their own, [`MAX_CROWDED_FETCHES`] a
+//! call (spec M3-06c, R2): a call that reaches it ends with what the store
+//! has, as above, so one call sends a bounded number of requests whatever
+//! its `limit`.
+//!
+//! Every page of one filter after its first goes on through the bound's
+//! second: the page before it brought the chat nothing older, or the bound
+//! would have moved. So it asks for [`CROWDED_PAGE`] rows, not `limit` (spec
+//! M3-06c, R2): with pages of a small `limit`, every call would stop at the
+//! same depth into the second, and a second the store lacks more of than
+//! that could never be paged past. What such a page brings is stored, and
+//! the page the call returns is still the store's page for `limit`.
+//!
+//! **A page can end inside a second the store lacks more of**: one whose
+//! call [`MAX_FETCHES`] or [`MAX_CROWDED_FETCHES`] ends, or WAHA fails for,
+//! or whose WAHA page adds nothing to the chat, has what the store has. What
+//! a later call stores of that second is older, in WAHA's order, than what
+//! the store had of it, so it is stored under those rows
+//! ([`Ingest::older_page`](super::ingest::Ingest::older_page)): it sorts
+//! under the page's last row, and paging back from there shows it (spec
+//! M3-06e, R1).
 //!
 //! **The head** of a chat that opens comes newest first, by offset, until a
 //! page reaches the newest stored message, at most [`PAGES_PER_CALL`] pages
@@ -41,6 +61,8 @@
 //!
 //! Both store what comes as [`Origin::History`]: the user reads it, so it
 //! counts as unread nowhere, and it doesn't move the session's last event.
+//! A head refresh's rows sort over what the store has of their second,
+//! newest last, as the socket's do (spec M3-06e, R3).
 
 use switchloft_store::StoreError;
 use switchloft_store::repo::chats::HeadCursor;
@@ -54,10 +76,23 @@ use super::ingest::{Origin, full_id};
 use crate::events::{ChatRef, StoredMessage};
 
 /// The most pages one history call asks WAHA for, but for those that page
-/// through a crowded second. Two are usual: the page the store lacks, then
+/// on past what the store has of a crowded second
+/// ([`MAX_CROWDED_FETCHES`]). Two are usual: the page the store lacks, then
 /// the one before it, so the page doesn't end at the oldest stored message.
 /// Only a backstop: a page that adds nothing to the chat ends the call first.
-const MAX_FETCHES: usize = 4;
+pub(super) const MAX_FETCHES: usize = 4;
+
+/// The most pages one history call asks WAHA for to page on past what the
+/// store has of a crowded second, on top of [`MAX_FETCHES`] (spec M3-06c,
+/// R2). Each asks for [`CROWDED_PAGE`] rows. With it, one call sends at
+/// most `MAX_FETCHES + MAX_CROWDED_FETCHES` requests, whatever its `limit`.
+pub(super) const MAX_CROWDED_FETCHES: usize = MAX_FETCHES * 5;
+
+/// How many rows a page that goes on through a crowded second asks WAHA
+/// for, whatever the call's `limit` (spec M3-06c, R2): as many as a page
+/// from the store may hold, [`MAX_PAGE_LIMIT`].
+const CROWDED_PAGE: u32 = MAX_PAGE_LIMIT as u32;
+const _: () = assert!(CROWDED_PAGE as usize == MAX_PAGE_LIMIT);
 
 /// What the store has of a chat, for one page.
 struct Cached {
@@ -67,6 +102,8 @@ struct Cached {
     oldest: Option<MessageCursor>,
     /// Whether its history reached its start.
     at_start: bool,
+    /// Where its head refresh goes on.
+    head: Option<HeadCursor>,
 }
 
 impl Shared {
@@ -89,7 +126,9 @@ impl Shared {
             .ok_or(SyncError::UnknownSession)?;
         let session = chat.session.clone();
         let chat_id = self.canonical(&chat).await?;
-        let mut fetches = 0;
+        // The fetches that count towards MAX_FETCHES, and the ones that
+        // paged on past what the store has of a crowded second (R2).
+        let (mut fetches, mut crowded_fetches) = (0, 0);
         // The bound of the last fetch, and the offset of its next page:
         // offsets hold only within one filter.
         let mut last: Option<(Option<i64>, u32)> = None;
@@ -97,10 +136,7 @@ impl Shared {
         let mut crowded = false;
         loop {
             let cached = self.cached(&session, &chat_id, before, limit).await?;
-            let last_row = cached.rows.last().map(|row| MessageCursor {
-                ts: row.message.ts,
-                pk: row.pk,
-            });
+            let last_row = cached.rows.last().map(StoredMessage::cursor);
             // WAHA is asked by second: a page that ends in the oldest stored
             // second, even inside it, asks for what the store lacks of it
             // first, so the page read again has it and its last row's cursor
@@ -117,12 +153,14 @@ impl Shared {
                     at_start: cached.at_start && reaches_oldest_row,
                     messages: cached.rows,
                     incomplete: false,
+                    head: cached.head,
                 });
             }
             let incomplete = HistoryPage {
                 messages: cached.rows,
                 at_start: false,
                 incomplete: true,
+                head: cached.head,
             };
             if facts.unavailable.is_some() {
                 return Ok(incomplete);
@@ -136,18 +174,28 @@ impl Shared {
                 Some((filter, next)) if filter == bound => next,
                 _ => 0,
             };
-            if !(crowded && offset > 0) {
+            if crowded && offset > 0 {
+                if crowded_fetches == MAX_CROWDED_FETCHES {
+                    tracing::debug!(server = %session.server, session = %session.name, "a history page stopped in a crowded second");
+                    return Ok(incomplete);
+                }
+                crowded_fetches += 1;
+            } else {
                 if fetches == MAX_FETCHES {
                     tracing::debug!(server = %session.server, session = %session.name, "a history page stopped after its last fetch");
                     return Ok(incomplete);
                 }
                 fetches += 1;
             }
+            // A page of the same filter as the last goes on through the
+            // bound's second, as the bound didn't move: it asks for
+            // CROWDED_PAGE rows, whatever `limit` is (spec M3-06c, R2).
+            let asked = if offset > 0 { CROWDED_PAGE } else { page_size };
             let query = MessagesQuery {
                 offset: (offset > 0).then_some(offset),
                 sort_order: Some(SortOrder::Desc),
                 timestamp_lte: bound,
-                ..MessagesQuery::new(page_size)
+                ..MessagesQuery::new(asked)
             };
             let fetched = match self.remote.chat_messages(&session, &chat_id, query).await {
                 Ok(fetched) => fetched,
@@ -156,8 +204,10 @@ impl Shared {
                     return Ok(incomplete);
                 }
             };
-            let is_last = fetched.len() < limit;
-            let next = offset.saturating_add(page_size);
+            // Fewer than the page asked for, which isn't always `limit`: the
+            // chat's history reached its start.
+            let is_last = usize::try_from(asked).is_ok_and(|asked| fetched.len() < asked);
+            let next = offset.saturating_add(asked);
             last = Some((bound, next));
             let fresh = self.without_stored(&session, bound, fetched).await?;
             // Every message of a whole page was of the bound's second, and
@@ -170,7 +220,7 @@ impl Shared {
             } else {
                 let ingested = self
                     .ingest
-                    .page(session.clone(), facts.engine, Origin::History, fresh)
+                    .older_page(session.clone(), facts.engine, fresh)
                     .await?;
                 ingested
                     .iter()
@@ -308,8 +358,10 @@ impl Shared {
         Ok(counted.await?)
     }
 
-    /// The page from the store, with the chat's oldest stored message and
-    /// whether its history reached its start.
+    /// The page from the store, with the chat's oldest stored message,
+    /// whether its history reached its start, and where its head refresh
+    /// goes on, read back to back in one store call. Each statement has its
+    /// own read transaction: it is not one snapshot.
     async fn cached(
         &self,
         session: &SessionKey,
@@ -323,6 +375,7 @@ impl Shared {
                 rows: messages::older_than(conn, &session, &chat_id, before, limit)?,
                 oldest: messages::oldest(conn, &session, &chat_id)?,
                 at_start: chats::history_start_reached(conn, &session, &chat_id)?,
+                head: chats::head_cursor(conn, &session, &chat_id)?,
             })
         });
         Ok(cached.await?)

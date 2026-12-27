@@ -12,3 +12,18 @@ workspace = true
 
 [dependencies]
 waha-types.workspace = true
+# thumbs: decode, then encode the variants (spec M3-12, R9).
+image.workspace = true
+fast_image_resize.workspace = true
+# cache: the SHA-256 of each file's bytes names it (R1).
+sha2.workspace = true
+thiserror.workspace = true
+# cache: files are written and moved with tokio's fs, off the async threads.
+tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
+tracing.workspace = true
+# url_rules (R5).
+url.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "time"] }

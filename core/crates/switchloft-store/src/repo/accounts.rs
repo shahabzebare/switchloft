@@ -823,12 +823,13 @@ mod tests {
     /// stay.
     #[test]
     fn forgetting_a_session_deletes_its_rows_and_those_kept_apart() {
-        const HANGING: [&str; 5] = [
+        const HANGING: [&str; 6] = [
             "reactions",
             "receipts",
             "message_search",
             "group_participants",
             "chat_labels",
+            "uncounted_messages",
         ];
         let dir = TempDir::new("account-forget");
         let conn = support::migrated_conn(&dir);
@@ -883,7 +884,7 @@ mod tests {
         let hanging_after: Vec<i64> = HANGING.iter().map(|table| count(table)).collect();
         assert_eq!(
             hanging_after,
-            [1, 1, 1, 1, 1],
+            [1, 1, 1, 1, 1, 1],
             "before: {hanging_before:?}: only the other server's"
         );
         assert_eq!(found("current"), 0);
