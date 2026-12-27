@@ -384,8 +384,9 @@ void main() {
   /// Scrolls 100 px a frame toward older messages, or newer ones when
   /// [newer], holding still for the frame after the entries change, as the
   /// macOS runs do, until that end of the chat shows or [frames] pass.
-  /// Returns how many frames it took.
-  Future<int> scrollToEnd(
+  /// Returns how many frames it took, and the most messages held at a
+  /// frame.
+  Future<({int frames, int most})> scrollToEnd(
     WidgetTester tester, {
     bool newer = false,
     int frames = 3000,
@@ -401,8 +402,10 @@ void main() {
     addTearDown(watch.close);
     final position = _position(tester);
     var frame = 0;
+    var most = 0;
     for (; frame < frames; frame++) {
       final window = _state(tester).window;
+      if (window.length > most) most = window.length;
       final done = newer
           ? window.reachedNewest &&
                 position.pixels <= position.minScrollExtent + 1
@@ -420,7 +423,7 @@ void main() {
       hold = false;
       await tester.pump();
     }
-    return frame;
+    return (frames: frame, most: most);
   }
 
   testWidgets('paging older to the start past the cap, with frames that '
@@ -430,9 +433,10 @@ void main() {
     // As tall as the app's thread area in its window.
     tester.view.physicalSize = const Size(920, 744);
     await tester.pumpAndSettle();
-    final frames = await scrollToEnd(tester);
+    final run = await scrollToEnd(tester);
     expect(_state(tester).window.reachedOldest, isTrue, reason: 'stalled');
-    expect(frames, lessThan(3000));
+    expect(run.frames, lessThan(3000));
+    expect(run.most, lessThanOrEqualTo(150), reason: 'never over the cap');
     // 2,000 messages are 40 pages of 50: a few more for the cursors.
     expect(core.messagesCalls.length, lessThan(50));
     expect(_state(tester).window.length, lessThanOrEqualTo(150));
@@ -447,9 +451,10 @@ void main() {
     await _controller(tester).jumpToMessage(_ref(history[100]));
     await tester.pumpAndSettle(const Duration(seconds: 3));
     final calls = core.messagesCalls.length;
-    final frames = await scrollToEnd(tester, newer: true);
+    final run = await scrollToEnd(tester, newer: true);
     expect(_state(tester).window.reachedNewest, isTrue, reason: 'stalled');
-    expect(frames, lessThan(3000));
+    expect(run.frames, lessThan(3000));
+    expect(run.most, lessThanOrEqualTo(150), reason: 'never over the cap');
     // 1,900 messages are 38 pages of 50: a few more for the cursors.
     expect(core.messagesCalls.length - calls, lessThan(50));
     expect(_state(tester).window.length, lessThanOrEqualTo(150));

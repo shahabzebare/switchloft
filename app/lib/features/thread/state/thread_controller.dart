@@ -546,7 +546,8 @@ class ThreadController extends _$ThreadController {
   }
 
   /// Trims the window to its cap with the last viewport (R9). A re-anchor
-  /// tells the view its shift; the viewport is stale until the next report.
+  /// tells the view its shift; until the next report its candidate is stale,
+  /// but what shows is not, so a page that loads meanwhile is still trimmed.
   ///
   /// After a page loads, [keep] is its end: the page the user pages toward
   /// never goes as it comes. Without a viewport nothing goes.
@@ -560,7 +561,13 @@ class ThreadController extends _$ThreadController {
       keep: keep,
     );
     if (result.dropped == 0 && !result.reanchored) return;
-    if (result.reanchored) _viewport = null;
+    if (result.reanchored) {
+      _viewport = ThreadViewport(
+        firstVisible: viewport.firstVisible,
+        lastVisible: viewport.lastVisible,
+        atBottom: viewport.atBottom,
+      );
+    }
     state = state.copyWith(
       layout: _window.layout,
       revision: state.revision + 1,
