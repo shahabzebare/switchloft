@@ -35,10 +35,14 @@ endpoints! {
             "merge",
         ])
         .response::<Vec<WaMessage>>();
+    // With `downloadMedia=true`, WAHA downloads the file from WhatsApp
+    // before it answers (spec M3-12), so that call reaches WhatsApp (M3-19,
+    // R3).
     MESSAGE = EndpointSpec::new(Method::GET, "/api/{session}/chats/{chatId}/messages/{messageId}")
         .query(&["downloadMedia", "merge"])
-        .response::<WaMessage>();
-    // Marking a chat read reaches WhatsApp (spec M3-19, R3). The reads above
+        .response::<WaMessage>()
+        .reaches_whatsapp_with("downloadMedia", "true");
+    // Marking a chat read reaches WhatsApp (spec M3-19, R3). The other reads
     // are answered from what WAHA has stored (M3-19, open question).
     READ = EndpointSpec::new(Method::POST, "/api/{session}/chats/{chatId}/messages/read")
         .query(&["messages", "days"])
