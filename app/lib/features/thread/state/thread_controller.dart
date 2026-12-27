@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/bridge/core_api.dart';
+import '../../../core/events/ui_event_dispatcher.dart';
+import '../data/thread_repository.dart';
 import 'message_window.dart';
 
 part 'thread_controller.g.dart';
@@ -186,36 +189,559 @@ final class ThreadState {
   );
 }
 
-/// A chat's thread.
+/// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
+///
+/// It opens at the newest page, pages older and newer as the view asks
+/// (R2), jumps to a date or a message (R4, R5), keeps the window under its
+/// cap (R9), and keeps the loaded messages up to date from the core's
+/// `MessagesChanged` (R8, R10): it reads the ones it holds with
+/// `messageRows`, once per batch of events, at most 200 a call, and places
+/// new ones at the bottom while the newest page is loaded (R6). A newer
+/// answer about a message wins over an older one.
 @riverpod
 class ThreadController extends _$ThreadController {
+  late ThreadRepository _repository;
+  late MessageWindow _window;
+
+  /// Goes up with each window that replaces the last (a jump, back to the
+  /// newest, a retry): answers for an older one are dropped.
+  int _generation = 0;
+
+  /// Goes up with each jump: an older jump's answer is dropped.
+  int _jump = 0;
+
+  /// The events that came while the first page was on its way. Null once
+  /// it came.
+  List<UiEvent>? _waiting = [];
+
+  Future<void>? _olderInFlight;
+  Future<void>? _newerInFlight;
+
+  /// Whether the last older page came back empty with a cursor: the next
+  /// one waits for the user to scroll.
+  bool _olderStalled = false;
+
+  /// The last viewport the view reported, while it fits the layout.
+  ThreadViewport? _viewport;
+  bool _atBottom = true;
+
+  /// The newest message the thread knows of: one newer is new (R6).
+  ({int ts, int pk})? _newestKnown;
+
+  /// The messages to read once this batch of events is handled.
+  final Set<int> _toRead = {};
+  bool _readScheduled = false;
+
+  /// Goes up with each change told and each read.
+  int _clock = 0;
+
+  /// When each message was last told of, by [_clock]: a read's answer that
+  /// something newer overtook is dropped, and so is a page's copy of a
+  /// message told of after the page started.
+  final Map<int, int> _touched = {};
+
+  /// How many pages and reads are on their way: [_touched] is kept while
+  /// any is.
+  int _inFlight = 0;
+
+  Timer? _highlight;
+
   @override
   ThreadState build(ChatRef chat) {
-    final window = MessageWindow();
-    return ThreadState(window: window, layout: window.layout);
+    _repository = ref.watch(threadRepositoryProvider);
+    _window = MessageWindow();
+    final dispatcher = ref.watch(uiEventDispatcherProvider);
+    final listener = dispatcher.listen(
+      UiEventKey(UiEventType.messages, chat),
+      _onMessages,
+    );
+    ref.onDispose(() {
+      listener.dispose();
+      _highlight?.cancel();
+    });
+    unawaited(_open(++_generation));
+    return ThreadState(window: _window, layout: _window.layout);
   }
 
-  /// Loads the page before the oldest loaded message.
-  Future<void> loadOlder({bool force = false}) async {}
+  // ---- Pages (R2) ----------------------------------------------------------
 
-  /// Loads the page after the newest loaded message.
-  Future<void> loadNewer() async {}
+  bool _isCurrent(int generation) => ref.mounted && generation == _generation;
 
-  /// Jumps to [day].
-  Future<JumpResult> jumpToDate(DateTime day) async => JumpResult.failed;
+  Future<void> _open(int generation) async {
+    try {
+      final page = await _repository.newest(chat);
+      if (!_isCurrent(generation)) return;
+      _window.replace(page);
+      _remember(_window.newest);
+      state = state.copyWith(
+        layout: _window.layout,
+        revision: state.revision + 1,
+        loaded: true,
+        setError: true,
+        generation: state.generation + 1,
+        placement: ThreadPlacement.bottom,
+      );
+      final waiting = _waiting ?? const [];
+      _waiting = null;
+      waiting.forEach(_apply);
+    } on Object catch (error) {
+      if (!_isCurrent(generation)) return;
+      state = state.copyWith(error: error, setError: true);
+    }
+  }
 
-  /// Jumps to [msg].
-  Future<JumpResult> jumpToMessage(MsgRef msg) async => JumpResult.failed;
+  /// Loads the page before the oldest loaded message, unless one is on its
+  /// way, the chat's start is loaded or a jump runs. After an older page
+  /// that came back empty short of the start, it waits for [force]: the
+  /// user scrolling, not a layout.
+  Future<void> loadOlder({bool force = false}) {
+    if (_olderInFlight case final inFlight?) return inFlight;
+    if (!state.loaded || _window.reachedOldest || state.jumping) {
+      return Future.value();
+    }
+    if (_olderStalled && !force) return Future.value();
+    _olderStalled = false;
+    late final Future<void> started;
+    started = _loadOlder(_generation).whenComplete(() {
+      if (identical(_olderInFlight, started)) _olderInFlight = null;
+    });
+    return _olderInFlight = started;
+  }
 
-  /// Goes back to the newest page.
-  Future<void> showLatest() async {}
+  Future<void> _loadOlder(int generation) async {
+    state = state.copyWith(loadingOlder: true);
+    final since = _clock;
+    _inFlight++;
+    try {
+      var cursor = _window.olderCursor;
+      if (cursor == null && _window.olderMissing) {
+        final oldest = _window.oldest;
+        if (oldest == null) return;
+        cursor = (await _repository.around(
+          chat,
+          _msg(oldest),
+          radius: 0,
+        )).older;
+      }
+      if (cursor == null || !_isCurrent(generation)) return;
+      final page = await _repository.older(chat, cursor);
+      if (!_isCurrent(generation)) return;
+      _window.addOlder(page);
+      if (page.items.isEmpty && page.older != null) _olderStalled = true;
+      _changed();
+      _rereadTouched(page.items, since);
+      _trim();
+    } on Object catch (error) {
+      debugPrint('the thread could not load older messages: $error');
+    } finally {
+      _inFlight--;
+      if (ref.mounted) state = state.copyWith(loadingOlder: false);
+      _settle();
+    }
+  }
 
-  /// The view laid out [viewport].
-  void viewportChanged(ThreadViewport viewport) {}
+  /// Loads the page after the newest loaded message, unless one is on its
+  /// way, the newest is loaded or a jump runs.
+  Future<void> loadNewer() {
+    if (_newerInFlight case final inFlight?) return inFlight;
+    if (!state.loaded || _window.reachedNewest || state.jumping) {
+      return Future.value();
+    }
+    late final Future<void> started;
+    started = _loadNewer(_generation).whenComplete(() {
+      if (identical(_newerInFlight, started)) _newerInFlight = null;
+    });
+    return _newerInFlight = started;
+  }
 
-  /// Trims the window to its cap with the last viewport.
-  void trim() {}
+  Future<void> _loadNewer(int generation) async {
+    state = state.copyWith(loadingNewer: true);
+    final since = _clock;
+    _inFlight++;
+    try {
+      var cursor = _window.newerCursor;
+      if (cursor == null && _window.newerMissing) {
+        final newest = _window.newest;
+        if (newest == null) return;
+        cursor = (await _repository.around(
+          chat,
+          _msg(newest),
+          radius: 0,
+        )).newer;
+        if (cursor == null && _isCurrent(generation)) {
+          // Nothing newer is stored: the window is live again.
+          _window.addNewer(const MessagePage(items: []));
+          _changed();
+          return;
+        }
+      }
+      if (cursor == null || !_isCurrent(generation)) return;
+      final page = await _repository.newer(chat, cursor);
+      if (!_isCurrent(generation)) return;
+      _window.addNewer(page);
+      if (_window.reachedNewest) _remember(_window.newest);
+      _changed();
+      _rereadTouched(page.items, since);
+      _trim();
+    } on Object catch (error) {
+      debugPrint('the thread could not load newer messages: $error');
+    } finally {
+      _inFlight--;
+      if (ref.mounted) state = state.copyWith(loadingNewer: false);
+      _settle();
+    }
+  }
 
-  /// Loads again after an error.
-  void retry() {}
+  /// Loads the first page again, after it failed.
+  void retry() {
+    if (state.error == null) return;
+    _waiting ??= [];
+    state = state.copyWith(setError: true);
+    unawaited(_open(++_generation));
+  }
+
+  // ---- Jumps (R4, R5) ------------------------------------------------------
+
+  /// Jumps to the first message on or after local midnight of [day] (R4):
+  /// `message_at_or_after`, which can page the chat's history from the
+  /// server first while [ThreadState.jumping] shows, then [kQuoteRadius]
+  /// messages on each side of it, laid out afresh around it, highlighted
+  /// for [kJumpHighlight].
+  Future<JumpResult> jumpToDate(DateTime day) async {
+    final jump = ++_jump;
+    state = state.copyWith(jumping: true);
+    try {
+      final msg = await _repository.atOrAfter(chat, day);
+      if (!ref.mounted || jump != _jump) return JumpResult.cancelled;
+      if (msg == null) {
+        state = state.copyWith(jumping: false);
+        return JumpResult.noneThatNew;
+      }
+      return await _jumpTo(jump, msg);
+    } on BridgeError catch (error) {
+      return _jumpFailed(jump, error);
+    }
+  }
+
+  /// Jumps to [msg] (R5): [kQuoteRadius] messages on each side of it, laid
+  /// out afresh around it, highlighted for [kJumpHighlight]. A message that
+  /// isn't stored is [JumpResult.notCached], and nothing moves.
+  Future<JumpResult> jumpToMessage(MsgRef msg) async {
+    final jump = ++_jump;
+    state = state.copyWith(jumping: true);
+    try {
+      return await _jumpTo(jump, msg);
+    } on BridgeError catch (error) {
+      return _jumpFailed(jump, error);
+    }
+  }
+
+  Future<JumpResult> _jumpTo(int jump, MsgRef msg) async {
+    final page = await _repository.around(chat, msg);
+    if (!ref.mounted || jump != _jump) return JumpResult.cancelled;
+    final target = page.items.where((m) => m.msgId == msg.msgId).firstOrNull;
+    if (target == null) {
+      state = state.copyWith(jumping: false);
+      return JumpResult.notCached;
+    }
+    _generation++;
+    _window.replace(page, anchorPk: target.pk);
+    _olderStalled = false;
+    _viewport = null;
+    _highlight?.cancel();
+    _highlight = Timer(kJumpHighlight, () {
+      if (ref.mounted && state.highlighted == target.pk) {
+        state = state.copyWith(highlighted: null, setHighlighted: true);
+      }
+    });
+    state = state.copyWith(
+      layout: _window.layout,
+      revision: state.revision + 1,
+      jumping: false,
+      generation: state.generation + 1,
+      placement: ThreadPlacement.jump,
+      highlighted: target.pk,
+      setHighlighted: true,
+    );
+    return JumpResult.jumped;
+  }
+
+  JumpResult _jumpFailed(int jump, BridgeError error) {
+    if (!ref.mounted || jump != _jump) return JumpResult.cancelled;
+    state = state.copyWith(jumping: false);
+    return switch (error.code) {
+      ErrorCode.notCached => JumpResult.notCached,
+      ErrorCode.cancelled => JumpResult.cancelled,
+      _ => JumpResult.failed,
+    };
+  }
+
+  /// Goes back to the newest page, laid out at the bottom (R6), unless it
+  /// is loaded: the view scrolls down to it then.
+  Future<void> showLatest() async {
+    if (_window.reachedNewest && state.loaded) {
+      state = state.copyWith(newCount: 0);
+      return;
+    }
+    final jump = ++_jump;
+    final generation = ++_generation;
+    try {
+      final page = await _repository.newest(chat);
+      if (!_isCurrent(generation) || jump != _jump) return;
+      _window.replace(page);
+      _remember(_window.newest);
+      _olderStalled = false;
+      _viewport = null;
+      state = state.copyWith(
+        layout: _window.layout,
+        revision: state.revision + 1,
+        jumping: false,
+        generation: state.generation + 1,
+        placement: ThreadPlacement.bottom,
+        newCount: 0,
+      );
+    } on Object catch (error) {
+      debugPrint('the thread could not load its newest page: $error');
+    }
+  }
+
+  // ---- The view ------------------------------------------------------------
+
+  /// The view laid out [viewport]: it trims the window with it (R9), and
+  /// the count of new messages goes once the bottom shows (R6).
+  void viewportChanged(ThreadViewport viewport) {
+    _viewport = viewport;
+    _atBottom = viewport.atBottom;
+    if (viewport.atBottom && _window.reachedNewest && state.newCount != 0) {
+      state = state.copyWith(newCount: 0);
+    }
+    _trim();
+  }
+
+  /// Trims the window to its cap with the last viewport (R9). A re-anchor
+  /// tells the view its shift; the viewport is stale until the next report.
+  void _trim() {
+    final viewport = _viewport;
+    if (viewport == null || _window.length <= _window.cap) return;
+    final result = _window.trim(
+      firstVisible: viewport.firstVisible,
+      lastVisible: viewport.lastVisible,
+      anchor: viewport.anchor,
+    );
+    if (result.dropped == 0 && !result.reanchored) return;
+    if (result.reanchored) _viewport = null;
+    state = state.copyWith(
+      layout: _window.layout,
+      revision: state.revision + 1,
+      anchorVersion: result.reanchored ? state.anchorVersion + 1 : null,
+      anchorShift: result.reanchored ? result.shift : null,
+    );
+  }
+
+  /// For tests: trims with the last viewport now.
+  @visibleForTesting
+  void trim() => _trim();
+
+  // ---- MessagesChanged (R8, R10) -------------------------------------------
+
+  void _onMessages(UiEvent event) {
+    final waiting = _waiting;
+    if (waiting != null) {
+      waiting.add(event);
+    } else {
+      _apply(event);
+    }
+  }
+
+  void _apply(UiEvent event) {
+    if (event is! UiEvent_MessagesChanged) return;
+    final pks = [for (final pk in event.pks) pk.toInt()];
+    if (pks.isEmpty) {
+      _readAll();
+      return;
+    }
+    for (final pk in pks) {
+      _touched[pk] = ++_clock;
+    }
+    _toRead.addAll(pks);
+    _scheduleRead();
+  }
+
+  /// Once the whole batch is handled: one read of its messages.
+  void _scheduleRead() {
+    if (_readScheduled) return;
+    _readScheduled = true;
+    scheduleMicrotask(() {
+      _readScheduled = false;
+      if (!ref.mounted) return;
+      final pks = [..._toRead];
+      _toRead.clear();
+      unawaited(_read(pks));
+    });
+  }
+
+  /// "Too many to tell": every loaded message is read again, and newer ones
+  /// are looked for when the newest is loaded.
+  void _readAll() {
+    for (final message in _window.messages) {
+      _touched[message.pk] = ++_clock;
+      _toRead.add(message.pk);
+    }
+    _scheduleRead();
+    if (_window.reachedNewest) unawaited(_findNewer(_generation));
+  }
+
+  /// Looks for messages after the newest loaded one: a cursor at it, then
+  /// the page after it.
+  Future<void> _findNewer(int generation) async {
+    final newest = _window.newest;
+    if (newest == null) return;
+    try {
+      final around = await _repository.around(chat, _msg(newest), radius: 0);
+      final cursor = around.newer;
+      if (cursor == null || !_isCurrent(generation)) return;
+      final page = await _repository.newer(chat, cursor);
+      if (!_isCurrent(generation) || !_window.reachedNewest) return;
+      final known = _newestKnown;
+      final fresh = [
+        for (final m in page.items)
+          if (known == null || _isAfter(m, known)) m,
+      ];
+      _window.addNewer(
+        MessagePage(items: page.items, older: page.older, newer: page.newer),
+      );
+      _arrived(fresh.length, appended: page.items.isNotEmpty);
+    } on Object catch (error) {
+      debugPrint('the thread could not look for new messages: $error');
+    }
+  }
+
+  /// Reads [pks], [kMaxMessageRowsPerCall] at a time, and applies each
+  /// answer, for the messages it is still the newest word on.
+  Future<void> _read(List<int> pks) async {
+    final generation = _generation;
+    for (var start = 0; start < pks.length; start += kMaxMessageRowsPerCall) {
+      final batch = pks.sublist(
+        start,
+        min(start + kMaxMessageRowsPerCall, pks.length),
+      );
+      final tokens = {for (final pk in batch) pk: _touched[pk]};
+      _inFlight++;
+      List<MessageDto>? rows;
+      try {
+        rows = await _repository.rows(chat, batch);
+      } on Object catch (error) {
+        debugPrint(
+          'the thread could not read ${batch.length} messages: $error',
+        );
+      } finally {
+        _inFlight--;
+      }
+      if (!_isCurrent(generation)) return;
+      if (rows != null) {
+        _place([
+          for (final row in rows)
+            if (tokens.containsKey(row.pk) &&
+                _touched[row.pk] == tokens[row.pk])
+              row,
+        ]);
+      }
+      _settle();
+    }
+  }
+
+  /// Applies rows read: loaded ones in place; new ones at the bottom while
+  /// the newest is loaded, counted while the user reads older ones (R6);
+  /// late ones inside the loaded range where they sort.
+  void _place(List<MessageDto> rows) {
+    if (rows.isEmpty) return;
+    final known = [
+      for (final row in rows)
+        if (_window.contains(row.pk)) row,
+    ];
+    final updated = _window.update(known);
+    final newest = _window.newest;
+    final remembered = _newestKnown;
+    final live = <MessageDto>[];
+    var fresh = 0;
+    var inserted = false;
+    for (final row in rows) {
+      if (_window.contains(row.pk)) continue;
+      final isNew = remembered == null || _isAfter(row, remembered);
+      if (_window.reachedNewest &&
+          (newest == null || _isAfter(row, _key(newest)))) {
+        live.add(row);
+        if (isNew) fresh++;
+      } else if (_window.insertWithin(row)) {
+        inserted = true;
+      } else if (isNew) {
+        fresh++;
+      }
+    }
+    if (live.isNotEmpty) _window.addLive(live);
+    rows.forEach(_remember);
+    if (live.isNotEmpty || inserted || fresh > 0) {
+      _arrived(fresh, appended: live.isNotEmpty);
+    } else if (updated) {
+      state = state.copyWith(revision: state.revision + 1);
+    }
+    _trim();
+  }
+
+  /// [count] new messages came; [appended] when some went at the bottom.
+  void _arrived(int count, {required bool appended}) {
+    final counted = !_atBottom || !_window.reachedNewest;
+    state = state.copyWith(
+      layout: _window.layout,
+      revision: state.revision + 1,
+      liveVersion: appended ? state.liveVersion + 1 : null,
+      newCount: counted ? state.newCount + count : null,
+    );
+  }
+
+  /// Reads again the messages of a page that were told of after it started:
+  /// its copy can be older than what the store has now.
+  void _rereadTouched(List<MessageDto> items, int since) {
+    var any = false;
+    for (final message in items) {
+      if ((_touched[message.pk] ?? 0) > since) {
+        _toRead.add(message.pk);
+        any = true;
+      }
+    }
+    if (any) _scheduleRead();
+  }
+
+  /// Forgets when messages were told of once no page or read needs it.
+  void _settle() {
+    if (_inFlight > 0 || _toRead.isNotEmpty) return;
+    _touched.clear();
+  }
+
+  /// The window changed: the layout and revision follow.
+  void _changed() {
+    state = state.copyWith(
+      layout: _window.layout,
+      revision: state.revision + 1,
+    );
+  }
+
+  void _remember(MessageDto? message) {
+    if (message == null) return;
+    final known = _newestKnown;
+    if (known == null || _isAfter(message, known)) _newestKnown = _key(message);
+  }
+
+  static ({int ts, int pk}) _key(MessageDto message) =>
+      (ts: message.ts, pk: message.pk);
+
+  /// Whether [message] sorts after [key] in the chat: by time, then row id.
+  static bool _isAfter(MessageDto message, ({int ts, int pk}) key) =>
+      message.ts > key.ts || (message.ts == key.ts && message.pk > key.pk);
+
+  MsgRef _msg(MessageDto message) => MsgRef(
+    serverId: chat.serverId,
+    session: chat.session,
+    msgId: message.msgId,
+  );
 }

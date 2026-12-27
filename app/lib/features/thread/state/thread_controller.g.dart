@@ -8,15 +8,39 @@ part of 'thread_controller.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// A chat's thread.
+/// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
+///
+/// It opens at the newest page, pages older and newer as the view asks
+/// (R2), jumps to a date or a message (R4, R5), keeps the window under its
+/// cap (R9), and keeps the loaded messages up to date from the core's
+/// `MessagesChanged` (R8, R10): it reads the ones it holds with
+/// `messageRows`, once per batch of events, at most 200 a call, and places
+/// new ones at the bottom while the newest page is loaded (R6). A newer
+/// answer about a message wins over an older one.
 
 @ProviderFor(ThreadController)
 final threadControllerProvider = ThreadControllerFamily._();
 
-/// A chat's thread.
+/// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
+///
+/// It opens at the newest page, pages older and newer as the view asks
+/// (R2), jumps to a date or a message (R4, R5), keeps the window under its
+/// cap (R9), and keeps the loaded messages up to date from the core's
+/// `MessagesChanged` (R8, R10): it reads the ones it holds with
+/// `messageRows`, once per batch of events, at most 200 a call, and places
+/// new ones at the bottom while the newest page is loaded (R6). A newer
+/// answer about a message wins over an older one.
 final class ThreadControllerProvider
     extends $NotifierProvider<ThreadController, ThreadState> {
-  /// A chat's thread.
+  /// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
+  ///
+  /// It opens at the newest page, pages older and newer as the view asks
+  /// (R2), jumps to a date or a message (R4, R5), keeps the window under its
+  /// cap (R9), and keeps the loaded messages up to date from the core's
+  /// `MessagesChanged` (R8, R10): it reads the ones it holds with
+  /// `messageRows`, once per batch of events, at most 200 a call, and places
+  /// new ones at the bottom while the newest page is loaded (R6). A newer
+  /// answer about a message wins over an older one.
   ThreadControllerProvider._({
     required ThreadControllerFamily super.from,
     required ChatRef super.argument,
@@ -61,9 +85,17 @@ final class ThreadControllerProvider
   }
 }
 
-String _$threadControllerHash() => r'2c9701c0ea225d05e81eccbb6e04faa08ed2b8ae';
+String _$threadControllerHash() => r'efc5ed5bed8aa1c81feb8f426119329875926f91';
 
-/// A chat's thread.
+/// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
+///
+/// It opens at the newest page, pages older and newer as the view asks
+/// (R2), jumps to a date or a message (R4, R5), keeps the window under its
+/// cap (R9), and keeps the loaded messages up to date from the core's
+/// `MessagesChanged` (R8, R10): it reads the ones it holds with
+/// `messageRows`, once per batch of events, at most 200 a call, and places
+/// new ones at the bottom while the newest page is loaded (R6). A newer
+/// answer about a message wins over an older one.
 
 final class ThreadControllerFamily extends $Family
     with
@@ -83,7 +115,15 @@ final class ThreadControllerFamily extends $Family
         isAutoDispose: true,
       );
 
-  /// A chat's thread.
+  /// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
+  ///
+  /// It opens at the newest page, pages older and newer as the view asks
+  /// (R2), jumps to a date or a message (R4, R5), keeps the window under its
+  /// cap (R9), and keeps the loaded messages up to date from the core's
+  /// `MessagesChanged` (R8, R10): it reads the ones it holds with
+  /// `messageRows`, once per batch of events, at most 200 a call, and places
+  /// new ones at the bottom while the newest page is loaded (R6). A newer
+  /// answer about a message wins over an older one.
 
   ThreadControllerProvider call(ChatRef chat) =>
       ThreadControllerProvider._(argument: chat, from: this);
@@ -92,7 +132,15 @@ final class ThreadControllerFamily extends $Family
   String toString() => r'threadControllerProvider';
 }
 
-/// A chat's thread.
+/// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
+///
+/// It opens at the newest page, pages older and newer as the view asks
+/// (R2), jumps to a date or a message (R4, R5), keeps the window under its
+/// cap (R9), and keeps the loaded messages up to date from the core's
+/// `MessagesChanged` (R8, R10): it reads the ones it holds with
+/// `messageRows`, once per batch of events, at most 200 a call, and places
+/// new ones at the bottom while the newest page is loaded (R6). A newer
+/// answer about a message wins over an older one.
 
 abstract class _$ThreadController extends $Notifier<ThreadState> {
   late final _$args = ref.$arg as ChatRef;
