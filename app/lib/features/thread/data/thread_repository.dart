@@ -16,6 +16,10 @@ const int kQuoteRadius = 25;
 /// R10).
 const int kMaxMessageRowsPerCall = 200;
 
+/// How many messages one [ThreadRepository.range] call reads: the most a
+/// page has, so a window of 600 takes two.
+const int kRangePageSize = 500;
+
 /// The thread's calls to the core (spec M3-10). Every call throws the
 /// core's [BridgeError] when it fails.
 class ThreadRepository {
@@ -42,6 +46,15 @@ class ThreadRepository {
     cursor: cursor,
     dir: Direction.newer,
     limit: kThreadPageSize,
+  );
+
+  /// Up to [kRangePageSize] messages after [from], or from the chat's
+  /// start without it: to page a loaded range again.
+  Future<MessagePage> range(ChatRef chat, Cursor? from) => _core.messages(
+    chat,
+    cursor: from,
+    dir: Direction.newer,
+    limit: kRangePageSize,
   );
 
   /// [msg] and [radius] messages on each side of it.

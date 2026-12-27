@@ -585,15 +585,69 @@ class ThreadController extends _$ThreadController {
     });
   }
 
-  /// "Too many to tell": every loaded message is read again, and newer ones
-  /// are looked for when the newest is loaded.
+  /// "Too many to tell" (R10): every loaded message is read again, the
+  /// loaded range is paged again from its cursor for rows stored inside it,
+  /// and newer ones are looked for when the newest is loaded.
   void _readAll() {
     for (final message in _window.messages) {
       _touched[message.pk] = ++_clock;
       _toRead.add(message.pk);
     }
     _scheduleRead();
+    unawaited(_repage(_generation));
     if (_window.reachedNewest) unawaited(_findNewer(_generation));
+  }
+
+  /// Pages the loaded range again, newer from its older cursor (from the
+  /// chat's start once that is loaded), [kRangePageSize] at a time, and
+  /// places what it doesn't hold where it sorts: rows a gap-fill or a merge
+  /// stored inside it, which no event names.
+  Future<void> _repage(int generation) async {
+    final newest = _window.newest;
+    if (newest == null) return;
+    final bound = _key(newest);
+    final found = <MessageDto>[];
+    _inFlight++;
+    try {
+      var cursor = _window.olderCursor;
+      if (cursor == null && _window.olderMissing) {
+        final oldest = _window.oldest;
+        if (oldest == null) return;
+        cursor = (await _repository.around(
+          chat,
+          _msg(oldest),
+          radius: 0,
+        )).older;
+      }
+      // The window holds at most its cap: a few pages reach past it.
+      final calls = _window.cap ~/ kRangePageSize + 2;
+      for (var call = 0; call < calls; call++) {
+        if (!_isCurrent(generation)) return;
+        final page = await _repository.range(chat, cursor);
+        if (!_isCurrent(generation)) return;
+        var past = false;
+        for (final message in page.items) {
+          if (_isAfter(message, bound)) {
+            past = true;
+            break;
+          }
+          if (!_window.contains(message.pk)) found.add(message);
+        }
+        if (past || page.items.isEmpty || page.newer == null) break;
+        cursor = page.newer;
+      }
+    } on Object catch (error) {
+      debugPrint('the thread could not page its messages again: $error');
+    } finally {
+      _inFlight--;
+    }
+    if (!_isCurrent(generation)) return;
+    var inserted = false;
+    for (final message in found) {
+      if (_window.insertWithin(message)) inserted = true;
+    }
+    if (inserted) _changed();
+    _settle();
   }
 
   /// Looks for messages after the newest loaded one: a cursor at it, then
