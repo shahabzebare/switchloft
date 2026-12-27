@@ -9,7 +9,9 @@ final class Percentiles {
   final double p99;
 }
 
-/// A summary of frame timings for the spike report (spec P0-10, R11).
+/// A summary of frame timings: the P0-10 thread spike's report (R11), for
+/// the perf runs of the inbox (spec M3-09, AC5) and the thread (spec
+/// M3-10, AC1).
 final class FrameReport {
   /// From build and raster times in microseconds, one pair per frame.
   factory FrameReport.fromMicros({

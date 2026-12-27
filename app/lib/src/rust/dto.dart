@@ -2409,6 +2409,24 @@ sealed class UiEvent with _$UiEvent {
     required PlatformInt64 pk,
   }) = UiEvent_ChatChanged;
 
+  /// These messages of this chat are new, or changed: their text, ticks,
+  /// deletion, reactions or media (spec M3-10, R10). Read the ones a view
+  /// shows with `message_rows`. Only for chats the inbox can list: never a
+  /// status update or a channel post.
+  ///
+  /// A batch has one of these per chat, with every message that changed
+  /// in it once, in the order they first changed, up to 500. Past that,
+  /// `pks` is empty: read again every message the view shows, and look
+  /// for newer ones.
+  const factory UiEvent.messagesChanged({
+    /// The chat, as the inbox names it.
+    required ChatRef chat,
+
+    /// The messages' row ids, like [`MessageDto::pk`]. Empty means
+    /// "too many to tell".
+    required Int64List pks,
+  }) = UiEvent_MessagesChanged;
+
   /// This chat is gone (spec M3-09, R11). A chat that comes back in the
   /// same batch comes after its removal, as a [`UiEvent::ChatChanged`].
   const factory UiEvent.chatRemoved({

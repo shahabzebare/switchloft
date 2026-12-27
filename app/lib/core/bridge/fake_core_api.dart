@@ -379,3 +379,36 @@ SessionDto fakeSession({
   unreadMessages: 0,
   unreadMentions: 0,
 );
+
+/// A text message for a test, of `server-1`'s `default` session's chat
+/// [chatId]: from the other person unless [fromMe], sent at [ts], delivered
+/// when it is the account's own.
+MessageDto fakeMessage({
+  required int pk,
+  String body = 'Hello',
+  bool fromMe = false,
+  int ts = 1767139200,
+  String chatId = '15550000001@c.us',
+  String senderName = '+15550000001',
+  AckDto? ack,
+  QuotedDto? quoted,
+  MessageKindDto kind = MessageKindDto.text,
+}) => MessageDto(
+  pk: pk,
+  msgId: '${fromMe}_${chatId}_M$pk',
+  fromMe: fromMe,
+  sender: PersonDto(
+    id: fromMe ? '15559999999@c.us' : chatId,
+    displayName: fromMe ? 'Me' : senderName,
+  ),
+  ts: ts,
+  kind: kind,
+  body: body,
+  mentions: const [],
+  ack: ack ?? (fromMe ? AckDto.device : null),
+  failed: false,
+  edited: false,
+  revoked: false,
+  quoted: quoted,
+  reactions: const [],
+);

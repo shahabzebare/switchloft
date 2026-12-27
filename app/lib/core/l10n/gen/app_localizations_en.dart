@@ -226,13 +226,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get previewUnknown => 'Unsupported message';
 
   @override
-  String get threadComingTitle => 'Messages come later';
-
-  @override
-  String get threadComingMessage =>
-      'This chat\'s messages will show here in a later version of Switchloft.';
-
-  @override
   String get inboxShowDetails => 'Show details';
 
   @override
@@ -258,4 +251,63 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String get threadMessagesLabel => 'Messages';
+
+  @override
+  String get threadLoadFailed => 'Couldn\'t load the messages.';
+
+  @override
+  String get threadRetry => 'Try again';
+
+  @override
+  String get threadEmpty => 'No messages yet';
+
+  @override
+  String get threadToday => 'Today';
+
+  @override
+  String get threadYesterday => 'Yesterday';
+
+  @override
+  String get threadMedia => 'Media';
+
+  @override
+  String get threadJumpToDate => 'Jump to a date';
+
+  @override
+  String get threadJumping => 'Finding messages';
+
+  @override
+  String threadNoMessagesFrom(String date) {
+    return 'No messages from $date or later';
+  }
+
+  @override
+  String get threadNotCached => 'That message isn\'t on this computer';
+
+  @override
+  String get threadJumpFailed => 'Couldn\'t show those messages';
+
+  @override
+  String get threadScrollToBottom => 'Scroll to the newest message';
+
+  @override
+  String threadNewMessages(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count new messages',
+      one: '1 new message',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get threadComingTitle => 'Messages come later';
+
+  @override
+  String get threadComingMessage =>
+      'This chat\'s messages will show here in a later version of Switchloft.';
 }

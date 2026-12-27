@@ -8,12 +8,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:switchloft/core/bridge/core_api.dart';
 import 'package:switchloft/core/theme/theme.dart';
-import 'package:switchloft/spikes/thread/bubbles.dart';
-import 'package:switchloft/src/rust/api/spike.dart';
+import 'package:switchloft/core/theme/tokens.dart';
+import 'package:switchloft/features/thread/ui/text_bubble.dart';
 
 // P0-13 (#14), R1 to R3: mixed Arabic and English bubbles in both app
-// directions, with the real fonts from assets/fonts/. Made and compared on
+// directions, with the real fonts from assets/fonts/. Since M3-10 (#73) they
+// are the production TextBubble on MessageDtos; the images are the ones the
+// P0-10 spike's bubbles made, and must stay byte for byte the same. Made and compared on
 // Linux only, because text renders differently on each OS: CI's Linux job
 // compares them, and CI's manual run with update_goldens makes them
 // (--update-goldens; see ci.yml).
@@ -50,26 +53,36 @@ const _cases = [
   'مبروك 🇸🇦 🇬🇧 🇮🇶 😀👍',
 ];
 
-SpikeMessageDto _message(
+/// The sender of message [pk]: one of five numbers, as the core names them.
+PersonDto _sender(int pk) => PersonDto(
+  id: '2222222220${pk % 5}@c.us',
+  displayName: '+2222222220${pk % 5}',
+);
+
+MessageDto _message(
   int pk,
   String body, {
   required bool fromMe,
-  SpikeReplyDto? reply,
-}) => SpikeMessageDto(
+  QuotedDto? quoted,
+}) => MessageDto(
   pk: pk,
-  sender: '2222222220${pk % 5}@c.us',
+  msgId: '${fromMe ? 'true' : 'false'}_22222222222@c.us_M$pk',
   fromMe: fromMe,
+  sender: _sender(pk),
   ts: 1735603200 + pk * 60,
+  kind: MessageKindDto.text,
   body: body,
-  kind: SpikeMessageKind.text,
-  reply: reply,
-  mediaPath: null,
-  width: null,
-  height: null,
-  durationMs: null,
+  mentions: const [],
+  // Delivered, so own bubbles have the spike's two ticks.
+  ack: fromMe ? AckDto.device : null,
+  failed: false,
+  edited: false,
+  revoked: false,
+  quoted: quoted,
+  reactions: const [],
 );
 
-List<SpikeMessageDto> _messages() => [
+List<MessageDto> _messages() => [
   for (final (i, body) in _cases.indexed) ...[
     _message(2 * i + 1, body, fromMe: false),
     _message(2 * i + 2, body, fromMe: true),
@@ -79,22 +92,20 @@ List<SpikeMessageDto> _messages() => [
     101,
     'Yes, I will bring it',
     fromMe: false,
-    reply: const SpikeReplyDto(
-      pk: 2,
-      sender: '22222222203@c.us',
+    quoted: const QuotedDto(
+      senderName: '+22222222203',
       body: 'هل ستحضر الملف معك؟',
-      hasMedia: false,
+      kind: MessageKindDto.text,
     ),
   ),
   _message(
     102,
     'نعم، سأحضره معي',
     fromMe: true,
-    reply: const SpikeReplyDto(
-      pk: 1,
-      sender: '22222222201@c.us',
+    quoted: const QuotedDto(
+      senderName: '+22222222201',
       body: 'Will you bring the file?',
-      hasMedia: false,
+      kind: MessageKindDto.text,
     ),
   ),
 ];
@@ -138,14 +149,14 @@ void main() {
               theme: switchloftTheme(brightness),
               home: Directionality(
                 textDirection: direction,
-                // A Material, as in the thread screen's Scaffold: without
-                // one, Text gets the yellow-underlined fallback style.
+                // A Material, as around the thread: without one, Text gets
+                // the yellow-underlined fallback style.
                 child: Material(
-                  color: SpikeColors.background(brightness),
+                  color: SwitchloftColors.of(brightness).chatBg,
                   child: Column(
                     children: [
                       for (final m in _messages())
-                        MessageBubble(message: m, maxWidth: 440),
+                        TextBubble(message: m, maxWidth: 440),
                     ],
                   ),
                 ),

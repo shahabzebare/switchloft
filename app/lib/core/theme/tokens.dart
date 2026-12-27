@@ -34,6 +34,18 @@ abstract final class SwitchloftSizes {
   static const double detailsDrawer = 320;
 }
 
+/// The colors of a link in a message bubble's text (spec M3-10), as the
+/// P0-10 thread spike drew them, so #14's `rtl_bubbles` images stay the
+/// same. Not in [SwitchloftColors]: spec M1-17's table has no link color,
+/// and #74 owns the bubble set.
+abstract final class SwitchloftBubbleColors {
+  /// A link in a bubble, for [brightness].
+  static Color link(Brightness brightness) => switch (brightness) {
+    Brightness.light => const Color(0xFF027EB5),
+    Brightness.dark => const Color(0xFF53BDEB),
+  };
+}
+
 /// Switchloft's colors, one instance per theme: [light] and [dark].
 ///
 /// Widgets read them with `context.colors` (core/theme/theme.dart), never as

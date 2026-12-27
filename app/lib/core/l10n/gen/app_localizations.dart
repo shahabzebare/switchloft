@@ -488,18 +488,6 @@ abstract class AppLocalizations {
   /// **'Unsupported message'**
   String get previewUnknown;
 
-  /// Heading in the Inbox screen's thread area while a chat is open: this version of the app doesn't show a chat's messages yet.
-  ///
-  /// In en, this message translates to:
-  /// **'Messages come later'**
-  String get threadComingTitle;
-
-  /// Line under the heading in the thread area while a chat is open. Keep "Switchloft" as it is.
-  ///
-  /// In en, this message translates to:
-  /// **'This chat\'s messages will show here in a later version of Switchloft.'**
-  String get threadComingMessage;
-
   /// Tooltip of the button in the thread area's header that opens the chat's details drawer.
   ///
   /// In en, this message translates to:
@@ -529,6 +517,102 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, one{{count} unread message} other{{count} unread messages}}'**
   String inboxUnread(int count);
+
+  /// Screen reader label of the list of a chat's messages in the thread area.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages'**
+  String get threadMessagesLabel;
+
+  /// Shown in the thread area when the chat's messages couldn't be read from the app's database.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t load the messages.'**
+  String get threadLoadFailed;
+
+  /// Button under threadLoadFailed, and on a failed page at an end of the thread: read the messages again.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get threadRetry;
+
+  /// Shown in the thread area when the open chat has no messages.
+  ///
+  /// In en, this message translates to:
+  /// **'No messages yet'**
+  String get threadEmpty;
+
+  /// Date separator between messages: the messages under it were sent today.
+  ///
+  /// In en, this message translates to:
+  /// **'Today'**
+  String get threadToday;
+
+  /// Date separator between messages: the messages under it were sent yesterday.
+  ///
+  /// In en, this message translates to:
+  /// **'Yesterday'**
+  String get threadYesterday;
+
+  /// The quoted message above a reply, when the quoted message is a photo, video, file or other media without text.
+  ///
+  /// In en, this message translates to:
+  /// **'Media'**
+  String get threadMedia;
+
+  /// Tooltip of the calendar button in the thread's header: pick a day and show the chat's messages from that day.
+  ///
+  /// In en, this message translates to:
+  /// **'Jump to a date'**
+  String get threadJumpToDate;
+
+  /// Screen reader label of the progress indicator shown while a jump to a date or a message looks for it, which can fetch older messages from the server.
+  ///
+  /// In en, this message translates to:
+  /// **'Finding messages'**
+  String get threadJumping;
+
+  /// Short notice after a jump to a date when the chat has no message sent on or after that day.
+  ///
+  /// In en, this message translates to:
+  /// **'No messages from {date} or later'**
+  String threadNoMessagesFrom(String date);
+
+  /// Short notice when the user wants to see a quoted message that the app never stored.
+  ///
+  /// In en, this message translates to:
+  /// **'That message isn\'t on this computer'**
+  String get threadNotCached;
+
+  /// Short notice when a jump to a date or a message failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t show those messages'**
+  String get threadJumpFailed;
+
+  /// Tooltip of the round button at the bottom of the thread that goes back to the chat's newest message.
+  ///
+  /// In en, this message translates to:
+  /// **'Scroll to the newest message'**
+  String get threadScrollToBottom;
+
+  /// Screen reader label of the count on the scroll-to-bottom button: how many messages arrived while the user read older ones.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 new message} other{{count} new messages}}'**
+  String threadNewMessages(int count);
+
+  /// Heading in the Inbox screen's thread area while a chat is open: this version of the app doesn't show a chat's messages yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages come later'**
+  String get threadComingTitle;
+
+  /// Line under the heading in the thread area while a chat is open. Keep "Switchloft" as it is.
+  ///
+  /// In en, this message translates to:
+  /// **'This chat\'s messages will show here in a later version of Switchloft.'**
+  String get threadComingMessage;
 }
 
 class _AppLocalizationsDelegate

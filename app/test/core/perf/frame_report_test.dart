@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:switchloft/spikes/thread/frame_report.dart';
+import 'package:switchloft/core/perf/frame_report.dart';
 
 void main() {
   const ms = 1000; // microseconds
