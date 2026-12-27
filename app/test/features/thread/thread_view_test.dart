@@ -381,6 +381,73 @@ void main() {
     expect(TextBubble.debugBuilds - builds, 1);
   });
 
+  /// Scrolls toward older messages a [step] a frame, holding still for the
+  /// frame after the entries change, as the macOS runs do, until the chat's
+  /// start shows or [frames] pass. Returns how many frames it took.
+  Future<int> scrollToOldest(WidgetTester tester, {int frames = 3000}) async {
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ThreadView)),
+    );
+    var hold = false;
+    final watch = container.listen(
+      threadControllerProvider(_chat).select((s) => s.layout),
+      (_, _) => hold = true,
+    );
+    addTearDown(watch.close);
+    final position = _position(tester);
+    var frame = 0;
+    for (; frame < frames; frame++) {
+      final window = _state(tester).window;
+      if (window.reachedOldest &&
+          position.pixels >= position.maxScrollExtent - 1) {
+        break;
+      }
+      if (!hold) {
+        position.jumpTo(
+          (position.pixels + 100).clamp(
+            position.minScrollExtent,
+            position.maxScrollExtent,
+          ),
+        );
+      }
+      hold = false;
+      await tester.pump();
+    }
+    return frame;
+  }
+
+  testWidgets('paging older to the start past the cap, with frames that '
+      'hold still, never loads a page that the cap drops again (review of '
+      'the macOS runs)', (tester) async {
+    final core = await _pump(tester, _history(2000), cap: 150);
+    // As tall as the app's thread area in its window.
+    tester.view.physicalSize = const Size(920, 744);
+    await tester.pumpAndSettle();
+    final frames = await scrollToOldest(tester);
+    expect(_state(tester).window.reachedOldest, isTrue, reason: 'stalled');
+    expect(frames, lessThan(3000));
+    // 2,000 messages are 40 pages of 50: a few more for the cursors.
+    expect(core.messagesCalls.length, lessThan(50));
+    expect(_state(tester).window.length, lessThanOrEqualTo(150));
+  });
+
+  testWidgets('an older page that comes while nothing scrolls makes room '
+      'above at once: the scroll extent grows', (tester) async {
+    final core = await _pump(tester, _history(300));
+    final hold = core.holdMessages = Completer<void>();
+    final position = _position(tester);
+    position.jumpTo(position.maxScrollExtent - 100);
+    await tester.pump();
+    await tester.pump();
+    final before = position.maxScrollExtent;
+    core.holdMessages = null;
+    hold.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(_state(tester).window.length, 100);
+    expect(position.maxScrollExtent, greaterThan(before + 1000));
+  });
+
   testWidgets('pages dropped on the centre side of the screen leave what '
       'shows where it is (R9)', (tester) async {
     final core = await _pump(tester, _history(1000), cap: 150);

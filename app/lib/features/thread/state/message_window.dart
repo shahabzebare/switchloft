@@ -13,6 +13,15 @@ const int kLivePageSize = 50;
 /// position moves so that it stays where it is: see [MessageWindow.trim].
 typedef AnchorCandidate = ({int pk, double shift});
 
+/// An end of a [MessageWindow].
+enum ThreadEnd {
+  /// Its oldest message's.
+  oldest,
+
+  /// Its newest message's.
+  newest,
+}
+
 /// What a [MessageWindow.trim] did.
 @immutable
 final class TrimResult {
@@ -322,6 +331,7 @@ class MessageWindow {
     required int firstVisible,
     required int lastVisible,
     AnchorCandidate? anchor,
+    ThreadEnd? keep,
   }) {
     final a = indexOf(firstVisible);
     final b = indexOf(lastVisible);

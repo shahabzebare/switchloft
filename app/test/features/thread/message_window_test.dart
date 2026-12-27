@@ -349,6 +349,58 @@ void main() {
       expect(next.items.first.pk, window.messages.last.pk + 1);
     });
 
+    test('the page just loaded is never the one that goes, even when what '
+        'shows is nearer the other end: that end goes, or nothing (review '
+        'of the macOS runs)', () async {
+      Future<MessageWindow> loaded() async {
+        final window = MessageWindow(cap: 100);
+        window.replace(
+          await core.messages(_chat, dir: Direction.older, limit: 50),
+        );
+        for (var i = 0; i < 2; i++) {
+          window.addOlder(
+            await core.messages(
+              _chat,
+              cursor: window.olderCursor,
+              dir: Direction.older,
+              limit: 50,
+            ),
+          );
+        }
+        return window;
+      }
+
+      // What shows is nearer the newest end (index 90 to 95 of 150): the
+      // far end is the oldest, the page that just came.
+      var window = await loaded();
+      final oldest = window.oldest!.pk;
+      final shown = window.messages.sublist(90, 96);
+      var result = window.trim(
+        firstVisible: shown.first.pk,
+        lastVisible: shown.last.pk,
+        keep: ThreadEnd.oldest,
+      );
+      expect(result.dropped, 0, reason: 'the newest end needs a re-anchor');
+      expect(window.length, 150);
+      expect(window.oldest!.pk, oldest);
+
+      window = await loaded();
+      result = window.trim(
+        firstVisible: shown.first.pk,
+        lastVisible: shown.last.pk,
+        anchor: (pk: shown[2].pk, shift: 12),
+        keep: ThreadEnd.oldest,
+      );
+      expect(result.reanchored, isTrue);
+      expect(window.oldest!.pk, oldest);
+      expect(window.length, lessThanOrEqualTo(100));
+
+      // Without a side to keep, the far end goes, as before.
+      window = await loaded();
+      window.trim(firstVisible: shown.first.pk, lastVisible: shown.last.pk);
+      expect(window.oldest!.pk, greaterThan(oldest));
+    });
+
     test('a jump replaces the window, around its target', () async {
       final window = MessageWindow()
         ..replace(await core.messages(_chat, dir: Direction.older, limit: 50));
