@@ -924,3 +924,147 @@ async fn the_same_chat_id_in_two_sessions_or_on_two_servers_is_two_chats() {
         )]
     );
 }
+
+// ---- Messages (spec M3-10, R10) ----------------------------------------------
+
+/// The events of each batch so far, without their times.
+fn events_so_far(
+    batches: &mut mpsc::UnboundedReceiver<(Duration, UiEventBatch)>,
+) -> Vec<Vec<UiEvent>> {
+    so_far(batches).into_iter().map(|(_, b)| b).collect()
+}
+
+/// The core's upsert of messages of a chat of `server`'s `default` session,
+/// one per row id, as the store has them.
+fn messages_upsert(server: u64, id: &str, pks: &[i64]) -> CoreEvent {
+    CoreEvent::MessagesUpsert {
+        messages: pks
+            .iter()
+            .map(|&pk| stored_message(server, id, pk))
+            .collect(),
+    }
+}
+
+/// The core's patch of one message.
+fn message_patch(server: u64, id: &str, pk: i64) -> CoreEvent {
+    CoreEvent::MessagePatch {
+        message: stored_message(server, id, pk),
+        reactions: Vec::new(),
+    }
+}
+
+fn stored_message(server: u64, id: &str, pk: i64) -> switchloft_core::events::StoredMessage {
+    use switchloft_core::events::{Message, StoredMessage};
+    use switchloft_core::inbox::MessagePk;
+
+    let chat = chat_key(server, id);
+    StoredMessage {
+        pk: MessagePk::new(pk),
+        ord: 0,
+        message: Message {
+            session: chat.session,
+            chat_id: chat.chat_id,
+            id: format!("false_{id}_M{pk}").parse().expect("an id"),
+            temp_id: None,
+            sender_id: None,
+            ts: 1_767_139_200,
+            kind: "text".to_owned(),
+            body: None,
+            has_media: false,
+            media_hash: None,
+            quoted_msg_id: None,
+            quoted_body: None,
+            ack: None,
+            edited_at: None,
+            revoked: false,
+            source: None,
+            extra_json: None,
+            raw_json: None,
+        },
+    }
+}
+
+fn messages_dto(server: u64, id: &str, pks: &[i64]) -> UiEvent {
+    UiEvent::MessagesChanged {
+        chat: chat_ref(server, id),
+        pks: pks.to_vec(),
+    }
+}
+
+/// AC8 (R10): a batch has one `MessagesChanged` per chat, with the union of
+/// the row ids that changed in it, each once, in the order they first
+/// changed: a patch and an upsert of the same message give its row id once.
+/// It sits where the chat's messages first changed.
+#[tokio::test(start_paused = true)]
+async fn a_batch_has_each_changed_message_of_a_chat_once() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let (a, b) = ("15550001111@c.us", "120363000000000001@g.us");
+    harness.core(messages_upsert(1, a, &[7, 8])).await;
+    harness.core(messages_upsert(1, b, &[20])).await;
+    harness.core(message_patch(1, a, 8)).await;
+    harness.core(messages_upsert(1, a, &[9, 7])).await;
+    harness.core(message_patch(1, a, 5)).await;
+    harness.core(chat_upsert(1, a, 4, 100)).await;
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(
+            16,
+            vec![
+                messages_dto(1, a, &[7, 8, 9, 5]),
+                messages_dto(1, b, &[20]),
+                changed_dto(1, a, 4, 100),
+            ]
+        )]
+    );
+}
+
+/// AC8 (R10): past 500 row ids in a batch, the list is empty, "read again
+/// what you show", and stays empty for the rest of the batch. The next
+/// batch starts again.
+#[tokio::test(start_paused = true)]
+async fn more_than_500_changed_messages_of_a_chat_are_an_empty_list() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let a = "15550001111@c.us";
+    let first: Vec<i64> = (1..=300).collect();
+    let second: Vec<i64> = (201..=500).collect();
+    harness.core(messages_upsert(1, a, &first)).await;
+    harness.core(messages_upsert(1, a, &second)).await;
+    sleep(HOUR).await;
+    let all: Vec<i64> = (1..=500).collect();
+    assert_eq!(so_far(&mut batches), [(16, vec![messages_dto(1, a, &all)])]);
+
+    harness.core(messages_upsert(1, a, &first)).await;
+    harness.core(messages_upsert(1, a, &[301, 302])).await;
+    let third: Vec<i64> = (303..=501).collect();
+    harness.core(messages_upsert(1, a, &third)).await;
+    harness.core(message_patch(1, a, 1)).await;
+    harness.core(message_patch(1, a, 900)).await;
+    sleep(HOUR).await;
+    assert_eq!(events_so_far(&mut batches), [vec![messages_dto(1, a, &[])]]);
+
+    harness.core(message_patch(1, a, 3)).await;
+    sleep(HOUR).await;
+    assert_eq!(events_so_far(&mut batches), [vec![messages_dto(1, a, &[3])]]);
+}
+
+/// AC8 (R10): a removed server's message events are dropped, those that
+/// wait and those still on their way. Another server's stay.
+#[tokio::test(start_paused = true)]
+async fn a_removed_servers_messages_are_dropped() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let a = "15550001111@c.us";
+    harness.core(messages_upsert(1, a, &[1])).await;
+    harness.core(messages_upsert(2, a, &[2])).await;
+    harness
+        .events
+        .server_removed(server_id(1).to_string())
+        .await;
+    harness.core(messages_upsert(1, a, &[3])).await;
+    harness.core(message_patch(1, a, 1)).await;
+    sleep(HOUR).await;
+    assert_eq!(so_far(&mut batches), [(16, vec![messages_dto(2, a, &[2])])]);
+}

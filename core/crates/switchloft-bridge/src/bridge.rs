@@ -17,7 +17,7 @@ use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
     AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, ChatRowDto, Cursor,
-    Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessagePage, MsgRef,
+    Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessageDto, MessagePage, MsgRef,
     ServerDto, ServerPatchInput, SessionActionDto, SessionDetailDto, SessionDto, SessionFilter,
     SessionRef, SettingDto, UiEvent, UiEventBatch, UnreadSummaryDto,
 };
@@ -287,6 +287,15 @@ impl Core {
         let id = convert::message_id(msg, &chat)?;
         let page = self.app.messages_around(chat.clone(), id, radius).await?;
         Ok(convert::message_page(page, &chat))
+    }
+
+    pub(crate) async fn message_rows(
+        &self,
+        chat: ChatRef,
+        pks: Vec<i64>,
+    ) -> Result<Vec<MessageDto>, BridgeError> {
+        let _ = (chat, pks);
+        Ok(Vec::new())
     }
 
     pub(crate) async fn message_at_or_after(

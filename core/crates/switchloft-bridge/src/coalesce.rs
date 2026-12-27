@@ -47,6 +47,10 @@ pub(crate) const VISIBLE_INTERVAL: Duration = Duration::from_millis(16);
 /// The same while it is hidden.
 pub(crate) const HIDDEN_INTERVAL: Duration = Duration::from_millis(250);
 
+/// The most message row ids one `MessagesChanged` tells. Past it, its list
+/// is empty: Dart reads again what it shows.
+pub(crate) const MAX_TOLD_MESSAGES: usize = 500;
+
 /// Where the batches go: Dart's stream.
 ///
 /// It has no way to send an error but as a [`UiEvent::Error`]. The generated
@@ -194,6 +198,8 @@ enum Key {
     Media(MsgRef, MediaVariant),
     /// One chat.
     Chat(ChatRef),
+    /// The messages of one chat.
+    Messages(ChatRef),
 }
 
 impl Key {
@@ -212,6 +218,7 @@ impl Key {
             UiEvent::ChatChanged { chat, .. } | UiEvent::ChatRemoved { chat, .. } => {
                 Self::Chat(chat.clone())
             }
+            UiEvent::MessagesChanged { chat, .. } => Self::Messages(chat.clone()),
             UiEvent::Error(_) => return None,
         })
     }
@@ -222,7 +229,7 @@ impl Key {
             Self::Server(id) => Some(id),
             Self::Session(session) => Some(&session.server_id),
             Self::Media(msg, _) => Some(&msg.server_id),
-            Self::Chat(chat) => Some(&chat.server_id),
+            Self::Chat(chat) | Self::Messages(chat) => Some(&chat.server_id),
             Self::Call(_) => None,
         }
     }

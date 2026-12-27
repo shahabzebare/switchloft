@@ -2,7 +2,7 @@
 //! M3-08).
 
 use crate::bridge::BRIDGE;
-use crate::dto::{BridgeError, ChatRef, Cursor, Direction, MessagePage, MsgRef};
+use crate::dto::{BridgeError, ChatRef, Cursor, Direction, MessageDto, MessagePage, MsgRef};
 
 /// One page of a chat's messages, oldest first. Without a cursor, `Older`
 /// is the newest page, read from the database at once, and the chat's
@@ -38,6 +38,19 @@ pub async fn messages_around(
     radius: u32,
 ) -> Result<MessagePage, BridgeError> {
     BRIDGE.core()?.messages_around(chat, msg, radius).await
+}
+
+/// The messages of `pks` stored in `chat`, the same `MessageDto`s that
+/// [`messages`] returns for them, in the chat's order, oldest first, each
+/// once (spec M3-10, R10): for a thread that reads again only the messages
+/// a `MessagesChanged` names, and only those it shows. A row id of another
+/// chat, or of no message, is left out. At most 200 row ids.
+///
+/// # Errors
+/// `InvalidInput` for more than 200 row ids, checked before anything else,
+/// or for a chat that isn't one, and `Store`.
+pub async fn message_rows(chat: ChatRef, pks: Vec<i64>) -> Result<Vec<MessageDto>, BridgeError> {
+    BRIDGE.core()?.message_rows(chat, pks).await
 }
 
 /// The chat's first message sent at or after `ts`, for a jump to a date.

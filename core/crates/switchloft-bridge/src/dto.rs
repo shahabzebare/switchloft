@@ -1248,6 +1248,8 @@ pub struct UiEventBatch {
 /// One change. Most events have everything there is to know about their
 /// thing, so the last one is enough. A `ChatChanged` says only which chat
 /// changed and where it goes: read its row with `chat_rows`. A
+/// `MessagesChanged` says only which messages of a chat changed: read them
+/// with `message_rows`. A
 /// `SessionRemoved` or a `ChatRemoved` counts even when a newer event of its
 /// thing comes: see [`UiEventBatch::events`].
 #[derive(Clone, PartialEq, Eq)]
@@ -1308,6 +1310,22 @@ pub enum UiEvent {
         last_ts: i64,
         /// Like [`ChatRowDto::pk`]: with `last_ts`, where it goes.
         pk: i64,
+    },
+    /// These messages of this chat are new, or changed: their text, ticks,
+    /// deletion, reactions or media (spec M3-10, R10). Read the ones a view
+    /// shows with `message_rows`. Only for chats the inbox can list: never a
+    /// status update or a channel post.
+    ///
+    /// A batch has one of these per chat, with every message that changed
+    /// in it once, in the order they first changed, up to 500. Past that,
+    /// `pks` is empty: read again every message the view shows, and look
+    /// for newer ones.
+    MessagesChanged {
+        /// The chat, as the inbox names it.
+        chat: ChatRef,
+        /// The messages' row ids, like [`MessageDto::pk`]. Empty means
+        /// "too many to tell".
+        pks: Vec<i64>,
     },
     /// This chat is gone (spec M3-09, R11). A chat that comes back in the
     /// same batch comes after its removal, as a [`UiEvent::ChatChanged`].

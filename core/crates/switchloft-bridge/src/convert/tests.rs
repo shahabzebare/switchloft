@@ -373,7 +373,7 @@ fn a_passkey_challenge_and_unknown_data_never_reach_dart() {
 }
 
 #[test]
-fn the_other_events_name_their_session_and_messages_wait_for_the_thread() {
+fn the_other_events_name_their_session_and_no_messages_tell_nothing() {
     let gone = event(core::UiEvent::SessionRemoved { session: key() });
     let session = SessionRef {
         server_id: SERVER.to_owned(),
@@ -392,6 +392,150 @@ fn the_other_events_name_their_session_and_messages_wait_for_the_thread() {
 
     let messages: Vec<StoredMessage> = Vec::new();
     assert_eq!(event(core::UiEvent::MessagesUpsert { messages }), []);
+}
+
+/// A stored text `bare` of `chat` in [`key`]'s session, with the row id
+/// `pk`.
+fn stored_message(chat: &str, bare: &str, pk: i64) -> StoredMessage {
+    use switchloft_core::events::Message;
+    use switchloft_core::inbox::MessagePk;
+
+    let chat_id: ChatId = chat.parse().expect("a chat id");
+    StoredMessage {
+        pk: MessagePk::new(pk),
+        ord: 0,
+        message: Message {
+            session: key(),
+            chat_id: chat_id.clone(),
+            id: MessageId::parse(&format!("false_{chat}_{bare}")).expect("an id"),
+            temp_id: None,
+            sender_id: Some(chat_id),
+            ts: 1_767_139_200 + pk,
+            kind: "text".to_owned(),
+            body: Some("a private text".to_owned()),
+            has_media: false,
+            media_hash: None,
+            quoted_msg_id: None,
+            quoted_body: None,
+            ack: None,
+            edited_at: None,
+            revoked: false,
+            source: None,
+            extra_json: None,
+            raw_json: Some("{}".to_owned()),
+        },
+    }
+}
+
+/// Spec M3-10, AC8 (R10): an upsert of messages in two chats is one
+/// `MessagesChanged` per chat, in the order each chat first comes, with
+/// its messages' row ids in the upsert's order. Nothing of the messages
+/// themselves goes with it: Dart reads the ones it shows.
+#[test]
+fn a_messages_upsert_tells_each_chat_its_row_ids() {
+    let (a, b) = ("15550001111@c.us", "120363000000000001@g.us");
+    let messages = vec![
+        stored_message(a, "A1", 11),
+        stored_message(b, "B1", 12),
+        stored_message(a, "A2", 13),
+    ];
+    let told = event(core::UiEvent::MessagesUpsert { messages });
+    assert_eq!(
+        told,
+        [
+            UiEvent::MessagesChanged {
+                chat: chat_dto(a),
+                pks: vec![11, 13],
+            },
+            UiEvent::MessagesChanged {
+                chat: chat_dto(b),
+                pks: vec![12],
+            },
+        ]
+    );
+    let text = serde_json::to_string(&told).expect("serializes");
+    assert!(!text.contains("a private text"), "{text}");
+}
+
+/// Spec M3-10, AC8 (R10): a patch tells its message's chat its row id. A
+/// patch and an upsert of the same message are told once each here; the
+/// batch has its row id once (see `coalesce`).
+#[test]
+fn a_message_patch_tells_its_chat_its_row_id() {
+    let a = "15550001111@c.us";
+    let patched = event(core::UiEvent::MessagePatch {
+        message: stored_message(a, "A1", 11),
+        reactions: Vec::new(),
+    });
+    let changed = UiEvent::MessagesChanged {
+        chat: chat_dto(a),
+        pks: vec![11],
+    };
+    assert_eq!(patched, [changed.clone()]);
+    let upsert = event(core::UiEvent::MessagesUpsert {
+        messages: vec![stored_message(a, "A1", 11)],
+    });
+    assert_eq!(upsert, [changed]);
+}
+
+/// Spec M3-10, AC8 (R10): a status update and a channel post send nothing,
+/// as their chats send no `ChatChanged`; a chat the inbox lists in the
+/// same upsert still is told.
+#[test]
+fn a_status_update_or_a_channel_post_sends_no_messages_changed() {
+    let status = "status@broadcast";
+    let channel = "120363000000000003@newsletter";
+    for chat in [status, channel] {
+        let upsert = event(core::UiEvent::MessagesUpsert {
+            messages: vec![stored_message(chat, "S1", 21)],
+        });
+        assert_eq!(upsert, [], "{chat}");
+        let patch = event(core::UiEvent::MessagePatch {
+            message: stored_message(chat, "S1", 21),
+            reactions: Vec::new(),
+        });
+        assert_eq!(patch, [], "{chat}");
+    }
+    let a = "15550001111@c.us";
+    let mixed = event(core::UiEvent::MessagesUpsert {
+        messages: vec![
+            stored_message(status, "S2", 22),
+            stored_message(a, "A1", 23),
+        ],
+    });
+    assert_eq!(
+        mixed,
+        [UiEvent::MessagesChanged {
+            chat: chat_dto(a),
+            pks: vec![23],
+        }]
+    );
+}
+
+/// Spec M3-10, R10: one upsert of more than 500 messages of a chat tells it
+/// with an empty list: read again what is shown.
+#[test]
+fn an_upsert_of_more_than_500_messages_of_a_chat_tells_an_empty_list() {
+    let a = "15550001111@c.us";
+    let at_most: Vec<StoredMessage> = (1..=500)
+        .map(|pk| stored_message(a, &format!("M{pk}"), pk))
+        .collect();
+    let told = event(core::UiEvent::MessagesUpsert { messages: at_most });
+    let [UiEvent::MessagesChanged { pks, .. }] = told.as_slice() else {
+        panic!("one event: {told:?}");
+    };
+    assert_eq!(pks.len(), 500);
+    let more: Vec<StoredMessage> = (1..=501)
+        .map(|pk| stored_message(a, &format!("M{pk}"), pk))
+        .collect();
+    let told = event(core::UiEvent::MessagesUpsert { messages: more });
+    assert_eq!(
+        told,
+        [UiEvent::MessagesChanged {
+            chat: chat_dto(a),
+            pks: Vec::new(),
+        }]
+    );
 }
 
 /// A stored chat of [`key`]'s session with this row id and time.

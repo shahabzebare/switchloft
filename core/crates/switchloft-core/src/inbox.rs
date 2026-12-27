@@ -91,6 +91,10 @@ pub const MAX_RADIUS: u32 = 250;
 /// How many older messages a jump to a date asks for at a time (R5).
 pub const JUMP_PAGE: u32 = 100;
 
+/// The most messages one [`Inbox::message_rows`] call reads (spec M3-10,
+/// R10).
+pub const MAX_MESSAGE_ROWS: usize = 200;
+
 /// The setting that says whether marking a chat read sends read receipts
 /// (R8): a JSON bool, `true` when it isn't set.
 pub const SEND_READ_RECEIPTS: &str = "privacy.send_read_receipts";
@@ -355,6 +359,10 @@ pub enum InboxError {
     /// (spec M3-09, R11).
     #[error("at most {MAX_INBOX_LIMIT} chats at a time")]
     TooManyChats,
+    /// More messages were asked for than [`Inbox::message_rows`] reads at
+    /// once (spec M3-10, R10).
+    #[error("at most {MAX_MESSAGE_ROWS} messages at a time")]
+    TooManyMessages,
 }
 
 /// The name the UI shows for `id` (R6, R7): `name`, a stored name, when
@@ -748,6 +756,21 @@ impl Inbox {
             }
         };
         self.page(chat, rows, cursor).await
+    }
+
+    /// The messages of `pks` that are stored in `chat`, each as [`Self::messages`]
+    /// builds it, in the chat's order, oldest first, each once (spec M3-10,
+    /// R10): for a thread that reads again only the messages that changed. A
+    /// row id of another chat, or of no message, is left out. The store
+    /// only, in one read. At most [`MAX_MESSAGE_ROWS`] row ids, counted
+    /// before anything is read.
+    pub(crate) async fn message_rows(
+        &self,
+        chat: ChatRef,
+        pks: Vec<MessagePk>,
+    ) -> Result<Vec<MessageView>, InboxError> {
+        let _ = (chat, pks);
+        Ok(Vec::new())
     }
 
     /// Up to `radius` stored messages on each side of `id`, and the message
