@@ -381,10 +381,15 @@ void main() {
     expect(TextBubble.debugBuilds - builds, 1);
   });
 
-  /// Scrolls toward older messages a [step] a frame, holding still for the
-  /// frame after the entries change, as the macOS runs do, until the chat's
-  /// start shows or [frames] pass. Returns how many frames it took.
-  Future<int> scrollToOldest(WidgetTester tester, {int frames = 3000}) async {
+  /// Scrolls 100 px a frame toward older messages, or newer ones when
+  /// [newer], holding still for the frame after the entries change, as the
+  /// macOS runs do, until that end of the chat shows or [frames] pass.
+  /// Returns how many frames it took.
+  Future<int> scrollToEnd(
+    WidgetTester tester, {
+    bool newer = false,
+    int frames = 3000,
+  }) async {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(ThreadView)),
     );
@@ -398,13 +403,15 @@ void main() {
     var frame = 0;
     for (; frame < frames; frame++) {
       final window = _state(tester).window;
-      if (window.reachedOldest &&
-          position.pixels >= position.maxScrollExtent - 1) {
-        break;
-      }
+      final done = newer
+          ? window.reachedNewest &&
+                position.pixels <= position.minScrollExtent + 1
+          : window.reachedOldest &&
+                position.pixels >= position.maxScrollExtent - 1;
+      if (done) break;
       if (!hold) {
         position.jumpTo(
-          (position.pixels + 100).clamp(
+          (position.pixels + (newer ? -100 : 100)).clamp(
             position.minScrollExtent,
             position.maxScrollExtent,
           ),
@@ -423,11 +430,28 @@ void main() {
     // As tall as the app's thread area in its window.
     tester.view.physicalSize = const Size(920, 744);
     await tester.pumpAndSettle();
-    final frames = await scrollToOldest(tester);
+    final frames = await scrollToEnd(tester);
     expect(_state(tester).window.reachedOldest, isTrue, reason: 'stalled');
     expect(frames, lessThan(3000));
     // 2,000 messages are 40 pages of 50: a few more for the cursors.
     expect(core.messagesCalls.length, lessThan(50));
+    expect(_state(tester).window.length, lessThanOrEqualTo(150));
+  });
+
+  testWidgets('paging newer to the newest past the cap after a jump, with '
+      'frames that hold still, never loads a page that the cap drops again '
+      '(review of the macOS runs)', (tester) async {
+    final history = _history(2000);
+    final core = await _pump(tester, history, cap: 150);
+    tester.view.physicalSize = const Size(920, 744);
+    await _controller(tester).jumpToMessage(_ref(history[100]));
+    await tester.pumpAndSettle(const Duration(seconds: 3));
+    final calls = core.messagesCalls.length;
+    final frames = await scrollToEnd(tester, newer: true);
+    expect(_state(tester).window.reachedNewest, isTrue, reason: 'stalled');
+    expect(frames, lessThan(3000));
+    // 1,900 messages are 38 pages of 50: a few more for the cursors.
+    expect(core.messagesCalls.length - calls, lessThan(50));
     expect(_state(tester).window.length, lessThanOrEqualTo(150));
   });
 
