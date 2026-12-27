@@ -25,6 +25,17 @@ class _ChangedWhileListed extends FakeCoreApi {
   }
 }
 
+/// A core whose list of servers fails: since the inbox (M3-09) calls the
+/// core too, `nextError` would reach whichever call comes first.
+class _ServersFail extends FakeCoreApi {
+  _ServersFail(this.error);
+
+  final BridgeError error;
+
+  @override
+  Future<List<ServerDto>> listServers() async => throw error;
+}
+
 /// Counts the calls to [uiEvents]: a second one would end the first stream.
 class _CountingCore extends FakeCoreApi {
   int streams = 0;
@@ -77,7 +88,7 @@ void main() {
 
   testWidgets('shows an error from a call or an event', (tester) async {
     const error = BridgeError(code: ErrorCode.keychain, message: 'locked');
-    final core = FakeCoreApi()..nextError = error;
+    final core = _ServersFail(error);
     await pumpSwitchloft(tester, core: core);
     expect(status(tester), 'Core error: keychain (locked)');
 

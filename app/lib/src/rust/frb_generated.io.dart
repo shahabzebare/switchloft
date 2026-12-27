@@ -251,6 +251,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<CapabilityDto> dco_decode_list_capability_dto(dynamic raw);
 
   @protected
+  List<ChatRef> dco_decode_list_chat_ref(dynamic raw);
+
+  @protected
   List<ChatRowDto> dco_decode_list_chat_row_dto(dynamic raw);
 
   @protected
@@ -762,6 +765,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<CapabilityDto> sse_decode_list_capability_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<ChatRef> sse_decode_list_chat_ref(SseDeserializer deserializer);
 
   @protected
   List<ChatRowDto> sse_decode_list_chat_row_dto(SseDeserializer deserializer);
@@ -1388,6 +1394,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<CapabilityDto> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_chat_ref(List<ChatRef> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_chat_row_dto(

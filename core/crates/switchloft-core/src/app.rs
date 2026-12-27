@@ -498,6 +498,24 @@ impl App {
         self.inbox.inbox(query).await
     }
 
+    /// The rows of `chats` that [`Self::inbox`] lists for `query`, on any
+    /// page, in its order (spec M3-09, R11): for a list that places a
+    /// changed chat without reading it all again. A chat that isn't listed,
+    /// or that is gone, is left out.
+    ///
+    /// # Errors
+    ///
+    /// [`InboxError::TooManyChats`] for more than
+    /// [`MAX_INBOX_LIMIT`](crate::inbox::MAX_INBOX_LIMIT) chats, or an
+    /// [`InboxError`] when the database can't be read.
+    pub async fn chat_rows(
+        &self,
+        query: InboxQuery,
+        chats: Vec<ChatRef>,
+    ) -> Result<Vec<crate::inbox::ChatRow>, InboxError> {
+        self.inbox.chat_rows(query, chats).await
+    }
+
     /// One page of a chat's messages, oldest first (spec M3-08, R3): older
     /// than `cursor`, or newer, from the store. An older page that the store
     /// has only part of asks WAHA for history first. The newest page, older

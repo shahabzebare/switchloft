@@ -5,10 +5,12 @@
 //! not: a full channel would hold the sockets up. It keeps the newest event of
 //! each server, session and `add_server` call, and sends what it has once the
 //! oldest of them has waited for 16 ms, or 250 ms while the window is hidden.
-//! With nothing to send it has no timer.
+//! Chats are kept the same way, each by itself (spec M3-09, R11). With
+//! nothing to send it has no timer.
 //!
-//! **Newest, but nothing lost.** An event says everything about its thing, so
-//! the newest one is enough, but for these cases:
+//! **Newest, but nothing lost.** The newest event of a thing is enough: it
+//! says everything about it, or, for a `ChatChanged`, where the chat goes now
+//! (Dart reads the row). But for these cases:
 //! - A status says nothing about the rest of its session. So a status that
 //!   comes after a whole session goes into it.
 //! - A removal stays. The core sends a session's events in the order it
@@ -17,11 +19,16 @@
 //!   anyway is old, and is dropped. A whole session means that the session is
 //!   back: it goes after the removal, so that Dart drops the old one first. If
 //!   it goes again in the same batch, Dart may hear the removal twice.
+//! - A chat follows the same rules as a whole session: the newest change
+//!   replaces the one that waits, and a removal replaces a change. A change
+//!   after a removal is the chat coming back: it goes after the removal, so
+//!   that Dart drops the old row first.
 //! - Two errors are two things, unless they say the same.
 //!
 //! **A removed server.** What the core had already said about it can still be
 //! on its way. `remove_server` calls [`Events::server_removed`] before it
-//! returns, and from then on only `SessionRemoved` gets through for it.
+//! returns, and from then on only `SessionRemoved` gets through for it: its
+//! chats' events are dropped too.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -32,7 +39,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::convert;
-use crate::dto::{MediaVariant, MsgRef, SessionRef, UiEvent, UiEventBatch};
+use crate::dto::{ChatRef, MediaVariant, MsgRef, SessionRef, UiEvent, UiEventBatch};
 
 /// How long an event waits for others while the window is visible.
 pub(crate) const VISIBLE_INTERVAL: Duration = Duration::from_millis(16);
@@ -142,7 +149,7 @@ async fn run(
         tokio::select! {
             event = core.recv() => match event {
                 Some(event) => {
-                    if let Some(event) = convert::event(event) {
+                    for event in convert::event(event) {
                         pending.push(event);
                     }
                 }
@@ -185,6 +192,8 @@ enum Key {
     Call(String),
     /// One file of a message's media.
     Media(MsgRef, MediaVariant),
+    /// One chat.
+    Chat(ChatRef),
 }
 
 impl Key {
@@ -200,6 +209,9 @@ impl Key {
             }
             UiEvent::ProbeProgress { request_id, .. } => Self::Call(request_id.clone()),
             UiEvent::MediaReady { msg, variant, .. } => Self::Media(msg.clone(), *variant),
+            UiEvent::ChatChanged { chat, .. } | UiEvent::ChatRemoved { chat, .. } => {
+                Self::Chat(chat.clone())
+            }
             UiEvent::Error(_) => return None,
         })
     }
@@ -210,6 +222,7 @@ impl Key {
             Self::Server(id) => Some(id),
             Self::Session(session) => Some(&session.server_id),
             Self::Media(msg, _) => Some(&msg.server_id),
+            Self::Chat(chat) => Some(&chat.server_id),
             Self::Call(_) => None,
         }
     }
@@ -218,8 +231,8 @@ impl Key {
 /// The events that wait for the next batch.
 #[derive(Default)]
 struct Pending {
-    /// In the order their things first changed. A session that came back is
-    /// where it came back, after its removal.
+    /// In the order their things first changed. A session or a chat that
+    /// came back is where it came back, after its removal.
     events: Vec<UiEvent>,
     /// Where the newest event of each thing is in `events`.
     places: HashMap<Key, usize>,
@@ -285,7 +298,7 @@ impl Pending {
 /// Puts a newer event about the same thing over the one that waits, or into
 /// it: a status into its whole session. Drops a status of a session that is
 /// gone. Returns the event instead when it has to come after the one that
-/// waits: a session that is back after its removal.
+/// waits: a session or a chat that is back after its removal.
 #[must_use = "an event it returns goes after the one that waits"]
 fn merge(before: &mut UiEvent, event: UiEvent) -> Option<UiEvent> {
     match (before, event) {
@@ -307,6 +320,8 @@ fn merge(before: &mut UiEvent, event: UiEvent) -> Option<UiEvent> {
         (UiEvent::SessionRemoved(_), UiEvent::SessionStatus { .. }) => None,
         // The session is back.
         (UiEvent::SessionRemoved(_), event @ UiEvent::SessionUpsert(_)) => Some(event),
+        // The chat is back.
+        (UiEvent::ChatRemoved { .. }, event @ UiEvent::ChatChanged { .. }) => Some(event),
         (before, event) => {
             *before = event;
             None

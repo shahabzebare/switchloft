@@ -244,6 +244,8 @@ fn every_inbox_error_has_its_code() {
     for (error, code, trace_id) in [
         (InboxError::NotCached, ErrorCode::NotCached, None),
         (InboxError::Cancelled, ErrorCode::Cancelled, None),
+        // Spec M3-09, R11: more chats than `chat_rows` reads at once.
+        (InboxError::TooManyChats, ErrorCode::InvalidInput, None),
         (
             InboxError::Store(StoreError::WriterGone),
             ErrorCode::Store,

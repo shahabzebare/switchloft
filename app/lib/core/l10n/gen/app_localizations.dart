@@ -134,16 +134,16 @@ abstract class AppLocalizations {
   /// **'Settings'**
   String get navSettings;
 
-  /// Heading on the Inbox screen while it has no chats.
+  /// Heading in the Inbox screen's thread area while no chat is open (spec M3-09).
   ///
   /// In en, this message translates to:
-  /// **'No chats yet'**
+  /// **'No chat open'**
   String get inboxEmptyTitle;
 
-  /// Line under the heading on the Inbox screen while it has no chats.
+  /// Line under the heading in the Inbox screen's thread area while no chat is open.
   ///
   /// In en, this message translates to:
-  /// **'Chats from all your sessions will show here.'**
+  /// **'Choose a chat from the list to see it here.'**
   String get inboxEmptyMessage;
 
   /// Heading on the Sessions screen while it has no sessions. A session is one WhatsApp account connected through a WAHA server.
@@ -325,6 +325,210 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Core error: {error}'**
   String coreErrorOther(String error);
+
+  /// Inbox filter chip: every chat that isn't archived, from the sessions picked (spec M3-09, R5).
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get inboxFilterAll;
+
+  /// Inbox filter chip: only chats with unread messages.
+  ///
+  /// In en, this message translates to:
+  /// **'Unread'**
+  String get inboxFilterUnread;
+
+  /// Inbox filter chip: only group chats.
+  ///
+  /// In en, this message translates to:
+  /// **'Groups'**
+  String get inboxFilterGroups;
+
+  /// Inbox filter chip: only chats with a WhatsApp Business label. Hidden while no session has labels.
+  ///
+  /// In en, this message translates to:
+  /// **'Labels'**
+  String get inboxFilterLabels;
+
+  /// Inbox filter chip: only archived chats.
+  ///
+  /// In en, this message translates to:
+  /// **'Archived'**
+  String get inboxFilterArchived;
+
+  /// Read by screen readers: the row of filter chips above the chat list.
+  ///
+  /// In en, this message translates to:
+  /// **'Filters'**
+  String get inboxFiltersLabel;
+
+  /// Read by screen readers: the row of session chips above the chat list, one per WhatsApp account; picking some shows only their chats.
+  ///
+  /// In en, this message translates to:
+  /// **'Sessions'**
+  String get inboxSessionsLabel;
+
+  /// Read by screen readers: the list of chats on the Inbox screen. Up and Down move the selection, Enter opens the chat.
+  ///
+  /// In en, this message translates to:
+  /// **'Chats'**
+  String get inboxListLabel;
+
+  /// Shown in the chat list when the filters picked list no chat.
+  ///
+  /// In en, this message translates to:
+  /// **'No chats here'**
+  String get inboxListEmpty;
+
+  /// Shown in the chat list when its chats couldn't be read from the app's database.
+  ///
+  /// In en, this message translates to:
+  /// **'The chats couldn\'t be loaded.'**
+  String get inboxLoadFailed;
+
+  /// Button under the chat list's error: reads the chats again.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get inboxRetry;
+
+  /// The time of a chat's last message when it was sent yesterday, in the chat list (spec M3-09, R9).
+  ///
+  /// In en, this message translates to:
+  /// **'Yesterday'**
+  String get inboxYesterday;
+
+  /// Read by screen readers: the @ badge of a chat whose unread messages mention the user.
+  ///
+  /// In en, this message translates to:
+  /// **'You were mentioned'**
+  String get inboxMentioned;
+
+  /// Read by screen readers and shown as a tooltip: the icon of a muted chat in the chat list.
+  ///
+  /// In en, this message translates to:
+  /// **'Muted'**
+  String get inboxMuted;
+
+  /// Chat list preview of a last message that its sender deleted for everyone.
+  ///
+  /// In en, this message translates to:
+  /// **'This message was deleted'**
+  String get previewDeleted;
+
+  /// Chat list preview of a last message that the user deleted for everyone.
+  ///
+  /// In en, this message translates to:
+  /// **'You deleted this message'**
+  String get previewDeletedByYou;
+
+  /// Chat list preview of a photo without a caption.
+  ///
+  /// In en, this message translates to:
+  /// **'Photo'**
+  String get previewPhoto;
+
+  /// Chat list preview of a video without a caption.
+  ///
+  /// In en, this message translates to:
+  /// **'Video'**
+  String get previewVideo;
+
+  /// Chat list preview of a voice message.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice message'**
+  String get previewVoice;
+
+  /// Chat list preview of an audio file that isn't a voice message.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio'**
+  String get previewAudio;
+
+  /// Chat list preview of a file without a caption.
+  ///
+  /// In en, this message translates to:
+  /// **'Document'**
+  String get previewDocument;
+
+  /// Chat list preview of a sticker.
+  ///
+  /// In en, this message translates to:
+  /// **'Sticker'**
+  String get previewSticker;
+
+  /// Chat list preview of a shared location without a name.
+  ///
+  /// In en, this message translates to:
+  /// **'Location'**
+  String get previewLocation;
+
+  /// Chat list preview of a shared contact card.
+  ///
+  /// In en, this message translates to:
+  /// **'Contact'**
+  String get previewContact;
+
+  /// Chat list preview of a poll without a question.
+  ///
+  /// In en, this message translates to:
+  /// **'Poll'**
+  String get previewPoll;
+
+  /// Chat list preview of a line the app writes itself, such as a member who joined a group, when it has no text of its own.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat update'**
+  String get previewSystem;
+
+  /// Chat list preview of a message this version of the app can't show.
+  ///
+  /// In en, this message translates to:
+  /// **'Unsupported message'**
+  String get previewUnknown;
+
+  /// Heading in the Inbox screen's thread area while a chat is open: this version of the app doesn't show a chat's messages yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages come later'**
+  String get threadComingTitle;
+
+  /// Line under the heading in the thread area while a chat is open. Keep "Switchloft" as it is.
+  ///
+  /// In en, this message translates to:
+  /// **'This chat\'s messages will show here in a later version of Switchloft.'**
+  String get threadComingMessage;
+
+  /// Tooltip of the button in the thread area's header that opens the chat's details drawer.
+  ///
+  /// In en, this message translates to:
+  /// **'Show details'**
+  String get inboxShowDetails;
+
+  /// Tooltip of the button in the thread area's header that closes the chat's details drawer.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide details'**
+  String get inboxHideDetails;
+
+  /// Chat list preview of a last message the user sent: "You:" and the message's text or kind.
+  ///
+  /// In en, this message translates to:
+  /// **'You: {text}'**
+  String previewYou(String text);
+
+  /// Chat list preview of a group's last message sent by someone else: their name, then the message's text or kind. Only the order and the separator are to translate.
+  ///
+  /// In en, this message translates to:
+  /// **'{sender}: {text}'**
+  String previewSender(String sender, String text);
+
+  /// Read by screen readers: the unread badge of a chat in the chat list.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{{count} unread message} other{{count} unread messages}}'**
+  String inboxUnread(int count);
 }
 
 class _AppLocalizationsDelegate

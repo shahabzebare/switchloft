@@ -756,6 +756,220 @@ async fn an_inbox_limit_of_0_counts_as_1() {
     assert!(one.next.is_some(), "more to come");
 }
 
+// ---- Chat rows (spec M3-09, R11) ---------------------------------------------
+
+/// A chat of `session` for [`chat_world`].
+fn plain_chat(session: &SessionKey, id: &str, last_ts: i64) -> Chat {
+    Chat {
+        session: session.clone(),
+        chat_id: ChatId::parse(id).expect("an id"),
+        name: None,
+        avatar_media: None,
+        last_msg_pk: None,
+        last_ts,
+        unread: 0,
+        unread_mentions: 0,
+        archived: false,
+        pinned: false,
+        muted_until: None,
+        draft: None,
+        raw_json: None,
+    }
+}
+
+/// The builtin seed after its first sync, with more chats for every filter
+/// (an unread one, archived ones, a status chat, a channel and a second
+/// session with a group), and every stored chat. Returns the second session.
+async fn chat_world(h: &mut Harness) -> (SessionKey, Vec<ChatRef>) {
+    h.first_sync().await;
+    let work = SessionKey {
+        server: h.session.server,
+        name: "work".to_owned(),
+    };
+    let (key, other) = (h.session.clone(), work.clone());
+    h.store
+        .write(move |conn| {
+            let session = Session {
+                key: other.clone(),
+                status: SessionStatus::Working,
+                status_data_json: None,
+                status_at: None,
+                me_id: None,
+                me_lid: None,
+                me_pushname: None,
+                metadata_json: None,
+                config_json: None,
+                config_hash: None,
+                color: Some(1),
+                last_activity_at: None,
+                me_jid: None,
+                assigned_worker: None,
+                me_restrictions_json: None,
+            };
+            sessions_repo::upsert(conn, &session)?;
+            for (session, id, ts, unread, archived) in [
+                (&key, "55555550011@c.us", START_S + 5, 2, false),
+                (&key, "55555550012@c.us", START_S + 5, 0, true),
+                (&key, "120363000000000099@g.us", START_S + 4, 1, true),
+                (&key, "status@broadcast", START_S + 9, 3, false),
+                (&key, "120363000000000098@newsletter", START_S + 8, 1, false),
+                (&other, "55555550011@c.us", START_S + 5, 0, false),
+                (&other, "120363000000000097@g.us", START_S + 3, 4, false),
+            ] {
+                let chat = plain_chat(session, id, ts);
+                chats::upsert(conn, &chat)?;
+                chats::set_unread(conn, session, &chat.chat_id, unread, 0)?;
+                chats::set_archived(conn, session, &chat.chat_id, archived)?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("stores the chats");
+    let every = h
+        .store
+        .read(|conn| chats::page(conn, &chats::ChatFilter::All, None, 500))
+        .await
+        .expect("reads")
+        .items
+        .into_iter()
+        .map(|stored| ChatRef {
+            session: stored.chat.session,
+            chat_id: stored.chat.chat_id,
+        })
+        .collect();
+    (work, every)
+}
+
+/// AC7 (R11): for every filter and a set of sessions, `chat_rows` of every
+/// stored chat, in another order, with one that isn't stored, gives
+/// exactly the rows that `inbox` gives, in its order.
+#[tokio::test]
+async fn chat_rows_lists_exactly_what_the_inbox_lists() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    let (work, mut every) = chat_world(&mut h).await;
+    every.reverse();
+    every.push(h.chat("55555559999@c.us"));
+    let session_sets = [
+        Vec::new(),
+        vec![h.session.clone()],
+        vec![work.clone()],
+        vec![work.clone(), h.session.clone()],
+    ];
+    let mut listed = 0;
+    for sessions in session_sets {
+        for (unread_only, groups_only, archived) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, true, false),
+            (false, true, true),
+        ] {
+            // Nothing stores labels before #140, so a label lists nothing
+            // here: the store's own test covers labels.
+            for label_id in [None, Some("1".to_owned())] {
+                let query = InboxQuery {
+                    sessions: sessions.clone(),
+                    unread_only,
+                    groups_only,
+                    label_id,
+                    archived,
+                    cursor: None,
+                    limit: MAX_INBOX_LIMIT,
+                };
+                let page = h.inbox.inbox(query.clone()).await.expect("a page");
+                assert_eq!(page.next, None, "one page has them all");
+                // The cursor and limit of the query don't count.
+                let paged = InboxQuery {
+                    cursor: Some(ChatCursor {
+                        last_ts: 0,
+                        pk: ChatPk::new(0),
+                    }),
+                    limit: 1,
+                    ..query.clone()
+                };
+                let rows = h.inbox.chat_rows(paged, every.clone()).await.expect("rows");
+                assert_eq!(rows, page.items, "{query:?}");
+                listed += usize::from(!rows.is_empty());
+            }
+        }
+    }
+    assert!(listed >= 20, "most filters list something: {listed}");
+}
+
+/// R11: a chat that isn't stored, a status chat and a channel are left
+/// out, a chat asked for twice comes once, and no chats give no rows.
+#[tokio::test]
+async fn chat_rows_leaves_out_what_the_inbox_never_lists() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    chat_world(&mut h).await;
+    let group = h.chat(GROUP_CHAT);
+    let asked = vec![
+        h.chat("55555559999@c.us"),
+        h.chat("status@broadcast"),
+        h.chat("120363000000000098@newsletter"),
+        group.clone(),
+        group.clone(),
+    ];
+    let rows = h
+        .inbox
+        .chat_rows(InboxQuery::default(), asked)
+        .await
+        .expect("rows");
+    let chats: Vec<ChatRef> = rows.into_iter().map(|row| row.chat).collect();
+    assert_eq!(chats, [group]);
+    let none = h.inbox.chat_rows(InboxQuery::default(), Vec::new()).await;
+    assert_eq!(none.expect("rows"), Vec::new());
+}
+
+/// R11: at most 200 chats at a time; more is refused, not cut.
+#[tokio::test]
+async fn chat_rows_reads_at_most_200_chats() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let asked = |count: usize| -> Vec<ChatRef> {
+        (0..count)
+            .map(|n| h.chat(&format!("5555557{n:04}@c.us")))
+            .collect()
+    };
+    let at_most = h.inbox.chat_rows(InboxQuery::default(), asked(200)).await;
+    assert_eq!(at_most.expect("200 is allowed"), Vec::new());
+    let more = h.inbox.chat_rows(InboxQuery::default(), asked(201)).await;
+    assert!(matches!(more, Err(InboxError::TooManyChats)), "{more:?}");
+}
+
+/// R11: a row's `pk` is its chat's row id, and with `last_ts` it is the
+/// inbox's order: both descending, strictly.
+#[tokio::test]
+async fn a_rows_pk_is_its_chats_number_and_the_inbox_order() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    chat_world(&mut h).await;
+    let page = h
+        .inbox
+        .inbox(InboxQuery {
+            limit: MAX_INBOX_LIMIT,
+            ..InboxQuery::default()
+        })
+        .await
+        .expect("a page");
+    assert!(page.items.len() >= 4, "{:?}", page.items);
+    for row in &page.items {
+        let (session, id) = (row.chat.session.clone(), row.chat.chat_id.clone());
+        let stored = h
+            .store
+            .read(move |conn| chats::get(conn, &session, &id))
+            .await
+            .expect("reads")
+            .expect("stored");
+        assert_eq!(row.pk, stored.pk, "{:?}", row.chat);
+    }
+    let ordered = page
+        .items
+        .windows(2)
+        .all(|pair| (pair[0].last_ts, pair[0].pk) > (pair[1].last_ts, pair[1].pk));
+    assert!(ordered, "(last_ts, pk) descending");
+}
+
 // ---- A thread (R3) -----------------------------------------------------------
 
 /// AC2 (R3): paging the 10k chat back to its start, then forward to its

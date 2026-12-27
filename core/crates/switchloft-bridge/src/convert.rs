@@ -79,6 +79,17 @@ pub(crate) fn chat_ref(chat: ChatRef) -> Result<core::ChatRef, BridgeError> {
     })
 }
 
+/// The DTO of a chat.
+fn chat_ref_dto(chat: core::ChatRef) -> ChatRef {
+    let core::ChatRef { session, chat_id } = chat;
+    let SessionRef { server_id, name } = session_ref(session);
+    ChatRef {
+        server_id,
+        session: name,
+        chat_id: chat_id.to_string(),
+    }
+}
+
 // ---- The inbox and its threads (spec M3-08) -------------------------------------
 
 /// What an inbox cursor starts with: its list, and the version of its text.
@@ -269,9 +280,11 @@ pub(crate) fn chat_page(page: inbox::ChatPage) -> ChatPage {
     }
 }
 
-fn chat_row(row: ChatRow) -> ChatRowDto {
+/// An inbox row, with its session's name.
+pub(crate) fn chat_row(row: ChatRow) -> ChatRowDto {
     let ChatRow {
         chat,
+        pk,
         kind,
         display_name,
         avatar_path,
@@ -283,18 +296,14 @@ fn chat_row(row: ChatRow) -> ChatRowDto {
         archived,
         muted,
     } = row;
-    let core::ChatRef { session, chat_id } = chat;
-    let SessionRef { server_id, name } = session_ref(session);
+    let chat = chat_ref_dto(chat);
     ChatRowDto {
-        chat: ChatRef {
-            server_id,
-            session: name.clone(),
-            chat_id: chat_id.to_string(),
-        },
+        session_name: chat.session.clone(),
+        chat,
+        pk: pk.get(),
         kind: chat_kind(kind),
         display_name,
         avatar_path,
-        session_name: name,
         session_color,
         last_ts,
         preview: preview.map(self::preview),
@@ -532,9 +541,23 @@ pub(crate) fn media_file(file: media::MediaFile) -> MediaFileDto {
 
 // ---- Events --------------------------------------------------------------------
 
-/// The event for Dart, or `None` for one that no screen shows yet.
-pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
-    Some(match event {
+/// The events for Dart: none for one that no screen shows yet.
+pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
+    let one = match event {
+        // Only where each chat goes: Dart reads the rows it shows with
+        // `chat_rows`, whose name, colour and preview need the store.
+        core::UiEvent::ChatsUpsert { chats } => return chat_changes(chats),
+        // Dart reads messages with `messages` (#71), whose DTOs need the
+        // store: a message's sender and quote. Their events come with the
+        // thread that keeps its list up to date (#73), and so do a message's
+        // patches (spec M3-05). Until then nothing is lost: everything is
+        // stored.
+        core::UiEvent::MessagesUpsert { .. } | core::UiEvent::MessagePatch { .. } => {
+            return Vec::new();
+        }
+        // The sync progress UI brings its DTO (#73), also for a jump's
+        // progress in a chat (#71).
+        core::UiEvent::SyncProgress { .. } => return Vec::new(),
         core::UiEvent::ServerChanged { server } => UiEvent::ServerChanged(self::server(server)),
         core::UiEvent::SessionUpsert { session } => UiEvent::SessionUpsert(self::session(session)),
         core::UiEvent::SessionStatus {
@@ -549,18 +572,10 @@ pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
             status_at,
         },
         core::UiEvent::SessionRemoved { session } => UiEvent::SessionRemoved(session_ref(session)),
-        // Dart reads chats and messages with `inbox` and `messages` (#71),
-        // whose DTOs need the store: a row's name, colour and preview, and a
-        // message's sender and quote. Their events come with the views that
-        // keep a list up to date (#72, #73), and so do a message's patches
-        // (spec M3-05). Until then nothing is lost: everything is stored.
-        core::UiEvent::ChatsUpsert { .. }
-        | core::UiEvent::ChatRemoved { .. }
-        | core::UiEvent::MessagesUpsert { .. }
-        | core::UiEvent::MessagePatch { .. } => return None,
-        // The sync progress UI brings its DTO (#72), also for a jump's
-        // progress in a chat (#71).
-        core::UiEvent::SyncProgress { .. } => return None,
+        core::UiEvent::ChatRemoved { chat, merged_into } => UiEvent::ChatRemoved {
+            chat: chat_ref_dto(chat),
+            merged_into: merged_into.map(chat_ref_dto),
+        },
         core::UiEvent::MediaReady {
             msg,
             variant,
@@ -574,7 +589,25 @@ pub(crate) fn event(event: core::UiEvent) -> Option<UiEvent> {
             width,
             height,
         },
-    })
+    };
+    vec![one]
+}
+
+/// One `ChatChanged` for each of `chats` that the inbox can list, in their
+/// order: where it goes, and nothing of the chat itself.
+fn chat_changes(chats: Vec<core::StoredChat>) -> Vec<UiEvent> {
+    chats
+        .into_iter()
+        .filter(|stored| inbox::listed_in_inbox(&stored.chat.chat_id))
+        .map(|stored| UiEvent::ChatChanged {
+            chat: chat_ref_dto(core::ChatRef {
+                session: stored.chat.session,
+                chat_id: stored.chat.chat_id,
+            }),
+            last_ts: stored.chat.last_ts,
+            pk: stored.pk.get(),
+        })
+        .collect()
 }
 
 /// How far the `add_server` call with this id got.
