@@ -304,6 +304,11 @@ class ThreadController extends _$ThreadController {
     if (!state.loaded || _window.reachedOldest || state.jumping) {
       return Future.value();
     }
+    // A page or more is loaded beyond what shows: the view's extent is
+    // behind; the next layout catches up.
+    if (_loadedBeyond(ThreadEnd.oldest) >= kThreadPageSize) {
+      return Future.value();
+    }
     if (_olderStalled && !force) return Future.value();
     _olderStalled = false;
     late final Future<void> started;
@@ -335,7 +340,7 @@ class ThreadController extends _$ThreadController {
       if (page.items.isEmpty && page.older != null) _olderStalled = true;
       _changed();
       _rereadTouched(page.items, since);
-      _trim();
+      _trim(keep: ThreadEnd.oldest);
     } on Object catch (error) {
       debugPrint('the thread could not load older messages: $error');
     } finally {
@@ -350,6 +355,9 @@ class ThreadController extends _$ThreadController {
   Future<void> loadNewer() {
     if (_newerInFlight case final inFlight?) return inFlight;
     if (!state.loaded || _window.reachedNewest || state.jumping) {
+      return Future.value();
+    }
+    if (_loadedBeyond(ThreadEnd.newest) >= kThreadPageSize) {
       return Future.value();
     }
     late final Future<void> started;
@@ -387,13 +395,27 @@ class ThreadController extends _$ThreadController {
       if (_window.reachedNewest) _remember(_window.newest);
       _changed();
       _rereadTouched(page.items, since);
-      _trim();
+      _trim(keep: ThreadEnd.newest);
     } on Object catch (error) {
       debugPrint('the thread could not load newer messages: $error');
     } finally {
       _inFlight--;
       if (ref.mounted) state = state.copyWith(loadingNewer: false);
       _settle();
+    }
+  }
+
+  /// How many loaded messages are beyond what shows toward [end], by the
+  /// last viewport; 0 when that isn't known.
+  int _loadedBeyond(ThreadEnd end) {
+    final viewport = _viewport;
+    if (viewport == null) return 0;
+    switch (end) {
+      case ThreadEnd.oldest:
+        return _window.indexOf(viewport.firstVisible) ?? 0;
+      case ThreadEnd.newest:
+        final last = _window.indexOf(viewport.lastVisible);
+        return last == null ? 0 : _window.length - 1 - last;
     }
   }
 
@@ -525,13 +547,17 @@ class ThreadController extends _$ThreadController {
 
   /// Trims the window to its cap with the last viewport (R9). A re-anchor
   /// tells the view its shift; the viewport is stale until the next report.
-  void _trim() {
+  ///
+  /// After a page loads, [keep] is its end: the page the user pages toward
+  /// never goes as it comes. Without a viewport nothing goes.
+  void _trim({ThreadEnd? keep}) {
     final viewport = _viewport;
     if (viewport == null || _window.length <= _window.cap) return;
     final result = _window.trim(
       firstVisible: viewport.firstVisible,
       lastVisible: viewport.lastVisible,
       anchor: viewport.anchor,
+      keep: keep,
     );
     if (result.dropped == 0 && !result.reanchored) return;
     if (result.reanchored) _viewport = null;

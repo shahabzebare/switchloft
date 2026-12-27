@@ -87,6 +87,9 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
   bool _atBottom = true;
   bool _reportScheduled = false;
 
+  /// The layout the last build laid out.
+  ThreadLayout? _builtLayout;
+
   ThreadControllerProvider get _provider =>
       threadControllerProvider(widget.chat);
 
@@ -170,9 +173,10 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
     SchedulerBinding.instance.addPostFrameCallback((_) {
       _reportScheduled = false;
       if (!mounted) return;
-      _check();
+      // What shows first: the controller pages by it.
       final viewport = _viewport();
       if (viewport != null) _controller.viewportChanged(viewport);
+      _check();
     });
     SchedulerBinding.instance.ensureVisualUpdate();
   }
@@ -288,6 +292,16 @@ class _ThreadViewState extends ConsumerState<ThreadView> {
               ?.copyWith(color: colors.ink2),
         ),
       );
+    }
+    if (!identical(layout, _builtLayout)) {
+      _builtLayout = layout;
+      // A SliverList lays out again when its children change, not when only
+      // their count does: an older page at the far end would leave its
+      // scroll extent behind, and the view would still think it is near
+      // the top. The new slivers of a fresh layout lay out anyway.
+      for (final key in [_olderKey, _newerKey]) {
+        key.currentContext?.findRenderObject()?.markNeedsLayout();
+      }
     }
     _scheduleReport();
     return LayoutBuilder(

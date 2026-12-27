@@ -327,6 +327,10 @@ class MessageWindow {
   /// moves its scroll position by the candidate's shift in the same layout
   /// as the new slivers, so it stays where it was. Without a candidate,
   /// those pages stay.
+  ///
+  /// [keep] is the end a page was just loaded at, toward what shows: no page
+  /// goes from there, only from the other end, or none. Else the page the
+  /// user pages toward could go as it comes, and come again.
   TrimResult trim({
     required int firstVisible,
     required int lastVisible,
@@ -345,8 +349,10 @@ class MessageWindow {
       final total = length;
       final oldestPage = _pages.first;
       final newestPage = _pages.last;
-      final oldestFree = oldestPage.items.length <= first;
-      final newestFree = total - newestPage.items.length > last;
+      final oldestFree =
+          oldestPage.items.length <= first && keep != ThreadEnd.oldest;
+      final newestFree =
+          total - newestPage.items.length > last && keep != ThreadEnd.newest;
       final bool dropOldest;
       if (oldestFree && newestFree) {
         dropOldest = first >= total - 1 - last;
