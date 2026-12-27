@@ -563,6 +563,19 @@ void main() {
       expect(find.byType(AddServerDialog), findsOneWidget);
     });
 
+    testWidgets('with no servers, the call to action takes the place of the '
+        "Inbox's empty state, under the wordmark", (tester) async {
+      await pumpSwitchloft(tester);
+      await tester.pumpAndSettle();
+      Finder inThreadArea(Finder finder) => find.descendant(
+        of: find.byKey(const ValueKey('thread-area')),
+        matching: finder,
+      );
+      expect(inThreadArea(find.byKey(const ValueKey('wordmark'))), findsOne);
+      expect(inThreadArea(find.text(_en.serversAddFirstTitle)), findsOne);
+      expect(find.text(_en.inboxEmptyTitle), findsNothing);
+    });
+
     testWidgets('with a server, the Inbox keeps its own empty state', (
       tester,
     ) async {
