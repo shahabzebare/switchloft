@@ -1513,6 +1513,37 @@ mod tests {
         assert_eq!(none, []);
     }
 
+    /// Spec M3-10, R10 (review L3): the same chat on another server is
+    /// another chat: its rows are left out, whichever session is asked.
+    #[test]
+    fn of_chat_leaves_out_another_servers_rows() {
+        use crate::repo::{servers, sessions};
+
+        let dir = TempDir::new("msg-of-chat-server");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        servers::insert(&WriteConn::new(&conn), &support::server(2)).expect("adds");
+        let other = support::session_key(support::server_id(2), "default");
+        sessions::upsert(&WriteConn::new(&conn), &support::session(other.clone())).expect("adds");
+        let chat = support::chat_id("22222222222");
+        insert_all(&conn, &key, &chat, &[10, 20]);
+        insert_all(&conn, &other, &chat, &[30, 40]);
+        let mine: Vec<MessagePk> = walk(&conn, &key, &chat, Direction::Newer, 10)
+            .iter()
+            .map(|row| row.pk)
+            .collect();
+        let theirs: Vec<MessagePk> = walk(&conn, &other, &chat, Direction::Newer, 10)
+            .iter()
+            .map(|row| row.pk)
+            .collect();
+        let asked: Vec<MessagePk> = mine.iter().chain(&theirs).copied().collect();
+        let read = ReadConn::new(&conn);
+        let rows = of_chat(&read, &key, &chat, &asked).expect("reads");
+        assert_eq!(rows.iter().map(|row| row.pk).collect::<Vec<_>>(), mine);
+        let rows = of_chat(&read, &other, &chat, &asked).expect("reads");
+        assert_eq!(rows.iter().map(|row| row.pk).collect::<Vec<_>>(), theirs);
+    }
+
     fn full_message(key: &SessionKey) -> Message {
         let group = ChatId::parse("120363000000000002@g.us").expect("valid");
         Message {

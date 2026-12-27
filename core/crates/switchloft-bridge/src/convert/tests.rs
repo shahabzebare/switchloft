@@ -609,7 +609,8 @@ fn a_chats_upsert_tells_each_chat_the_inbox_can_list() {
 }
 
 /// Spec M3-09, R11: a removed chat reaches Dart with the chat it was merged
-/// into, when there is one.
+/// into, when there is one, and then the survivor's messages changed, all of
+/// them (spec M3-10, review M1). A chat gone for good tells nothing more.
 #[test]
 fn a_chat_removal_reaches_dart_with_its_survivor() {
     let lid = "100000000000001@lid";
@@ -620,10 +621,19 @@ fn a_chat_removal_reaches_dart_with_its_survivor() {
     });
     assert_eq!(
         merged,
-        [UiEvent::ChatRemoved {
-            chat: chat_dto(lid),
-            merged_into: Some(chat_dto(phone)),
-        }]
+        [
+            UiEvent::ChatRemoved {
+                chat: chat_dto(lid),
+                merged_into: Some(chat_dto(phone)),
+            },
+            // Spec M3-10, R10 (review M1): the merge moved the old chat's
+            // messages into the survivor without telling them, so a thread
+            // of it reads again what it shows.
+            UiEvent::MessagesChanged {
+                chat: chat_dto(phone),
+                pks: Vec::new(),
+            },
+        ]
     );
     let gone = event(core::UiEvent::ChatRemoved {
         chat: chat_of(phone),

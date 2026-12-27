@@ -1071,3 +1071,91 @@ async fn a_removed_servers_messages_are_dropped() {
     sleep(HOUR).await;
     assert_eq!(so_far(&mut batches), [(16, vec![messages_dto(2, a, &[2])])]);
 }
+
+/// Review M1: a merge's "read again what you show" for its survivor stays
+/// empty for the rest of the batch, whatever row ids come after it, and it
+/// sits where the survivor's messages first changed.
+#[tokio::test(start_paused = true)]
+async fn a_merges_empty_list_survives_the_batch() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let (lid, phone) = ("100000000000001@lid", "15550001111@c.us");
+    harness.core(messages_upsert(1, phone, &[4])).await;
+    harness.core(chat_removed(1, lid, Some(phone))).await;
+    harness.core(messages_upsert(1, phone, &[5, 6])).await;
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(
+            16,
+            vec![
+                messages_dto(1, phone, &[]),
+                removed_dto(1, lid, Some(phone)),
+            ]
+        )]
+    );
+}
+
+/// Review L3: a chat is its server's, its session's and its id's: the same
+/// id in two sessions, or on two servers, is two `MessagesChanged`.
+#[tokio::test(start_paused = true)]
+async fn the_same_chat_id_in_two_sessions_or_on_two_servers_has_two_lists() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let a = "15550001111@c.us";
+    let upsert_in = |server: u64, session: &str, pk: i64| {
+        let chat = chat_key_in(server, session, a);
+        let mut message = stored_message(server, a, pk);
+        message.message.session = chat.session;
+        CoreEvent::MessagesUpsert {
+            messages: vec![message],
+        }
+    };
+    harness.core(upsert_in(1, "default", 1)).await;
+    harness.core(upsert_in(1, "work", 2)).await;
+    harness.core(upsert_in(2, "default", 3)).await;
+    harness.core(upsert_in(1, "default", 4)).await;
+    sleep(HOUR).await;
+    let dto = |server: u64, session: &str, pks: &[i64]| UiEvent::MessagesChanged {
+        chat: chat_ref_in(server, session, a),
+        pks: pks.to_vec(),
+    };
+    assert_eq!(
+        so_far(&mut batches),
+        [(
+            16,
+            vec![
+                dto(1, "default", &[1, 4]),
+                dto(1, "work", &[2]),
+                dto(2, "default", &[3]),
+            ]
+        )]
+    );
+}
+
+/// Review L3: a chat's row changing, going or coming back in the same batch
+/// neither drops nor moves its messages' `MessagesChanged`, which keeps the
+/// place where they first changed, as the module's docs say.
+#[tokio::test(start_paused = true)]
+async fn a_chats_change_or_removal_leaves_its_messages_list_in_place() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let a = "15550001111@c.us";
+    harness.core(messages_upsert(1, a, &[7])).await;
+    harness.core(chat_upsert(1, a, 4, 100)).await;
+    harness.core(chat_removed(1, a, None)).await;
+    harness.core(messages_upsert(1, a, &[8])).await;
+    harness.core(chat_upsert(1, a, 4, 101)).await;
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(
+            16,
+            vec![
+                messages_dto(1, a, &[7, 8]),
+                removed_dto(1, a, None),
+                changed_dto(1, a, 4, 101),
+            ]
+        )]
+    );
+}
