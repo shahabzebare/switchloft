@@ -194,6 +194,30 @@ void main() {
       );
     });
 
+    test('with answerDelay, every thread call answers in a later event, '
+        'never in the microtasks of the turn that asked', () async {
+      core.answerDelay = const Duration(milliseconds: 5);
+      final msg = MsgRef(
+        serverId: _chat.serverId,
+        session: _chat.session,
+        msgId: history[50].msgId,
+      );
+      var came = 0;
+      void count(Object? _) => came++;
+      unawaited(
+        core.messages(_chat, dir: Direction.older, limit: 10).then(count),
+      );
+      unawaited(core.messagesAround(_chat, msg, radius: 5).then(count));
+      unawaited(core.messageAtOrAfter(_chat, history[60].ts).then(count));
+      unawaited(core.messageRows(_chat, [history[70].pk]).then(count));
+      for (var i = 0; i < 20; i++) {
+        await Future<void>.microtask(() {});
+      }
+      expect(came, 0, reason: 'answered in the microtasks');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(came, 4);
+    });
+
     test('a hold keeps a page until it is released', () async {
       final hold = core.holdMessages = Completer<void>();
       var came = false;

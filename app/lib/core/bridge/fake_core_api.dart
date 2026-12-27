@@ -77,6 +77,11 @@ class FakeCoreApi implements CoreApi {
   /// holds a page with it. The page is read when it is asked for.
   Completer<void>? holdMessages;
 
+  /// How long the thread calls ([messages], [messagesAround],
+  /// [messageAtOrAfter] and [messageRows]) wait before they answer, when
+  /// set. Not yet used.
+  Duration? answerDelay;
+
   /// What [messageAtOrAfter] waits for before it answers, while it is set.
   Completer<void>? holdMessageAtOrAfter;
 
