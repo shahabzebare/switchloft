@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use session_support::{received, reply, server_with, tapped_client};
-use waha_api::{Presence, SeenMessages};
+use waha_api::{MessagesQuery, Presence, SeenMessages};
 use waha_types::{ChatId, MessageId};
 use wiremock::MockServer;
 
@@ -69,6 +69,34 @@ async fn a_message_reaches_whatsapp_only_when_its_media_is_downloaded() {
         [(
             SESSION.to_owned(),
             "GET /api/{session}/chats/{chatId}/messages/{messageId}".to_owned()
+        )]
+    );
+}
+
+/// A page of a chat's history is answered from what WAHA has stored, except
+/// when it asks for the media: then WAHA downloads each message's file from
+/// WhatsApp before it answers.
+#[tokio::test]
+async fn a_history_page_reaches_whatsapp_only_when_its_media_is_downloaded() {
+    let server = server_with(reply(200, &json!([]))).await;
+    let (client, heard) = tapped_client(&server);
+    let contact = chat("111@c.us");
+    let _ = client
+        .chat_messages(SESSION, &contact, &MessagesQuery::new(10))
+        .await;
+    let _ = client.all_messages(SESSION, 1, 10, 0).await;
+    assert_eq!(heard.take(), [], "from what WAHA has stored");
+
+    let with_media = MessagesQuery {
+        download_media: true,
+        ..MessagesQuery::new(10)
+    };
+    let _ = client.chat_messages(SESSION, &contact, &with_media).await;
+    assert_eq!(
+        heard.take(),
+        [(
+            SESSION.to_owned(),
+            "GET /api/{session}/chats/{chatId}/messages".to_owned()
         )]
     );
 }

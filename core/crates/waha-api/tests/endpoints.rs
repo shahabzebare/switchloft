@@ -129,7 +129,11 @@ async fn call_chats(client: &WahaClient) {
         timestamp_gte: Some(1),
         ..MessagesQuery::new(10)
     };
-    for query in [&query, &MessagesQuery::new(10)] {
+    let with_media = MessagesQuery {
+        download_media: true,
+        ..MessagesQuery::new(10)
+    };
+    for query in [&query, &MessagesQuery::new(10), &with_media] {
         let _ = client.chat_messages(SESSION, &chat, query).await;
     }
     let _ = client.all_messages(SESSION, 1, 10, 0).await;
@@ -409,16 +413,17 @@ async fn every_endpoint_lists_exactly_what_its_functions_send() {
 
 /// The endpoints whose requests make WAHA talk to WhatsApp (spec M3-19, R3):
 /// sending and acting on messages, reading a chat, typing, presence, a
-/// picture the user asks to refresh, a message whose media WAHA downloads
+/// picture the user asks to refresh, messages whose media WAHA downloads
 /// (spec M3-12), and the requests that research says ask WhatsApp each time.
 /// Reads that WAHA answers from what it has stored are not here (spec M3-19,
 /// open question).
-const REACH_WHATSAPP: [&str; 21] = [
+const REACH_WHATSAPP: [&str; 22] = [
     "DELETE /api/{session}/chats/{chatId}/messages/{messageId}",
     "GET /api/contacts/check-exists",
     "GET /api/contacts/profile-picture",
     "GET /api/sessions/{session}/capping",
     "GET /api/sessions/{session}/timelock",
+    "GET /api/{session}/chats/{chatId}/messages",
     "GET /api/{session}/chats/{chatId}/messages/{messageId}",
     "GET /api/{session}/chats/{chatId}/picture",
     "GET /api/{session}/groups/{id}/picture",
@@ -439,8 +444,8 @@ const REACH_WHATSAPP: [&str; 21] = [
 
 /// The list marks exactly [`REACH_WHATSAPP`], and the tap hears exactly the
 /// requests to them, with their session, whatever WAHA answers. A picture
-/// counts only with `refresh=true`, and a message only with
-/// `downloadMedia=true`.
+/// counts only with `refresh=true`, and a message or a page of messages
+/// only with `downloadMedia=true`.
 #[tokio::test]
 async fn the_tap_hears_exactly_the_requests_that_reach_whatsapp() {
     let expected: BTreeSet<String> = REACH_WHATSAPP.map(str::to_owned).into();
