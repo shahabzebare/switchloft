@@ -67,7 +67,7 @@ final class WindowFocusProvider
   }
 }
 
-String _$windowFocusHash() => r'01a3bce41f80cfb8f07b936af8377285b8f8d4cc';
+String _$windowFocusHash() => r'a7a950c66f0d657171e0a75f9c3b47514037f113';
 
 /// What the core is told about the window (spec M3-10, R7): whether it
 /// shows, by Flutter's [AppLifecycleListener], and which chat's thread

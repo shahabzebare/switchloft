@@ -831,11 +831,16 @@ async fn a_chat_removed_and_back_keeps_its_order() {
     sleep(HOUR).await;
     let told: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
     let [batch] = <[_; 1]>::try_from(told).expect("one batch");
+    // The survivor's messages are told apart (spec M3-10, review M1).
+    let (rows, messages): (Vec<_>, Vec<_>) = batch
+        .iter()
+        .partition(|event| !matches!(event, UiEvent::MessagesChanged { .. }));
+    assert_eq!(messages, [&messages_dto(1, "15550001111@c.us", &[])]);
     assert_eq!(
-        batch.last(),
-        Some(&removed_dto(1, a, Some("15550001111@c.us")))
+        rows.last(),
+        Some(&&removed_dto(1, a, Some("15550001111@c.us")))
     );
-    let all_gone = batch
+    let all_gone = rows
         .iter()
         .all(|event| matches!(event, UiEvent::ChatRemoved { .. }));
     assert!(all_gone, "{batch:?}");
@@ -852,7 +857,13 @@ async fn a_change_then_a_removal_is_one_removal() {
     sleep(HOUR).await;
     assert_eq!(
         so_far(&mut batches),
-        [(16, vec![removed_dto(1, lid, Some(phone))])]
+        [(
+            16,
+            vec![
+                removed_dto(1, lid, Some(phone)),
+                messages_dto(1, phone, &[])
+            ]
+        )]
     );
 }
 

@@ -28,7 +28,7 @@
 //!   which of them changed. So two of the same chat become one, with the
 //!   row ids of both, each once, in the order they first changed: a patch
 //!   and an upsert of the same message tell it once. Past
-//!   [`MAX_TOLD_MESSAGES`] row ids, the list becomes empty, which means
+//!   [`MAX_TOLD_MESSAGES`](convert::MAX_TOLD_MESSAGES) row ids, the list becomes empty, which means
 //!   "read again what you show", and it stays empty for the rest of the
 //!   batch. It keeps the place where the chat's messages first changed. A
 //!   chat's messages are another thing than the chat's row: a `ChatChanged`
@@ -48,7 +48,7 @@ use switchloft_core::events::UiEvent as CoreEvent;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
-use crate::convert;
+use crate::convert::{self, told_messages};
 use crate::dto::{ChatRef, MediaVariant, MsgRef, SessionRef, UiEvent, UiEventBatch};
 
 /// How long an event waits for others while the window is visible.
@@ -56,27 +56,6 @@ pub(crate) const VISIBLE_INTERVAL: Duration = Duration::from_millis(16);
 
 /// The same while it is hidden.
 pub(crate) const HIDDEN_INTERVAL: Duration = Duration::from_millis(250);
-
-/// The most message row ids one `MessagesChanged` tells. Past it, its list
-/// is empty: Dart reads again what it shows.
-pub(crate) const MAX_TOLD_MESSAGES: usize = 500;
-
-/// The row ids a `MessagesChanged` tells of `pks`: each once, in the order
-/// they first come; none, meaning "every message", past
-/// [`MAX_TOLD_MESSAGES`].
-pub(crate) fn told_messages(pks: Vec<i64>) -> Vec<i64> {
-    let mut seen = HashSet::with_capacity(pks.len());
-    let mut told = Vec::with_capacity(pks.len().min(MAX_TOLD_MESSAGES));
-    for pk in pks {
-        if seen.insert(pk) {
-            if told.len() == MAX_TOLD_MESSAGES {
-                return Vec::new();
-            }
-            told.push(pk);
-        }
-    }
-    told
-}
 
 /// Where the batches go: Dart's stream.
 ///

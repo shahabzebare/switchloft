@@ -1316,14 +1316,21 @@ pub enum UiEvent {
         pk: i64,
     },
     /// These messages of this chat are new, or changed: their text, ticks,
-    /// deletion, reactions or media (spec M3-10, R10). Read the ones a view
-    /// shows with `message_rows`. Only for chats the inbox can list: never a
-    /// status update or a channel post.
+    /// deletion, reactions or media (spec M3-10, R10). Only for chats the
+    /// inbox can list: never a status update or a channel post.
+    ///
+    /// A view reads them with `message_rows`, at most 200 a call, so up to
+    /// 500 told row ids take up to three calls. It reads the ones it shows,
+    /// and also the ones it doesn't know: a new message, or one stored inside
+    /// the range it shows, as by a gap-fill or a merge.
     ///
     /// A batch has one of these per chat, with every message that changed
     /// in it once, in the order they first changed, up to 500. Past that,
-    /// `pks` is empty: read again every message the view shows, and look
-    /// for newer ones.
+    /// `pks` is empty, which means "too many to tell": page the range the
+    /// view shows again from its cursors, as rows can be new inside it, not
+    /// only read again the ones it knows, and look for newer ones. A chat
+    /// that another chat was merged into gets an empty list too: the merge
+    /// moved the other chat's messages into it.
     MessagesChanged {
         /// The chat, as the inbox names it.
         chat: ChatRef,
