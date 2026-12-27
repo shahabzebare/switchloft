@@ -80,7 +80,8 @@ class ThreadArea extends ConsumerWidget {
           ),
           Expanded(
             child: ThreadView(
-              key: ValueKey<ChatRef>(open),
+              // Not the chat row's key: a new thread for each chat.
+              key: ValueKey<(String, ChatRef)>(('thread', open)),
               chat: open,
               group: row?.kind == ChatKindDto.group,
             ),
