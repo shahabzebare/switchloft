@@ -8,15 +8,36 @@ part of 'window_focus.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// What the core is told about the window (spec M3-10, R7).
+/// What the core is told about the window (spec M3-10, R7): whether it
+/// shows, by Flutter's [AppLifecycleListener], and which chat's thread
+/// shows in it. Each change goes to `set_window_state` once, never on a
+/// timer. Window focus is #82's.
+///
+/// It starts as the core does: a visible window with no chat. The app keeps
+/// it alive from its start, so that a hidden window is told also while no
+/// thread ever showed.
 
 @ProviderFor(WindowFocus)
 final windowFocusProvider = WindowFocusProvider._();
 
-/// What the core is told about the window (spec M3-10, R7).
+/// What the core is told about the window (spec M3-10, R7): whether it
+/// shows, by Flutter's [AppLifecycleListener], and which chat's thread
+/// shows in it. Each change goes to `set_window_state` once, never on a
+/// timer. Window focus is #82's.
+///
+/// It starts as the core does: a visible window with no chat. The app keeps
+/// it alive from its start, so that a hidden window is told also while no
+/// thread ever showed.
 final class WindowFocusProvider
     extends $NotifierProvider<WindowFocus, ({ChatRef? chat, bool visible})> {
-  /// What the core is told about the window (spec M3-10, R7).
+  /// What the core is told about the window (spec M3-10, R7): whether it
+  /// shows, by Flutter's [AppLifecycleListener], and which chat's thread
+  /// shows in it. Each change goes to `set_window_state` once, never on a
+  /// timer. Window focus is #82's.
+  ///
+  /// It starts as the core does: a visible window with no chat. The app keeps
+  /// it alive from its start, so that a hidden window is told also while no
+  /// thread ever showed.
   WindowFocusProvider._()
     : super(
         from: null,
@@ -46,9 +67,16 @@ final class WindowFocusProvider
   }
 }
 
-String _$windowFocusHash() => r'4e5d2f5dcfcbbe3c0691bc39f2b59069412b16b5';
+String _$windowFocusHash() => r'01a3bce41f80cfb8f07b936af8377285b8f8d4cc';
 
-/// What the core is told about the window (spec M3-10, R7).
+/// What the core is told about the window (spec M3-10, R7): whether it
+/// shows, by Flutter's [AppLifecycleListener], and which chat's thread
+/// shows in it. Each change goes to `set_window_state` once, never on a
+/// timer. Window focus is #82's.
+///
+/// It starts as the core does: a visible window with no chat. The app keeps
+/// it alive from its start, so that a hidden window is told also while no
+/// thread ever showed.
 
 abstract class _$WindowFocus
     extends $Notifier<({ChatRef? chat, bool visible})> {

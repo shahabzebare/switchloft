@@ -303,11 +303,4 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get threadComingTitle => 'Messages come later';
-
-  @override
-  String get threadComingMessage =>
-      'This chat\'s messages will show here in a later version of Switchloft.';
 }

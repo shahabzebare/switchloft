@@ -8,17 +8,17 @@ part of 'jump_to_date.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// How the thread asks for a day: Material's date picker. Tests set another.
+/// How the thread asks for a day: [pickDateWithMaterial]. Tests set another.
 
 @ProviderFor(threadDatePicker)
 final threadDatePickerProvider = ThreadDatePickerProvider._();
 
-/// How the thread asks for a day: Material's date picker. Tests set another.
+/// How the thread asks for a day: [pickDateWithMaterial]. Tests set another.
 
 final class ThreadDatePickerProvider
     extends $FunctionalProvider<DatePicker, DatePicker, DatePicker>
     with $Provider<DatePicker> {
-  /// How the thread asks for a day: Material's date picker. Tests set another.
+  /// How the thread asks for a day: [pickDateWithMaterial]. Tests set another.
   ThreadDatePickerProvider._()
     : super(
         from: null,
@@ -52,4 +52,4 @@ final class ThreadDatePickerProvider
   }
 }
 
-String _$threadDatePickerHash() => r'7c024d1802bbddf44eacaf4a78f28842e3ddb954';
+String _$threadDatePickerHash() => r'90a5faecbab5a3010405bc0abc7c5d73fac85c8a';

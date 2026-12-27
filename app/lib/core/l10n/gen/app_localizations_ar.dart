@@ -314,11 +314,4 @@ class AppLocalizationsAr extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get threadComingTitle => 'الرسائل قادمة لاحقًا';
-
-  @override
-  String get threadComingMessage =>
-      'ستظهر رسائل هذه المحادثة هنا في إصدار لاحق من Switchloft.';
 }

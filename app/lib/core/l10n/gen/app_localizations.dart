@@ -601,18 +601,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 new message} other{{count} new messages}}'**
   String threadNewMessages(int count);
-
-  /// Heading in the Inbox screen's thread area while a chat is open: this version of the app doesn't show a chat's messages yet.
-  ///
-  /// In en, this message translates to:
-  /// **'Messages come later'**
-  String get threadComingTitle;
-
-  /// Line under the heading in the thread area while a chat is open. Keep "Switchloft" as it is.
-  ///
-  /// In en, this message translates to:
-  /// **'This chat\'s messages will show here in a later version of Switchloft.'**
-  String get threadComingMessage;
 }
 
 class _AppLocalizationsDelegate

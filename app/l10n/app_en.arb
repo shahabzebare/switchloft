@@ -403,13 +403,5 @@
         "example": "5"
       }
     }
-  },
-  "threadComingTitle": "Messages come later",
-  "@threadComingTitle": {
-    "description": "Heading in the Inbox screen's thread area while a chat is open: this version of the app doesn't show a chat's messages yet."
-  },
-  "threadComingMessage": "This chat's messages will show here in a later version of Switchloft.",
-  "@threadComingMessage": {
-    "description": "Line under the heading in the thread area while a chat is open. Keep \"Switchloft\" as it is."
   }
 }
