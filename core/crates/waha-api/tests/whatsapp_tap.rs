@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use session_support::{received, reply, server_with, tapped_client};
 use waha_api::{Presence, SeenMessages};
-use waha_types::ChatId;
+use waha_types::{ChatId, MessageId};
 use wiremock::MockServer;
 
 const SESSION: &str = "default";
@@ -47,6 +47,29 @@ async fn a_picture_reaches_whatsapp_only_when_it_is_refreshed() {
             "GET /api/contacts/profile-picture",
             "GET /api/{session}/groups/{id}/picture",
         ]
+    );
+}
+
+/// A message read is answered from what WAHA has stored, except when it asks
+/// for the media: then WAHA downloads the file from WhatsApp before it
+/// answers (spec M3-12). That is how the media cache gets a file whose link
+/// has expired, in the background.
+#[tokio::test]
+async fn a_message_reaches_whatsapp_only_when_its_media_is_downloaded() {
+    let server = server_with(reply(404, &json!({ "message": "no such message" }))).await;
+    let (client, heard) = tapped_client(&server);
+    let contact = chat("111@c.us");
+    let id = MessageId::parse("false_111@c.us_AAAA").expect("message id parses");
+    let _ = client.message(SESSION, &contact, &id, false).await;
+    assert_eq!(heard.take(), [], "from what WAHA has stored");
+
+    let _ = client.message(SESSION, &contact, &id, true).await;
+    assert_eq!(
+        heard.take(),
+        [(
+            SESSION.to_owned(),
+            "GET /api/{session}/chats/{chatId}/messages/{messageId}".to_owned()
+        )]
     );
 }
 

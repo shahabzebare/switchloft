@@ -409,15 +409,17 @@ async fn every_endpoint_lists_exactly_what_its_functions_send() {
 
 /// The endpoints whose requests make WAHA talk to WhatsApp (spec M3-19, R3):
 /// sending and acting on messages, reading a chat, typing, presence, a
-/// picture the user asks to refresh, and the requests that research says ask
-/// WhatsApp each time. Reads that WAHA answers from what it has stored are
-/// not here (spec M3-19, open question).
-const REACH_WHATSAPP: [&str; 20] = [
+/// picture the user asks to refresh, a message whose media WAHA downloads
+/// (spec M3-12), and the requests that research says ask WhatsApp each time.
+/// Reads that WAHA answers from what it has stored are not here (spec M3-19,
+/// open question).
+const REACH_WHATSAPP: [&str; 21] = [
     "DELETE /api/{session}/chats/{chatId}/messages/{messageId}",
     "GET /api/contacts/check-exists",
     "GET /api/contacts/profile-picture",
     "GET /api/sessions/{session}/capping",
     "GET /api/sessions/{session}/timelock",
+    "GET /api/{session}/chats/{chatId}/messages/{messageId}",
     "GET /api/{session}/chats/{chatId}/picture",
     "GET /api/{session}/groups/{id}/picture",
     "POST /api/sendFile",
@@ -437,7 +439,8 @@ const REACH_WHATSAPP: [&str; 20] = [
 
 /// The list marks exactly [`REACH_WHATSAPP`], and the tap hears exactly the
 /// requests to them, with their session, whatever WAHA answers. A picture
-/// counts only with `refresh=true`.
+/// counts only with `refresh=true`, and a message only with
+/// `downloadMedia=true`.
 #[tokio::test]
 async fn the_tap_hears_exactly_the_requests_that_reach_whatsapp() {
     let expected: BTreeSet<String> = REACH_WHATSAPP.map(str::to_owned).into();
