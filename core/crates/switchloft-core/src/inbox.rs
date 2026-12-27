@@ -769,8 +769,24 @@ impl Inbox {
         chat: ChatRef,
         pks: Vec<MessagePk>,
     ) -> Result<Vec<MessageView>, InboxError> {
-        let _ = (chat, pks);
-        Ok(Vec::new())
+        if pks.len() > MAX_MESSAGE_ROWS {
+            return Err(InboxError::TooManyMessages);
+        }
+        if pks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let chat = self.canonical(chat).await?;
+        let media = self.media.clone();
+        let rows = self.changes.store.read(move |conn| {
+            let ChatRef { session, chat_id } = chat;
+            let stored = messages::of_chat(conn, &session, &chat_id, &pks)?;
+            let mut names = Names::new(conn, &media);
+            stored
+                .into_iter()
+                .map(|row| names.message(&session, &chat_id, row))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        Ok(rows.await?)
     }
 
     /// Up to `radius` stored messages on each side of `id`, and the message

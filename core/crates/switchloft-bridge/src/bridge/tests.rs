@@ -1221,9 +1221,7 @@ async fn synced_messages_are_told_and_message_rows_reads_them() {
         session: session.name.clone(),
         chat_id: ENGLISH_CHAT.to_owned(),
     };
-    let of_chat = |event: &UiEvent| {
-        matches!(event, UiEvent::MessagesChanged { chat: told, pks } if *told == chat && !pks.is_empty())
-    };
+    let of_chat = |event: &UiEvent| matches!(event, UiEvent::MessagesChanged { chat: told, pks } if *told == chat && !pks.is_empty());
     let told = stream.until("the chat's messages", of_chat).await;
     let mut pks: Vec<i64> = told
         .iter()
@@ -1288,7 +1286,9 @@ async fn message_rows_counts_first() {
     let at_most: Vec<i64> = (1_000_001..=1_000_200).collect();
     let rows = core.message_rows(chat("15550009999@c.us"), at_most).await;
     assert_eq!(rows.expect("no such messages"), Vec::new());
-    let rows = core.message_rows(chat("15550009999@c.us"), Vec::new()).await;
+    let rows = core
+        .message_rows(chat("15550009999@c.us"), Vec::new())
+        .await;
     assert_eq!(rows.expect("none asked"), Vec::new());
 }
 

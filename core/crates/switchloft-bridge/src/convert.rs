@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+
 use switchloft_core::caps::{Action, Capability, Reason};
 use switchloft_core::events::{self as core, Server, ServerView, SessionView};
 use switchloft_core::inbox::{
@@ -23,6 +25,7 @@ use waha_types::{
     ReachoutTimelock, ServerId, SessionKey, SessionStatus, StatusData, Tier,
 };
 
+use crate::coalesce::told_messages;
 use crate::dto::{
     AckDto, ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatKindDto,
     ChatPage, ChatRef, ChatRowDto, ConnectionDto, Cursor, Direction, DisconnectReasonDto,
@@ -347,7 +350,8 @@ pub(crate) fn message_page(page: inbox::MessagePage, chat: &core::ChatRef) -> Me
     }
 }
 
-fn message(view: MessageView) -> MessageDto {
+/// The DTO of a message, as [`message_page`] has it.
+pub(crate) fn message(view: MessageView) -> MessageDto {
     let MessageView {
         pk,
         id,
@@ -547,16 +551,18 @@ pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
         // Only where each chat goes: Dart reads the rows it shows with
         // `chat_rows`, whose name, colour and preview need the store.
         core::UiEvent::ChatsUpsert { chats } => return chat_changes(chats),
-        // Dart reads messages with `messages` (#71), whose DTOs need the
-        // store: a message's sender and quote. Their events come with the
-        // thread that keeps its list up to date (#73), and so do a message's
-        // patches (spec M3-05). Until then nothing is lost: everything is
-        // stored.
-        core::UiEvent::MessagesUpsert { .. } | core::UiEvent::MessagePatch { .. } => {
-            return Vec::new();
-        }
-        // The sync progress UI brings its DTO (#73), also for a jump's
-        // progress in a chat (#71).
+        // Only which messages changed (spec M3-10, R10): Dart reads the ones
+        // it shows with `message_rows`, whose DTOs need the store, such as a
+        // message's sender and quote. A patch's reactions are read the same
+        // way.
+        core::UiEvent::MessagesUpsert { messages } => return message_changes(messages),
+        core::UiEvent::MessagePatch {
+            message,
+            reactions: _,
+        } => return message_changes(vec![message]),
+        // The sync progress UI brings its DTO, also for a jump's progress in
+        // a chat (#71). Until then the thread shows a jump's progress
+        // without a count (spec M3-10, R4).
         core::UiEvent::SyncProgress { .. } => return Vec::new(),
         core::UiEvent::ServerChanged { server } => UiEvent::ServerChanged(self::server(server)),
         core::UiEvent::SessionUpsert { session } => UiEvent::SessionUpsert(self::session(session)),
@@ -606,6 +612,40 @@ fn chat_changes(chats: Vec<core::StoredChat>) -> Vec<UiEvent> {
             }),
             last_ts: stored.chat.last_ts,
             pk: stored.pk.get(),
+        })
+        .collect()
+}
+
+/// One `MessagesChanged` for each chat of `messages` that the inbox can
+/// list, in the order each chat first comes, with its messages' row ids in
+/// theirs, each once. Past [`MAX_TOLD_MESSAGES`](crate::coalesce::MAX_TOLD_MESSAGES) row ids a chat's list is
+/// empty: Dart reads again what it shows. Nothing of the messages
+/// themselves goes with it.
+fn message_changes(messages: Vec<core::StoredMessage>) -> Vec<UiEvent> {
+    let mut chats: Vec<(core::ChatRef, Vec<i64>)> = Vec::new();
+    let mut places: HashMap<core::ChatRef, usize> = HashMap::new();
+    for stored in messages {
+        let core::StoredMessage { pk, message, .. } = stored;
+        if !inbox::listed_in_inbox(&message.chat_id) {
+            continue;
+        }
+        let chat = core::ChatRef {
+            session: message.session,
+            chat_id: message.chat_id,
+        };
+        let place = *places.entry(chat.clone()).or_insert_with(|| {
+            chats.push((chat, Vec::new()));
+            chats.len() - 1
+        });
+        if let Some((_, pks)) = chats.get_mut(place) {
+            pks.push(pk.get());
+        }
+    }
+    chats
+        .into_iter()
+        .map(|(chat, pks)| UiEvent::MessagesChanged {
+            chat: chat_ref_dto(chat),
+            pks: told_messages(pks),
         })
         .collect()
 }

@@ -2096,7 +2096,14 @@ async fn message_rows_are_what_messages_returns_for_the_asked_messages() {
     let elsewhere = h.stored(&format!("false_{ENGLISH_CHAT}_E0000")).await.pk;
 
     let pk = |n: usize| page.items[n].pk;
-    let asked = vec![pk(4), pk(1), elsewhere, MessagePk::new(999_999), pk(0), pk(1)];
+    let asked = vec![
+        pk(4),
+        pk(1),
+        elsewhere,
+        MessagePk::new(999_999),
+        pk(0),
+        pk(1),
+    ];
     let rows = h
         .inbox
         .message_rows(h.chat(CHAT), asked)

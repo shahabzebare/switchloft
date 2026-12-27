@@ -471,7 +471,7 @@ fn a_message_patch_tells_its_chat_its_row_id() {
         chat: chat_dto(a),
         pks: vec![11],
     };
-    assert_eq!(patched, [changed.clone()]);
+    assert_eq!(patched, std::slice::from_ref(&changed));
     let upsert = event(core::UiEvent::MessagesUpsert {
         messages: vec![stored_message(a, "A1", 11)],
     });

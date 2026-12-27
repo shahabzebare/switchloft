@@ -858,8 +858,27 @@ pub fn of_chat(
     chat_id: &ChatId,
     pks: &[MessagePk],
 ) -> Result<Vec<StoredMessage>, StoreError> {
-    let _ = (conn, session, chat_id, pks);
-    Ok(Vec::new())
+    if pks.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A JSON array of numbers: one statement, cached, for any count.
+    let list = pks
+        .iter()
+        .map(|pk| pk.get().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut rows = query(
+        conn,
+        OF_CHAT,
+        rusqlite::params![
+            session.server.to_string(),
+            session.name,
+            chat_id.to_string(),
+            format!("[{list}]")
+        ],
+    )?;
+    rows.sort_unstable_by_key(StoredMessage::cursor);
+    Ok(rows)
 }
 
 /// The stored messages around one, oldest first on each side (spec M3-08,

@@ -1047,7 +1047,10 @@ async fn more_than_500_changed_messages_of_a_chat_are_an_empty_list() {
 
     harness.core(message_patch(1, a, 3)).await;
     sleep(HOUR).await;
-    assert_eq!(events_so_far(&mut batches), [vec![messages_dto(1, a, &[3])]]);
+    assert_eq!(
+        events_so_far(&mut batches),
+        [vec![messages_dto(1, a, &[3])]]
+    );
 }
 
 /// AC8 (R10): a removed server's message events are dropped, those that
