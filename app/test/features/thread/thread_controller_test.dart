@@ -22,9 +22,18 @@ const _chat = ChatRef(
 final _end = DateTime(2026, 12, 20, 18);
 
 /// The thread of [_chat] on [core], once its first page has come.
-Future<ProviderContainer> _start(FakeCoreApi core) async {
+Future<ProviderContainer> _start(
+  FakeCoreApi core, {
+  int cap = kMessageWindowCap,
+  ThreadRepository? repository,
+}) async {
   final container = ProviderContainer(
-    overrides: [coreApiProvider.overrideWithValue(core)],
+    overrides: [
+      coreApiProvider.overrideWithValue(core),
+      threadWindowCapProvider.overrideWithValue(cap),
+      if (repository != null)
+        threadRepositoryProvider.overrideWithValue(repository),
+    ],
   );
   addTearDown(container.dispose);
   container.listen(threadControllerProvider(_chat), (_, _) {});
@@ -37,6 +46,33 @@ extension on ProviderContainer {
   ThreadController get controller =>
       read(threadControllerProvider(_chat).notifier);
   List<int> get pks => [for (final m in thread.window.messages) m.pk];
+}
+
+/// The core's thread calls, with jumps that fail with something that is
+/// not a [BridgeError].
+class _BrokenJumps extends ThreadRepository {
+  const _BrokenJumps(super.core);
+
+  @override
+  Future<MsgRef?> atOrAfter(ChatRef chat, DateTime day) =>
+      Future.error(StateError('the bridge went away'));
+
+  @override
+  Future<MessagePage> around(
+    ChatRef chat,
+    MsgRef msg, {
+    int radius = kQuoteRadius,
+  }) => Future.error(StateError('the bridge went away'));
+}
+
+/// Whether [messages] are in the chat's order, by time and then row id,
+/// each once.
+bool _inOrder(List<MessageDto> messages) {
+  for (var i = 1; i < messages.length; i++) {
+    final (a, b) = (messages[i - 1], messages[i]);
+    if (a.ts > b.ts || (a.ts == b.ts && a.pk >= b.pk)) return false;
+  }
+  return true;
 }
 
 /// A message after the history's newest, as the core would store it.
@@ -393,6 +429,119 @@ void main() {
       hold.complete();
       await pumpEventQueue();
       expect(container.thread.window.message(400)?.body, 'patched');
+    });
+  });
+
+  group('races (PR #243 review)', () {
+    test('new messages found after an empty list, while a told one went at '
+        'the bottom meanwhile, keep the chat\'s order, each once', () async {
+      final container = await _start(core);
+      // Two new messages are stored; only an empty list tells of them.
+      final n1 = _newMessage(core.history[_chat]!, body: 'n1');
+      core.history[_chat]!.add(n1);
+      final n2 = _newMessage(core.history[_chat]!, body: 'n2');
+      core.history[_chat]!.add(n2);
+      final hold = core.holdMessages = Completer<void>();
+      core.push([fakeMessagesChanged(_chat, const [])]);
+      await pumpEventQueue();
+      // The page after the newest, [n1, n2], is held. n2 is told of and
+      // read meanwhile: it goes at the bottom.
+      core.push([
+        fakeMessagesChanged(_chat, [n2.pk]),
+      ]);
+      await pumpEventQueue();
+      expect(container.thread.window.newest?.pk, n2.pk);
+      core.holdMessages = null;
+      hold.complete();
+      await pumpEventQueue();
+      final messages = container.thread.window.messages;
+      expect(_inOrder(messages), isTrue, reason: '${container.pks.skip(45)}');
+      expect(container.pks.sublist(container.pks.length - 3), [
+        400,
+        n1.pk,
+        n2.pk,
+      ]);
+      final newer = [
+        for (final key in container.thread.layout.newer)
+          if (!ThreadLayout.isDay(key)) key,
+      ];
+      expect(newer, [n1.pk, n2.pk]);
+    });
+
+    test('a jump that fails with something other than a BridgeError ends: '
+        'no progress, a failed result, and paging works', () async {
+      final container = await _start(core, repository: _BrokenJumps(core));
+      expect(
+        await container.controller.jumpToDate(DateTime(2026, 6, 1)),
+        JumpResult.failed,
+      );
+      expect(container.thread.jumping, isFalse);
+      expect(
+        await container.controller.jumpToMessage(_ref(history[10])),
+        JumpResult.failed,
+      );
+      expect(container.thread.jumping, isFalse);
+      await container.controller.loadOlder();
+      expect(container.thread.window.length, 2 * kThreadPageSize);
+    });
+
+    test(
+      'a page back that comes after the cap dropped the oldest page meanwhile '
+      'is left out: the window stays without a hole',
+      () async {
+        final container = await _start(core, cap: 100);
+        // No viewport yet: nothing is trimmed, so 150 are loaded.
+        await container.controller.loadOlder();
+        await container.controller.loadOlder();
+        expect(container.thread.window.length, 150);
+        final hold = core.holdMessages = Completer<void>();
+        final load = container.controller.loadOlder();
+        await pumpEventQueue();
+        // The newest messages show: the oldest page goes.
+        container.controller.viewportChanged(
+          const ThreadViewport(
+            firstVisible: 395,
+            lastVisible: 400,
+            atBottom: true,
+          ),
+        );
+        expect(container.thread.window.oldest?.pk, 301);
+        core.holdMessages = null;
+        hold.complete();
+        await load;
+        await pumpEventQueue();
+        final pks = container.pks;
+        expect(pks, [for (var pk = pks.first; pk <= 400; pk++) pk]);
+      },
+    );
+
+    test('a row an empty list pages in, inside the range, while an older page '
+        'comes at the same end, goes where it sorts, each once', () async {
+      final container = await _start(core);
+      await container.controller.loadOlder();
+      // A merge filed a message inside the loaded range.
+      final merged = fakeMessage(
+        pk: 5002,
+        ts: history[339].ts,
+        body: 'merged',
+        chatId: _chat.chatId,
+      );
+      core.history[_chat]!.insert(340, merged);
+      final hold = core.holdMessages = Completer<void>();
+      final load = container.controller.loadOlder();
+      await pumpEventQueue();
+      core.push([fakeMessagesChanged(_chat, const [])]);
+      await pumpEventQueue();
+      core.holdMessages = null;
+      hold.complete();
+      await load;
+      await pumpEventQueue();
+      final messages = container.thread.window.messages;
+      expect(_inOrder(messages), isTrue);
+      expect(container.pks.where((pk) => pk == 5002), hasLength(1));
+      expect(container.pks.first, 251);
+      final at = container.pks.indexOf(5002);
+      expect(container.pks[at - 1], 340);
     });
   });
 
