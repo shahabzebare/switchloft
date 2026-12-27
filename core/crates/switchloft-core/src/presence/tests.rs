@@ -400,6 +400,32 @@ async fn while_idle_a_read_is_followed_by_one_offline_for_its_session_only() {
     assert_eq!(calls(second), [offline(SESSION)], "the other server");
 }
 
+/// R3 ("after any core call"): the policy merges only what it hears between
+/// two of its wake-ups. Reads heard one by one while the app is not in use
+/// each get their own offline, so a burst of media fallbacks (M3-12) that
+/// end at different times costs one offline each, within the session's rate
+/// limit (review M2 of the main merge).
+#[tokio::test(start_paused = true)]
+async fn while_idle_each_read_heard_on_its_own_gets_its_own_offline() {
+    let harness = Harness::new().await;
+    let [first, _] = &harness.mocks;
+    harness.go_idle().await;
+    for reads in 1..=3 {
+        harness.read(0).await;
+        until("the offline after the read", || {
+            calls(first).len() == reads + 1
+        })
+        .await;
+        settle(&harness.app).await;
+        advance(&harness.app, Duration::from_secs(1)).await;
+    }
+    assert_eq!(
+        calls(first),
+        vec![offline(SESSION); 4],
+        "one for R2, one per read"
+    );
+}
+
 /// R3, R5: while the app is in use (focused, with recent input), a request
 /// that reaches WhatsApp is followed by nothing: the user is there.
 #[tokio::test(start_paused = true)]
