@@ -65,6 +65,40 @@ class _BrokenJumps extends ThreadRepository {
   }) => Future.error(StateError('the bridge went away'));
 }
 
+/// The core's thread calls, with the calls that page newer messages in
+/// failing once when asked to.
+class _FlakyNewer extends ThreadRepository {
+  _FlakyNewer(super.core);
+
+  /// Whether the next `around` fails.
+  bool failAround = false;
+
+  /// Whether the next `newer` fails.
+  bool failNewer = false;
+
+  @override
+  Future<MessagePage> around(
+    ChatRef chat,
+    MsgRef msg, {
+    int radius = kQuoteRadius,
+  }) {
+    if (failAround) {
+      failAround = false;
+      return Future.error(StateError('the bridge went away'));
+    }
+    return super.around(chat, msg, radius: radius);
+  }
+
+  @override
+  Future<MessagePage> newer(ChatRef chat, Cursor cursor) {
+    if (failNewer) {
+      failNewer = false;
+      return Future.error(StateError('the bridge went away'));
+    }
+    return super.newer(chat, cursor);
+  }
+}
+
 /// Whether [messages] are in the chat's order, by time and then row id,
 /// each once.
 bool _inOrder(List<MessageDto> messages) {
@@ -537,6 +571,72 @@ void main() {
       expect(container.pks.last, core.history[_chat]!.last.pk);
       expect(container.thread.live, isTrue);
       expect(container.thread.newCount, 3);
+    });
+
+    test('after "too many to tell" while the user reads older ones, each new '
+        'message counts once for the button, also the newest when it is '
+        'told before its page comes (third review of PR #243)', () async {
+      final container = await _start(core);
+      void reading(int last) => container.controller.viewportChanged(
+        ThreadViewport(
+          firstVisible: last - 6,
+          lastVisible: last,
+          atBottom: false,
+        ),
+      );
+      reading(386);
+      final fresh = <MessageDto>[];
+      for (var i = 0; i < 60; i++) {
+        final message = _newMessage(core.history[_chat]!, body: 'n$i');
+        core.history[_chat]!.add(message);
+        fresh.add(message);
+      }
+      final hold = core.holdMessages = Completer<void>();
+      core.push([fakeMessagesChanged(_chat, const [])]);
+      await pumpEventQueue();
+      core.push([
+        fakeMessagesChanged(_chat, [fresh.last.pk]),
+      ]);
+      await pumpEventQueue();
+      core.holdMessages = null;
+      hold.complete();
+      await pumpEventQueue();
+      // The user scrolls down as the pages come.
+      for (var i = 0; i < 5 && !container.thread.live; i++) {
+        reading(container.thread.window.newest!.pk);
+        await container.controller.loadNewer();
+        await pumpEventQueue();
+      }
+      expect(container.thread.live, isTrue);
+      expect(container.pks.last, fresh.last.pk);
+      expect(container.thread.newCount, 60);
+    });
+
+    test('a newer page in that fails, at its cursor or its page, leaves the '
+        'window waiting for it, and the next one pages in, in order (third '
+        'review of PR #243)', () async {
+      final repository = _FlakyNewer(core);
+      final container = await _start(core, repository: repository);
+      for (var i = 0; i < 3; i++) {
+        core.history[_chat]!.add(_newMessage(core.history[_chat]!));
+      }
+      repository.failAround = true;
+      core.push([fakeMessagesChanged(_chat, const [])]);
+      await pumpEventQueue();
+      expect(container.controller.inFlight, 0);
+      expect(container.thread.window.newerMissing, isTrue);
+      expect(container.thread.live, isFalse);
+      repository.failNewer = true;
+      await container.controller.loadNewer();
+      await pumpEventQueue();
+      expect(container.controller.inFlight, 0);
+      expect(container.thread.window.newerMissing, isTrue);
+      await container.controller.loadNewer();
+      await pumpEventQueue();
+      expect(container.thread.live, isTrue);
+      expect(_inOrder(container.thread.window.messages), isTrue);
+      expect(container.pks.last, core.history[_chat]!.last.pk);
+      expect(container.controller.inFlight, 0);
     });
 
     test('a jump that fails with something other than a BridgeError ends: '

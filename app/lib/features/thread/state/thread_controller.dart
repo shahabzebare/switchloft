@@ -618,6 +618,10 @@ class ThreadController extends _$ThreadController {
     );
   }
 
+  /// How many pages and reads are on their way, for tests.
+  @visibleForTesting
+  int get inFlight => _inFlight;
+
   /// For tests: trims with the last viewport now.
   @visibleForTesting
   void trim() => _trim();
