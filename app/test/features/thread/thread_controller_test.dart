@@ -472,6 +472,49 @@ void main() {
       expect(layout.newer.last, n2.pk);
     });
 
+    test('more new messages than a page after an empty list, while the '
+        'newest of them went at the bottom meanwhile, page in after it in '
+        'order: the window never holds a newer cursor behind a loaded '
+        'message (second review of PR #243)', () async {
+      final container = await _start(core);
+      // A gap-fill stored 60 new messages; an empty list tells of them.
+      final fresh = <MessageDto>[];
+      for (var i = 0; i < 60; i++) {
+        final message = _newMessage(core.history[_chat]!, body: 'n$i');
+        core.history[_chat]!.add(message);
+        fresh.add(message);
+      }
+      final hold = core.holdMessages = Completer<void>();
+      core.push([fakeMessagesChanged(_chat, const [])]);
+      await pumpEventQueue();
+      // The next batch tells the newest of them, while the page after the
+      // newest loaded message is held.
+      core.push([
+        fakeMessagesChanged(_chat, [fresh.last.pk]),
+      ]);
+      await pumpEventQueue();
+      core.holdMessages = null;
+      hold.complete();
+      await pumpEventQueue();
+      for (var i = 0; i < 5 && !container.thread.live; i++) {
+        await container.controller.loadNewer();
+        await pumpEventQueue();
+      }
+      expect(container.thread.live, isTrue);
+      final messages = container.thread.window.messages;
+      expect(_inOrder(messages), isTrue, reason: '${container.pks.skip(40)}');
+      expect(container.pks.sublist(container.pks.length - 61), [
+        400,
+        for (final m in fresh) m.pk,
+      ]);
+      final layout = container.thread.layout;
+      final shown = [
+        for (final key in [...layout.older.reversed, ...layout.newer])
+          if (!ThreadLayout.isDay(key)) key,
+      ];
+      expect(shown, container.pks);
+    });
+
     test('a jump that fails with something other than a BridgeError ends: '
         'no progress, a failed result, and paging works', () async {
       final container = await _start(core, repository: _BrokenJumps(core));
