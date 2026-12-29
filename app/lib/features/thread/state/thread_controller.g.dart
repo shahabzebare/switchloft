@@ -142,7 +142,7 @@ final class ThreadControllerProvider
   }
 }
 
-String _$threadControllerHash() => r'8d4aa52ce0f1ff7a2d69c88b4b29669adfa96fb0';
+String _$threadControllerHash() => r'b03d93faed6e79913e4e57ab50a861329cf75d50';
 
 /// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
 ///

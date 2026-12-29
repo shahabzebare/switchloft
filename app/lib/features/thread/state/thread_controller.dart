@@ -233,8 +233,14 @@ class ThreadController extends _$ThreadController {
   ThreadViewport? _viewport;
   bool _atBottom = true;
 
-  /// The newest message the thread knows of: one newer is new (R6).
+  /// The newest message the window has held: one newer is new (R6). A
+  /// message the window doesn't hold yet doesn't move it.
   ({int ts, int pk})? _newestKnown;
+
+  /// New messages counted for the button before the window holds them: told
+  /// of while newer ones were still to page in. Their page doesn't count
+  /// them again (R6).
+  final Set<int> _countedAhead = {};
 
   /// The messages to read once this batch of events is handled.
   final Set<int> _toRead = {};
@@ -280,6 +286,7 @@ class ThreadController extends _$ThreadController {
       final page = await _repository.newest(chat);
       if (!_isCurrent(generation)) return;
       _window.replace(page);
+      _countedAhead.clear();
       _remember(_window.newest);
       state = state.copyWith(
         layout: _window.layout,
@@ -408,10 +415,13 @@ class ThreadController extends _$ThreadController {
       final known = _newestKnown;
       final fresh = [
         for (final m in page.items)
-          if (!_window.contains(m.pk) && (known == null || _isAfter(m, known)))
+          if (!_window.contains(m.pk) &&
+              !_countedAhead.contains(m.pk) &&
+              (known == null || _isAfter(m, known)))
             m,
       ];
       _window.addNewer(page);
+      _countedAhead.removeAll(page.items.map((m) => m.pk));
       page.items.forEach(_remember);
       if (fresh.isEmpty) {
         _changed();
@@ -503,6 +513,7 @@ class ThreadController extends _$ThreadController {
     }
     _generation++;
     _window.replace(page, anchorPk: target.pk);
+    _countedAhead.removeWhere(_window.contains);
     _olderStalled = false;
     _viewport = null;
     _highlight?.cancel();
@@ -556,6 +567,7 @@ class ThreadController extends _$ThreadController {
       final page = await _repository.newest(chat);
       if (!_isCurrent(generation) || jump != _jump) return;
       _window.replace(page);
+      _countedAhead.clear();
       _remember(_window.newest);
       _olderStalled = false;
       _viewport = null;
@@ -797,12 +809,15 @@ class ThreadController extends _$ThreadController {
         if (isNew) fresh++;
       } else if (_window.insertWithin(row)) {
         inserted = true;
-      } else if (isNew) {
+      } else if (isNew && _countedAhead.add(row.pk)) {
+        // Newer ones page in first: it counts now, once.
         fresh++;
       }
     }
     if (live.isNotEmpty) _window.addLive(live);
-    rows.forEach(_remember);
+    for (final row in rows) {
+      if (_window.contains(row.pk)) _remember(row);
+    }
     if (live.isNotEmpty || inserted || fresh > 0) {
       _arrived(fresh, appended: live.isNotEmpty);
     } else if (updated) {
