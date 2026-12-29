@@ -65,6 +65,9 @@ String _$threadWindowCapHash() => r'2f581f1ef8096a2d4b7650106f2b68c2439a67a3';
 /// `messageRows`, once per batch of events, at most 200 a call, and places
 /// new ones at the bottom while the newest page is loaded (R6). A newer
 /// answer about a message wins over an older one.
+///
+/// What fails is logged by the error's type only: its text can hold a
+/// message's.
 
 @ProviderFor(ThreadController)
 final threadControllerProvider = ThreadControllerFamily._();
@@ -78,6 +81,9 @@ final threadControllerProvider = ThreadControllerFamily._();
 /// `messageRows`, once per batch of events, at most 200 a call, and places
 /// new ones at the bottom while the newest page is loaded (R6). A newer
 /// answer about a message wins over an older one.
+///
+/// What fails is logged by the error's type only: its text can hold a
+/// message's.
 final class ThreadControllerProvider
     extends $NotifierProvider<ThreadController, ThreadState> {
   /// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
@@ -89,6 +95,9 @@ final class ThreadControllerProvider
   /// `messageRows`, once per batch of events, at most 200 a call, and places
   /// new ones at the bottom while the newest page is loaded (R6). A newer
   /// answer about a message wins over an older one.
+  ///
+  /// What fails is logged by the error's type only: its text can hold a
+  /// message's.
   ThreadControllerProvider._({
     required ThreadControllerFamily super.from,
     required ChatRef super.argument,
@@ -133,7 +142,7 @@ final class ThreadControllerProvider
   }
 }
 
-String _$threadControllerHash() => r'09960c9adc08e0ee780cf3f5a41aba8a70455f89';
+String _$threadControllerHash() => r'fadcc6e7e32f54aa873fcc9996be085c678399b1';
 
 /// A chat's thread (`threadControllerProvider(chat)`; spec M3-10).
 ///
@@ -144,6 +153,9 @@ String _$threadControllerHash() => r'09960c9adc08e0ee780cf3f5a41aba8a70455f89';
 /// `messageRows`, once per batch of events, at most 200 a call, and places
 /// new ones at the bottom while the newest page is loaded (R6). A newer
 /// answer about a message wins over an older one.
+///
+/// What fails is logged by the error's type only: its text can hold a
+/// message's.
 
 final class ThreadControllerFamily extends $Family
     with
@@ -172,6 +184,9 @@ final class ThreadControllerFamily extends $Family
   /// `messageRows`, once per batch of events, at most 200 a call, and places
   /// new ones at the bottom while the newest page is loaded (R6). A newer
   /// answer about a message wins over an older one.
+  ///
+  /// What fails is logged by the error's type only: its text can hold a
+  /// message's.
 
   ThreadControllerProvider call(ChatRef chat) =>
       ThreadControllerProvider._(argument: chat, from: this);
@@ -189,6 +204,9 @@ final class ThreadControllerFamily extends $Family
 /// `messageRows`, once per batch of events, at most 200 a call, and places
 /// new ones at the bottom while the newest page is loaded (R6). A newer
 /// answer about a message wins over an older one.
+///
+/// What fails is logged by the error's type only: its text can hold a
+/// message's.
 
 abstract class _$ThreadController extends $Notifier<ThreadState> {
   late final _$args = ref.$arg as ChatRef;

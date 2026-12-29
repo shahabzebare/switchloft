@@ -450,7 +450,11 @@ void main() {
         fakeMessagesChanged(_chat, [n2.pk]),
       ]);
       await pumpEventQueue();
-      expect(container.thread.window.newest?.pk, n2.pk);
+      expect(
+        container.thread.window.contains(n2.pk),
+        isFalse,
+        reason: 'it waits for its page, after n1',
+      );
       core.holdMessages = null;
       hold.complete();
       await pumpEventQueue();
@@ -513,6 +517,26 @@ void main() {
           if (!ThreadLayout.isDay(key)) key,
       ];
       expect(shown, container.pks);
+    });
+
+    test('new messages an empty list pages in while the user reads older '
+        'ones count for the button (R6)', () async {
+      final container = await _start(core);
+      container.controller.viewportChanged(
+        const ThreadViewport(
+          firstVisible: 380,
+          lastVisible: 386,
+          atBottom: false,
+        ),
+      );
+      for (var i = 0; i < 3; i++) {
+        core.history[_chat]!.add(_newMessage(core.history[_chat]!));
+      }
+      core.push([fakeMessagesChanged(_chat, const [])]);
+      await pumpEventQueue();
+      expect(container.pks.last, core.history[_chat]!.last.pk);
+      expect(container.thread.live, isTrue);
+      expect(container.thread.newCount, 3);
     });
 
     test('a jump that fails with something other than a BridgeError ends: '

@@ -203,6 +203,9 @@ final class ThreadState {
 /// `messageRows`, once per batch of events, at most 200 a call, and places
 /// new ones at the bottom while the newest page is loaded (R6). A newer
 /// answer about a message wins over an older one.
+///
+/// What fails is logged by the error's type only: its text can hold a
+/// message's.
 @riverpod
 class ThreadController extends _$ThreadController {
   late ThreadRepository _repository;
@@ -345,7 +348,9 @@ class ThreadController extends _$ThreadController {
       _rereadTouched(page.items, since);
       _trim(keep: ThreadEnd.oldest);
     } on Object catch (error) {
-      debugPrint('the thread could not load older messages: $error');
+      debugPrint(
+        'the thread could not load older messages: ${error.runtimeType}',
+      );
     } finally {
       _inFlight--;
       if (ref.mounted) state = state.copyWith(loadingOlder: false);
@@ -398,13 +403,27 @@ class ThreadController extends _$ThreadController {
       if (cursor == null || !_isCurrent(generation)) return;
       final page = await _repository.newer(chat, cursor);
       if (!_isCurrent(generation) || _window.newest?.pk != from) return;
+      // Messages newer than any the thread knew are new: they count for the
+      // button while the user reads older ones (R6).
+      final known = _newestKnown;
+      final fresh = [
+        for (final m in page.items)
+          if (!_window.contains(m.pk) && (known == null || _isAfter(m, known)))
+            m,
+      ];
       _window.addNewer(page);
-      if (_window.reachedNewest) _remember(_window.newest);
-      _changed();
+      page.items.forEach(_remember);
+      if (fresh.isEmpty) {
+        _changed();
+      } else {
+        _arrived(fresh.length, appended: true);
+      }
       _rereadTouched(page.items, since);
       _trim(keep: ThreadEnd.newest);
     } on Object catch (error) {
-      debugPrint('the thread could not load newer messages: $error');
+      debugPrint(
+        'the thread could not load newer messages: ${error.runtimeType}',
+      );
     } finally {
       _inFlight--;
       if (ref.mounted) state = state.copyWith(loadingNewer: false);
@@ -549,7 +568,9 @@ class ThreadController extends _$ThreadController {
         newCount: 0,
       );
     } on Object catch (error) {
-      debugPrint('the thread could not load its newest page: $error');
+      debugPrint(
+        'the thread could not load its newest page: ${error.runtimeType}',
+      );
     }
   }
 
@@ -641,7 +662,7 @@ class ThreadController extends _$ThreadController {
 
   /// "Too many to tell" (R10): every loaded message is read again, the
   /// loaded range is paged again from its cursor for rows stored inside it,
-  /// and newer ones are looked for when the newest is loaded.
+  /// and, when the newest is loaded, newer ones are paged in after it.
   void _readAll() {
     for (final message in _window.messages) {
       _touched[message.pk] = ++_clock;
@@ -649,7 +670,14 @@ class ThreadController extends _$ThreadController {
     }
     _scheduleRead();
     unawaited(_repage(_generation));
-    if (_window.reachedNewest) unawaited(_findNewer(_generation));
+    if (_window.reachedNewest) {
+      // Newer ones page in after the newest loaded message, in order. Until
+      // then, one that is told of on its own waits for its page rather than
+      // going at the bottom ahead of the ones before it.
+      _window.markNewerMissing();
+      _changed();
+      unawaited(loadNewer());
+    }
   }
 
   /// Pages the loaded range again, newer from its older cursor (from the
@@ -691,7 +719,9 @@ class ThreadController extends _$ThreadController {
         cursor = page.newer;
       }
     } on Object catch (error) {
-      debugPrint('the thread could not page its messages again: $error');
+      debugPrint(
+        'the thread could not page its messages again: ${error.runtimeType}',
+      );
     } finally {
       _inFlight--;
     }
@@ -702,58 +732,6 @@ class ThreadController extends _$ThreadController {
     }
     if (inserted) _changed();
     _settle();
-  }
-
-  /// Looks for messages after the newest loaded one: a cursor at it, then
-  /// the page after it. New messages can go at the bottom from their own
-  /// events meanwhile, so the page's messages are placed against the window
-  /// as it is when the page comes: those after its newest go at the end,
-  /// with the page's newer cursor; the others where they sort, or in place
-  /// when they are loaded.
-  Future<void> _findNewer(int generation) async {
-    final newest = _window.newest;
-    if (newest == null) return;
-    final before = _key(newest);
-    _inFlight++;
-    try {
-      final around = await _repository.around(chat, _msg(newest), radius: 0);
-      final cursor = around.newer;
-      if (cursor == null || !_isCurrent(generation)) return;
-      final page = await _repository.newer(chat, cursor);
-      if (!_isCurrent(generation) || !_window.reachedNewest) return;
-      final now = _window.newest;
-      final last = now == null ? before : _key(now);
-      final fresh = [
-        for (final m in page.items)
-          if (!_window.contains(m.pk) && _isAfter(m, before)) m,
-      ];
-      final after = [
-        for (final m in page.items)
-          if (_isAfter(m, last)) m,
-      ];
-      final placed = _window.update(page.items);
-      var inserted = false;
-      for (final m in page.items) {
-        if (!_isAfter(m, last) && _window.insertWithin(m)) inserted = true;
-      }
-      if (after.isNotEmpty || page.newer != null) {
-        _window.addNewer(
-          MessagePage(items: after, older: page.older, newer: page.newer),
-        );
-      }
-      page.items.forEach(_remember);
-      if (after.isNotEmpty || inserted || fresh.isNotEmpty) {
-        _arrived(fresh.length, appended: after.isNotEmpty);
-      } else if (placed) {
-        state = state.copyWith(revision: state.revision + 1);
-      }
-      _trim();
-    } on Object catch (error) {
-      debugPrint('the thread could not look for new messages: $error');
-    } finally {
-      _inFlight--;
-      _settle();
-    }
   }
 
   /// Reads [pks], [kMaxMessageRowsPerCall] at a time, and applies each
@@ -772,7 +750,8 @@ class ThreadController extends _$ThreadController {
         rows = await _repository.rows(chat, batch);
       } on Object catch (error) {
         debugPrint(
-          'the thread could not read ${batch.length} messages: $error',
+          'the thread could not read ${batch.length} messages: '
+          '${error.runtimeType}',
         );
       } finally {
         _inFlight--;

@@ -57,8 +57,9 @@ class WindowFocus extends _$WindowFocus {
       _core
           .setWindowState(visible: now.visible, focusedChat: now.chat)
           .catchError(
-            (Object error) =>
-                debugPrint('the core was not told about the window: $error'),
+            (Object error) => debugPrint(
+              'the core was not told about the window: ${error.runtimeType}',
+            ),
           ),
     );
   }

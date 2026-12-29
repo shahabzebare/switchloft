@@ -248,6 +248,15 @@ class MessageWindow {
     _changed();
   }
 
+  /// Stops being live without dropping anything: newer messages may be
+  /// stored that the window doesn't hold, so it pages them in from a cursor
+  /// at its newest message (see [newerMissing]) rather than taking them at
+  /// the end as they come. For "too many to tell" (spec M3-10, R10).
+  void markNewerMissing() {
+    if (!reachedNewest) return;
+    _newerMissing = true;
+  }
+
   /// Adds new messages, newer than every loaded one, at the end of the
   /// newer sliver: only while [reachedNewest]. A page holds at most
   /// [kLivePageSize] of them, so [trim] can drop them.
