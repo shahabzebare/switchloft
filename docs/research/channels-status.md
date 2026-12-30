@@ -12,6 +12,8 @@ Sources (read completely):
 - A status posted to a group arrives as a `message` event of that group, with `isGroupStatus` set.
 - The changelog says that WEBJS sending and deleting a status was fixed, but the status page still says WEBJS can't delete one (S5).
 
+**Checked against WAHA 2026.12.1** on 2026-12-30: the OpenAPI document and the changelog. The document didn't change for this slice. The changelog adds getting the status privacy setting (#2448), but the document has no new path for it, so don't use it until it does. It also fixes GOWS sending a status to more than 32K contacts, and NOWEB's own status not showing on linked devices.
+
 ---
 
 ## 1. Overview

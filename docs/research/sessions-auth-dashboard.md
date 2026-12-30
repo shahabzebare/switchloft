@@ -14,6 +14,11 @@
 > New for this slice: `config.proxy.scheme` (`http`, `https` or `socks5`), a `config.proxy.server` that can be a
 > full URL (see `engines-config-infra.md`), and ten `POST …/proxy/…` endpoints that test a proxy. Nothing was removed.
 >
+> **Checked against WAHA 2026.12.1** on 2026-12-30: the OpenAPI document and the changelog. New for this slice, and nothing
+> was removed: `GET /api/sessions/{session}` answers `SessionDetailedInfo`, which is `SessionInfo` plus a required
+> `engine: { engine }` (§1, open question 2), and `WebhookConfig.events` is an enum of event names. The changelog adds
+> `config.ignore.bots`, which the document doesn't have yet.
+>
 > Anything not stated by the docs is marked **(unverified)** or listed under [Open questions](#13-open-questions).
 
 ---
@@ -49,7 +54,7 @@
 | Session | "Session represents a WhatsApp Account (Phone Number) connected to WAHA that you can use to send and receive messages." |
 | Session name | Used "more like 'id'", called `name` for historical reasons. **Optional on create**: if omitted it is auto-generated (e.g. `session_123123123`). The allowed characters were limited in 2025.8.1 (#1163). **The exact allowed charset is not documented.** |
 | Engine | Server-wide, via `WHATSAPP_DEFAULT_ENGINE` (`WEBJS` default; `WPP`, `NOWEB`, `GOWS`). Each engine has its own storage namespace (`WAHA_NAMESPACE`, `WAHA_SESSION_NAMESPACE`), so switching engines hides the old sessions and API keys unless `WAHA_NAMESPACE=all`. |
-| Engine info in responses | Docs examples show `"engine": {"engine": "NOWEB"}` on session objects. The changelog (2024.9) says "Retrieve engine info only on detailed `GET /api/sessions/{name}`". The OpenAPI `SessionInfo` schema **does not declare `engine`**. Get it from `GET /api/server/version` (`WAHAEnvironment.engine`) and from event envelopes (`engine`, `environment.engine`). |
+| Engine info in responses | Docs examples show `"engine": {"engine": "NOWEB"}` on session objects. The changelog (2024.9) says "Retrieve engine info only on detailed `GET /api/sessions/{name}`". The OpenAPI `SessionInfo` schema **does not declare `engine`**; since 2026.12.1 the detailed GET's `SessionDetailedInfo` does. Get it from `GET /api/server/version` (`WAHAEnvironment.engine`) and from event envelopes (`engine`, `environment.engine`). |
 | Multi-session | "WAHA supports multiple sessions in one container." Resource needs per engine are in [§7.3](#73-resource-guidance-faq). |
 | Workers | `assignedWorker` on `SessionInfo`; `WAHA_WORKER_ID`. Workers restore their own sessions after a restart (`WAHA_WORKER_RESTART_SESSIONS=True` by default). |
 | Persistence | The session's auth state survives restarts if session storage is mounted (`/app/.sessions` volume, or PostgreSQL / MongoDB). Autostart restores previously running sessions. |

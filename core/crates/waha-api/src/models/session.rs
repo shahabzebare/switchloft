@@ -30,8 +30,9 @@ pub(crate) use opaque_debug;
 
 /// A session, from `GET /api/sessions` and `GET /api/sessions/{s}`.
 ///
-/// The engine isn't here: WAHA's spec doesn't declare it on sessions. It
-/// comes from `server_version()` and from event envelopes.
+/// The engine isn't here. Since 2026.12.1 WAHA's spec declares it on the
+/// detailed `GET /api/sessions/{s}` only, not on the list, and the engine is
+/// server-wide. It comes from `server_version()` and from event envelopes.
 ///
 /// **Privacy:** `me` holds the account's phone number and name. Never log a
 /// session at `info` or above.
