@@ -6,6 +6,8 @@
 >
 > **Checked against WAHA 2026.11.1** on 2026-12-16: the OpenAPI document and the changelog. New for this slice: `conversations.markAsReadOnPhoneReply` (default `true`) in the Chatwoot config. Nothing was removed. The release history below still ends at 2026.10.1.
 >
+> **Checked against WAHA 2026.12.1** on 2026-12-30: the OpenAPI document and the changelog. New for this slice, and nothing was removed: in the Chatwoot config, `conversations.emojiReplyAsReaction` (default `true`: an agent's reply that is one emoji goes to WhatsApp as a reaction) and `conversations.highDefinitionMediaMode` (`private-note` by default, `message` or `skip`: what to do with the HD copy WhatsApp sends after a photo or video). The MCP app supports the 2026-07-28 MCP protocol. The release history below still ends at 2026.10.1.
+>
 > Conventions: **[DOC]** = stated in docs; **[SPEC]** = from OpenAPI 2026.10.1; **[INFER]** = my inference, verify before relying on it; **[UNCLEAR]** = docs are ambiguous or silent.
 
 ---

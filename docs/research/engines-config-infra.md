@@ -10,6 +10,10 @@ Sources (all read in full):
 - `config.proxy.server` and `WHATSAPP_PROXY_SERVER` also accept a full URL, `scheme://username:password@host:port`. **They can hold a password, so mask them too.**
 - Ten `POST …/proxy/…` endpoints test a proxy. New env vars: `WHATSAPP_PROXY_SERVER_SCHEME` and `WAHA_WEBJS_BACKUP_INTERVAL`.
 
+**Checked against WAHA 2026.12.1** on 2026-12-30: the OpenAPI document and the changelog. New for this slice, and nothing was removed:
+- `GET /api/sessions/{session}` now declares `engine: { engine }` (`SessionDetailedInfo`), which gotcha 1 says the document lacked. It is still not on create or on the list.
+- The changelog adds `config.ignore.bots` (ignore Meta AI's chats), but the document's `IgnoreConfig` doesn't have it yet.
+
 ---
 
 ## 1. Overview: what this slice means for the desktop app
@@ -487,7 +491,7 @@ Every response carries a `traceparent: 00-{32hex}-{16hex}-01` header. Every log 
 
 ## 9. Gotchas & unclear points
 
-1. **Engine is server-wide.** No `engine` field on session create. Docs examples show `engine: { engine: "NOWEB" }` on session objects, but this is **not in the OpenAPI `SessionInfo` schema**. Whether one server can run mixed engines is undocumented; assume no.
+1. **Engine is server-wide.** No `engine` field on session create. Docs examples show `engine: { engine: "NOWEB" }` on session objects, but this is **not in the OpenAPI `SessionInfo` schema**. Since 2026.12.1 the document declares it on the detailed `GET /api/sessions/{session}` only (`SessionDetailedInfo`). Whether one server can run mixed engines is undocumented; assume no.
 2. **Docs matrix vs OpenAPI method mismatches** (QR GET vs POST, session update PUT vs POST, reaction/star PUT vs POST). Trust OpenAPI 2026.10.1.
 3. **Matrix column order varies between tables.** This doc normalizes it; re-verify when regenerating the capability table.
 4. **Storage table WPP column is empty.** It is unclear whether WPP supports Local/Postgres/S3 (it probably does, since it shares the WEBJS-style browser approach and `WAHA_SESSION_NAMESPACE=webjs` sharing is documented). Verify at runtime.

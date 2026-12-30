@@ -4,6 +4,8 @@ Sources: the docs pages `docs/how-to/contacts`, `docs/how-to/groups`, `docs/how-
 
 **Checked against WAHA 2026.11.1** on 2026-12-16: the OpenAPI document and the changelog. The API of this slice didn't change, only the example ids (`@lid` instead of `@c.us`).
 
+**Checked against WAHA 2026.12.1** on 2026-12-30: the OpenAPI document and the changelog. The API of this slice didn't change.
+
 Engine abbreviations used below: **W** = WEBJS, **P** = WPP, **N** = NOWEB, **G** = GOWS.
 
 ---

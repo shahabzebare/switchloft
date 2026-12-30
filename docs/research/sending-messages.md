@@ -22,6 +22,8 @@ plus `docs/how-to/send-messages`. New for this slice, and nothing was removed: `
 takes a `type`, `read` (default) or `played`. `played` is for voice messages, video notes and
 view-once media, needs `messageIds`, and is sent after a `read`.
 
+**Checked against WAHA 2026.12.1** on 2026-12-30: the OpenAPI document and the changelog. The document didn't change for this slice. The changelog adds, without a document change yet: `mentions: ["all"]` to mention everyone in a group (#2445), PIX payment messages (GOWS), and on WEBJS `PUT /api/reaction` returns the reaction's message id and fails when the message isn't found.
+
 ---
 
 ## 1. Overview
