@@ -43,4 +43,4 @@ To move to a newer version:
 
 1. Download the document as WAHA publishes it. Don't edit it.
 2. Put it here as `<version>.json` instead of the old one, and update the table and the SHA-256 above, its row in `NOTICE`, `PINNED_VERSION` in `core/crates/switchloft-core/tests/contract.rs`, `PINNED` in `nightly-contract.yml`, and the path in the plan (§3).
-3. Run the contract test, then fix the code or the exceptions.
+3. Run the whole `cargo test`, not only the contract test: `real_field_names_are_kept` in `waha-ws` also reads the pinned document, and a new field name may need its words in `WORDS` (`core/crates/waha-ws/src/recorder/scrub/field_names.rs`). Then fix the code or the exceptions.
