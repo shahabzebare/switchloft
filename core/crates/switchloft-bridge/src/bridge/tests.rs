@@ -112,7 +112,12 @@ impl Stream {
         Self(received)
     }
 
-    /// Every event up to the first that `last` picks.
+    /// Every event up to the first that `last` picks, and the rest of that
+    /// one's batch: whole batches, because a batch isn't in the order things
+    /// happened. The bridge puts each thing where it first changed in the
+    /// batch (`coalesce.rs`), so an event after the picked one may have come
+    /// before it, such as a session that came before its server's
+    /// `Connected`. To get the picked event itself, use [`Self::first`].
     async fn until(&mut self, what: &str, last: impl Fn(&UiEvent) -> bool) -> Vec<UiEvent> {
         let mut seen = Vec::new();
         within(what, async {
@@ -129,10 +134,12 @@ impl Stream {
         seen
     }
 
-    /// The first event that `pick` picks.
+    /// The first event that `pick` picks. The rest of its batch is gone.
     async fn first(&mut self, what: &str, pick: impl Fn(&UiEvent) -> bool) -> UiEvent {
-        let told = self.until(what, pick).await;
-        told.last().cloned().expect("the event")
+        let told = self.until(what, &pick).await;
+        told.into_iter()
+            .find(|event| pick(event))
+            .expect("until stops at a batch that has it")
     }
 }
 
@@ -1496,15 +1503,14 @@ async fn media_reaches_dart_as_local_files() {
         assert!(file.path.starts_with(&cache), "{}", file.path);
         assert!(std::path::Path::new(&file.path).is_file());
         assert_eq!((file.width, file.height), (Some(64), Some(64)));
-        let events = stream
-            .until("MediaReady", |event| {
+        let ready = stream
+            .first("MediaReady", |event| {
                 matches!(event, UiEvent::MediaReady { msg: m, variant: v, .. }
                     if *m == msg && *v == variant)
             })
             .await;
-        let ready = events.last().expect("the event");
         assert_eq!(
-            *ready,
+            ready,
             UiEvent::MediaReady {
                 msg: msg.clone(),
                 variant,
@@ -1514,7 +1520,7 @@ async fn media_reaches_dart_as_local_files() {
             }
         );
         told.push(json_of(&file));
-        told.push(json_of(ready));
+        told.push(json_of(&ready));
     }
     let text = serde_json::to_string(&told).expect("serializes");
     let host = mock.addr().to_string();
