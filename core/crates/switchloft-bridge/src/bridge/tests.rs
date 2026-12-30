@@ -105,6 +105,10 @@ impl Stream {
     fn of(bridge: &Bridge) -> Self {
         let (sender, received) = mpsc::unbounded_channel();
         bridge.ui_events(Dart(sender));
+        Self::over(received)
+    }
+
+    fn over(received: mpsc::UnboundedReceiver<UiEventBatch>) -> Self {
         Self(received)
     }
 
@@ -124,6 +128,39 @@ impl Stream {
         .await;
         seen
     }
+
+    /// The first event that `pick` picks.
+    async fn first(&mut self, what: &str, pick: impl Fn(&UiEvent) -> bool) -> UiEvent {
+        let told = self.until(what, pick).await;
+        told.last().cloned().expect("the event")
+    }
+}
+
+fn removed(name: &str) -> UiEvent {
+    UiEvent::SessionRemoved(SessionRef {
+        server_id: "a server".to_owned(),
+        name: name.to_owned(),
+    })
+}
+
+/// Spec M3-12b (R1, R2, AC1): `first` gives the event it waited for, also
+/// when more came after it in the same batch, and `until` gives whole
+/// batches.
+#[tokio::test]
+async fn first_gives_the_event_it_waited_for_and_until_whole_batches() {
+    let (sender, received) = mpsc::unbounded_channel();
+    let mut stream = Stream::over(received);
+    let batch = |names: &[&str]| UiEventBatch {
+        events: names.iter().map(|name| removed(name)).collect(),
+    };
+    sender.send(batch(&["a", "b", "c"])).expect("sends");
+    sender.send(batch(&["d"])).expect("sends");
+    sender.send(batch(&["e", "f"])).expect("sends");
+
+    let picked = stream.first("b", |event| *event == removed("b")).await;
+    assert_eq!(picked, removed("b"));
+    let told = stream.until("e", |event| *event == removed("e")).await;
+    assert_eq!(told, [removed("d"), removed("e"), removed("f")]);
 }
 
 async fn mock() -> MockHandle {
