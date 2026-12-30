@@ -105,10 +105,19 @@ impl Stream {
     fn of(bridge: &Bridge) -> Self {
         let (sender, received) = mpsc::unbounded_channel();
         bridge.ui_events(Dart(sender));
+        Self::over(received)
+    }
+
+    fn over(received: mpsc::UnboundedReceiver<UiEventBatch>) -> Self {
         Self(received)
     }
 
-    /// Every event up to the first that `last` picks.
+    /// Every event up to the first that `last` picks, and the rest of that
+    /// one's batch: whole batches, because a batch isn't in the order things
+    /// happened. The bridge puts each thing where it first changed in the
+    /// batch (`coalesce.rs`), so an event after the picked one may have come
+    /// before it, such as a session that came before its server's
+    /// `Connected`. To get the picked event itself, use [`Self::first`].
     async fn until(&mut self, what: &str, last: impl Fn(&UiEvent) -> bool) -> Vec<UiEvent> {
         let mut seen = Vec::new();
         within(what, async {
@@ -124,6 +133,43 @@ impl Stream {
         .await;
         seen
     }
+
+    /// The first event that `pick` picks, in batch order (which isn't the
+    /// order things happened: see [`Self::until`]). Its whole batch is read,
+    /// so the next read starts at the batch after it.
+    async fn first(&mut self, what: &str, pick: impl Fn(&UiEvent) -> bool) -> UiEvent {
+        let told = self.until(what, &pick).await;
+        told.into_iter()
+            .find(|event| pick(event))
+            .expect("until stops at a batch that has it")
+    }
+}
+
+fn removed(name: &str) -> UiEvent {
+    UiEvent::SessionRemoved(SessionRef {
+        server_id: "a server".to_owned(),
+        name: name.to_owned(),
+    })
+}
+
+/// Spec M3-12b (R1, R2, AC1): `first` gives the event it waited for, also
+/// when more came after it in the same batch, and `until` gives whole
+/// batches.
+#[tokio::test]
+async fn first_gives_the_event_it_waited_for_and_until_whole_batches() {
+    let (sender, received) = mpsc::unbounded_channel();
+    let mut stream = Stream::over(received);
+    let batch = |names: &[&str]| UiEventBatch {
+        events: names.iter().map(|name| removed(name)).collect(),
+    };
+    sender.send(batch(&["a", "b", "c"])).expect("sends");
+    sender.send(batch(&["d"])).expect("sends");
+    sender.send(batch(&["e", "f"])).expect("sends");
+
+    let picked = stream.first("b", |event| *event == removed("b")).await;
+    assert_eq!(picked, removed("b"));
+    let told = stream.until("e", |event| *event == removed("e")).await;
+    assert_eq!(told, [removed("d"), removed("e"), removed("f")]);
 }
 
 async fn mock() -> MockHandle {
@@ -473,7 +519,7 @@ async fn an_add_that_fails_says_why_and_stores_nothing() {
             assert!(!error.message.contains(hidden), "{error:?}");
         }
         let told = stream
-            .until("the failed step", |event| {
+            .first("the failed step", |event| {
                 matches!(
                     event,
                     UiEvent::ProbeProgress {
@@ -488,7 +534,7 @@ async fn an_add_that_fails_says_why_and_stores_nothing() {
             step,
             state: ProbeStateDto::Failed,
         };
-        assert_eq!(told.last(), Some(&failed));
+        assert_eq!(told, failed);
     }
     assert_eq!(core.list_servers().await, Ok(Vec::new()));
 }
@@ -986,7 +1032,8 @@ async fn a_deleted_session_has_no_detail_and_goes_once() {
     let is_gone =
         |event: &UiEvent| matches!(event, UiEvent::SessionRemoved(gone) if *gone == session);
     let told = stream.until("the removal", is_gone).await;
-    // Whatever comes later in the same batch is there too.
+    // `told` has the rest of the removal's batch; `later`, the batches that
+    // came after it by now.
     let later = std::iter::from_fn(|| stream.0.try_recv().ok()).flat_map(|batch| batch.events);
     let removals = told
         .iter()
@@ -1459,15 +1506,14 @@ async fn media_reaches_dart_as_local_files() {
         assert!(file.path.starts_with(&cache), "{}", file.path);
         assert!(std::path::Path::new(&file.path).is_file());
         assert_eq!((file.width, file.height), (Some(64), Some(64)));
-        let events = stream
-            .until("MediaReady", |event| {
+        let ready = stream
+            .first("MediaReady", |event| {
                 matches!(event, UiEvent::MediaReady { msg: m, variant: v, .. }
                     if *m == msg && *v == variant)
             })
             .await;
-        let ready = events.last().expect("the event");
         assert_eq!(
-            *ready,
+            ready,
             UiEvent::MediaReady {
                 msg: msg.clone(),
                 variant,
@@ -1477,7 +1523,7 @@ async fn media_reaches_dart_as_local_files() {
             }
         );
         told.push(json_of(&file));
-        told.push(json_of(ready));
+        told.push(json_of(&ready));
     }
     let text = serde_json::to_string(&told).expect("serializes");
     let host = mock.addr().to_string();
