@@ -26,6 +26,8 @@ use waha_types::{ChatId, SessionKey, SessionStatus, StatusData};
 pub use switchloft_store::repo::chats::Chat;
 /// A stored chat and its row id, as [`UiEvent::ChatsUpsert`] has it.
 pub use switchloft_store::repo::chats::StoredChat;
+/// A message's stored row, as [`StoredMessage::message`] has it.
+pub use switchloft_store::repo::messages::Message;
 pub use switchloft_store::repo::messages::StoredMessage;
 pub use switchloft_store::repo::reactions::Reaction;
 pub use switchloft_store::repo::servers::Server;

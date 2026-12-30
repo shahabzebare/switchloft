@@ -39,8 +39,8 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | flutter_localizations (Dart, from the Flutter SDK; Material, Cupertino and widget strings and text direction for Arabic and English) | 3.50.1 (SDK) | BSD-3-Clause | linked | https://github.com/flutter/flutter/tree/master/packages/flutter_localizations |
 | intl (Dart; the app's localized strings and plurals, through gen-l10n), with clock 1.1.3 (Apache-2.0) and path 1.9.1 (BSD-3-Clause) | 0.20.3 | BSD-3-Clause | linked | https://github.com/dart-lang/i18n/tree/main/pkgs/intl |
 | tokio (Rust crate) | 1.54.1 | MIT | linked | https://github.com/tokio-rs/tokio |
-| serde (Rust crate) | 1.0.229 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws, switchloft-bridge, thread spike code; also waha-mock) | https://github.com/serde-rs/serde |
-| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws, switchloft-store, switchloft-core caps, switchloft-bridge settings and thread spike code; switchloft-sys secrets file, Linux only; also waha-mock) | https://github.com/serde-rs/json |
+| serde (Rust crate) | 1.0.229 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws; also waha-mock); switchloft-bridge DTO tests only | https://github.com/serde-rs/serde |
+| serde_json (Rust crate) | 1.0.154 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws, switchloft-store, switchloft-core caps, switchloft-bridge settings; switchloft-sys secrets file, Linux only; also waha-mock) | https://github.com/serde-rs/json |
 | thiserror (Rust crate) | 2.0.21 | MIT OR Apache-2.0 | linked (waha-types, waha-api, waha-ws, switchloft-store, switchloft-core caps and normalize errors, switchloft-sys logging and secrets errors; also waha-mock) | https://github.com/dtolnay/thiserror |
 | ulid (Rust crate) | 3.0.0 | MIT | linked (waha-types; also waha-mock) | https://github.com/dylanhart/ulid-rs |
 | tracing (Rust crate) | 0.1.44 | MIT | linked (waha-api debug logs; waha-ws; switchloft-core normalize; switchloft-sys logging and secrets; switchloft-bridge) | https://github.com/tokio-rs/tracing |
@@ -67,7 +67,7 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | wiremock (Rust crate, tests only) | 0.6.5 | MIT OR Apache-2.0 | tests only, not shipped | https://github.com/LukeMathWalker/wiremock-rs |
 | log (Rust crate; waha-ws pins it with `max_level_debug` and `release_max_level_debug`, so trace records are compiled out) | 0.4.35 | MIT OR Apache-2.0 | linked (waha-ws; tungstenite and rustls log through it) | https://github.com/rust-lang/log |
 | futures-util (Rust crate, `sink` feature) | 0.3.34 | MIT OR Apache-2.0 | linked (waha-ws); also tests | https://github.com/rust-lang/futures-rs |
-| image (Rust crate; JPEG, PNG and WebP, with png 0.18.1 and image-webp 0.2.5, both MIT OR Apache-2.0; switchloft-media thumbnails, waha-mock fixtures, thread spike image sizes) | 0.25.10 | MIT OR Apache-2.0 | linked (switchloft-media; switchloft-bridge, spike code that #73 removes); dev tool in waha-mock | https://github.com/image-rs/image |
+| image (Rust crate; JPEG, PNG and WebP, with png 0.18.1 and image-webp 0.2.5, both MIT OR Apache-2.0; switchloft-media thumbnails, waha-mock fixtures) | 0.25.10 | MIT OR Apache-2.0 | linked (switchloft-media); dev tool in waha-mock | https://github.com/image-rs/image |
 | fast_image_resize (Rust crate, `image` feature; switchloft-media thumbnails) | 6.2.0 | MIT OR Apache-2.0 | linked (switchloft-media) | https://github.com/cykooz/fast_image_resize |
 | url (Rust crate; switchloft-media URL rules, the same version reqwest uses) | 2.5.9 | MIT OR Apache-2.0 | linked (switchloft-media; also through reqwest) | https://github.com/servo/rust-url |
 | bytes (Rust crate; waha-api media file chunks, the same version reqwest uses) | 1.12.2 | MIT | linked (waha-api; also through reqwest and tokio) | https://github.com/tokio-rs/bytes |

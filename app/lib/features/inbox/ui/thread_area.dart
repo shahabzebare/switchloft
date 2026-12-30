@@ -1,16 +1,20 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/bridge/core_api.dart';
 import '../../../core/l10n/l10n.dart';
 import '../../../core/theme/theme.dart';
 import '../../../core/widgets/empty_state.dart';
 import '../../../spikes/spike_flags.dart';
 import '../../../spikes/spikes_page.dart';
+import '../../thread/ui/jump_to_date.dart';
+import '../../thread/ui/thread_view.dart';
 import '../state/inbox_controller.dart';
 
 /// The thread area of the Inbox screen (spec M3-09, R1): the open chat's
-/// name over a placeholder until the thread lands (#73), or, with no chat
-/// open, the wordmark, the tagline and the empty state.
+/// header (its name, the jump to a date and the details toggle) over its
+/// thread (spec M3-10), or, with no chat open, the wordmark, the tagline
+/// and the empty state.
 class ThreadArea extends ConsumerWidget {
   /// The area. [onToggleDrawer] opens or closes the details drawer, which is
   /// [drawerOpen] now.
@@ -60,6 +64,7 @@ class ThreadArea extends ConsumerWidget {
                         ?.copyWith(color: colors.ink),
                   ),
                 ),
+                JumpToDate(chat: open),
                 IconButton(
                   key: const ValueKey('details-toggle'),
                   tooltip: drawerOpen
@@ -74,10 +79,11 @@ class ThreadArea extends ConsumerWidget {
             ),
           ),
           Expanded(
-            child: EmptyState(
-              icon: Icons.chat_outlined,
-              title: l10n.threadComingTitle,
-              message: l10n.threadComingMessage,
+            child: ThreadView(
+              // Not the chat row's key: a new thread for each chat.
+              key: ValueKey<(String, ChatRef)>(('thread', open)),
+              chat: open,
+              group: row?.kind == ChatKindDto.group,
             ),
           ),
         ],

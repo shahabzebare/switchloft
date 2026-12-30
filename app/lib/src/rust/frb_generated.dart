@@ -10,7 +10,6 @@ import 'api/media.dart';
 import 'api/servers.dart';
 import 'api/sessions.dart';
 import 'api/settings.dart';
-import 'api/spike.dart';
 import 'api/thread.dart';
 import 'api/window.dart';
 
@@ -79,7 +78,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -998926421;
+  int get rustContentHash => 2112972524;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -126,6 +125,11 @@ abstract class RustLibApi extends BaseApi {
     required PlatformInt64 ts,
   });
 
+  Future<List<MessageDto>> crateApiThreadMessageRows({
+    required ChatRef chat,
+    required Int64List pks,
+  });
+
   Future<MessagePage> crateApiThreadMessages({
     required ChatRef chat,
     Cursor? cursor,
@@ -162,27 +166,6 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiLifecycleSetWindowState({
     required bool visible,
     ChatRef? focusedChat,
-  });
-
-  Future<PlatformInt64?> crateApiSpikeSpikeFirstPkOnOrAfter({
-    required PlatformInt64 ts,
-  });
-
-  Future<SpikeWindow> crateApiSpikeSpikeMessagesAround({
-    required PlatformInt64 pk,
-    required int radius,
-  });
-
-  Future<SpikeChatInfo> crateApiSpikeSpikeOpenChat({required String dir});
-
-  Future<List<SpikeMessageDto>> crateApiSpikeSpikePage({
-    PlatformInt64? beforePk,
-    required int limit,
-  });
-
-  Future<List<SpikeMessageDto>> crateApiSpikeSpikePageNewer({
-    required PlatformInt64 afterPk,
-    required int limit,
   });
 
   Stream<UiEventBatch> crateApiLifecycleUiEvents();
@@ -556,6 +539,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<MessageDto>> crateApiThreadMessageRows({
+    required ChatRef chat,
+    required Int64List pks,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_chat_ref(chat, serializer);
+          sse_encode_list_prim_i_64_strict(pks, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 13,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_message_dto,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiThreadMessageRowsConstMeta,
+        argValues: [chat, pks],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiThreadMessageRowsConstMeta =>
+      const TaskConstMeta(debugName: "message_rows", argNames: ["chat", "pks"]);
+
+  @override
   Future<MessagePage> crateApiThreadMessages({
     required ChatRef chat,
     Cursor? cursor,
@@ -573,7 +588,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 14,
             port: port_,
           );
         },
@@ -609,7 +624,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 15,
             port: port_,
           );
         },
@@ -636,7 +651,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -662,7 +677,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 17,
             port: port_,
           );
         },
@@ -694,7 +709,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 18,
             port: port_,
           );
         },
@@ -727,7 +742,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 19,
             port: port_,
           );
         },
@@ -759,7 +774,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 20,
             port: port_,
           );
         },
@@ -786,7 +801,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_bool(focused, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -816,7 +831,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -838,171 +853,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<PlatformInt64?> crateApiSpikeSpikeFirstPkOnOrAfter({
-    required PlatformInt64 ts,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_i_64(ts, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 22,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_opt_box_autoadd_i_64,
-          decodeErrorData: sse_decode_spike_error,
-        ),
-        constMeta: kCrateApiSpikeSpikeFirstPkOnOrAfterConstMeta,
-        argValues: [ts],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSpikeSpikeFirstPkOnOrAfterConstMeta =>
-      const TaskConstMeta(
-        debugName: "spike_first_pk_on_or_after",
-        argNames: ["ts"],
-      );
-
-  @override
-  Future<SpikeWindow> crateApiSpikeSpikeMessagesAround({
-    required PlatformInt64 pk,
-    required int radius,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_i_64(pk, serializer);
-          sse_encode_u_32(radius, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 23,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_spike_window,
-          decodeErrorData: sse_decode_spike_error,
-        ),
-        constMeta: kCrateApiSpikeSpikeMessagesAroundConstMeta,
-        argValues: [pk, radius],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSpikeSpikeMessagesAroundConstMeta =>
-      const TaskConstMeta(
-        debugName: "spike_messages_around",
-        argNames: ["pk", "radius"],
-      );
-
-  @override
-  Future<SpikeChatInfo> crateApiSpikeSpikeOpenChat({required String dir}) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(dir, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 24,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_spike_chat_info,
-          decodeErrorData: sse_decode_spike_error,
-        ),
-        constMeta: kCrateApiSpikeSpikeOpenChatConstMeta,
-        argValues: [dir],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSpikeSpikeOpenChatConstMeta =>
-      const TaskConstMeta(debugName: "spike_open_chat", argNames: ["dir"]);
-
-  @override
-  Future<List<SpikeMessageDto>> crateApiSpikeSpikePage({
-    PlatformInt64? beforePk,
-    required int limit,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_opt_box_autoadd_i_64(beforePk, serializer);
-          sse_encode_u_32(limit, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 25,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_list_spike_message_dto,
-          decodeErrorData: sse_decode_spike_error,
-        ),
-        constMeta: kCrateApiSpikeSpikePageConstMeta,
-        argValues: [beforePk, limit],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSpikeSpikePageConstMeta => const TaskConstMeta(
-    debugName: "spike_page",
-    argNames: ["beforePk", "limit"],
-  );
-
-  @override
-  Future<List<SpikeMessageDto>> crateApiSpikeSpikePageNewer({
-    required PlatformInt64 afterPk,
-    required int limit,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_i_64(afterPk, serializer);
-          sse_encode_u_32(limit, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 26,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_list_spike_message_dto,
-          decodeErrorData: sse_decode_spike_error,
-        ),
-        constMeta: kCrateApiSpikeSpikePageNewerConstMeta,
-        argValues: [afterPk, limit],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSpikeSpikePageNewerConstMeta =>
-      const TaskConstMeta(
-        debugName: "spike_page_newer",
-        argNames: ["afterPk", "limit"],
-      );
-
-  @override
   Stream<UiEventBatch> crateApiLifecycleUiEvents() {
     final sink = RustStreamSink<UiEventBatch>();
     unawaited(
@@ -1014,7 +864,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 27,
+              funcId: 23,
               port: port_,
             );
           },
@@ -1043,7 +893,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 24,
             port: port_,
           );
         },
@@ -1075,7 +925,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 25,
             port: port_,
           );
         },
@@ -1344,12 +1194,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SessionStatusDto dco_decode_box_autoadd_session_status_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_session_status_dto(raw);
-  }
-
-  @protected
-  SpikeReplyDto dco_decode_box_autoadd_spike_reply_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return dco_decode_spike_reply_dto(raw);
   }
 
   @protected
@@ -1751,6 +1595,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  Int64List dco_decode_list_prim_i_64_strict(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeInt64List(raw);
+  }
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as Uint8List;
@@ -1790,12 +1640,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<SettingDto> dco_decode_list_setting_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_setting_dto).toList();
-  }
-
-  @protected
-  List<SpikeMessageDto> dco_decode_list_spike_message_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return (raw as List<dynamic>).map(dco_decode_spike_message_dto).toList();
   }
 
   @protected
@@ -2079,12 +1923,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return raw == null
         ? null
         : dco_decode_box_autoadd_reachout_timelock_dto(raw);
-  }
-
-  @protected
-  SpikeReplyDto? dco_decode_opt_box_autoadd_spike_reply_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return raw == null ? null : dco_decode_box_autoadd_spike_reply_dto(raw);
   }
 
   @protected
@@ -2385,81 +2223,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  SpikeChatInfo dco_decode_spike_chat_info(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
-    return SpikeChatInfo(
-      chatId: dco_decode_String(arr[0]),
-      name: dco_decode_String(arr[1]),
-      messageCount: dco_decode_i_64(arr[2]),
-    );
-  }
-
-  @protected
-  SpikeError dco_decode_spike_error(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return SpikeError.values[raw as int];
-  }
-
-  @protected
-  SpikeMessageDto dco_decode_spike_message_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
-    return SpikeMessageDto(
-      pk: dco_decode_i_64(arr[0]),
-      sender: dco_decode_String(arr[1]),
-      fromMe: dco_decode_bool(arr[2]),
-      ts: dco_decode_i_64(arr[3]),
-      body: dco_decode_String(arr[4]),
-      kind: dco_decode_spike_message_kind(arr[5]),
-      reply: dco_decode_opt_box_autoadd_spike_reply_dto(arr[6]),
-      mediaPath: dco_decode_opt_String(arr[7]),
-      width: dco_decode_opt_box_autoadd_u_32(arr[8]),
-      height: dco_decode_opt_box_autoadd_u_32(arr[9]),
-      durationMs: dco_decode_opt_box_autoadd_u_32(arr[10]),
-    );
-  }
-
-  @protected
-  SpikeMessageKind dco_decode_spike_message_kind(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return SpikeMessageKind.values[raw as int];
-  }
-
-  @protected
-  SpikeReplyDto dco_decode_spike_reply_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
-    return SpikeReplyDto(
-      pk: dco_decode_opt_box_autoadd_i_64(arr[0]),
-      sender: dco_decode_String(arr[1]),
-      body: dco_decode_String(arr[2]),
-      hasMedia: dco_decode_bool(arr[3]),
-    );
-  }
-
-  @protected
-  SpikeWindow dco_decode_spike_window(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
-    return SpikeWindow(
-      target: dco_decode_spike_message_dto(arr[0]),
-      older: dco_decode_list_spike_message_dto(arr[1]),
-      newer: dco_decode_list_spike_message_dto(arr[2]),
-      reachedOldest: dco_decode_bool(arr[3]),
-      reachedNewest: dco_decode_bool(arr[4]),
-    );
-  }
-
-  @protected
   StatusChangeDto dco_decode_status_change_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -2608,11 +2371,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pk: dco_decode_i_64(raw[3]),
         );
       case 7:
+        return UiEvent_MessagesChanged(
+          chat: dco_decode_box_autoadd_chat_ref(raw[1]),
+          pks: dco_decode_list_prim_i_64_strict(raw[2]),
+        );
+      case 8:
         return UiEvent_ChatRemoved(
           chat: dco_decode_box_autoadd_chat_ref(raw[1]),
           mergedInto: dco_decode_opt_box_autoadd_chat_ref(raw[2]),
         );
-      case 8:
+      case 9:
         return UiEvent_Error(dco_decode_box_autoadd_bridge_error(raw[1]));
       default:
         throw Exception("unreachable");
@@ -2945,14 +2713,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_session_status_dto(deserializer));
-  }
-
-  @protected
-  SpikeReplyDto sse_decode_box_autoadd_spike_reply_dto(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return (sse_decode_spike_reply_dto(deserializer));
   }
 
   @protected
@@ -3431,6 +3191,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var len_ = sse_decode_i_32(deserializer);
+    return deserializer.buffer.getInt64List(len_);
+  }
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
@@ -3507,20 +3274,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <SettingDto>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_setting_dto(deserializer));
-    }
-    return ans_;
-  }
-
-  @protected
-  List<SpikeMessageDto> sse_decode_list_spike_message_dto(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    var len_ = sse_decode_i_32(deserializer);
-    var ans_ = <SpikeMessageDto>[];
-    for (var idx_ = 0; idx_ < len_; ++idx_) {
-      ans_.add(sse_decode_spike_message_dto(deserializer));
     }
     return ans_;
   }
@@ -3962,19 +3715,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  SpikeReplyDto? sse_decode_opt_box_autoadd_spike_reply_dto(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    if (sse_decode_bool(deserializer)) {
-      return (sse_decode_box_autoadd_spike_reply_dto(deserializer));
-    } else {
-      return null;
-    }
-  }
-
-  @protected
   SystemDto? sse_decode_opt_box_autoadd_system_dto(
     SseDeserializer deserializer,
   ) {
@@ -4326,94 +4066,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  SpikeChatInfo sse_decode_spike_chat_info(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_chatId = sse_decode_String(deserializer);
-    var var_name = sse_decode_String(deserializer);
-    var var_messageCount = sse_decode_i_64(deserializer);
-    return SpikeChatInfo(
-      chatId: var_chatId,
-      name: var_name,
-      messageCount: var_messageCount,
-    );
-  }
-
-  @protected
-  SpikeError sse_decode_spike_error(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var inner = sse_decode_i_32(deserializer);
-    return SpikeError.values[inner];
-  }
-
-  @protected
-  SpikeMessageDto sse_decode_spike_message_dto(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_pk = sse_decode_i_64(deserializer);
-    var var_sender = sse_decode_String(deserializer);
-    var var_fromMe = sse_decode_bool(deserializer);
-    var var_ts = sse_decode_i_64(deserializer);
-    var var_body = sse_decode_String(deserializer);
-    var var_kind = sse_decode_spike_message_kind(deserializer);
-    var var_reply = sse_decode_opt_box_autoadd_spike_reply_dto(deserializer);
-    var var_mediaPath = sse_decode_opt_String(deserializer);
-    var var_width = sse_decode_opt_box_autoadd_u_32(deserializer);
-    var var_height = sse_decode_opt_box_autoadd_u_32(deserializer);
-    var var_durationMs = sse_decode_opt_box_autoadd_u_32(deserializer);
-    return SpikeMessageDto(
-      pk: var_pk,
-      sender: var_sender,
-      fromMe: var_fromMe,
-      ts: var_ts,
-      body: var_body,
-      kind: var_kind,
-      reply: var_reply,
-      mediaPath: var_mediaPath,
-      width: var_width,
-      height: var_height,
-      durationMs: var_durationMs,
-    );
-  }
-
-  @protected
-  SpikeMessageKind sse_decode_spike_message_kind(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var inner = sse_decode_i_32(deserializer);
-    return SpikeMessageKind.values[inner];
-  }
-
-  @protected
-  SpikeReplyDto sse_decode_spike_reply_dto(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_pk = sse_decode_opt_box_autoadd_i_64(deserializer);
-    var var_sender = sse_decode_String(deserializer);
-    var var_body = sse_decode_String(deserializer);
-    var var_hasMedia = sse_decode_bool(deserializer);
-    return SpikeReplyDto(
-      pk: var_pk,
-      sender: var_sender,
-      body: var_body,
-      hasMedia: var_hasMedia,
-    );
-  }
-
-  @protected
-  SpikeWindow sse_decode_spike_window(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_target = sse_decode_spike_message_dto(deserializer);
-    var var_older = sse_decode_list_spike_message_dto(deserializer);
-    var var_newer = sse_decode_list_spike_message_dto(deserializer);
-    var var_reachedOldest = sse_decode_bool(deserializer);
-    var var_reachedNewest = sse_decode_bool(deserializer);
-    return SpikeWindow(
-      target: var_target,
-      older: var_older,
-      newer: var_newer,
-      reachedOldest: var_reachedOldest,
-      reachedNewest: var_reachedNewest,
-    );
-  }
-
-  @protected
   StatusChangeDto sse_decode_status_change_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_status = sse_decode_session_status_dto(deserializer);
@@ -4586,9 +4238,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
       case 7:
         var var_chat = sse_decode_box_autoadd_chat_ref(deserializer);
+        var var_pks = sse_decode_list_prim_i_64_strict(deserializer);
+        return UiEvent_MessagesChanged(chat: var_chat, pks: var_pks);
+      case 8:
+        var var_chat = sse_decode_box_autoadd_chat_ref(deserializer);
         var var_mergedInto = sse_decode_opt_box_autoadd_chat_ref(deserializer);
         return UiEvent_ChatRemoved(chat: var_chat, mergedInto: var_mergedInto);
-      case 8:
+      case 9:
         var var_field0 = sse_decode_box_autoadd_bridge_error(deserializer);
         return UiEvent_Error(var_field0);
       default:
@@ -4970,15 +4626,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_session_status_dto(self, serializer);
-  }
-
-  @protected
-  void sse_encode_box_autoadd_spike_reply_dto(
-    SpikeReplyDto self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_spike_reply_dto(self, serializer);
   }
 
   @protected
@@ -5375,6 +5022,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_prim_i_64_strict(
+    Int64List self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    serializer.buffer.putInt64List(self);
+  }
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
@@ -5453,18 +5110,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_setting_dto(item, serializer);
-    }
-  }
-
-  @protected
-  void sse_encode_list_spike_message_dto(
-    List<SpikeMessageDto> self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.length, serializer);
-    for (final item in self) {
-      sse_encode_spike_message_dto(item, serializer);
     }
   }
 
@@ -5854,19 +5499,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_opt_box_autoadd_spike_reply_dto(
-    SpikeReplyDto? self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    sse_encode_bool(self != null, serializer);
-    if (self != null) {
-      sse_encode_box_autoadd_spike_reply_dto(self, serializer);
-    }
-  }
-
-  @protected
   void sse_encode_opt_box_autoadd_system_dto(
     SystemDto? self,
     SseSerializer serializer,
@@ -6144,73 +5776,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_spike_chat_info(
-    SpikeChatInfo self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_String(self.chatId, serializer);
-    sse_encode_String(self.name, serializer);
-    sse_encode_i_64(self.messageCount, serializer);
-  }
-
-  @protected
-  void sse_encode_spike_error(SpikeError self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.index, serializer);
-  }
-
-  @protected
-  void sse_encode_spike_message_dto(
-    SpikeMessageDto self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_64(self.pk, serializer);
-    sse_encode_String(self.sender, serializer);
-    sse_encode_bool(self.fromMe, serializer);
-    sse_encode_i_64(self.ts, serializer);
-    sse_encode_String(self.body, serializer);
-    sse_encode_spike_message_kind(self.kind, serializer);
-    sse_encode_opt_box_autoadd_spike_reply_dto(self.reply, serializer);
-    sse_encode_opt_String(self.mediaPath, serializer);
-    sse_encode_opt_box_autoadd_u_32(self.width, serializer);
-    sse_encode_opt_box_autoadd_u_32(self.height, serializer);
-    sse_encode_opt_box_autoadd_u_32(self.durationMs, serializer);
-  }
-
-  @protected
-  void sse_encode_spike_message_kind(
-    SpikeMessageKind self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.index, serializer);
-  }
-
-  @protected
-  void sse_encode_spike_reply_dto(
-    SpikeReplyDto self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_opt_box_autoadd_i_64(self.pk, serializer);
-    sse_encode_String(self.sender, serializer);
-    sse_encode_String(self.body, serializer);
-    sse_encode_bool(self.hasMedia, serializer);
-  }
-
-  @protected
-  void sse_encode_spike_window(SpikeWindow self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_spike_message_dto(self.target, serializer);
-    sse_encode_list_spike_message_dto(self.older, serializer);
-    sse_encode_list_spike_message_dto(self.newer, serializer);
-    sse_encode_bool(self.reachedOldest, serializer);
-    sse_encode_bool(self.reachedNewest, serializer);
-  }
-
-  @protected
   void sse_encode_status_change_dto(
     StatusChangeDto self,
     SseSerializer serializer,
@@ -6360,12 +5925,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_box_autoadd_chat_ref(chat, serializer);
         sse_encode_i_64(lastTs, serializer);
         sse_encode_i_64(pk, serializer);
-      case UiEvent_ChatRemoved(chat: final chat, mergedInto: final mergedInto):
+      case UiEvent_MessagesChanged(chat: final chat, pks: final pks):
         sse_encode_i_32(7, serializer);
+        sse_encode_box_autoadd_chat_ref(chat, serializer);
+        sse_encode_list_prim_i_64_strict(pks, serializer);
+      case UiEvent_ChatRemoved(chat: final chat, mergedInto: final mergedInto):
+        sse_encode_i_32(8, serializer);
         sse_encode_box_autoadd_chat_ref(chat, serializer);
         sse_encode_opt_box_autoadd_chat_ref(mergedInto, serializer);
       case UiEvent_Error(field0: final field0):
-        sse_encode_i_32(8, serializer);
+        sse_encode_i_32(9, serializer);
         sse_encode_box_autoadd_bridge_error(field0, serializer);
     }
   }

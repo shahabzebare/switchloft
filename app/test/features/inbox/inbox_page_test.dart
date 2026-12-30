@@ -20,6 +20,7 @@ import 'package:switchloft/features/inbox/state/inbox_clock.dart';
 import 'package:switchloft/features/inbox/state/inbox_controller.dart';
 import 'package:switchloft/features/inbox/state/inbox_filter.dart';
 import 'package:switchloft/features/inbox/ui/inbox_page.dart';
+import 'package:switchloft/features/thread/ui/thread_view.dart';
 import 'package:switchloft/spikes/spike_flags.dart';
 
 import '../../support/inbox_queries.dart';
@@ -107,8 +108,8 @@ void main() {
       expect(find.byKey(const ValueKey('details-drawer')), findsNothing);
     });
 
-    testWidgets('an open chat shows its name over the empty state of the '
-        'thread to come, and its details drawer opens and closes', (
+    testWidgets('an open chat shows its name and the jump to a date over its '
+        'thread (spec M3-10), and its details drawer opens and closes', (
       tester,
     ) async {
       final chats = _chats(3);
@@ -116,7 +117,9 @@ void main() {
       await tester.tap(_row(chats[1]));
       await tester.pumpAndSettle();
       expect(_threadTitle(tester), 'Chat 2');
-      expect(find.text(_en.threadComingTitle), findsOneWidget);
+      expect(find.byType(ThreadView), findsOneWidget);
+      expect(find.byKey(const ValueKey('jump-to-date')), findsOneWidget);
+      expect(find.text(_en.threadEmpty), findsOneWidget, reason: 'no history');
       expect(find.byKey(const ValueKey('wordmark')), findsNothing);
 
       await tester.tap(find.byKey(const ValueKey('details-toggle')));

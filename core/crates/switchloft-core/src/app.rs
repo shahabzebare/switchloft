@@ -551,6 +551,24 @@ impl App {
         self.inbox.messages(chat, cursor, direction, limit).await
     }
 
+    /// The messages of `pks` stored in `chat`, each as [`Self::messages`]
+    /// has it, in the chat's order (spec M3-10, R10): for a thread that reads
+    /// again only the messages an event names. A row id of another chat, or
+    /// of no message, is left out.
+    ///
+    /// # Errors
+    ///
+    /// [`InboxError::TooManyMessages`] for more than
+    /// [`MAX_MESSAGE_ROWS`](crate::inbox::MAX_MESSAGE_ROWS) row ids, or an
+    /// [`InboxError`] when the database can't be read.
+    pub async fn message_rows(
+        &self,
+        chat: ChatRef,
+        pks: Vec<crate::inbox::MessagePk>,
+    ) -> Result<Vec<crate::inbox::MessageView>, InboxError> {
+        self.inbox.message_rows(chat, pks).await
+    }
+
     /// Up to `radius` stored messages on each side of `id`, and the message
     /// itself, oldest first (spec M3-08, R4). `radius` is capped at
     /// [`MAX_RADIUS`](crate::inbox::MAX_RADIUS).

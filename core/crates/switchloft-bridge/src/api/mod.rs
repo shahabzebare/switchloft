@@ -12,7 +12,6 @@ pub mod media;
 pub mod servers;
 pub mod sessions;
 pub mod settings;
-pub mod spike;
 pub mod thread;
 pub mod window;
 

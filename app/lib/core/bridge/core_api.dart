@@ -4,12 +4,15 @@
 /// tests use `FakeCoreApi`, so they need no Rust library.
 library;
 
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show Int64List;
+
 import '../../src/rust/api/caps.dart' as rust;
 import '../../src/rust/api/inbox.dart' as rust;
 import '../../src/rust/api/lifecycle.dart' as rust;
 import '../../src/rust/api/servers.dart' as rust;
 import '../../src/rust/api/sessions.dart' as rust;
 import '../../src/rust/api/settings.dart' as rust;
+import '../../src/rust/api/thread.dart' as rust;
 import '../../src/rust/api/window.dart' as rust;
 import '../../src/rust/dto.dart';
 import '../../src/rust/frb_generated.dart';
@@ -74,6 +77,38 @@ abstract class CoreApi {
   /// pages, in its order (spec M3-09, R11). A chat it doesn't list, or that
   /// is gone, is left out. At most 200 chats a call.
   Future<List<ChatRowDto>> chatRows(InboxQuery query, List<ChatRef> chats);
+
+  /// One page of [chat]'s messages, oldest first (spec M3-08, R3): older or
+  /// newer than [cursor], from [MessagePage.older] or [MessagePage.newer].
+  /// Without a cursor, [Direction.older] is the newest page. [limit] is 1 to
+  /// 500. An older page can come back empty short of the chat's start: page
+  /// back from its `older` again.
+  Future<MessagePage> messages(
+    ChatRef chat, {
+    Cursor? cursor,
+    required Direction dir,
+    required int limit,
+  });
+
+  /// [msg] and up to [radius] stored messages on each side of it, oldest
+  /// first, with cursors both ways (spec M3-08, R4). Throws
+  /// [ErrorCode.notCached] when the chat has no such stored message.
+  Future<MessagePage> messagesAround(
+    ChatRef chat,
+    MsgRef msg, {
+    required int radius,
+  });
+
+  /// [chat]'s first message sent at or after [ts], in Unix seconds, or null
+  /// when none is that new (spec M3-08, R5). It may page the chat's history
+  /// back from the server first. Throws [ErrorCode.cancelled] when a newer
+  /// call for the same chat took over.
+  Future<MsgRef?> messageAtOrAfter(ChatRef chat, int ts);
+
+  /// The messages of [pks] stored in [chat], as [messages] returns them, in
+  /// the chat's order, each once (spec M3-10, R10). A row id of another chat,
+  /// or of no message, is left out. At most 200 row ids a call.
+  Future<List<MessageDto>> messageRows(ChatRef chat, List<int> pks);
 
   /// Every setting that was stored.
   Future<List<SettingDto>> getSettings();
@@ -143,6 +178,29 @@ class RustCoreApi implements CoreApi {
   @override
   Future<List<ChatRowDto>> chatRows(InboxQuery query, List<ChatRef> chats) =>
       rust.chatRows(q: query, chats: chats);
+
+  @override
+  Future<MessagePage> messages(
+    ChatRef chat, {
+    Cursor? cursor,
+    required Direction dir,
+    required int limit,
+  }) => rust.messages(chat: chat, cursor: cursor, dir: dir, limit: limit);
+
+  @override
+  Future<MessagePage> messagesAround(
+    ChatRef chat,
+    MsgRef msg, {
+    required int radius,
+  }) => rust.messagesAround(chat: chat, msg: msg, radius: radius);
+
+  @override
+  Future<MsgRef?> messageAtOrAfter(ChatRef chat, int ts) =>
+      rust.messageAtOrAfter(chat: chat, ts: ts);
+
+  @override
+  Future<List<MessageDto>> messageRows(ChatRef chat, List<int> pks) =>
+      rust.messageRows(chat: chat, pks: Int64List.fromList(pks));
 
   @override
   Future<List<SettingDto>> getSettings() => rust.getSettings();

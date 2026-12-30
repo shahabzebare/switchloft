@@ -7,6 +7,7 @@ import 'core/theme/theme.dart';
 import 'core/window.dart';
 import 'features/settings/state/locale.dart';
 import 'features/settings/state/theme_mode.dart';
+import 'features/thread/state/window_focus.dart';
 import 'platform/window_activity.dart';
 
 /// The Switchloft application widget: the shell's routes in the Switchloft
@@ -22,6 +23,9 @@ class SwitchloftApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Tells the core whether the window shows, from the start (spec M3-10,
+    // R7). Listened to, so its changes rebuild nothing here.
+    ref.listen(windowFocusProvider, (_, _) {});
     return UserInputListener(
       onInput: () => ref.read(windowActivityProvider).userInput(),
       child: _app(ref),

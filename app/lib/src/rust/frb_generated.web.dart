@@ -13,7 +13,6 @@ import 'api/media.dart';
 import 'api/servers.dart';
 import 'api/sessions.dart';
 import 'api/settings.dart';
-import 'api/spike.dart';
 import 'api/thread.dart';
 import 'api/window.dart';
 
@@ -150,9 +149,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SessionStatusDto dco_decode_box_autoadd_session_status_dto(dynamic raw);
 
   @protected
-  SpikeReplyDto dco_decode_box_autoadd_spike_reply_dto(dynamic raw);
-
-  @protected
   StatusDataDto dco_decode_box_autoadd_status_data_dto(dynamic raw);
 
   @protected
@@ -266,6 +262,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PersonDto> dco_decode_list_person_dto(dynamic raw);
 
   @protected
+  Int64List dco_decode_list_prim_i_64_strict(dynamic raw);
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
@@ -285,9 +284,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SettingDto> dco_decode_list_setting_dto(dynamic raw);
-
-  @protected
-  List<SpikeMessageDto> dco_decode_list_spike_message_dto(dynamic raw);
 
   @protected
   List<StatusChangeDto> dco_decode_list_status_change_dto(dynamic raw);
@@ -390,9 +386,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  SpikeReplyDto? dco_decode_opt_box_autoadd_spike_reply_dto(dynamic raw);
-
-  @protected
   SystemDto? dco_decode_opt_box_autoadd_system_dto(dynamic raw);
 
   @protected
@@ -460,24 +453,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SettingDto dco_decode_setting_dto(dynamic raw);
-
-  @protected
-  SpikeChatInfo dco_decode_spike_chat_info(dynamic raw);
-
-  @protected
-  SpikeError dco_decode_spike_error(dynamic raw);
-
-  @protected
-  SpikeMessageDto dco_decode_spike_message_dto(dynamic raw);
-
-  @protected
-  SpikeMessageKind dco_decode_spike_message_kind(dynamic raw);
-
-  @protected
-  SpikeReplyDto dco_decode_spike_reply_dto(dynamic raw);
-
-  @protected
-  SpikeWindow dco_decode_spike_window(dynamic raw);
 
   @protected
   StatusChangeDto dco_decode_status_change_dto(dynamic raw);
@@ -658,11 +633,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  SpikeReplyDto sse_decode_box_autoadd_spike_reply_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   StatusDataDto sse_decode_box_autoadd_status_data_dto(
     SseDeserializer deserializer,
   );
@@ -782,6 +752,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PersonDto> sse_decode_list_person_dto(SseDeserializer deserializer);
 
   @protected
+  Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer);
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
@@ -803,11 +776,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SettingDto> sse_decode_list_setting_dto(SseDeserializer deserializer);
-
-  @protected
-  List<SpikeMessageDto> sse_decode_list_spike_message_dto(
-    SseDeserializer deserializer,
-  );
 
   @protected
   List<StatusChangeDto> sse_decode_list_status_change_dto(
@@ -930,11 +898,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  SpikeReplyDto? sse_decode_opt_box_autoadd_spike_reply_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   SystemDto? sse_decode_opt_box_autoadd_system_dto(
     SseDeserializer deserializer,
   );
@@ -1008,24 +971,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SettingDto sse_decode_setting_dto(SseDeserializer deserializer);
-
-  @protected
-  SpikeChatInfo sse_decode_spike_chat_info(SseDeserializer deserializer);
-
-  @protected
-  SpikeError sse_decode_spike_error(SseDeserializer deserializer);
-
-  @protected
-  SpikeMessageDto sse_decode_spike_message_dto(SseDeserializer deserializer);
-
-  @protected
-  SpikeMessageKind sse_decode_spike_message_kind(SseDeserializer deserializer);
-
-  @protected
-  SpikeReplyDto sse_decode_spike_reply_dto(SseDeserializer deserializer);
-
-  @protected
-  SpikeWindow sse_decode_spike_window(SseDeserializer deserializer);
 
   @protected
   StatusChangeDto sse_decode_status_change_dto(SseDeserializer deserializer);
@@ -1267,12 +1212,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_box_autoadd_spike_reply_dto(
-    SpikeReplyDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_box_autoadd_status_data_dto(
     StatusDataDto self,
     SseSerializer serializer,
@@ -1420,6 +1359,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_prim_i_64_strict(
+    Int64List self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
@@ -1458,12 +1403,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_setting_dto(
     List<SettingDto> self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_list_spike_message_dto(
-    List<SpikeMessageDto> self,
     SseSerializer serializer,
   );
 
@@ -1624,12 +1563,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_opt_box_autoadd_spike_reply_dto(
-    SpikeReplyDto? self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_opt_box_autoadd_system_dto(
     SystemDto? self,
     SseSerializer serializer,
@@ -1721,30 +1654,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_setting_dto(SettingDto self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_spike_chat_info(SpikeChatInfo self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_spike_error(SpikeError self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_spike_message_dto(
-    SpikeMessageDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_spike_message_kind(
-    SpikeMessageKind self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_spike_reply_dto(SpikeReplyDto self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_spike_window(SpikeWindow self, SseSerializer serializer);
 
   @protected
   void sse_encode_status_change_dto(

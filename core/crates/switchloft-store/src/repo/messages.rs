@@ -299,6 +299,17 @@ pub(crate) const AT_OR_AFTER: &str = concat!(
      ORDER BY ts ASC, ord ASC, pk ASC LIMIT 1"
 );
 
+/// The messages of the chat among the row ids in `?4`, a JSON array (spec
+/// M3-10, R10): one lookup on the row id each, kept when it is the chat's.
+/// `NOT INDEXED` keeps SQLite from scanning the whole chat on its index
+/// instead, which it otherwise picks; the row id is still looked up.
+pub(crate) const OF_CHAT: &str = concat!(
+    "SELECT ",
+    message_columns!(),
+    " FROM messages NOT INDEXED WHERE pk IN (SELECT value FROM json_each(?4)) \
+     AND server_id = ?1 AND session = ?2 AND chat_id = ?3"
+);
+
 /// Inserts the message, or updates WAHA's columns of the stored one, which
 /// keeps its row id and its place. A new row sorts [`Place::Above`]: see
 /// [`upsert_at`]. The ack never moves backwards: the stored ack is
@@ -829,6 +840,45 @@ pub fn at_or_after(
         ],
     )?;
     Ok(rows.into_iter().next())
+}
+
+/// The chat's stored messages among `pks`, oldest first by `(ts, ord, pk)`,
+/// the order a newer page reads them in, each once (spec M3-10, R10): for
+/// a thread that reads again only the messages that changed. A row id of
+/// another chat, or of no message, is left out. One query, whatever the
+/// number of row ids; the caller limits it.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
+/// error.
+pub fn of_chat(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+    pks: &[MessagePk],
+) -> Result<Vec<StoredMessage>, StoreError> {
+    if pks.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A JSON array of numbers: one statement, cached, for any count.
+    let list = pks
+        .iter()
+        .map(|pk| pk.get().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut rows = query(
+        conn,
+        OF_CHAT,
+        rusqlite::params![
+            session.server.to_string(),
+            session.name,
+            chat_id.to_string(),
+            format!("[{list}]")
+        ],
+    )?;
+    rows.sort_unstable_by_key(StoredMessage::cursor);
+    Ok(rows)
 }
 
 /// The stored messages around one, oldest first on each side (spec M3-08,
@@ -1416,6 +1466,82 @@ mod tests {
         let alone = read(6, 0);
         assert!(alone.older.is_empty() && alone.newer.is_empty());
         assert!(alone.more_older && alone.more_newer);
+    }
+
+    /// Spec M3-10, R10 (AC8): the asked messages of the chat, in the chat's
+    /// order whatever order they were asked in, each once, and equal to
+    /// what a page reads. Another chat's and another session's row ids, and
+    /// row ids of no message, are left out.
+    #[test]
+    fn of_chat_reads_the_asked_messages_of_the_chat_in_its_order() {
+        let dir = TempDir::new("msg-of-chat");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("22222222222");
+        let other = support::chat_id("33333333333");
+        insert_all(&conn, &key, &other, &[12, 13]);
+        // Two rows in second 15, and one stored below them, as a history
+        // page stores it: it sorts first in its second.
+        insert_all(&conn, &key, &chat, &[10, 15, 15, 20, 30]);
+        place(&conn, &key, &chat, "BELOW", 15, Place::Below);
+        let page = walk(&conn, &key, &chat, Direction::Newer, 100);
+        let pks: Vec<MessagePk> = page.iter().map(|row| row.pk).collect();
+        let others: Vec<MessagePk> = walk(&conn, &key, &other, Direction::Newer, 100)
+            .iter()
+            .map(|row| row.pk)
+            .collect();
+        let read = ReadConn::new(&conn);
+
+        let mut asked = vec![pks[4], pks[1], pks[2], others[0], pks[1]];
+        asked.push(MessagePk::new(9_999));
+        asked.push(pks[3]);
+        let rows = of_chat(&read, &key, &chat, &asked).expect("reads");
+        let expected = vec![
+            page[1].clone(),
+            page[2].clone(),
+            page[3].clone(),
+            page[4].clone(),
+        ];
+        assert_eq!(rows, expected);
+        assert_eq!(page[1].message.id.bare(), "BELOW", "sorts first in 15");
+
+        let all = of_chat(&read, &key, &chat, &pks).expect("reads");
+        assert_eq!(all, page);
+        assert_eq!(of_chat(&read, &key, &chat, &[]).expect("reads"), []);
+        let elsewhere = support::session_key(key.server, "work");
+        let none = of_chat(&read, &elsewhere, &chat, &pks).expect("reads");
+        assert_eq!(none, []);
+    }
+
+    /// Spec M3-10, R10 (review L3): the same chat on another server is
+    /// another chat: its rows are left out, whichever session is asked.
+    #[test]
+    fn of_chat_leaves_out_another_servers_rows() {
+        use crate::repo::{servers, sessions};
+
+        let dir = TempDir::new("msg-of-chat-server");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        servers::insert(&WriteConn::new(&conn), &support::server(2)).expect("adds");
+        let other = support::session_key(support::server_id(2), "default");
+        sessions::upsert(&WriteConn::new(&conn), &support::session(other.clone())).expect("adds");
+        let chat = support::chat_id("22222222222");
+        insert_all(&conn, &key, &chat, &[10, 20]);
+        insert_all(&conn, &other, &chat, &[30, 40]);
+        let mine: Vec<MessagePk> = walk(&conn, &key, &chat, Direction::Newer, 10)
+            .iter()
+            .map(|row| row.pk)
+            .collect();
+        let theirs: Vec<MessagePk> = walk(&conn, &other, &chat, Direction::Newer, 10)
+            .iter()
+            .map(|row| row.pk)
+            .collect();
+        let asked: Vec<MessagePk> = mine.iter().chain(&theirs).copied().collect();
+        let read = ReadConn::new(&conn);
+        let rows = of_chat(&read, &key, &chat, &asked).expect("reads");
+        assert_eq!(rows.iter().map(|row| row.pk).collect::<Vec<_>>(), mine);
+        let rows = of_chat(&read, &other, &chat, &asked).expect("reads");
+        assert_eq!(rows.iter().map(|row| row.pk).collect::<Vec<_>>(), theirs);
     }
 
     fn full_message(key: &SessionKey) -> Message {
@@ -2023,6 +2149,15 @@ mod tests {
             ),
             // Spec M3-08, R5: the jump to a date seeks to it.
             (AT_OR_AFTER, format!("{CHAT} AND ts>?)")),
+            // Spec M3-10, R10: each asked row id is one lookup on the
+            // primary key, and nothing sorts in SQLite.
+            (
+                OF_CHAT,
+                "SEARCH messages USING INTEGER PRIMARY KEY (rowid=?)\n\
+                 LIST SUBQUERY 1\n\
+                 SCAN json_each VIRTUAL TABLE INDEX 1:"
+                    .to_owned(),
+            ),
             (
                 OLDER_THAN,
                 format!(
