@@ -134,7 +134,9 @@ impl Stream {
         seen
     }
 
-    /// The first event that `pick` picks. The rest of its batch is gone.
+    /// The first event that `pick` picks, in batch order (which isn't the
+    /// order things happened: see [`Self::until`]). Its whole batch is read,
+    /// so the next read starts at the batch after it.
     async fn first(&mut self, what: &str, pick: impl Fn(&UiEvent) -> bool) -> UiEvent {
         let told = self.until(what, &pick).await;
         told.into_iter()
@@ -517,7 +519,7 @@ async fn an_add_that_fails_says_why_and_stores_nothing() {
             assert!(!error.message.contains(hidden), "{error:?}");
         }
         let told = stream
-            .until("the failed step", |event| {
+            .first("the failed step", |event| {
                 matches!(
                     event,
                     UiEvent::ProbeProgress {
@@ -532,7 +534,7 @@ async fn an_add_that_fails_says_why_and_stores_nothing() {
             step,
             state: ProbeStateDto::Failed,
         };
-        assert_eq!(told.last(), Some(&failed));
+        assert_eq!(told, failed);
     }
     assert_eq!(core.list_servers().await, Ok(Vec::new()));
 }
@@ -1030,7 +1032,8 @@ async fn a_deleted_session_has_no_detail_and_goes_once() {
     let is_gone =
         |event: &UiEvent| matches!(event, UiEvent::SessionRemoved(gone) if *gone == session);
     let told = stream.until("the removal", is_gone).await;
-    // Whatever comes later in the same batch is there too.
+    // `told` has the rest of the removal's batch; `later`, the batches that
+    // came after it by now.
     let later = std::iter::from_fn(|| stream.0.try_recv().ok()).flat_map(|batch| batch.events);
     let removals = told
         .iter()
