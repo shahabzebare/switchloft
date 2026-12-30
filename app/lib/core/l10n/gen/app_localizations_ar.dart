@@ -457,13 +457,6 @@ class AppLocalizationsAr extends AppLocalizations {
   String get previewUnknown => 'رسالة غير مدعومة';
 
   @override
-  String get threadComingTitle => 'الرسائل قادمة لاحقًا';
-
-  @override
-  String get threadComingMessage =>
-      'ستظهر رسائل هذه المحادثة هنا في إصدار لاحق من Switchloft.';
-
-  @override
   String get inboxShowDetails => 'إظهار التفاصيل';
 
   @override
@@ -490,6 +483,62 @@ class AppLocalizationsAr extends AppLocalizations {
       two: 'رسالتان غير مقروءتين',
       one: 'رسالة واحدة غير مقروءة',
       zero: 'لا رسائل غير مقروءة',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get threadMessagesLabel => 'الرسائل';
+
+  @override
+  String get threadLoadFailed => 'تعذّر تحميل الرسائل.';
+
+  @override
+  String get threadRetry => 'إعادة المحاولة';
+
+  @override
+  String get threadEmpty => 'لا رسائل بعد';
+
+  @override
+  String get threadToday => 'اليوم';
+
+  @override
+  String get threadYesterday => 'أمس';
+
+  @override
+  String get threadMedia => 'وسائط';
+
+  @override
+  String get threadJumpToDate => 'الانتقال إلى تاريخ';
+
+  @override
+  String get threadJumping => 'جارٍ البحث عن الرسائل';
+
+  @override
+  String threadNoMessagesFrom(String date) {
+    return 'لا رسائل من $date أو بعده';
+  }
+
+  @override
+  String get threadNotCached => 'هذه الرسالة غير محفوظة على هذا الجهاز';
+
+  @override
+  String get threadJumpFailed => 'تعذّر عرض هذه الرسائل';
+
+  @override
+  String get threadScrollToBottom => 'الانتقال إلى أحدث رسالة';
+
+  @override
+  String threadNewMessages(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count رسالة جديدة',
+      many: '$count رسالة جديدة',
+      few: '$count رسائل جديدة',
+      two: 'رسالتان جديدتان',
+      one: 'رسالة جديدة واحدة',
+      zero: 'لا رسائل جديدة',
     );
     return '$_temp0';
   }

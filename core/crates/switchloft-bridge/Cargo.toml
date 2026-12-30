@@ -26,16 +26,14 @@ switchloft-core.workspace = true
 flutter_rust_bridge.workspace = true
 # `macros`: select! over the core's events, Dart's calls and the timer.
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
-# Settings cross the bridge as JSON text (spec M1-16). Also the spike code.
+# Settings cross the bridge as JSON text (spec M1-16).
 serde_json.workspace = true
 # When there can't be a log.
 tracing.workspace = true
-# Spike code only (P0-10, #11): reads the fixture chat; #73 removes these uses.
-# The DTO tests use serde too.
-serde.workspace = true
-image.workspace = true
 
 [dev-dependencies]
+# The DTO tests serialize what goes to Dart (`cfg_attr(test, …)` in dto.rs).
+serde.workspace = true
 # Keys in memory: no test touches the OS keychain.
 switchloft-core = { workspace = true, features = ["test-util"] }
 # The whole bridge against a server (spec M1-16). A dev-only edge: see

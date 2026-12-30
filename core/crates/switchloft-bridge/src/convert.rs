@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::{HashMap, HashSet};
+
 use switchloft_core::caps::{Action, Capability, Reason};
 use switchloft_core::events::{self as core, Server, ServerView, SessionView};
 use switchloft_core::inbox::{
@@ -347,7 +349,8 @@ pub(crate) fn message_page(page: inbox::MessagePage, chat: &core::ChatRef) -> Me
     }
 }
 
-fn message(view: MessageView) -> MessageDto {
+/// The DTO of a message, as [`message_page`] has it.
+pub(crate) fn message(view: MessageView) -> MessageDto {
     let MessageView {
         pk,
         id,
@@ -547,16 +550,18 @@ pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
         // Only where each chat goes: Dart reads the rows it shows with
         // `chat_rows`, whose name, colour and preview need the store.
         core::UiEvent::ChatsUpsert { chats } => return chat_changes(chats),
-        // Dart reads messages with `messages` (#71), whose DTOs need the
-        // store: a message's sender and quote. Their events come with the
-        // thread that keeps its list up to date (#73), and so do a message's
-        // patches (spec M3-05). Until then nothing is lost: everything is
-        // stored.
-        core::UiEvent::MessagesUpsert { .. } | core::UiEvent::MessagePatch { .. } => {
-            return Vec::new();
-        }
-        // The sync progress UI brings its DTO (#73), also for a jump's
-        // progress in a chat (#71).
+        // Only which messages changed (spec M3-10, R10): Dart reads the ones
+        // it shows with `message_rows`, whose DTOs need the store, such as a
+        // message's sender and quote. A patch's reactions are read the same
+        // way.
+        core::UiEvent::MessagesUpsert { messages } => return message_changes(messages),
+        core::UiEvent::MessagePatch {
+            message,
+            reactions: _,
+        } => return message_changes(vec![message]),
+        // The sync progress UI brings its DTO, also for a jump's progress in
+        // a chat (#71). Until then the thread shows a jump's progress
+        // without a count (spec M3-10, R4).
         core::UiEvent::SyncProgress { .. } => return Vec::new(),
         core::UiEvent::ServerChanged { server } => UiEvent::ServerChanged(self::server(server)),
         core::UiEvent::SessionUpsert { session } => UiEvent::SessionUpsert(self::session(session)),
@@ -572,10 +577,9 @@ pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
             status_at,
         },
         core::UiEvent::SessionRemoved { session } => UiEvent::SessionRemoved(session_ref(session)),
-        core::UiEvent::ChatRemoved { chat, merged_into } => UiEvent::ChatRemoved {
-            chat: chat_ref_dto(chat),
-            merged_into: merged_into.map(chat_ref_dto),
-        },
+        core::UiEvent::ChatRemoved { chat, merged_into } => {
+            return chat_removed(chat, merged_into);
+        }
         core::UiEvent::MediaReady {
             msg,
             variant,
@@ -608,6 +612,87 @@ fn chat_changes(chats: Vec<core::StoredChat>) -> Vec<UiEvent> {
             pk: stored.pk.get(),
         })
         .collect()
+}
+
+/// The most message row ids one `MessagesChanged` tells. Past it, its list
+/// is empty: Dart reads again what it shows.
+pub(crate) const MAX_TOLD_MESSAGES: usize = 500;
+
+/// The row ids a `MessagesChanged` tells of `pks`: each once, in the order
+/// they first come; none, meaning "every message", past
+/// [`MAX_TOLD_MESSAGES`].
+pub(crate) fn told_messages(pks: Vec<i64>) -> Vec<i64> {
+    let mut seen = HashSet::with_capacity(pks.len());
+    let mut told = Vec::with_capacity(pks.len().min(MAX_TOLD_MESSAGES));
+    for pk in pks {
+        if seen.insert(pk) {
+            if told.len() == MAX_TOLD_MESSAGES {
+                return Vec::new();
+            }
+            told.push(pk);
+        }
+    }
+    told
+}
+
+/// One `MessagesChanged` for each chat of `messages` that the inbox can
+/// list, in the order each chat first comes, with its messages' row ids in
+/// theirs, each once. Past
+/// [`MAX_TOLD_MESSAGES`] row ids a
+/// chat's list is empty: Dart reads again what it shows. Nothing of the
+/// messages themselves goes with it.
+fn message_changes(messages: Vec<core::StoredMessage>) -> Vec<UiEvent> {
+    let mut chats: Vec<(core::ChatRef, Vec<i64>)> = Vec::new();
+    let mut places: HashMap<core::ChatRef, usize> = HashMap::new();
+    for stored in messages {
+        let core::StoredMessage { pk, message, .. } = stored;
+        if !inbox::listed_in_inbox(&message.chat_id) {
+            continue;
+        }
+        let chat = core::ChatRef {
+            session: message.session,
+            chat_id: message.chat_id,
+        };
+        // Only a chat's first message clones its id.
+        let place = match places.get(&chat) {
+            Some(&place) => place,
+            None => {
+                places.insert(chat.clone(), chats.len());
+                chats.push((chat, Vec::new()));
+                chats.len() - 1
+            }
+        };
+        if let Some((_, pks)) = chats.get_mut(place) {
+            pks.push(pk.get());
+        }
+    }
+    chats
+        .into_iter()
+        .map(|(chat, pks)| UiEvent::MessagesChanged {
+            chat: chat_ref_dto(chat),
+            pks: told_messages(pks),
+        })
+        .collect()
+}
+
+/// A chat that is gone, and, when it was merged into another, that the
+/// survivor's messages changed, all of them: the merge moved the old chat's
+/// messages into it (and kept one of each duplicate) without an event of
+/// its own (spec M3-10, R10). A view of the survivor reads again what it
+/// shows.
+fn chat_removed(chat: core::ChatRef, merged_into: Option<core::ChatRef>) -> Vec<UiEvent> {
+    let survivor = merged_into
+        .as_ref()
+        .filter(|into| inbox::listed_in_inbox(&into.chat_id))
+        .map(|into| UiEvent::MessagesChanged {
+            chat: chat_ref_dto(into.clone()),
+            pks: Vec::new(),
+        });
+    let removed = UiEvent::ChatRemoved {
+        chat: chat_ref_dto(chat),
+        merged_into: merged_into.map(chat_ref_dto),
+    };
+    std::iter::once(removed).chain(survivor).collect()
 }
 
 /// How far the `add_server` call with this id got.

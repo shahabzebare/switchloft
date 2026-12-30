@@ -1242,14 +1242,20 @@ pub struct UiEventBatch {
     /// it reads after the removal, until a `SessionUpsert` of that session
     /// comes: the store can still list them, as a session that the server's
     /// list leaves out keeps its chats in case it comes back.
+    ///
+    /// A chat's `MessagesChanged` is a thing of its own too (spec M3-10,
+    /// R10): it keeps the place where the chat's messages first changed, so
+    /// it can come before or after its chat's `ChatChanged` or
+    /// `ChatRemoved`, or its session's `SessionRemoved`, in the same batch.
     pub events: Vec<UiEvent>,
 }
 
 /// One change. Most events have everything there is to know about their
 /// thing, so the last one is enough. A `ChatChanged` says only which chat
 /// changed and where it goes: read its row with `chat_rows`. A
-/// `SessionRemoved` or a `ChatRemoved` counts even when a newer event of its
-/// thing comes: see [`UiEventBatch::events`].
+/// `MessagesChanged` says only which messages of a chat changed: read them
+/// with `message_rows`. A `SessionRemoved` or a `ChatRemoved` counts even
+/// when a newer event of its thing comes: see [`UiEventBatch::events`].
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub enum UiEvent {
@@ -1308,6 +1314,29 @@ pub enum UiEvent {
         last_ts: i64,
         /// Like [`ChatRowDto::pk`]: with `last_ts`, where it goes.
         pk: i64,
+    },
+    /// These messages of this chat are new, or changed: their text, ticks,
+    /// deletion, reactions or media (spec M3-10, R10). Only for chats the
+    /// inbox can list: never a status update or a channel post.
+    ///
+    /// A view reads them with `message_rows`, at most 200 a call, so up to
+    /// 500 told row ids take up to three calls. It reads the ones it shows,
+    /// and also the ones it doesn't know: a new message, or one stored inside
+    /// the range it shows, as by a gap-fill or a merge.
+    ///
+    /// A batch has one of these per chat, with every message that changed
+    /// in it once, in the order they first changed, up to 500. Past that,
+    /// `pks` is empty, which means "too many to tell": page the range the
+    /// view shows again from its cursors, as rows can be new inside it, not
+    /// only read again the ones it knows, and look for newer ones. A chat
+    /// that another chat was merged into gets an empty list too: the merge
+    /// moved the other chat's messages into it.
+    MessagesChanged {
+        /// The chat, as the inbox names it.
+        chat: ChatRef,
+        /// The messages' row ids, like [`MessageDto::pk`]. Empty means
+        /// "too many to tell".
+        pks: Vec<i64>,
     },
     /// This chat is gone (spec M3-09, R11). A chat that comes back in the
     /// same batch comes after its removal, as a [`UiEvent::ChatChanged`].

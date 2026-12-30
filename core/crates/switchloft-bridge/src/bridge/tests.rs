@@ -1203,6 +1203,98 @@ async fn synced_chats_are_told_and_chat_rows_reads_them() {
     }
 }
 
+/// Spec M3-10, AC8 (R10): the messages the first sync stores reach Dart as
+/// `MessagesChanged` of their chat, and `message_rows` reads them: the
+/// same DTOs as `messages`, in the chat's order, whatever order they are
+/// asked in. The sync goes on meanwhile, so the rows are compared with a
+/// page that two reads around them agree on.
+#[tokio::test]
+async fn synced_messages_are_told_and_message_rows_reads_them() {
+    use waha_mock::seed::ENGLISH_CHAT;
+
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let chat = ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: ENGLISH_CHAT.to_owned(),
+    };
+    let of_chat = |event: &UiEvent| match event {
+        UiEvent::MessagesChanged { chat: told, pks } => *told == chat && !pks.is_empty(),
+        _ => false,
+    };
+    let told = stream.until("the chat's messages", of_chat).await;
+    let mut pks: Vec<i64> = told
+        .iter()
+        .filter_map(|event| match event {
+            UiEvent::MessagesChanged { chat: told, pks } if *told == chat => Some(pks.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    pks.reverse();
+
+    let (page, rows) = within("a thread that holds still", async {
+        loop {
+            let before = core.messages(chat.clone(), None, Direction::Older, 100);
+            let before = before.await.expect("a page");
+            let rows = core.message_rows(chat.clone(), pks.clone()).await;
+            let rows = rows.expect("rows");
+            let after = core.messages(chat.clone(), None, Direction::Older, 100);
+            if before == after.await.expect("a page") {
+                return (before, rows);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let expected: Vec<MessageDto> = page
+        .items
+        .iter()
+        .filter(|item| pks.contains(&item.pk))
+        .cloned()
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(rows, expected);
+}
+
+/// Spec M3-10, R10: `message_rows` refuses more than 200 row ids before it
+/// reads anything, even the chat; a chat that isn't one is `InvalidInput`.
+/// No row ids, and row ids of no message, give no rows.
+#[tokio::test]
+async fn message_rows_counts_first() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, _stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let chat = |chat_id: &str| ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: chat_id.to_owned(),
+    };
+    let many: Vec<i64> = (1..=201).collect();
+    let error = core
+        .message_rows(chat("not a chat"), many)
+        .await
+        .expect_err("too many");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(error.message.contains("200"), "{error:?}");
+    let error = core
+        .message_rows(chat("not a chat"), vec![1])
+        .await
+        .expect_err("not a chat");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    let at_most: Vec<i64> = (1_000_001..=1_000_200).collect();
+    let rows = core.message_rows(chat("15550009999@c.us"), at_most).await;
+    assert_eq!(rows.expect("no such messages"), Vec::new());
+    let rows = core
+        .message_rows(chat("15550009999@c.us"), Vec::new())
+        .await;
+    assert_eq!(rows.expect("none asked"), Vec::new());
+}
+
 /// Spec M3-09, R11: `chat_rows` ignores the query's cursor, even one that
 /// isn't one, and refuses more than 200 chats before it reads any of them.
 /// A chat that isn't one is `InvalidInput`.

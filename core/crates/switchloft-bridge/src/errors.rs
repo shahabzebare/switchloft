@@ -156,7 +156,7 @@ impl From<InboxError> for BridgeError {
         let code = match error {
             InboxError::NotCached => ErrorCode::NotCached,
             InboxError::Cancelled => ErrorCode::Cancelled,
-            InboxError::TooManyChats => ErrorCode::InvalidInput,
+            InboxError::TooManyChats | InboxError::TooManyMessages => ErrorCode::InvalidInput,
             InboxError::Store(error) => return error.into(),
             InboxError::Sync(error) => return error.into(),
             InboxError::Remote(error) => return error.into(),
