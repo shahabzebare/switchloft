@@ -3755,7 +3755,7 @@ extension UiEventPatterns on UiEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( UiEvent_ServerChanged value)?  serverChanged,TResult Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult Function( UiEvent_SessionStatus value)?  sessionStatus,TResult Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult Function( UiEvent_ProbeProgress value)?  probeProgress,TResult Function( UiEvent_MediaReady value)?  mediaReady,TResult Function( UiEvent_ChatChanged value)?  chatChanged,TResult Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult Function( UiEvent_Error value)?  error,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( UiEvent_ServerChanged value)?  serverChanged,TResult Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult Function( UiEvent_SessionStatus value)?  sessionStatus,TResult Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult Function( UiEvent_ProbeProgress value)?  probeProgress,TResult Function( UiEvent_MediaReady value)?  mediaReady,TResult Function( UiEvent_ChatChanged value)?  chatChanged,TResult Function( UiEvent_MessagesChanged value)?  messagesChanged,TResult Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult Function( UiEvent_Error value)?  error,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
@@ -3765,7 +3765,8 @@ return sessionStatus(_that);case UiEvent_SessionRemoved() when sessionRemoved !=
 return sessionRemoved(_that);case UiEvent_ProbeProgress() when probeProgress != null:
 return probeProgress(_that);case UiEvent_MediaReady() when mediaReady != null:
 return mediaReady(_that);case UiEvent_ChatChanged() when chatChanged != null:
-return chatChanged(_that);case UiEvent_ChatRemoved() when chatRemoved != null:
+return chatChanged(_that);case UiEvent_MessagesChanged() when messagesChanged != null:
+return messagesChanged(_that);case UiEvent_ChatRemoved() when chatRemoved != null:
 return chatRemoved(_that);case UiEvent_Error() when error != null:
 return error(_that);case _:
   return orElse();
@@ -3785,7 +3786,7 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( UiEvent_ServerChanged value)  serverChanged,required TResult Function( UiEvent_SessionUpsert value)  sessionUpsert,required TResult Function( UiEvent_SessionStatus value)  sessionStatus,required TResult Function( UiEvent_SessionRemoved value)  sessionRemoved,required TResult Function( UiEvent_ProbeProgress value)  probeProgress,required TResult Function( UiEvent_MediaReady value)  mediaReady,required TResult Function( UiEvent_ChatChanged value)  chatChanged,required TResult Function( UiEvent_ChatRemoved value)  chatRemoved,required TResult Function( UiEvent_Error value)  error,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( UiEvent_ServerChanged value)  serverChanged,required TResult Function( UiEvent_SessionUpsert value)  sessionUpsert,required TResult Function( UiEvent_SessionStatus value)  sessionStatus,required TResult Function( UiEvent_SessionRemoved value)  sessionRemoved,required TResult Function( UiEvent_ProbeProgress value)  probeProgress,required TResult Function( UiEvent_MediaReady value)  mediaReady,required TResult Function( UiEvent_ChatChanged value)  chatChanged,required TResult Function( UiEvent_MessagesChanged value)  messagesChanged,required TResult Function( UiEvent_ChatRemoved value)  chatRemoved,required TResult Function( UiEvent_Error value)  error,}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged():
@@ -3795,7 +3796,8 @@ return sessionStatus(_that);case UiEvent_SessionRemoved():
 return sessionRemoved(_that);case UiEvent_ProbeProgress():
 return probeProgress(_that);case UiEvent_MediaReady():
 return mediaReady(_that);case UiEvent_ChatChanged():
-return chatChanged(_that);case UiEvent_ChatRemoved():
+return chatChanged(_that);case UiEvent_MessagesChanged():
+return messagesChanged(_that);case UiEvent_ChatRemoved():
 return chatRemoved(_that);case UiEvent_Error():
 return error(_that);}
 }
@@ -3811,7 +3813,7 @@ return error(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( UiEvent_ServerChanged value)?  serverChanged,TResult? Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult? Function( UiEvent_SessionStatus value)?  sessionStatus,TResult? Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult? Function( UiEvent_ProbeProgress value)?  probeProgress,TResult? Function( UiEvent_MediaReady value)?  mediaReady,TResult? Function( UiEvent_ChatChanged value)?  chatChanged,TResult? Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult? Function( UiEvent_Error value)?  error,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( UiEvent_ServerChanged value)?  serverChanged,TResult? Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult? Function( UiEvent_SessionStatus value)?  sessionStatus,TResult? Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult? Function( UiEvent_ProbeProgress value)?  probeProgress,TResult? Function( UiEvent_MediaReady value)?  mediaReady,TResult? Function( UiEvent_ChatChanged value)?  chatChanged,TResult? Function( UiEvent_MessagesChanged value)?  messagesChanged,TResult? Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult? Function( UiEvent_Error value)?  error,}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
@@ -3821,7 +3823,8 @@ return sessionStatus(_that);case UiEvent_SessionRemoved() when sessionRemoved !=
 return sessionRemoved(_that);case UiEvent_ProbeProgress() when probeProgress != null:
 return probeProgress(_that);case UiEvent_MediaReady() when mediaReady != null:
 return mediaReady(_that);case UiEvent_ChatChanged() when chatChanged != null:
-return chatChanged(_that);case UiEvent_ChatRemoved() when chatRemoved != null:
+return chatChanged(_that);case UiEvent_MessagesChanged() when messagesChanged != null:
+return messagesChanged(_that);case UiEvent_ChatRemoved() when chatRemoved != null:
 return chatRemoved(_that);case UiEvent_Error() when error != null:
 return error(_that);case _:
   return null;
@@ -3840,7 +3843,7 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ServerDto field0)?  serverChanged,TResult Function( SessionDto field0)?  sessionUpsert,TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult Function( SessionRef field0)?  sessionRemoved,TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult Function( BridgeError field0)?  error,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ServerDto field0)?  serverChanged,TResult Function( SessionDto field0)?  sessionUpsert,TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult Function( SessionRef field0)?  sessionRemoved,TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult Function( ChatRef chat,  Int64List pks)?  messagesChanged,TResult Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult Function( BridgeError field0)?  error,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
 return serverChanged(_that.field0);case UiEvent_SessionUpsert() when sessionUpsert != null:
@@ -3849,7 +3852,8 @@ return sessionStatus(_that.session,_that.status,_that.statusData,_that.statusAt)
 return sessionRemoved(_that.field0);case UiEvent_ProbeProgress() when probeProgress != null:
 return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaReady() when mediaReady != null:
 return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_ChatChanged() when chatChanged != null:
-return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_ChatRemoved() when chatRemoved != null:
+return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_MessagesChanged() when messagesChanged != null:
+return messagesChanged(_that.chat,_that.pks);case UiEvent_ChatRemoved() when chatRemoved != null:
 return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_Error() when error != null:
 return error(_that.field0);case _:
   return orElse();
@@ -3869,7 +3873,7 @@ return error(_that.field0);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ServerDto field0)  serverChanged,required TResult Function( SessionDto field0)  sessionUpsert,required TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)  sessionStatus,required TResult Function( SessionRef field0)  sessionRemoved,required TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)  probeProgress,required TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)  mediaReady,required TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)  chatChanged,required TResult Function( ChatRef chat,  ChatRef? mergedInto)  chatRemoved,required TResult Function( BridgeError field0)  error,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ServerDto field0)  serverChanged,required TResult Function( SessionDto field0)  sessionUpsert,required TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)  sessionStatus,required TResult Function( SessionRef field0)  sessionRemoved,required TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)  probeProgress,required TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)  mediaReady,required TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)  chatChanged,required TResult Function( ChatRef chat,  Int64List pks)  messagesChanged,required TResult Function( ChatRef chat,  ChatRef? mergedInto)  chatRemoved,required TResult Function( BridgeError field0)  error,}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged():
 return serverChanged(_that.field0);case UiEvent_SessionUpsert():
@@ -3878,7 +3882,8 @@ return sessionStatus(_that.session,_that.status,_that.statusData,_that.statusAt)
 return sessionRemoved(_that.field0);case UiEvent_ProbeProgress():
 return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaReady():
 return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_ChatChanged():
-return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_ChatRemoved():
+return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_MessagesChanged():
+return messagesChanged(_that.chat,_that.pks);case UiEvent_ChatRemoved():
 return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_Error():
 return error(_that.field0);}
 }
@@ -3894,7 +3899,7 @@ return error(_that.field0);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ServerDto field0)?  serverChanged,TResult? Function( SessionDto field0)?  sessionUpsert,TResult? Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult? Function( SessionRef field0)?  sessionRemoved,TResult? Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult? Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult? Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult? Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult? Function( BridgeError field0)?  error,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ServerDto field0)?  serverChanged,TResult? Function( SessionDto field0)?  sessionUpsert,TResult? Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult? Function( SessionRef field0)?  sessionRemoved,TResult? Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult? Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult? Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult? Function( ChatRef chat,  Int64List pks)?  messagesChanged,TResult? Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult? Function( BridgeError field0)?  error,}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
 return serverChanged(_that.field0);case UiEvent_SessionUpsert() when sessionUpsert != null:
@@ -3903,7 +3908,8 @@ return sessionStatus(_that.session,_that.status,_that.statusData,_that.statusAt)
 return sessionRemoved(_that.field0);case UiEvent_ProbeProgress() when probeProgress != null:
 return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaReady() when mediaReady != null:
 return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_ChatChanged() when chatChanged != null:
-return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_ChatRemoved() when chatRemoved != null:
+return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_MessagesChanged() when messagesChanged != null:
+return messagesChanged(_that.chat,_that.pks);case UiEvent_ChatRemoved() when chatRemoved != null:
 return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_Error() when error != null:
 return error(_that.field0);case _:
   return null;
@@ -4438,6 +4444,79 @@ chat: null == chat ? _self.chat : chat // ignore: cast_nullable_to_non_nullable
 as ChatRef,lastTs: null == lastTs ? _self.lastTs : lastTs // ignore: cast_nullable_to_non_nullable
 as PlatformInt64,pk: null == pk ? _self.pk : pk // ignore: cast_nullable_to_non_nullable
 as PlatformInt64,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class UiEvent_MessagesChanged extends UiEvent {
+  const UiEvent_MessagesChanged({required this.chat, required this.pks}): super._();
+  
+
+/// The chat, as the inbox names it.
+ final  ChatRef chat;
+/// The messages' row ids, like [`MessageDto::pk`]. Empty means
+/// "too many to tell".
+ final  Int64List pks;
+
+/// Create a copy of UiEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$UiEvent_MessagesChangedCopyWith<UiEvent_MessagesChanged> get copyWith => _$UiEvent_MessagesChangedCopyWithImpl<UiEvent_MessagesChanged>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is UiEvent_MessagesChanged&&(identical(other.chat, chat) || other.chat == chat)&&const DeepCollectionEquality().equals(other.pks, pks));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,chat,const DeepCollectionEquality().hash(pks));
+}
+
+@override
+String toString() {
+    return 'UiEvent.messagesChanged(chat: $chat, pks: $pks)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $UiEvent_MessagesChangedCopyWith<$Res> implements $UiEventCopyWith<$Res> {
+  factory $UiEvent_MessagesChangedCopyWith(UiEvent_MessagesChanged value, $Res Function(UiEvent_MessagesChanged) _then) = _$UiEvent_MessagesChangedCopyWithImpl;
+@useResult
+$Res call({
+ ChatRef chat, Int64List pks
+});
+
+
+
+
+}
+/// @nodoc
+class _$UiEvent_MessagesChangedCopyWithImpl<$Res>
+    implements $UiEvent_MessagesChangedCopyWith<$Res> {
+  _$UiEvent_MessagesChangedCopyWithImpl(this._self, this._then);
+
+  final UiEvent_MessagesChanged _self;
+  final $Res Function(UiEvent_MessagesChanged) _then;
+
+/// Create a copy of UiEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? chat = null,Object? pks = null,}) {
+  return _then(UiEvent_MessagesChanged(
+chat: null == chat ? _self.chat : chat // ignore: cast_nullable_to_non_nullable
+as ChatRef,pks: null == pks ? _self.pks : pks // ignore: cast_nullable_to_non_nullable
+as Int64List,
   ));
 }
 

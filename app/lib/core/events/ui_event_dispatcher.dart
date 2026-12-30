@@ -32,6 +32,10 @@ enum UiEventType {
   /// type.
   chat,
 
+  /// [UiEvent_MessagesChanged], by [ChatRef] (spec M3-10, R10): which of a
+  /// chat's messages changed. The thread of that chat listens.
+  messages,
+
   /// [UiEvent_Error]. Errors have no id.
   error,
 }
@@ -68,6 +72,10 @@ final class UiEventKey {
     UiEvent_MediaReady(:final msg) => UiEventKey(UiEventType.media, msg),
     UiEvent_ChatChanged(:final chat) ||
     UiEvent_ChatRemoved(:final chat) => UiEventKey(UiEventType.chat, chat),
+    UiEvent_MessagesChanged(:final chat) => UiEventKey(
+      UiEventType.messages,
+      chat,
+    ),
     UiEvent_Error() => const UiEventKey(UiEventType.error),
   };
 
@@ -75,8 +83,8 @@ final class UiEventKey {
   final UiEventType type;
 
   /// The thing they are about: a server id ([String]), a [SessionRef], a
-  /// request id ([String]), a [MsgRef] or a [ChatRef]. Null for all of
-  /// them.
+  /// request id ([String]), a [MsgRef] or a [ChatRef] (of a chat or of its
+  /// messages). Null for all of them.
   final Object? id;
 
   @override

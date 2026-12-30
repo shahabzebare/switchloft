@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show Int64List;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
 import 'package:switchloft/core/bridge/fake_core_api.dart';
@@ -153,6 +154,30 @@ void main() {
     push([chatChanged, otherChanged, officeUp, chatRemoved]);
     expect(one, [chatChanged, chatRemoved]);
     expect(every, [chatChanged, otherChanged, chatRemoved]);
+  });
+
+  test("a thread's handler gets its chat's changed messages, and not the "
+      "chat's row changes (spec M3-10, R8, R10)", () {
+    final messages = UiEvent.messagesChanged(
+      chat: _chat,
+      pks: Int64List.fromList([7, 8]),
+    );
+    final others = UiEvent.messagesChanged(
+      chat: _phone,
+      pks: Int64List.fromList([9]),
+    );
+    final thread = <UiEvent>[];
+    final rows = <UiEvent>[];
+    dispatcher
+      ..listen(const UiEventKey(UiEventType.messages, _chat), thread.add)
+      ..listen(const UiEventKey(UiEventType.chat, _chat), rows.add);
+    expect(
+      UiEventKey.of(messages),
+      const UiEventKey(UiEventType.messages, _chat),
+    );
+    push([messages, chatChanged, others, chatRemoved]);
+    expect(thread, [messages]);
+    expect(rows, [chatChanged, chatRemoved]);
   });
 
   test('a session handler gets only its own session (AC4)', () {

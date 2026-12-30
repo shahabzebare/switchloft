@@ -19,6 +19,10 @@ class RecordingApi implements RustLibApi {
     #crateApiSessionsListSessions: Future.value([fakeSession()]),
     #crateApiCapsCapabilities: Future.value(const CapsDto(capabilities: [])),
     #crateApiSettingsGetSettings: Future.value(<SettingDto>[]),
+    #crateApiThreadMessages: Future.value(const MessagePage(items: [])),
+    #crateApiThreadMessagesAround: Future.value(const MessagePage(items: [])),
+    #crateApiThreadMessageAtOrAfter: Future<MsgRef?>.value(),
+    #crateApiThreadMessageRows: Future.value(<MessageDto>[]),
   };
 
   @override
@@ -84,5 +88,42 @@ void main() {
       isEmpty,
       {#key: 'language', #valueJson: '"ar"'},
     ]);
+  });
+
+  test("the thread's calls reach their functions, the row ids as the "
+      "bridge's list of 64-bit ints (spec M3-10)", () async {
+    final api = RecordingApi();
+    RustLib.initMock(api: api);
+    addTearDown(RustLib.dispose);
+    const CoreApi core = RustCoreApi();
+    const chat = ChatRef(serverId: 'a', session: 'b', chatId: 'c@c.us');
+    const cursor = Cursor(value: 'm3:x');
+    const msg = MsgRef(serverId: 'a', session: 'b', msgId: 'false_c@c.us_X');
+
+    await core.messages(chat, cursor: cursor, dir: Direction.newer, limit: 50);
+    await core.messagesAround(chat, msg, radius: 25);
+    await core.messageAtOrAfter(chat, 1767139200);
+    await core.messageRows(chat, [3, 1]);
+
+    expect(api.calls.map((call) => call.$1), [
+      #crateApiThreadMessages,
+      #crateApiThreadMessagesAround,
+      #crateApiThreadMessageAtOrAfter,
+      #crateApiThreadMessageRows,
+    ]);
+    expect(api.calls[0].$2, {
+      #chat: chat,
+      #cursor: cursor,
+      #dir: Direction.newer,
+      #limit: 50,
+    });
+    expect(api.calls[1].$2, {#chat: chat, #msg: msg, #radius: 25});
+    expect(api.calls[2].$2, {#chat: chat, #ts: 1767139200});
+    final rows = api.calls[3].$2;
+    expect(rows[#chat], chat);
+    expect(
+      [for (final pk in rows[#pks]! as List) (pk as BigInt).toInt()],
+      [3, 1],
+    );
   });
 }

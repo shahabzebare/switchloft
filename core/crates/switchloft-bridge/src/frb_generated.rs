@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -571007170;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -446485314;
 
 // Section: executor
 
@@ -480,6 +480,43 @@ fn wire__crate__api__thread__message_at_or_after_impl(
         },
     )
 }
+fn wire__crate__api__thread__message_rows_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "message_rows",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_chat = <crate::dto::ChatRef>::sse_decode(&mut deserializer);
+            let api_pks = <Vec<i64>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::dto::BridgeError>(
+                    (move || async move {
+                        let output_ok = crate::api::thread::message_rows(api_chat, api_pks).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__thread__messages_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -740,193 +777,6 @@ fn wire__crate__api__lifecycle__set_window_state_impl(
                         let output_ok =
                             crate::api::lifecycle::set_window_state(api_visible, api_focused_chat)
                                 .await?;
-                        std::result::Result::Ok(output_ok)
-                    })()
-                    .await,
-                )
-            }
-        },
-    )
-}
-fn wire__crate__api__spike__spike_first_pk_on_or_after_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "spike_first_pk_on_or_after",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_ts = <i64>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| async move {
-                transform_result_sse::<_, crate::api::spike::SpikeError>(
-                    (move || async move {
-                        let output_ok =
-                            crate::api::spike::spike_first_pk_on_or_after(api_ts).await?;
-                        std::result::Result::Ok(output_ok)
-                    })()
-                    .await,
-                )
-            }
-        },
-    )
-}
-fn wire__crate__api__spike__spike_messages_around_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "spike_messages_around",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_pk = <i64>::sse_decode(&mut deserializer);
-            let api_radius = <u32>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| async move {
-                transform_result_sse::<_, crate::api::spike::SpikeError>(
-                    (move || async move {
-                        let output_ok =
-                            crate::api::spike::spike_messages_around(api_pk, api_radius).await?;
-                        std::result::Result::Ok(output_ok)
-                    })()
-                    .await,
-                )
-            }
-        },
-    )
-}
-fn wire__crate__api__spike__spike_open_chat_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "spike_open_chat",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_dir = <String>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| async move {
-                transform_result_sse::<_, crate::api::spike::SpikeError>(
-                    (move || async move {
-                        let output_ok = crate::api::spike::spike_open_chat(api_dir).await?;
-                        std::result::Result::Ok(output_ok)
-                    })()
-                    .await,
-                )
-            }
-        },
-    )
-}
-fn wire__crate__api__spike__spike_page_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "spike_page",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_before_pk = <Option<i64>>::sse_decode(&mut deserializer);
-            let api_limit = <u32>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| async move {
-                transform_result_sse::<_, crate::api::spike::SpikeError>(
-                    (move || async move {
-                        let output_ok =
-                            crate::api::spike::spike_page(api_before_pk, api_limit).await?;
-                        std::result::Result::Ok(output_ok)
-                    })()
-                    .await,
-                )
-            }
-        },
-    )
-}
-fn wire__crate__api__spike__spike_page_newer_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "spike_page_newer",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_after_pk = <i64>::sse_decode(&mut deserializer);
-            let api_limit = <u32>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| async move {
-                transform_result_sse::<_, crate::api::spike::SpikeError>(
-                    (move || async move {
-                        let output_ok =
-                            crate::api::spike::spike_page_newer(api_after_pk, api_limit).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -1715,6 +1565,18 @@ impl SseDecode for Vec<crate::dto::PersonDto> {
     }
 }
 
+impl SseDecode for Vec<i64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<i64>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1794,20 +1656,6 @@ impl SseDecode for Vec<crate::dto::SettingDto> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::dto::SettingDto>::sse_decode(deserializer));
-        }
-        return ans_;
-    }
-}
-
-impl SseDecode for Vec<crate::api::spike::SpikeMessageDto> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut len_ = <i32>::sse_decode(deserializer);
-        let mut ans_ = Vec::with_capacity(len_ as usize);
-        for idx_ in 0..len_ {
-            ans_.push(<crate::api::spike::SpikeMessageDto>::sse_decode(
-                deserializer,
-            ));
         }
         return ans_;
     }
@@ -2265,17 +2113,6 @@ impl SseDecode for Option<crate::dto::ReachoutTimelockDto> {
     }
 }
 
-impl SseDecode for Option<crate::api::spike::SpikeReplyDto> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        if (<bool>::sse_decode(deserializer)) {
-            return Some(<crate::api::spike::SpikeReplyDto>::sse_decode(deserializer));
-        } else {
-            return None;
-        }
-    }
-}
-
 impl SseDecode for Option<crate::dto::SystemDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2685,112 +2522,6 @@ impl SseDecode for crate::dto::SettingDto {
     }
 }
 
-impl SseDecode for crate::api::spike::SpikeChatInfo {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_chatId = <String>::sse_decode(deserializer);
-        let mut var_name = <String>::sse_decode(deserializer);
-        let mut var_messageCount = <i64>::sse_decode(deserializer);
-        return crate::api::spike::SpikeChatInfo {
-            chat_id: var_chatId,
-            name: var_name,
-            message_count: var_messageCount,
-        };
-    }
-}
-
-impl SseDecode for crate::api::spike::SpikeError {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut inner = <i32>::sse_decode(deserializer);
-        return match inner {
-            0 => crate::api::spike::SpikeError::NotOpened,
-            1 => crate::api::spike::SpikeError::NoSuchMessage,
-            2 => crate::api::spike::SpikeError::FixtureMissing,
-            3 => crate::api::spike::SpikeError::FixtureInvalid,
-            4 => crate::api::spike::SpikeError::Internal,
-            _ => unreachable!("Invalid variant for SpikeError: {}", inner),
-        };
-    }
-}
-
-impl SseDecode for crate::api::spike::SpikeMessageDto {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_pk = <i64>::sse_decode(deserializer);
-        let mut var_sender = <String>::sse_decode(deserializer);
-        let mut var_fromMe = <bool>::sse_decode(deserializer);
-        let mut var_ts = <i64>::sse_decode(deserializer);
-        let mut var_body = <String>::sse_decode(deserializer);
-        let mut var_kind = <crate::api::spike::SpikeMessageKind>::sse_decode(deserializer);
-        let mut var_reply = <Option<crate::api::spike::SpikeReplyDto>>::sse_decode(deserializer);
-        let mut var_mediaPath = <Option<String>>::sse_decode(deserializer);
-        let mut var_width = <Option<u32>>::sse_decode(deserializer);
-        let mut var_height = <Option<u32>>::sse_decode(deserializer);
-        let mut var_durationMs = <Option<u32>>::sse_decode(deserializer);
-        return crate::api::spike::SpikeMessageDto {
-            pk: var_pk,
-            sender: var_sender,
-            from_me: var_fromMe,
-            ts: var_ts,
-            body: var_body,
-            kind: var_kind,
-            reply: var_reply,
-            media_path: var_mediaPath,
-            width: var_width,
-            height: var_height,
-            duration_ms: var_durationMs,
-        };
-    }
-}
-
-impl SseDecode for crate::api::spike::SpikeMessageKind {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut inner = <i32>::sse_decode(deserializer);
-        return match inner {
-            0 => crate::api::spike::SpikeMessageKind::Text,
-            1 => crate::api::spike::SpikeMessageKind::Image,
-            2 => crate::api::spike::SpikeMessageKind::Voice,
-            _ => unreachable!("Invalid variant for SpikeMessageKind: {}", inner),
-        };
-    }
-}
-
-impl SseDecode for crate::api::spike::SpikeReplyDto {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_pk = <Option<i64>>::sse_decode(deserializer);
-        let mut var_sender = <String>::sse_decode(deserializer);
-        let mut var_body = <String>::sse_decode(deserializer);
-        let mut var_hasMedia = <bool>::sse_decode(deserializer);
-        return crate::api::spike::SpikeReplyDto {
-            pk: var_pk,
-            sender: var_sender,
-            body: var_body,
-            has_media: var_hasMedia,
-        };
-    }
-}
-
-impl SseDecode for crate::api::spike::SpikeWindow {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_target = <crate::api::spike::SpikeMessageDto>::sse_decode(deserializer);
-        let mut var_older = <Vec<crate::api::spike::SpikeMessageDto>>::sse_decode(deserializer);
-        let mut var_newer = <Vec<crate::api::spike::SpikeMessageDto>>::sse_decode(deserializer);
-        let mut var_reachedOldest = <bool>::sse_decode(deserializer);
-        let mut var_reachedNewest = <bool>::sse_decode(deserializer);
-        return crate::api::spike::SpikeWindow {
-            target: var_target,
-            older: var_older,
-            newer: var_newer,
-            reached_oldest: var_reachedOldest,
-            reached_newest: var_reachedNewest,
-        };
-    }
-}
-
 impl SseDecode for crate::dto::StatusChangeDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2986,13 +2717,21 @@ impl SseDecode for crate::dto::UiEvent {
             }
             7 => {
                 let mut var_chat = <crate::dto::ChatRef>::sse_decode(deserializer);
+                let mut var_pks = <Vec<i64>>::sse_decode(deserializer);
+                return crate::dto::UiEvent::MessagesChanged {
+                    chat: var_chat,
+                    pks: var_pks,
+                };
+            }
+            8 => {
+                let mut var_chat = <crate::dto::ChatRef>::sse_decode(deserializer);
                 let mut var_mergedInto = <Option<crate::dto::ChatRef>>::sse_decode(deserializer);
                 return crate::dto::UiEvent::ChatRemoved {
                     chat: var_chat,
                     merged_into: var_mergedInto,
                 };
             }
-            8 => {
+            9 => {
                 let mut var_field0 = <crate::dto::BridgeError>::sse_decode(deserializer);
                 return crate::dto::UiEvent::Error(var_field0);
             }
@@ -3084,28 +2823,17 @@ fn pde_ffi_dispatcher_primary_impl(
         10 => wire__crate__api__sessions__list_sessions_impl(port, ptr, rust_vec_len, data_len),
         11 => wire__crate__api__inbox__mark_read_impl(port, ptr, rust_vec_len, data_len),
         12 => wire__crate__api__thread__message_at_or_after_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__thread__messages_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__thread__messages_around_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__servers__remove_server_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__sessions__session_action_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__sessions__session_detail_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__settings__set_setting_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__lifecycle__set_window_state_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__spike__spike_first_pk_on_or_after_impl(
-            port,
-            ptr,
-            rust_vec_len,
-            data_len,
-        ),
-        21 => {
-            wire__crate__api__spike__spike_messages_around_impl(port, ptr, rust_vec_len, data_len)
-        }
-        22 => wire__crate__api__spike__spike_open_chat_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__spike__spike_page_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__spike__spike_page_newer_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__lifecycle__ui_events_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__sessions__unread_summary_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__servers__update_server_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__thread__message_rows_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__thread__messages_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__thread__messages_around_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__servers__remove_server_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__sessions__session_action_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__sessions__session_detail_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__settings__set_setting_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__lifecycle__set_window_state_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__lifecycle__ui_events_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__sessions__unread_summary_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__servers__update_server_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4287,148 +4015,6 @@ impl flutter_rust_bridge::IntoIntoDart<crate::dto::SettingDto> for crate::dto::S
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::spike::SpikeChatInfo {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.chat_id.into_into_dart().into_dart(),
-            self.name.into_into_dart().into_dart(),
-            self.message_count.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::api::spike::SpikeChatInfo
-{
-}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::spike::SpikeChatInfo>
-    for crate::api::spike::SpikeChatInfo
-{
-    fn into_into_dart(self) -> crate::api::spike::SpikeChatInfo {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::spike::SpikeError {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        match self {
-            Self::NotOpened => 0.into_dart(),
-            Self::NoSuchMessage => 1.into_dart(),
-            Self::FixtureMissing => 2.into_dart(),
-            Self::FixtureInvalid => 3.into_dart(),
-            Self::Internal => 4.into_dart(),
-            _ => unreachable!(),
-        }
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::spike::SpikeError {}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::spike::SpikeError>
-    for crate::api::spike::SpikeError
-{
-    fn into_into_dart(self) -> crate::api::spike::SpikeError {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::spike::SpikeMessageDto {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.pk.into_into_dart().into_dart(),
-            self.sender.into_into_dart().into_dart(),
-            self.from_me.into_into_dart().into_dart(),
-            self.ts.into_into_dart().into_dart(),
-            self.body.into_into_dart().into_dart(),
-            self.kind.into_into_dart().into_dart(),
-            self.reply.into_into_dart().into_dart(),
-            self.media_path.into_into_dart().into_dart(),
-            self.width.into_into_dart().into_dart(),
-            self.height.into_into_dart().into_dart(),
-            self.duration_ms.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::api::spike::SpikeMessageDto
-{
-}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::spike::SpikeMessageDto>
-    for crate::api::spike::SpikeMessageDto
-{
-    fn into_into_dart(self) -> crate::api::spike::SpikeMessageDto {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::spike::SpikeMessageKind {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        match self {
-            Self::Text => 0.into_dart(),
-            Self::Image => 1.into_dart(),
-            Self::Voice => 2.into_dart(),
-            _ => unreachable!(),
-        }
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::api::spike::SpikeMessageKind
-{
-}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::spike::SpikeMessageKind>
-    for crate::api::spike::SpikeMessageKind
-{
-    fn into_into_dart(self) -> crate::api::spike::SpikeMessageKind {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::spike::SpikeReplyDto {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.pk.into_into_dart().into_dart(),
-            self.sender.into_into_dart().into_dart(),
-            self.body.into_into_dart().into_dart(),
-            self.has_media.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::api::spike::SpikeReplyDto
-{
-}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::spike::SpikeReplyDto>
-    for crate::api::spike::SpikeReplyDto
-{
-    fn into_into_dart(self) -> crate::api::spike::SpikeReplyDto {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::spike::SpikeWindow {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.target.into_into_dart().into_dart(),
-            self.older.into_into_dart().into_dart(),
-            self.newer.into_into_dart().into_dart(),
-            self.reached_oldest.into_into_dart().into_dart(),
-            self.reached_newest.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::api::spike::SpikeWindow
-{
-}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::spike::SpikeWindow>
-    for crate::api::spike::SpikeWindow
-{
-    fn into_into_dart(self) -> crate::api::spike::SpikeWindow {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::dto::StatusChangeDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -4609,14 +4195,20 @@ impl flutter_rust_bridge::IntoDart for crate::dto::UiEvent {
                 pk.into_into_dart().into_dart(),
             ]
             .into_dart(),
-            crate::dto::UiEvent::ChatRemoved { chat, merged_into } => [
+            crate::dto::UiEvent::MessagesChanged { chat, pks } => [
                 7.into_dart(),
+                chat.into_into_dart().into_dart(),
+                pks.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::dto::UiEvent::ChatRemoved { chat, merged_into } => [
+                8.into_dart(),
                 chat.into_into_dart().into_dart(),
                 merged_into.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::dto::UiEvent::Error(field0) => {
-                [8.into_dart(), field0.into_into_dart().into_dart()].into_dart()
+                [9.into_dart(), field0.into_into_dart().into_dart()].into_dart()
             }
             _ => {
                 unimplemented!("");
@@ -5277,6 +4869,16 @@ impl SseEncode for Vec<crate::dto::PersonDto> {
     }
 }
 
+impl SseEncode for Vec<i64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <i64>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -5343,16 +4945,6 @@ impl SseEncode for Vec<crate::dto::SettingDto> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::dto::SettingDto>::sse_encode(item, serializer);
-        }
-    }
-}
-
-impl SseEncode for Vec<crate::api::spike::SpikeMessageDto> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(self.len() as _, serializer);
-        for item in self {
-            <crate::api::spike::SpikeMessageDto>::sse_encode(item, serializer);
         }
     }
 }
@@ -5729,16 +5321,6 @@ impl SseEncode for Option<crate::dto::ReachoutTimelockDto> {
     }
 }
 
-impl SseEncode for Option<crate::api::spike::SpikeReplyDto> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <bool>::sse_encode(self.is_some(), serializer);
-        if let Some(value) = self {
-            <crate::api::spike::SpikeReplyDto>::sse_encode(value, serializer);
-        }
-    }
-}
-
 impl SseEncode for Option<crate::dto::SystemDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -6046,89 +5628,6 @@ impl SseEncode for crate::dto::SettingDto {
     }
 }
 
-impl SseEncode for crate::api::spike::SpikeChatInfo {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <String>::sse_encode(self.chat_id, serializer);
-        <String>::sse_encode(self.name, serializer);
-        <i64>::sse_encode(self.message_count, serializer);
-    }
-}
-
-impl SseEncode for crate::api::spike::SpikeError {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(
-            match self {
-                crate::api::spike::SpikeError::NotOpened => 0,
-                crate::api::spike::SpikeError::NoSuchMessage => 1,
-                crate::api::spike::SpikeError::FixtureMissing => 2,
-                crate::api::spike::SpikeError::FixtureInvalid => 3,
-                crate::api::spike::SpikeError::Internal => 4,
-                _ => {
-                    unimplemented!("");
-                }
-            },
-            serializer,
-        );
-    }
-}
-
-impl SseEncode for crate::api::spike::SpikeMessageDto {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i64>::sse_encode(self.pk, serializer);
-        <String>::sse_encode(self.sender, serializer);
-        <bool>::sse_encode(self.from_me, serializer);
-        <i64>::sse_encode(self.ts, serializer);
-        <String>::sse_encode(self.body, serializer);
-        <crate::api::spike::SpikeMessageKind>::sse_encode(self.kind, serializer);
-        <Option<crate::api::spike::SpikeReplyDto>>::sse_encode(self.reply, serializer);
-        <Option<String>>::sse_encode(self.media_path, serializer);
-        <Option<u32>>::sse_encode(self.width, serializer);
-        <Option<u32>>::sse_encode(self.height, serializer);
-        <Option<u32>>::sse_encode(self.duration_ms, serializer);
-    }
-}
-
-impl SseEncode for crate::api::spike::SpikeMessageKind {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(
-            match self {
-                crate::api::spike::SpikeMessageKind::Text => 0,
-                crate::api::spike::SpikeMessageKind::Image => 1,
-                crate::api::spike::SpikeMessageKind::Voice => 2,
-                _ => {
-                    unimplemented!("");
-                }
-            },
-            serializer,
-        );
-    }
-}
-
-impl SseEncode for crate::api::spike::SpikeReplyDto {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <Option<i64>>::sse_encode(self.pk, serializer);
-        <String>::sse_encode(self.sender, serializer);
-        <String>::sse_encode(self.body, serializer);
-        <bool>::sse_encode(self.has_media, serializer);
-    }
-}
-
-impl SseEncode for crate::api::spike::SpikeWindow {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <crate::api::spike::SpikeMessageDto>::sse_encode(self.target, serializer);
-        <Vec<crate::api::spike::SpikeMessageDto>>::sse_encode(self.older, serializer);
-        <Vec<crate::api::spike::SpikeMessageDto>>::sse_encode(self.newer, serializer);
-        <bool>::sse_encode(self.reached_oldest, serializer);
-        <bool>::sse_encode(self.reached_newest, serializer);
-    }
-}
-
 impl SseEncode for crate::dto::StatusChangeDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -6305,13 +5804,18 @@ impl SseEncode for crate::dto::UiEvent {
                 <i64>::sse_encode(last_ts, serializer);
                 <i64>::sse_encode(pk, serializer);
             }
-            crate::dto::UiEvent::ChatRemoved { chat, merged_into } => {
+            crate::dto::UiEvent::MessagesChanged { chat, pks } => {
                 <i32>::sse_encode(7, serializer);
+                <crate::dto::ChatRef>::sse_encode(chat, serializer);
+                <Vec<i64>>::sse_encode(pks, serializer);
+            }
+            crate::dto::UiEvent::ChatRemoved { chat, merged_into } => {
+                <i32>::sse_encode(8, serializer);
                 <crate::dto::ChatRef>::sse_encode(chat, serializer);
                 <Option<crate::dto::ChatRef>>::sse_encode(merged_into, serializer);
             }
             crate::dto::UiEvent::Error(field0) => {
-                <i32>::sse_encode(8, serializer);
+                <i32>::sse_encode(9, serializer);
                 <crate::dto::BridgeError>::sse_encode(field0, serializer);
             }
             _ => {

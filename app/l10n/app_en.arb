@@ -294,14 +294,6 @@
   "@previewUnknown": {
     "description": "Chat list preview of a message this version of the app can't show."
   },
-  "threadComingTitle": "Messages come later",
-  "@threadComingTitle": {
-    "description": "Heading in the Inbox screen's thread area while a chat is open: this version of the app doesn't show a chat's messages yet."
-  },
-  "threadComingMessage": "This chat's messages will show here in a later version of Switchloft.",
-  "@threadComingMessage": {
-    "description": "Line under the heading in the thread area while a chat is open. Keep \"Switchloft\" as it is."
-  },
   "inboxShowDetails": "Show details",
   "@inboxShowDetails": {
     "description": "Tooltip of the button in the thread area's header that opens the chat's details drawer."
@@ -341,6 +333,74 @@
       "count": {
         "type": "int",
         "example": "3"
+      }
+    }
+  },
+  "threadMessagesLabel": "Messages",
+  "@threadMessagesLabel": {
+    "description": "Screen reader label of the list of a chat's messages in the thread area."
+  },
+  "threadLoadFailed": "Couldn't load the messages.",
+  "@threadLoadFailed": {
+    "description": "Shown in the thread area when the chat's messages couldn't be read from the app's database."
+  },
+  "threadRetry": "Try again",
+  "@threadRetry": {
+    "description": "Button under threadLoadFailed, and on a failed page at an end of the thread: read the messages again."
+  },
+  "threadEmpty": "No messages yet",
+  "@threadEmpty": {
+    "description": "Shown in the thread area when the open chat has no messages."
+  },
+  "threadToday": "Today",
+  "@threadToday": {
+    "description": "Date separator between messages: the messages under it were sent today."
+  },
+  "threadYesterday": "Yesterday",
+  "@threadYesterday": {
+    "description": "Date separator between messages: the messages under it were sent yesterday."
+  },
+  "threadMedia": "Media",
+  "@threadMedia": {
+    "description": "The quoted message above a reply, when the quoted message is a photo, video, file or other media without text."
+  },
+  "threadJumpToDate": "Jump to a date",
+  "@threadJumpToDate": {
+    "description": "Tooltip of the calendar button in the thread's header: pick a day and show the chat's messages from that day."
+  },
+  "threadJumping": "Finding messages",
+  "@threadJumping": {
+    "description": "Screen reader label of the progress indicator shown while a jump to a date or a message looks for it, which can fetch older messages from the server."
+  },
+  "threadNoMessagesFrom": "No messages from {date} or later",
+  "@threadNoMessagesFrom": {
+    "description": "Short notice after a jump to a date when the chat has no message sent on or after that day.",
+    "placeholders": {
+      "date": {
+        "type": "String",
+        "example": "March 3, 2026"
+      }
+    }
+  },
+  "threadNotCached": "That message isn't on this computer",
+  "@threadNotCached": {
+    "description": "Short notice when the user wants to see a quoted message that the app never stored."
+  },
+  "threadJumpFailed": "Couldn't show those messages",
+  "@threadJumpFailed": {
+    "description": "Short notice when a jump to a date or a message failed."
+  },
+  "threadScrollToBottom": "Scroll to the newest message",
+  "@threadScrollToBottom": {
+    "description": "Tooltip of the round button at the bottom of the thread that goes back to the chat's newest message."
+  },
+  "threadNewMessages": "{count, plural, =1{1 new message} other{{count} new messages}}",
+  "@threadNewMessages": {
+    "description": "Screen reader label of the count on the scroll-to-bottom button: how many messages arrived while the user read older ones.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "5"
       }
     }
   }

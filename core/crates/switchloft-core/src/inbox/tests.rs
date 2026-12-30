@@ -2051,6 +2051,111 @@ async fn a_message_has_its_sender_quote_reactions_and_media() {
     assert_eq!(failed.filename.as_deref(), Some("tour.mp4"));
 }
 
+// ---- Rows of changed messages (spec M3-10, R10) ------------------------------
+
+/// Spec M3-10, AC8 (R10): `message_rows` returns exactly the asked messages
+/// of the chat, in the chat's order whatever order they were asked in, each
+/// once, and each equal to what `messages` returns for it: its sender,
+/// quote, reactions and media included. Another chat's message, and a row
+/// id of no message, are left out; no row ids give no rows.
+#[tokio::test]
+async fn message_rows_are_what_messages_returns_for_the_asked_messages() {
+    let h = Harness::start(Seed::Builtin).await;
+    let at = START_S - 1_000;
+    let mut quoted = text(CHAT, "FIRST", at);
+    quoted["body"] = json!("the floor plan?");
+    let mine = json!({
+        "id": format!("true_{CHAT}_MINE"), "timestamp": at + 1, "from": ME, "fromMe": true,
+        "to": CHAT, "body": "here", "hasMedia": true, "ack": 3,
+        "media": { "url": format!("{}/api/files/default/MINE.pdf", h.mock.base_url()),
+                   "mimetype": "application/pdf", "filename": "plan.pdf", "error": null },
+        "replyTo": { "id": "FIRST", "body": "the floor plan?" }, "_data": {},
+    });
+    let mut history = vec![quoted, mine];
+    history.extend(texts(CHAT, "T", 3, at + 2));
+    h.store_history(&history).await;
+    h.store_history(&texts(ENGLISH_CHAT, "E", 2, at)).await;
+    let first = h.stored(&format!("false_{CHAT}_FIRST")).await.pk;
+    h.store
+        .write(move |conn| {
+            let reaction = Reaction {
+                sender_id: ChatId::parse(ME).expect("an id"),
+                emoji: "👍".to_owned(),
+                ts: Some(at + 9),
+            };
+            reactions::set(conn, first, &reaction)
+        })
+        .await
+        .expect("reacts");
+    let page = h
+        .inbox
+        .messages(h.chat(CHAT), None, Direction::Older, 10)
+        .await
+        .expect("a page");
+    assert_eq!(bares(&page), ["FIRST", "MINE", "T0000", "T0001", "T0002"]);
+    let elsewhere = h.stored(&format!("false_{ENGLISH_CHAT}_E0000")).await.pk;
+
+    let pk = |n: usize| page.items[n].pk;
+    let asked = vec![
+        pk(4),
+        pk(1),
+        elsewhere,
+        MessagePk::new(999_999),
+        pk(0),
+        pk(1),
+    ];
+    let rows = h
+        .inbox
+        .message_rows(h.chat(CHAT), asked)
+        .await
+        .expect("rows");
+    let expected = vec![
+        page.items[0].clone(),
+        page.items[1].clone(),
+        page.items[4].clone(),
+    ];
+    assert_eq!(rows, expected);
+    assert!(!rows[0].reactions.is_empty() && rows[1].quoted.is_some());
+    assert!(rows[1].media.is_some());
+
+    let every: Vec<MessagePk> = page.items.iter().map(|item| item.pk).collect();
+    let all = h.inbox.message_rows(h.chat(CHAT), every).await;
+    assert_eq!(all.expect("rows"), page.items);
+    let none = h.inbox.message_rows(h.chat(CHAT), Vec::new()).await;
+    assert_eq!(none.expect("rows"), Vec::new());
+}
+
+/// Spec M3-10, R10: at most 200 row ids at a time; more is refused before
+/// anything is read, not cut.
+#[tokio::test]
+async fn message_rows_reads_at_most_200_messages() {
+    let h = Harness::start(Seed::Builtin).await;
+    h.store_history(&texts(CHAT, "M", 3, START_S - 100)).await;
+    let mut stored = Vec::new();
+    for n in 0..3 {
+        stored.push(h.stored(&format!("false_{CHAT}_M{n:04}")).await.pk);
+    }
+    // The stored ones, and made-up row ids of no message after them.
+    let asked = |count: i64| -> Vec<MessagePk> {
+        let made_up = (1..).map(|n| MessagePk::new(10_000_000 + n));
+        stored
+            .iter()
+            .copied()
+            .chain(made_up)
+            .take(count as usize)
+            .collect()
+    };
+    let at_most = h.inbox.message_rows(h.chat(CHAT), asked(200)).await;
+    let read: Vec<MessagePk> = at_most
+        .expect("200 is allowed")
+        .iter()
+        .map(|row| row.pk)
+        .collect();
+    assert_eq!(read, stored);
+    let more = h.inbox.message_rows(h.chat(CHAT), asked(201)).await;
+    assert!(matches!(more, Err(InboxError::TooManyMessages)), "{more:?}");
+}
+
 // ---- Mark read (R8) ----------------------------------------------------------
 
 /// AC4 (R8): marking a chat read resets its counts every time. With the

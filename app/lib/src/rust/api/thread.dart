@@ -49,6 +49,21 @@ Future<MessagePage> messagesAround({
   radius: radius,
 );
 
+/// The messages of `pks` stored in `chat`, the same `MessageDto`s that
+/// [`messages`] returns for them, in the chat's order, oldest first, each
+/// once (spec M3-10, R10): for a thread that reads the messages a
+/// `MessagesChanged` names, the ones it shows and the ones it doesn't know
+/// yet, without paging again. A row id of another chat, or of no message,
+/// is left out. At most 200 row ids: a list of 500 takes three calls.
+///
+/// # Errors
+/// `InvalidInput` for more than 200 row ids, checked before anything else,
+/// or for a chat that isn't one, and `Store`.
+Future<List<MessageDto>> messageRows({
+  required ChatRef chat,
+  required Int64List pks,
+}) => RustLib.instance.api.crateApiThreadMessageRows(chat: chat, pks: pks);
+
 /// The chat's first message sent at or after `ts`, for a jump to a date.
 /// When the database doesn't reach back that far, the chat's history is
 /// fetched back to it first. None when no message is that new.

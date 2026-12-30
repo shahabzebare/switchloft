@@ -54,33 +54,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
-      # The 10k fixture chat for the thread spike (P0-10), copied into
-      # spike-data/ below. Generated, not committed.
-      - name: Generate fixtures
-        working-directory: core
-        run: cargo run --release --locked -p waha-mock --bin gen-fixtures
       - name: Release build with spike pages
         working-directory: app
         run: flutter build ${{ matrix.platform }} --release --dart-define=SPIKES=1
-      # ---- spike data ------------------------------------------------------
-      # Spike tasks extend this step to copy their files into spike-data/
-      # (fixtures, test videos, tone samples). Keep README.txt in sync.
-      - name: Spike data
-        run: |
-          mkdir -p "${{ matrix.bundle }}/spike-data/fixtures/generated" "${{ matrix.bundle }}/spike-data/fixtures/voice"
-          # P0-10 thread spike: the 10k chat and its voice notes, laid out
-          # like tools/fixtures/ so voice notes resolve to ../../voice/.
-          cp -R tools/fixtures/generated/tenk "${{ matrix.bundle }}/spike-data/fixtures/generated/"
-          cp tools/fixtures/voice/*.ogg "${{ matrix.bundle }}/spike-data/fixtures/voice/"
-          cat > "${{ matrix.bundle }}/spike-data/README.txt" <<'TXT'
-          Switchloft Phase 0 spike data.
-          Each spike task adds a folder here, for example:
-            fixtures/   the 10k-message chat and voice tones (P0-08), for the thread spike (P0-10)
-            video/      sample videos for the video spike (P0-14)
-            voice/      Ogg/Opus samples for the voice spike (P0-15)
-          This build shows the spike pages because it was built with --dart-define=SPIKES=1.
-          TXT
-      # ----------------------------------------------------------------------
+      # No spike needs data of its own now: the thread spike (P0-10), which
+      # had the 10k fixture chat in spike-data/, became the production
+      # thread (M3-10, #73). A spike that needs files adds a step here that
+      # copies them into "${{ matrix.bundle }}/spike-data/", with a
+      # README.txt that says what they are.
       - name: Short commit id
         run: echo "SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -9,7 +9,7 @@ mod tests;
 use std::path::PathBuf;
 
 use switchloft_core::app::{App, Keys, WindowState};
-use switchloft_core::inbox::{InboxError, MAX_INBOX_LIMIT};
+use switchloft_core::inbox::{InboxError, MAX_INBOX_LIMIT, MAX_MESSAGE_ROWS, MessagePk};
 use switchloft_core::servers::{AddServer, ServerPatch};
 use tokio::sync::OnceCell;
 
@@ -17,9 +17,9 @@ use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
     AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, ChatRowDto, Cursor,
-    Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessagePage, MsgRef,
-    ServerDto, ServerPatchInput, SessionActionDto, SessionDetailDto, SessionDto, SessionFilter,
-    SessionRef, SettingDto, UiEvent, UiEventBatch, UnreadSummaryDto,
+    Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessageDto,
+    MessagePage, MsgRef, ServerDto, ServerPatchInput, SessionActionDto, SessionDetailDto,
+    SessionDto, SessionFilter, SessionRef, SettingDto, UiEvent, UiEventBatch, UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -287,6 +287,21 @@ impl Core {
         let id = convert::message_id(msg, &chat)?;
         let page = self.app.messages_around(chat.clone(), id, radius).await?;
         Ok(convert::message_page(page, &chat))
+    }
+
+    pub(crate) async fn message_rows(
+        &self,
+        chat: ChatRef,
+        pks: Vec<i64>,
+    ) -> Result<Vec<MessageDto>, BridgeError> {
+        // Counted before anything is read: more is refused anyway.
+        if pks.len() > MAX_MESSAGE_ROWS {
+            return Err(InboxError::TooManyMessages.into());
+        }
+        let chat = convert::chat_ref(chat)?;
+        let pks = pks.into_iter().map(MessagePk::new).collect();
+        let rows = self.app.message_rows(chat, pks).await?;
+        Ok(rows.into_iter().map(convert::message).collect())
     }
 
     pub(crate) async fn message_at_or_after(

@@ -15,9 +15,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/app.dart';
 import 'package:switchloft/core/bridge/core_providers.dart';
 import 'package:switchloft/core/bridge/fake_core_api.dart';
+import 'package:switchloft/core/perf/frame_report.dart';
 import 'package:switchloft/features/inbox/state/inbox_controller.dart';
 import 'package:switchloft/features/inbox/ui/inbox_page.dart';
-import 'package:switchloft/spikes/thread/frame_report.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'inbox_support.dart';

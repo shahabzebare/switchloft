@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show Int64List;
+
 import 'core_api.dart';
 
 /// A [CoreApi] for tests (spec M1-16, R8). It returns what the test puts in,
@@ -15,6 +17,7 @@ class FakeCoreApi implements CoreApi {
     Map<String, String> settings = const {},
     List<ChatRowDto> chats = const [],
     Map<ChatRef, Set<String>> chatLabels = const {},
+    Map<ChatRef, List<MessageDto>> history = const {},
     this.caps = const CapsDto(capabilities: []),
     this.appInfo = const AppInfo(
       appVersion: '0.0.0',
@@ -25,7 +28,10 @@ class FakeCoreApi implements CoreApi {
        sessions = [...sessions],
        settings = {...settings},
        chats = [...chats],
-       chatLabels = {...chatLabels};
+       chatLabels = {...chatLabels},
+       history = {
+         for (final MapEntry(:key, :value) in history.entries) key: [...value],
+       };
 
   /// What [listServers] returns. The calls that change servers change it.
   final List<ServerDto> servers;
@@ -46,6 +52,50 @@ class FakeCoreApi implements CoreApi {
 
   /// The label ids of each chat, for [InboxQuery.labelId].
   final Map<ChatRef, Set<String>> chatLabels;
+
+  /// Each chat's stored messages, oldest first: what [messages],
+  /// [messagesAround], [messageAtOrAfter] and [messageRows] read, with the
+  /// core's paging rules (spec M3-08). The whole history is stored, so an
+  /// older page never comes back empty short of the start. A test changes
+  /// it, then pushes the [UiEvent_MessagesChanged] that says so.
+  final Map<ChatRef, List<MessageDto>> history;
+
+  /// Every [messages] call, in order.
+  final List<({ChatRef chat, Cursor? cursor, Direction dir, int limit})>
+  messagesCalls = [];
+
+  /// Every [messagesAround] call, in order.
+  final List<({ChatRef chat, MsgRef msg, int radius})> messagesAroundCalls = [];
+
+  /// Every [messageAtOrAfter] call, in order.
+  final List<({ChatRef chat, int ts})> messageAtOrAfterCalls = [];
+
+  /// Every [messageRows] call, in order.
+  final List<({ChatRef chat, List<int> pks})> messageRowsCalls = [];
+
+  /// What [messages] waits for before it answers, while it is set: a test
+  /// holds a page with it. The page is read when it is asked for.
+  Completer<void>? holdMessages;
+
+  /// How long the thread calls ([messages], [messagesAround],
+  /// [messageAtOrAfter] and [messageRows]) wait before they answer, when
+  /// set. The real core answers through the bridge in a later event, never
+  /// in the microtasks of the frame that asked; integration runs set this
+  /// so a page never lands between a scroll step and that frame's layout.
+  Duration? answerDelay;
+
+  /// Waits [answerDelay], when it is set.
+  Future<void> _later() async {
+    final delay = answerDelay;
+    if (delay != null) await Future<void>.delayed(delay);
+  }
+
+  /// What [messageAtOrAfter] waits for before it answers, while it is set.
+  Completer<void>? holdMessageAtOrAfter;
+
+  /// What the next [messageRows] call waits for before it answers, when it
+  /// is set. That call takes it. Its rows are read when they are asked for.
+  Completer<void>? holdMessageRows;
 
   /// Every query [inbox] got, in order.
   final List<InboxQuery> inboxQueries = [];
@@ -275,6 +325,144 @@ class FakeCoreApi implements CoreApi {
       place.$1 > row.lastTs || (place.$1 == row.lastTs && place.$2 > row.pk);
 
   @override
+  Future<MessagePage> messages(
+    ChatRef chat, {
+    Cursor? cursor,
+    required Direction dir,
+    required int limit,
+  }) async {
+    _failOnce();
+    messagesCalls.add((chat: chat, cursor: cursor, dir: dir, limit: limit));
+    final all = history[chat] ?? const [];
+    final count = limit.clamp(1, 500);
+    final from = _messagePlace(chat, cursor);
+    final List<MessageDto> items;
+    switch (dir) {
+      case Direction.older:
+        // Before the cursor's message, or from the newest without one.
+        final before = cursor == null ? all.length : (from ?? 0);
+        items = all.sublist((before - count).clamp(0, before), before);
+      case Direction.newer:
+        final after = cursor == null ? 0 : (from ?? all.length - 1) + 1;
+        items = all.sublist(after, (after + count).clamp(after, all.length));
+    }
+    final page = _page(chat, items, bound: cursor);
+    final hold = holdMessages;
+    if (hold != null) await hold.future;
+    await _later();
+    return page;
+  }
+
+  @override
+  Future<MessagePage> messagesAround(
+    ChatRef chat,
+    MsgRef msg, {
+    required int radius,
+  }) async {
+    _failOnce();
+    messagesAroundCalls.add((chat: chat, msg: msg, radius: radius));
+    final all = history[chat] ?? const [];
+    final at = all.indexWhere((m) => m.msgId == msg.msgId);
+    if (at < 0) {
+      throw const BridgeError(
+        code: ErrorCode.notCached,
+        message: "the message isn't cached",
+      );
+    }
+    final side = radius.clamp(0, 250);
+    final page = _page(
+      chat,
+      all.sublist(
+        (at - side).clamp(0, at),
+        (at + side + 1).clamp(at + 1, all.length),
+      ),
+    );
+    await _later();
+    return page;
+  }
+
+  @override
+  Future<MsgRef?> messageAtOrAfter(ChatRef chat, int ts) async {
+    _failOnce();
+    messageAtOrAfterCalls.add((chat: chat, ts: ts));
+    final found = (history[chat] ?? const <MessageDto>[])
+        .where((m) => m.ts >= ts)
+        .firstOrNull;
+    final hold = holdMessageAtOrAfter;
+    if (hold != null) await hold.future;
+    await _later();
+    return found == null
+        ? null
+        : MsgRef(
+            serverId: chat.serverId,
+            session: chat.session,
+            msgId: found.msgId,
+          );
+  }
+
+  @override
+  Future<List<MessageDto>> messageRows(ChatRef chat, List<int> pks) async {
+    _failOnce();
+    messageRowsCalls.add((chat: chat, pks: [...pks]));
+    if (pks.length > 200) {
+      throw const BridgeError(
+        code: ErrorCode.invalidInput,
+        message: 'at most 200 messages at a time',
+      );
+    }
+    final asked = pks.toSet();
+    final rows = [
+      for (final m in history[chat] ?? const <MessageDto>[])
+        if (asked.contains(m.pk)) m,
+    ];
+    final hold = holdMessageRows;
+    holdMessageRows = null;
+    if (hold != null) await hold.future;
+    await _later();
+    return rows;
+  }
+
+  /// The page of [items], a run of [chat]'s history, with the core's
+  /// cursors: older from its first message unless that is the oldest, and
+  /// newer from its last unless that is the newest. An empty page's are
+  /// [bound]'s, where there is something that way.
+  MessagePage _page(ChatRef chat, List<MessageDto> items, {Cursor? bound}) {
+    final all = history[chat] ?? const [];
+    if (items.isEmpty) {
+      final at = _messagePlace(chat, bound);
+      return MessagePage(
+        items: const [],
+        older: at != null && at > 0 ? bound : null,
+        newer: at != null && at < all.length - 1 ? bound : null,
+      );
+    }
+    final first = all.indexOf(items.first);
+    final last = all.indexOf(items.last);
+    return MessagePage(
+      items: [...items],
+      older: first > 0 ? _messageCursor(items.first) : null,
+      newer: last < all.length - 1 ? _messageCursor(items.last) : null,
+    );
+  }
+
+  /// The fake's own thread cursor: the message's row id, as text the
+  /// thread treats as opaque.
+  static Cursor _messageCursor(MessageDto message) =>
+      Cursor(value: 'fake-m:${message.pk}');
+
+  /// Where [cursor]'s message is in [chat]'s history, if it is one of this
+  /// fake's and the message is still there.
+  int? _messagePlace(ChatRef chat, Cursor? cursor) {
+    final parts = cursor?.value.split(':');
+    if (parts == null || parts.length != 2 || parts[0] != 'fake-m') {
+      return null;
+    }
+    final pk = int.tryParse(parts[1]);
+    final at = (history[chat] ?? const []).indexWhere((m) => m.pk == pk);
+    return at < 0 ? null : at;
+  }
+
+  @override
   Future<List<SettingDto>> getSettings() async {
     _failOnce();
     return [
@@ -294,6 +482,11 @@ extension on ChatRowDto {
   /// Where it sorts in the inbox.
   (int, int) get lastTsPk => (lastTs, pk);
 }
+
+/// The event that says these messages of [chat] changed, as the core sends
+/// it: [pks] empty means "too many to tell".
+UiEvent fakeMessagesChanged(ChatRef chat, List<int> pks) =>
+    UiEvent.messagesChanged(chat: chat, pks: Int64List.fromList(pks));
 
 /// A server for a test: connected, with one session.
 ServerDto fakeServer({
@@ -378,4 +571,37 @@ SessionDto fakeSession({
   unreadChats: 0,
   unreadMessages: 0,
   unreadMentions: 0,
+);
+
+/// A text message for a test, of `server-1`'s `default` session's chat
+/// [chatId]: from the other person unless [fromMe], sent at [ts], delivered
+/// when it is the account's own.
+MessageDto fakeMessage({
+  required int pk,
+  String body = 'Hello',
+  bool fromMe = false,
+  int ts = 1767139200,
+  String chatId = '15550000001@c.us',
+  String senderName = '+15550000001',
+  AckDto? ack,
+  QuotedDto? quoted,
+  MessageKindDto kind = MessageKindDto.text,
+}) => MessageDto(
+  pk: pk,
+  msgId: '${fromMe}_${chatId}_M$pk',
+  fromMe: fromMe,
+  sender: PersonDto(
+    id: fromMe ? '15559999999@c.us' : chatId,
+    displayName: fromMe ? 'Me' : senderName,
+  ),
+  ts: ts,
+  kind: kind,
+  body: body,
+  mentions: const [],
+  ack: ack ?? (fromMe ? AckDto.device : null),
+  failed: false,
+  edited: false,
+  revoked: false,
+  quoted: quoted,
+  reactions: const [],
 );
