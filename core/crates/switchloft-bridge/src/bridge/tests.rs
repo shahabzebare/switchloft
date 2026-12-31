@@ -1447,6 +1447,98 @@ async fn a_cursor_of_another_chat_is_invalid_input() {
 
 // ---- Media (spec M3-12) -------------------------------------------------------------
 
+/// Spec M3-13 (R1, R4, R6): the usage counts the media cache against its
+/// limit, and the database; a lower limit evicts before `set_setting`
+/// returns; clearing frees every file, and the chat whose messages lost
+/// their files comes as `MessagesChanged` with an empty list.
+#[tokio::test]
+async fn storage_is_counted_and_the_media_cache_clears() {
+    use waha_mock::seed::ENGLISH_CHAT;
+
+    use crate::dto::{ClearResultDto, MediaVariant};
+
+    let mock = mock().await;
+    let bares = ["3EB0STOR01", "3EB0STOR02"];
+    // Two documents of 49 bytes each, there before the server is added.
+    let messages = bares
+        .iter()
+        .map(|bare| {
+            let url = format!("{}/api/files/{SESSION}/{bare}.pdf", mock.base_url());
+            json!({
+                "id": format!("false_{ENGLISH_CHAT}_{bare}"),
+                "timestamp": mock.now_ms() / 1000, "from": ENGLISH_CHAT,
+                "fromMe": false, "to": ME, "body": null, "hasMedia": true,
+                "media": { "url": url, "mimetype": "application/pdf", "error": null },
+                "_data": {},
+            })
+        })
+        .collect();
+    mock.store_messages(SESSION, messages).expect("stores");
+    let dir = TempDir::new();
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let english = ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: ENGLISH_CHAT.to_owned(),
+    };
+    // The first sync stores the chat; its newest page, its messages.
+    within(
+        "the newest page",
+        core.messages(english.clone(), None, Direction::Older, 50),
+    )
+    .await
+    .expect("a page");
+    let empty = core.storage_usage().await.expect("reads");
+    assert_eq!(
+        (empty.media_files, empty.media_bytes, empty.cap_bytes),
+        (0, 0, 2 * 1024 * 1024 * 1024)
+    );
+    assert!(empty.db_bytes > 0, "store.db is there");
+    for bare in bares {
+        let msg = MsgRef {
+            server_id: session.server_id.clone(),
+            session: session.name.clone(),
+            msg_id: format!("false_{ENGLISH_CHAT}_{bare}"),
+        };
+        within(
+            "ensure_media",
+            core.ensure_media(msg, MediaVariant::Original),
+        )
+        .await
+        .expect("the file is here");
+    }
+    let full = core.storage_usage().await.expect("reads");
+    assert_eq!((full.media_files, full.media_bytes), (2, 98));
+
+    core.set_setting("storage.media_cache_max_bytes".to_owned(), "50".to_owned())
+        .await
+        .expect("stores");
+    let trimmed = core.storage_usage().await.expect("reads");
+    assert_eq!(
+        (trimmed.media_files, trimmed.media_bytes, trimmed.cap_bytes),
+        (1, 49, 50)
+    );
+
+    let cleared = within("the clear", core.clear_media_cache())
+        .await
+        .expect("clears");
+    assert_eq!(
+        cleared,
+        ClearResultDto {
+            freed_bytes: 49,
+            skipped_files: 0
+        }
+    );
+    let after = core.storage_usage().await.expect("reads");
+    assert_eq!((after.media_files, after.media_bytes), (0, 0));
+    stream
+        .first("the thread changed", |event| {
+            matches!(event, UiEvent::MessagesChanged { chat, pks } if *chat == english && pks.is_empty())
+        })
+        .await;
+}
+
 /// Spec M3-12 (R8, R10, R11): a message's media reaches Dart as a file in
 /// the app's cache folder, with `MediaReady` for it and its thumbnail, and
 /// never as a URL. What isn't there, or isn't one, has its error.
