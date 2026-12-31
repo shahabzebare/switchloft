@@ -867,6 +867,30 @@ async fn a_change_then_a_removal_is_one_removal() {
     );
 }
 
+/// Spec M3-03b, AC1 (R1, R2): a merge without the row of the `@lid` tells
+/// the survivor's row and its thread. Dart gets one `ChatChanged` and one
+/// `MessagesChanged` with an empty list: every message.
+#[tokio::test(start_paused = true)]
+async fn a_thread_a_merge_changed_is_one_change_of_all_its_messages() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let phone = "15550001111@c.us";
+    harness.core(chat_upsert(1, phone, 4, 200)).await;
+    harness
+        .core(CoreEvent::ThreadChanged {
+            chat: chat_key(1, phone),
+        })
+        .await;
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(
+            16,
+            vec![changed_dto(1, phone, 4, 200), messages_dto(1, phone, &[])]
+        )]
+    );
+}
+
 /// AC7 (R11): a removed server's chat events are dropped, those that wait
 /// and those still on their way. Another server's stay.
 #[tokio::test(start_paused = true)]

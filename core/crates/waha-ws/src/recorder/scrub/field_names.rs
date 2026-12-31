@@ -59,9 +59,9 @@ carousel categories category challenge change changed changes channels chat chat
 child children cipher ciphertext client closed code color commands comment community
 completed config connection contact contacts container content context control conversation
 conversations conversion convert copy correct count countries create created creation
-creator credentials current cursor custom cycle data date debug decline default degrees
-delay delete deleted delivered demote deprecated desc description destination details device
-direct direction disabled disappearing disclaimer display distribution dm document download
+creator credentials current cursor custom cycle data date debug decline default definition
+degrees delay delete deleted delivered demote deprecated desc description destination details
+device direct direction disabled disappearing disclaimer display distribution dm document download
 duration dynamic edit edited edits emoji empty enabled enc encrypted end ends enforcement
 engine enterprise entries entry environment ephemeral error event events exists expiration
 expire expires expiry extended extension extensions external extra failure fallback field

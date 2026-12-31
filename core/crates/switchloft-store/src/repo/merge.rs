@@ -80,10 +80,32 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
      VALUES (?1, ?2, ?3, ?4) \
      ON CONFLICT (message_pk, participant) DO UPDATE SET ack = excluded.ack, ts = excluded.ts";
 
+/// What [`merge_into`] changed (spec M3-03b).
+///
+/// **Privacy:** it holds phone numbers, names and drafts. Never log its
+/// `Debug` output at `info` or above.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Merged {
+    /// The row of `from` is gone. Everything is in the chat that is left:
+    /// the row of `into`, or the row of `from`, which became it.
+    RowRemoved {
+        /// The chat that is left, as it is stored.
+        survivor: StoredChat,
+    },
+    /// `from` had no row, but the thread of `into` changed: messages moved
+    /// into it, a second copy was folded into a message it has, or the
+    /// person's reactions or receipts in it were filed under `into`.
+    ThreadChanged {
+        /// The row of `into` as it is stored, when it has one.
+        survivor: Option<StoredChat>,
+    },
+}
+
 /// Moves everything filed under `from` to `into`, the canonical chat of the
-/// same person, and deletes the row of `from`. Returns the chat that is left,
-/// or `None` when there was no row for `from`, so no chat disappeared. The
-/// row of `into` can have a new last message even then.
+/// same person, and deletes the row of `from`. Returns what changed, or
+/// `None` when nothing the UI shows did: `from` had no row, and nothing of
+/// the thread of `into` changed. Queued sends of `from` can move even then:
+/// no view reads the outbox.
 ///
 /// Call it in the write operation that stores the pair
 /// ([`aliases::upsert`](crate::repo::aliases::upsert)), so both commit or
@@ -128,15 +150,15 @@ pub fn merge_into(
     session: &SessionKey,
     from: &ChatId,
     into: &ChatId,
-) -> Result<Option<StoredChat>, StoreError> {
+) -> Result<Option<Merged>, StoreError> {
     if from == into {
         return Ok(None);
     }
-    let moved = merge_messages(conn, session, from, into)?;
+    let thread_changed = merge_messages(conn, session, from, into)?;
     move_chat(conn, MOVE_OUTBOX, session, from, into)?;
 
     let other = chats::get(conn, session, from)?;
-    if other.is_none() && moved == 0 {
+    if other.is_none() && !thread_changed {
         return Ok(None);
     }
     let survivor = chats::get(conn, session, into)?;
@@ -158,7 +180,7 @@ pub fn merge_into(
         .max();
     let chat_is_gone = other.is_some();
     let mut merged = match (survivor, other) {
-        (None, None) => return Ok(None),
+        (None, None) => return Ok(Some(Merged::ThreadChanged { survivor: None })),
         (Some(survivor), None) => survivor,
         (None, Some(other)) => StoredChat {
             pk: other.pk,
@@ -181,18 +203,26 @@ pub fn merge_into(
     merged.chat.last_ts = last_ts.unwrap_or(merged.chat.last_ts);
     merged.chat.last_msg_pk = last_msg_pk;
     chats::replace(conn, &merged)?;
-    Ok(chat_is_gone.then_some(merged))
+    Ok(Some(if chat_is_gone {
+        Merged::RowRemoved { survivor: merged }
+    } else {
+        Merged::ThreadChanged {
+            survivor: Some(merged),
+        }
+    }))
 }
 
 /// Moves the messages of `from`, dropping the copies, and files the person's
-/// reactions and receipts in the thread under `into`. Returns how many
-/// messages moved.
+/// reactions and receipts in the thread under `into`. Returns whether that
+/// changed the thread of `into`: a message moved into it, a copy was folded
+/// into one of its messages, or a reaction or receipt of `from` in it was
+/// filed under `into` (spec M3-03b, R2).
 fn merge_messages(
     conn: &WriteConn<'_>,
     session: &SessionKey,
     from: &ChatId,
     into: &ChatId,
-) -> Result<usize, StoreError> {
+) -> Result<bool, StoreError> {
     let duplicates: Vec<(MessagePk, MessagePk)> = conn
         .inner
         .prepare_cached(DUPLICATES)?
@@ -206,6 +236,7 @@ fn merge_messages(
             |row| Ok((MessagePk::new(row.get(0)?), MessagePk::new(row.get(1)?))),
         )?
         .collect::<Result<_, _>>()?;
+    let folded = !duplicates.is_empty();
     for (dropped, kept) in duplicates {
         absorb_message(conn, dropped, kept)?;
     }
@@ -213,9 +244,9 @@ fn merge_messages(
     // Last, when every message of the thread is in `into`: the ones that
     // stayed there can have rows under `from` too.
     move_chat(conn, REFILE_REACTIONS, session, from, into)?;
-    move_chat(conn, DELETE_REACTIONS, session, from, into)?;
-    refile_receipts(conn, session, from, into)?;
-    Ok(moved)
+    let reactions = move_chat(conn, DELETE_REACTIONS, session, from, into)?;
+    let receipts = refile_receipts(conn, session, from, into)?;
+    Ok(folded || moved > 0 || reactions > 0 || receipts > 0)
 }
 
 /// Runs a statement that refiles rows from one chat id (`?3`) to another
@@ -262,13 +293,14 @@ fn absorb_message(
     messages::delete(conn, dropped)
 }
 
-/// Files the receipts of `from` in the chat `into` under `into`.
+/// Files the receipts of `from` in the chat `into` under `into`. Returns how
+/// many receipts of `from` there were.
 fn refile_receipts(
     conn: &WriteConn<'_>,
     session: &SessionKey,
     from: &ChatId,
     into: &ChatId,
-) -> Result<(), StoreError> {
+) -> Result<usize, StoreError> {
     let into_text = into.to_string();
     let params = rusqlite::params![
         session.server.to_string(),
@@ -285,8 +317,7 @@ fn refile_receipts(
             },
         )?;
     }
-    move_chat(conn, DELETE_RECEIPTS, session, from, into)?;
-    Ok(())
+    move_chat(conn, DELETE_RECEIPTS, session, from, into)
 }
 
 /// A row of `receipts`.
@@ -478,8 +509,17 @@ mod tests {
             support::store_and_index(&self.write(), message, Some("Alex")).expect("stores")
         }
 
-        fn merge(&self) -> Option<StoredChat> {
+        fn merge(&self) -> Option<Merged> {
             merge_into(&self.write(), &self.key, &self.lid, &self.pn).expect("merges")
+        }
+
+        /// Merges two chats: the row of the `@lid` goes. Returns the chat
+        /// that is left.
+        fn merge_rows(&self) -> StoredChat {
+            match self.merge() {
+                Some(Merged::RowRemoved { survivor }) => survivor,
+                other => panic!("the row of the @lid should go: {other:?}"),
+            }
         }
 
         /// The messages filed under `chat`, oldest first.
@@ -618,7 +658,7 @@ mod tests {
         let copy = person.store(&person.lid, "BBBB", 20, "two");
         let moved = person.store(&person.lid, "CCCC", 40, "three");
 
-        let survivor = person.merge().expect("there was a chat to merge");
+        let survivor = person.merge_rows();
 
         assert_eq!(survivor.chat.chat_id, person.pn);
         assert_eq!(person.chat(&person.lid), None, "one chat row");
@@ -665,7 +705,7 @@ mod tests {
                 ..support::chat(&person.key, &person.lid, lid_last.0)
             });
 
-            let chat = person.merge().expect("merged").chat;
+            let chat = person.merge_rows().chat;
             assert_eq!((chat.unread, chat.unread_mentions), (7, 3));
             assert_eq!(chat.last_ts, 60);
             assert_eq!(chat.last_msg_pk, Some(shared), "lid newer: {lid_is_newer}");
@@ -683,7 +723,7 @@ mod tests {
             last_msg_pk: Some(last),
             ..support::chat(&person.key, &person.lid, 50)
         });
-        let chat = person.merge().expect("merged").chat;
+        let chat = person.merge_rows().chat;
         assert_eq!((chat.last_ts, chat.last_msg_pk), (50, Some(last)));
     }
 
@@ -705,7 +745,7 @@ mod tests {
                     ..support::chat(&person.key, id, 50)
                 });
             }
-            let chat = person.merge().expect("merged").chat;
+            let chat = person.merge_rows().chat;
             let shown = person.thread(&person.pn).last().expect("two messages").pk;
             assert_eq!(
                 (chat.last_ts, chat.last_msg_pk),
@@ -736,7 +776,7 @@ mod tests {
             ..support::chat(&person.key, &person.lid, 50)
         });
 
-        let chat = person.merge().expect("merged").chat;
+        let chat = person.merge_rows().chat;
 
         let thread: Vec<MessagePk> = person.thread(&person.pn).iter().map(|row| row.pk).collect();
         assert_eq!(thread, [below.pk, shown]);
@@ -758,7 +798,7 @@ mod tests {
                 ..support::chat(&person.key, id, 50)
             });
         }
-        let chat = person.merge().expect("merged").chat;
+        let chat = person.merge_rows().chat;
         assert_eq!(chat.last_msg_pk, Some(shown));
         assert_eq!(person.thread(&person.pn).last().expect("two").pk, shown);
     }
@@ -779,7 +819,7 @@ mod tests {
                 ..support::chat(&person.key, id, ts)
             });
         }
-        let chat = person.merge().expect("merged").chat;
+        let chat = person.merge_rows().chat;
         assert_eq!(person.thread(&person.pn).last().expect("two").pk, shown);
         assert_eq!((chat.last_ts, chat.last_msg_pk), (60, Some(shown)));
     }
@@ -798,7 +838,7 @@ mod tests {
                 ..support::chat(&person.key, id, ts)
             });
         }
-        let chat = person.merge().expect("merged").chat;
+        let chat = person.merge_rows().chat;
         assert_eq!(person.thread(&person.pn).last().expect("two").pk, shown);
         assert_eq!((chat.last_ts, chat.last_msg_pk), (60, Some(shown)));
     }
@@ -820,7 +860,7 @@ mod tests {
                 last_msg_pk: Some(stored),
                 ..support::chat(&person.key, older, 50)
             });
-            let chat = person.merge().expect("merged").chat;
+            let chat = person.merge_rows().chat;
             assert_eq!((chat.last_ts, chat.last_msg_pk), (100, None));
         }
     }
@@ -847,7 +887,7 @@ mod tests {
                 person.store_chat(&chat);
                 person.store(without_row, "BBBB", ts, "two");
 
-                let gone = person.merge();
+                let merged = person.merge();
 
                 let stored = person.chat(&person.pn).expect("one chat");
                 let thread = person.thread(&person.pn);
@@ -862,7 +902,16 @@ mod tests {
                     },
                     "lid has the row: {lid_has_the_row}, the other message at {ts}"
                 );
-                assert_eq!(gone, lid_has_the_row.then_some(stored));
+                // Spec M3-03b, R1: without the row of the `@lid`, the
+                // thread still changed.
+                let expected = if lid_has_the_row {
+                    Merged::RowRemoved { survivor: stored }
+                } else {
+                    Merged::ThreadChanged {
+                        survivor: Some(stored),
+                    }
+                };
+                assert_eq!(merged, Some(expected));
             }
         }
     }
@@ -877,7 +926,7 @@ mod tests {
                 ..support::chat(&person.key, id, 1)
             });
         }
-        let chat = person.merge().expect("merged").chat;
+        let chat = person.merge_rows().chat;
         assert_eq!((chat.unread, chat.unread_mentions), (u32::MAX, u32::MAX));
         assert_eq!(person.chat(&person.pn).expect("stored").chat, chat);
     }
@@ -1046,23 +1095,43 @@ mod tests {
         }
     }
 
-    /// Nothing is filed under the `@lid` but a reaction and a receipt, on a
-    /// message of the phone id's thread: no chat merges, and they still get
-    /// the canonical id.
+    /// Nothing is filed under the `@lid` but a reaction, a receipt or both,
+    /// on a message of the phone id's thread: no chat merges, and they still
+    /// get the canonical id. Each of them alone changed the thread (spec
+    /// M3-03b, R2, AC3; review M1).
     #[test]
     fn merge_without_a_lid_thread_still_refiles_reactions_and_receipts() {
-        let person = Person::new("merge-refile-only");
-        person.store_chat(&support::chat(&person.key, &person.pn, 10));
-        let message = person.store(&person.pn, "AAAA", 10, "one");
-        let pn = person.pn.to_string();
-        person.react(message, &person.lid.to_string(), "new", Some(100));
-        person.receipt(message, &person.lid.to_string(), 3, 100);
-        assert_eq!(person.merge(), None);
-        assert_eq!(
-            person.reactions(),
-            [reaction(message, &pn, "new", Some(100))]
-        );
-        assert_eq!(person.receipts(), [receipt(message, &pn, 3, 100)]);
+        for (reacted, received) in [(true, false), (false, true), (true, true)] {
+            let person = Person::new("merge-refile-only");
+            person.store_chat(&support::chat(&person.key, &person.pn, 10));
+            let message = person.store(&person.pn, "AAAA", 10, "one");
+            let (pn, lid) = (person.pn.to_string(), person.lid.to_string());
+            if reacted {
+                person.react(message, &lid, "new", Some(100));
+            }
+            if received {
+                person.receipt(message, &lid, 3, 100);
+            }
+
+            let merged = person.merge();
+
+            let case = format!("reaction: {reacted}, receipt: {received}");
+            let survivor = person.chat(&person.pn);
+            assert!(survivor.is_some(), "{case}");
+            assert_eq!(merged, Some(Merged::ThreadChanged { survivor }), "{case}");
+            let reactions: &[_] = if reacted {
+                &[reaction(message, &pn, "new", Some(100))]
+            } else {
+                &[]
+            };
+            assert_eq!(person.reactions(), reactions, "{case}");
+            let receipts: &[_] = if received {
+                &[receipt(message, &pn, 3, 100)]
+            } else {
+                &[]
+            };
+            assert_eq!(person.receipts(), receipts, "{case}");
+        }
     }
 
     /// A reaction and a receipt come in for one message of the person's
@@ -1589,7 +1658,12 @@ mod tests {
                 ..lid_only
             },
         };
-        assert_eq!(person.merge(), Some(expected.clone()));
+        assert_eq!(
+            person.merge(),
+            Some(Merged::RowRemoved {
+                survivor: expected.clone()
+            })
+        );
         assert_eq!(person.chat(&person.pn), Some(expected));
         assert_eq!(person.chat(&person.lid), None);
         let kind: String = person
@@ -1620,7 +1694,7 @@ mod tests {
             raw_json: Some("{}".to_owned()),
             ..bare(&person, &person.lid)
         });
-        let chat = person.merge().expect("merged").chat;
+        let chat = person.merge_rows().chat;
         assert_eq!(
             chat,
             Chat {
@@ -1646,7 +1720,7 @@ mod tests {
                 ..bare(&person, id)
             });
         }
-        let chat = person.merge().expect("merged").chat;
+        let chat = person.merge_rows().chat;
         assert!(chat.archived, "both were archived");
         assert!(!chat.pinned);
         assert_eq!(chat.muted_until, None);
@@ -1656,15 +1730,68 @@ mod tests {
     }
 
     /// Without a chat row for the other id there is nothing to remove, but
-    /// messages filed under it still move.
+    /// messages filed under it still move. That changes the thread and the
+    /// row of the phone id (spec M3-03b, R1, R2). A merge that changes
+    /// nothing says so (R3).
     #[test]
     fn merge_without_the_other_chat_row_still_moves_its_messages() {
         let person = Person::new("merge-no-row");
         assert_eq!(person.merge(), None, "nothing stored at all");
         person.store_chat(&support::chat(&person.key, &person.pn, 10));
+        person.store(&person.pn, "AAAA", 10, "one");
+        assert_eq!(person.merge(), None, "nothing under the @lid");
+        person.store(&person.lid, "BBBB", 20, "two");
+
+        let merged = person.merge();
+
+        assert_eq!(bare_ids(&person.thread(&person.pn)), ["AAAA", "BBBB"]);
+        let survivor = person.chat(&person.pn).expect("stays");
+        assert_eq!(survivor.chat.last_ts, 20);
+        assert_eq!(
+            merged,
+            Some(Merged::ThreadChanged {
+                survivor: Some(survivor)
+            })
+        );
+        assert_eq!(person.merge(), None, "nothing left to move");
+    }
+
+    /// Spec M3-03b, R2: neither id has a chat row, and messages still move.
+    #[test]
+    fn merge_without_any_chat_row_still_says_the_thread_changed() {
+        let person = Person::new("merge-no-rows");
         person.store(&person.lid, "AAAA", 10, "one");
-        assert_eq!(person.merge(), None);
+        assert_eq!(
+            person.merge(),
+            Some(Merged::ThreadChanged { survivor: None })
+        );
         assert_eq!(bare_ids(&person.thread(&person.pn)), ["AAAA"]);
+        assert_eq!(person.count("SELECT count(*) FROM chats"), 0);
+    }
+
+    /// Spec M3-03b, R2 (AC3): the `@lid` has no row and no message moves,
+    /// but its copy of a message the thread has is folded into it. Here the
+    /// copy has the text the placeholder lacked.
+    #[test]
+    fn merge_of_a_copy_without_a_chat_row_says_the_thread_changed() {
+        let person = Person::new("merge-copy-no-row");
+        person.store_chat(&support::chat(&person.key, &person.pn, 10));
+        let placeholder = Message {
+            body: None,
+            ..support::message(&person.key, &person.pn, "AAAA", 10)
+        };
+        let kept = person.store_message(&placeholder);
+        person.store(&person.lid, "AAAA", 10, "the text");
+
+        let merged = person.merge();
+
+        let thread = person.thread(&person.pn);
+        assert_eq!(thread.len(), 1);
+        assert_eq!(thread[0].pk, kept);
+        assert_eq!(thread[0].message.body.as_deref(), Some("the text"));
+        let survivor = person.chat(&person.pn);
+        assert!(survivor.is_some());
+        assert_eq!(merged, Some(Merged::ThreadChanged { survivor }));
     }
 
     /// Merging a chat into itself must not count its messages as duplicates

@@ -329,4 +329,130 @@ class AppLocalizationsAr extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String get settingsStorageMediaCache => 'ذاكرة الوسائط المؤقتة';
+
+  @override
+  String settingsStorageUsage(String used, String limit) {
+    return '$used من $limit';
+  }
+
+  @override
+  String settingsStorageUsageLabel(String used, String limit) {
+    return 'تستخدم ذاكرة الوسائط المؤقتة $used من $limit';
+  }
+
+  @override
+  String settingsStorageFiles(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count ملف',
+      many: '$count ملفًا',
+      few: '$count ملفات',
+      two: 'ملفان',
+      one: 'ملف واحد',
+      zero: 'لا ملفات',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get settingsStorageLimit => 'حد الذاكرة المؤقتة';
+
+  @override
+  String get settingsStorageLimitHint =>
+      'عندما تمتلئ الذاكرة المؤقتة، تُحذف أولًا الملفات التي لم تفتحها منذ أطول مدة، وتُنزَّل مرة أخرى عند فتحها.';
+
+  @override
+  String get settingsStorageAutoVideo => 'تنزيل الفيديو تلقائيًا';
+
+  @override
+  String get settingsStorageAutoVideoHint =>
+      'عند إيقاف هذا الخيار، يُنزَّل الفيديو عند فتحه.';
+
+  @override
+  String get settingsStorageDatabase => 'قاعدة البيانات';
+
+  @override
+  String get settingsStorageDatabaseHint =>
+      'رسائلك ودردشاتك وإعداداتك. لا يحذفها مسح ذاكرة الوسائط المؤقتة أبدًا.';
+
+  @override
+  String get settingsStorageTotal => 'المجموع';
+
+  @override
+  String get settingsStorageClear => 'مسح ذاكرة الوسائط المؤقتة';
+
+  @override
+  String get settingsStorageClearTitle => 'هل تريد مسح ذاكرة الوسائط المؤقتة؟';
+
+  @override
+  String get settingsStorageClearBody =>
+      'سيؤدي هذا إلى حذف الصور والفيديو والرسائل الصوتية والمستندات المحفوظة على هذا الجهاز. تبقى رسائلك، وتُنزَّل الوسائط مرة أخرى عند فتحها.';
+
+  @override
+  String get settingsStorageClearConfirm => 'مسح';
+
+  @override
+  String get settingsStorageClearCancel => 'إلغاء';
+
+  @override
+  String settingsStorageCleared(String size) {
+    return 'تم تحرير $size.';
+  }
+
+  @override
+  String settingsStorageSkipped(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count ملف قيد الاستخدام ولم تُحذف. أغلقها، ثم امسح الذاكرة المؤقتة مرة أخرى.',
+      many:
+          '$count ملفًا قيد الاستخدام ولم تُحذف. أغلقها، ثم امسح الذاكرة المؤقتة مرة أخرى.',
+      few:
+          '$count ملفات قيد الاستخدام ولم تُحذف. أغلقها، ثم امسح الذاكرة المؤقتة مرة أخرى.',
+      two: 'ملفان قيد الاستخدام ولم يُحذفا. أغلقهما، ثم امسح الذاكرة المؤقتة مرة أخرى.',
+      one: 'ملف واحد قيد الاستخدام ولم يُحذف. أغلقه، ثم امسح الذاكرة المؤقتة مرة أخرى.',
+      zero: 'لا ملفات قيد الاستخدام.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get settingsStorageClearFailed =>
+      'تعذّر مسح ذاكرة الوسائط المؤقتة. حاول مرة أخرى.';
+
+  @override
+  String get settingsStorageLoadFailed =>
+      'تعذّرت معرفة المساحة التي يستخدمها Switchloft.';
+
+  @override
+  String get settingsStorageRetry => 'حاول مرة أخرى';
+
+  @override
+  String get settingsStorageSaveFailed =>
+      'تعذّر حفظ هذا الإعداد. حاول مرة أخرى.';
+
+  @override
+  String byteSizeBytes(String size) {
+    return '$size بايت';
+  }
+
+  @override
+  String byteSizeKilobytes(String size) {
+    return '$size كيلوبايت';
+  }
+
+  @override
+  String byteSizeMegabytes(String size) {
+    return '$size ميغابايت';
+  }
+
+  @override
+  String byteSizeGigabytes(String size) {
+    return '$size غيغابايت';
+  }
 }

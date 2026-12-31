@@ -1,6 +1,7 @@
 // The Settings screen (spec M1-19): its sections and routes (R1),
 // Appearance and Language, which apply at once and are stored (R2, R3,
-// AC1), the placeholders (R5) and About (R6, AC3).
+// AC1), the placeholders (R5) and About (R6, AC3). Storage has its own
+// tests (spec M3-13).
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -386,11 +387,11 @@ void main() {
     // Privacy has its switches since M3-19 (#82).
     final placeholders = [
       SettingsSection.notifications,
-      SettingsSection.storage,
       SettingsSection.shortcuts,
     ];
 
-    test('exactly three sections are placeholders', () {
+    test('exactly two sections are placeholders: Privacy (spec M3-19) and '
+        'Storage (spec M3-13) are real now', () {
       expect(
         SettingsSection.values.where((section) => section.isPlaceholder),
         placeholders,
@@ -412,12 +413,13 @@ void main() {
       });
     }
 
-    testWidgets('Appearance, Language, Privacy and About are not '
+    testWidgets('Appearance, Language, Privacy, Storage and About are not '
         'placeholders', (tester) async {
       for (final section in [
         SettingsSection.appearance,
         SettingsSection.language,
         SettingsSection.privacy,
+        SettingsSection.storage,
         SettingsSection.about,
       ]) {
         await _open(tester, section.path);

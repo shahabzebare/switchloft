@@ -8,6 +8,7 @@ import 'about_section.dart';
 import 'choice_sections.dart';
 import 'privacy_section.dart';
 import 'settings_section.dart';
+import 'storage_section.dart';
 
 /// The Settings screen (spec M1-19, R1): the list of sections, and the open
 /// section beside it. On a narrow window, the list sits above the section.
@@ -195,10 +196,9 @@ class _SectionContent extends StatelessWidget {
       SettingsSection.appearance => const AppearanceSection(),
       SettingsSection.language => const LanguageSection(),
       SettingsSection.privacy => const PrivacySection(),
+      SettingsSection.storage => const StorageSection(),
       SettingsSection.about => const AboutSection(),
-      SettingsSection.notifications ||
-      SettingsSection.storage ||
-      SettingsSection.shortcuts => null,
+      SettingsSection.notifications || SettingsSection.shortcuts => null,
     };
     if (body == null) {
       return Padding(

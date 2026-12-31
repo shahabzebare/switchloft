@@ -11,8 +11,9 @@
 //! and their threads, and pages history through sync (spec M3-08). The
 //! presence policy keeps the user's phone notifying while the app isn't
 //! used (spec M3-19). The media service downloads what ingest stores into
-//! the cache, and hands out local files (spec M3-12). It returns the one
-//! channel that says what changed ([`UiEvent`]).
+//! the cache, and hands out local files (spec M3-12); Settings › Storage
+//! counts and clears it (spec M3-13). It returns the one channel that says
+//! what changed ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
 //! gives one back. A session's stored config, which can hold a proxy password,
@@ -25,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
+use switchloft_store::repo::media as media_repo;
 use switchloft_store::repo::{servers, sessions, settings};
 use switchloft_store::search::NORMALIZE_SETTINGS_KEY;
 use switchloft_store::{Store, StoreError};
@@ -37,7 +39,9 @@ use waha_ws::WsOutput;
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
 use crate::events::{Changes, ChatRef, SessionView, UiEvent, Watcher};
 use crate::inbox::{ChatPage, Direction, Inbox, InboxError, InboxQuery, MessagePage, MessageRef};
-use crate::media::{Media, MediaError, MediaFile, MediaLookup, MediaVariant};
+use crate::media::{
+    CACHE_MAX_BYTES, Media, MediaError, MediaFile, MediaLookup, MediaVariant, cache_max,
+};
 use crate::normalize::Normalizer;
 use crate::presence::{PresencePolicy, Signals};
 use crate::servers::{ServerOutput, Servers, Taps};
@@ -45,6 +49,7 @@ use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
 };
 use crate::sleep::SystemClock;
+use crate::storage::{self, Cleared, StorageUsage};
 use crate::sync::engine::{LastEventTs, SyncEngine, forget_removed};
 use crate::sync::ingest::{Ingest, TxHook};
 use crate::sync::patches::Fetch;
@@ -191,6 +196,8 @@ pub enum SettingError {
 /// session stop.
 pub struct App {
     store: Store,
+    /// Where `store.db` is.
+    data_dir: PathBuf,
     /// The store, for changes the UI hears about.
     changes: Changes,
     servers: Servers,
@@ -324,6 +331,7 @@ impl App {
         let presence = PresencePolicy::start(signals, store.clone(), servers.downgrade());
         let app = Self {
             store,
+            data_dir: data_dir.to_path_buf(),
             changes,
             servers,
             caps,
@@ -431,7 +439,10 @@ impl App {
         Ok(settings)
     }
 
-    /// Stores a setting of the user.
+    /// Stores a setting of the user. A new limit of the media cache
+    /// ([`CACHE_MAX_BYTES`]) evicts down to it before this returns, the
+    /// least recently used files first (spec M3-13, R4). When that fails,
+    /// the limit is stored all the same, and the next download evicts.
     ///
     /// # Errors
     ///
@@ -440,10 +451,53 @@ impl App {
         if is_reserved(&key) {
             return Err(SettingError::Reserved);
         }
+        let limit = key == CACHE_MAX_BYTES;
         self.store
             .write(move |conn| settings::set(conn, &key, &value))
             .await?;
+        if limit && let Err(error) = self.media.trim().await {
+            tracing::debug!(%error, "the media cache wasn't evicted to its new limit");
+        }
         Ok(())
+    }
+
+    /// How much disk Switchloft uses (spec M3-13, R1): the media cache by
+    /// its rows, never by walking its folder, the database by the sizes of
+    /// `store.db` and its WAL, and the cache's limit.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub async fn storage_usage(&self) -> Result<StorageUsage, StoreError> {
+        let read = self.store.read(|conn| {
+            let usage = media_repo::usage(conn)?;
+            let max = settings::get(conn, CACHE_MAX_BYTES)?;
+            Ok((usage, max))
+        });
+        let (usage, max) = read.await?;
+        Ok(StorageUsage {
+            media_bytes: u64::try_from(usage.bytes).unwrap_or(0),
+            media_files: u64::try_from(usage.files).unwrap_or(0),
+            db_bytes: storage::db_bytes(&self.data_dir).await,
+            cap_bytes: cache_max(max.as_ref()),
+        })
+    }
+
+    /// Deletes every file of the media cache with its row (spec M3-13, R6):
+    /// messages, settings and the rest of `store.db` stay (R8). Messages
+    /// whose file went read as not downloaded, and download again when
+    /// asked for; avatars whose file went are forgotten, so they load again.
+    /// Each chat with a message whose file went hears
+    /// [`UiEvent::ThreadChanged`], and the chats whose avatar went
+    /// [`UiEvent::ChatsUpsert`]. A file the OS won't delete now stays, with
+    /// its row, and is counted in [`Cleared::skipped_files`] (R7).
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError::Store`] when the database fails: what was cleared
+    /// before stays cleared.
+    pub async fn clear_media_cache(&self) -> Result<Cleared, MediaError> {
+        self.media.clear().await
     }
 
     /// Every session's unread counts, and their sums, as they are stored

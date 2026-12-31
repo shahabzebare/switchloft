@@ -6,6 +6,11 @@ Slice: `receiving-chats-events`. Target server: WAHA **2026.10.1** (OpenAPI `inf
 - `isGroupStatus` on `WAMessage` and `WAMessageEditedBody`: a status posted to a group. It arrives as a `message` event of that group, but isn't a regular group message.
 - `_data` on `message.reaction` (§4.4).
 
+**Checked against WAHA 2026.12.1** on 2026-12-30: the OpenAPI document and the changelog. The document only adds a `WebhookEvent` enum of event names. The changelog has more that the document doesn't declare yet, so don't rely on it until it does:
+- `addressing=lid|pn` on `GET /api/{session}/chats` and `/chats/overview` (GOWS, NOWEB). **`lid` becomes the default in 2027.6**; set `addressing=pn` to keep `@c.us` ids. See #245.
+- `mentions: ["all"]` marks an `@all` mention in a group.
+- GOWS: archive and unarchive a chat, receiving scheduled messages; GOWS and NOWEB: poll messages v1 to v6; WEBJS and NOWEB: a `message.reaction` sent through the API has `source: api`.
+
 Sources read in full:
 
 - `docs/how-to/receive-messages`

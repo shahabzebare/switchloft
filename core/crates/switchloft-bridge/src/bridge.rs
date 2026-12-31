@@ -16,10 +16,11 @@ use tokio::sync::OnceCell;
 use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
-    AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, ChatRowDto, Cursor,
-    Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessageDto,
+    AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, ChatRowDto, ClearResultDto,
+    Cursor, Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessageDto,
     MessagePage, MsgRef, ServerDto, ServerPatchInput, SessionActionDto, SessionDetailDto,
-    SessionDto, SessionFilter, SessionRef, SettingDto, UiEvent, UiEventBatch, UnreadSummaryDto,
+    SessionDto, SessionFilter, SessionRef, SettingDto, StorageUsageDto, UiEvent, UiEventBatch,
+    UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -336,6 +337,16 @@ impl Core {
         let variant = convert::media_variant(variant);
         let file = self.app.ensure_media(msg, variant).await?;
         Ok(convert::media_file(file))
+    }
+
+    pub(crate) async fn storage_usage(&self) -> Result<StorageUsageDto, BridgeError> {
+        let usage = self.app.storage_usage().await?;
+        Ok(convert::storage_usage(usage))
+    }
+
+    pub(crate) async fn clear_media_cache(&self) -> Result<ClearResultDto, BridgeError> {
+        let cleared = self.app.clear_media_cache().await?;
+        Ok(convert::cleared(cleared))
     }
 
     pub(crate) async fn get_settings(&self) -> Result<Vec<SettingDto>, BridgeError> {

@@ -319,4 +319,121 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String get settingsStorageMediaCache => 'Media cache';
+
+  @override
+  String settingsStorageUsage(String used, String limit) {
+    return '$used of $limit';
+  }
+
+  @override
+  String settingsStorageUsageLabel(String used, String limit) {
+    return 'The media cache uses $used of $limit';
+  }
+
+  @override
+  String settingsStorageFiles(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count files',
+      one: '1 file',
+      zero: 'No files',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get settingsStorageLimit => 'Cache limit';
+
+  @override
+  String get settingsStorageLimitHint =>
+      'When the cache is full, the files you haven\'t opened for the longest go first. They download again when you open them.';
+
+  @override
+  String get settingsStorageAutoVideo => 'Download videos automatically';
+
+  @override
+  String get settingsStorageAutoVideoHint =>
+      'When this is off, a video downloads when you open it.';
+
+  @override
+  String get settingsStorageDatabase => 'Database';
+
+  @override
+  String get settingsStorageDatabaseHint =>
+      'Your messages, chats and settings. Clearing the media cache never deletes them.';
+
+  @override
+  String get settingsStorageTotal => 'Total';
+
+  @override
+  String get settingsStorageClear => 'Clear media cache';
+
+  @override
+  String get settingsStorageClearTitle => 'Clear the media cache?';
+
+  @override
+  String get settingsStorageClearBody =>
+      'This deletes the photos, videos, voice notes and documents saved on this computer. Your messages stay, and media downloads again when you open it.';
+
+  @override
+  String get settingsStorageClearConfirm => 'Clear';
+
+  @override
+  String get settingsStorageClearCancel => 'Cancel';
+
+  @override
+  String settingsStorageCleared(String size) {
+    return 'Freed $size.';
+  }
+
+  @override
+  String settingsStorageSkipped(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count files are in use and weren\'t deleted. Close them, then clear the cache again.',
+      one: '1 file is in use and wasn\'t deleted. Close it, then clear the cache again.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get settingsStorageClearFailed =>
+      'Couldn\'t clear the media cache. Try again.';
+
+  @override
+  String get settingsStorageLoadFailed =>
+      'Couldn\'t read how much space Switchloft uses.';
+
+  @override
+  String get settingsStorageRetry => 'Try again';
+
+  @override
+  String get settingsStorageSaveFailed =>
+      'Couldn\'t save this setting. Try again.';
+
+  @override
+  String byteSizeBytes(String size) {
+    return '$size B';
+  }
+
+  @override
+  String byteSizeKilobytes(String size) {
+    return '$size KB';
+  }
+
+  @override
+  String byteSizeMegabytes(String size) {
+    return '$size MB';
+  }
+
+  @override
+  String byteSizeGigabytes(String size) {
+    return '$size GB';
+  }
 }

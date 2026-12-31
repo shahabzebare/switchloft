@@ -2,7 +2,7 @@
 //! functions here run inside a store operation.
 
 use switchloft_store::repo::aliases;
-use switchloft_store::repo::chats::{self, StoredChat};
+use switchloft_store::repo::chats::{self, Merged, StoredChat};
 use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::{ReadConn, StoreError, WriteConn};
 use waha_types::{ChatId, SessionKey};
@@ -10,35 +10,57 @@ use waha_types::{ChatId, SessionKey};
 use super::AliasSource;
 use crate::events::{ChatRef, UiEvent};
 
-/// Two threads of one person that became one, or a thread that moved from
-/// the person's `@lid` to their phone id.
+/// What learning a pair changed in the person's threads.
 ///
 /// **Privacy:** it holds phone numbers and names. Never log its `Debug`
 /// output at `info` or above.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeOutcome {
-    /// The chat that is gone.
-    pub removed: ChatRef,
-    /// The chat everything is in now, as it is stored.
-    pub survivor: StoredChat,
+pub enum MergeOutcome {
+    /// Two threads of one person became one, or a thread moved from the
+    /// person's `@lid` to their phone id: the chat row of the `@lid` is
+    /// gone.
+    ChatMerged {
+        /// The chat that is gone.
+        removed: ChatRef,
+        /// The chat everything is in now, as it is stored.
+        survivor: StoredChat,
+    },
+    /// The `@lid` had no chat row, but the merge changed the thread of the
+    /// phone id (spec M3-03b): messages filed under the `@lid` moved into
+    /// it, copies were folded into its messages, or the person's reactions
+    /// or receipts in it were filed under the phone id.
+    ThreadChanged {
+        /// The chat of the phone id.
+        chat: ChatRef,
+        /// Its row as it is stored, when it has one.
+        survivor: Option<StoredChat>,
+    },
 }
 
 impl MergeOutcome {
-    /// What the UI hears about it (R5).
-    pub(super) fn events(&self) -> [UiEvent; 2] {
-        let survivor = &self.survivor.chat;
-        [
-            UiEvent::ChatRemoved {
-                chat: self.removed.clone(),
-                merged_into: Some(ChatRef {
-                    session: survivor.session.clone(),
-                    chat_id: survivor.chat_id.clone(),
-                }),
-            },
-            UiEvent::ChatsUpsert {
-                chats: vec![self.survivor.clone()],
-            },
-        ]
+    /// What the UI hears about it (R5; spec M3-03b, R1, R2).
+    pub(super) fn events(&self) -> Vec<UiEvent> {
+        match self {
+            Self::ChatMerged { removed, survivor } => vec![
+                UiEvent::ChatRemoved {
+                    chat: removed.clone(),
+                    merged_into: Some(ChatRef {
+                        session: survivor.chat.session.clone(),
+                        chat_id: survivor.chat.chat_id.clone(),
+                    }),
+                },
+                UiEvent::ChatsUpsert {
+                    chats: vec![survivor.clone()],
+                },
+            ],
+            Self::ThreadChanged { chat, survivor } => {
+                let row = survivor.iter().map(|survivor| UiEvent::ChatsUpsert {
+                    chats: vec![survivor.clone()],
+                });
+                let thread = UiEvent::ThreadChanged { chat: chat.clone() };
+                row.chain([thread]).collect()
+            }
+        }
     }
 }
 
@@ -91,13 +113,24 @@ pub(super) fn learn(
     let mut outcomes = Vec::new();
     for (lid, pn) in news(conn, session, pairs, source)? {
         aliases::upsert(conn, session, &lid, &pn)?;
-        if let Some(survivor) = chats::merge_into(conn, session, &lid, &pn)? {
-            let removed = ChatRef {
-                session: session.clone(),
-                chat_id: lid,
-            };
-            outcomes.push(MergeOutcome { removed, survivor });
-        }
+        let outcome = match chats::merge_into(conn, session, &lid, &pn)? {
+            None => continue,
+            Some(Merged::RowRemoved { survivor }) => MergeOutcome::ChatMerged {
+                removed: ChatRef {
+                    session: session.clone(),
+                    chat_id: lid,
+                },
+                survivor,
+            },
+            Some(Merged::ThreadChanged { survivor }) => MergeOutcome::ThreadChanged {
+                chat: ChatRef {
+                    session: session.clone(),
+                    chat_id: pn,
+                },
+                survivor,
+            },
+        };
+        outcomes.push(outcome);
     }
     Ok(outcomes)
 }

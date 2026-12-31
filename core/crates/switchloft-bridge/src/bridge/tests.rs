@@ -106,10 +106,19 @@ impl Stream {
     fn of(bridge: &Bridge) -> Self {
         let (sender, received) = mpsc::unbounded_channel();
         bridge.ui_events(Dart(sender));
+        Self::over(received)
+    }
+
+    fn over(received: mpsc::UnboundedReceiver<UiEventBatch>) -> Self {
         Self(received)
     }
 
-    /// Every event up to the first that `last` picks.
+    /// Every event up to the first that `last` picks, and the rest of that
+    /// one's batch: whole batches, because a batch isn't in the order things
+    /// happened. The bridge puts each thing where it first changed in the
+    /// batch (`coalesce.rs`), so an event after the picked one may have come
+    /// before it, such as a session that came before its server's
+    /// `Connected`. To get the picked event itself, use [`Self::first`].
     async fn until(&mut self, what: &str, last: impl Fn(&UiEvent) -> bool) -> Vec<UiEvent> {
         let mut seen = Vec::new();
         within(what, async {
@@ -125,6 +134,43 @@ impl Stream {
         .await;
         seen
     }
+
+    /// The first event that `pick` picks, in batch order (which isn't the
+    /// order things happened: see [`Self::until`]). Its whole batch is read,
+    /// so the next read starts at the batch after it.
+    async fn first(&mut self, what: &str, pick: impl Fn(&UiEvent) -> bool) -> UiEvent {
+        let told = self.until(what, &pick).await;
+        told.into_iter()
+            .find(|event| pick(event))
+            .expect("until stops at a batch that has it")
+    }
+}
+
+fn removed(name: &str) -> UiEvent {
+    UiEvent::SessionRemoved(SessionRef {
+        server_id: "a server".to_owned(),
+        name: name.to_owned(),
+    })
+}
+
+/// Spec M3-12b (R1, R2, AC1): `first` gives the event it waited for, also
+/// when more came after it in the same batch, and `until` gives whole
+/// batches.
+#[tokio::test]
+async fn first_gives_the_event_it_waited_for_and_until_whole_batches() {
+    let (sender, received) = mpsc::unbounded_channel();
+    let mut stream = Stream::over(received);
+    let batch = |names: &[&str]| UiEventBatch {
+        events: names.iter().map(|name| removed(name)).collect(),
+    };
+    sender.send(batch(&["a", "b", "c"])).expect("sends");
+    sender.send(batch(&["d"])).expect("sends");
+    sender.send(batch(&["e", "f"])).expect("sends");
+
+    let picked = stream.first("b", |event| *event == removed("b")).await;
+    assert_eq!(picked, removed("b"));
+    let told = stream.until("e", |event| *event == removed("e")).await;
+    assert_eq!(told, [removed("d"), removed("e"), removed("f")]);
 }
 
 async fn mock() -> MockHandle {
@@ -174,7 +220,7 @@ async fn init_twice_gives_the_same_info_and_starts_the_log() {
         AppInfo {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             core_version: switchloft_core::VERSION.to_owned(),
-            schema_version: 12,
+            schema_version: 13,
         }
     );
 
@@ -474,7 +520,7 @@ async fn an_add_that_fails_says_why_and_stores_nothing() {
             assert!(!error.message.contains(hidden), "{error:?}");
         }
         let told = stream
-            .until("the failed step", |event| {
+            .first("the failed step", |event| {
                 matches!(
                     event,
                     UiEvent::ProbeProgress {
@@ -489,7 +535,7 @@ async fn an_add_that_fails_says_why_and_stores_nothing() {
             step,
             state: ProbeStateDto::Failed,
         };
-        assert_eq!(told.last(), Some(&failed));
+        assert_eq!(told, failed);
     }
     assert_eq!(core.list_servers().await, Ok(Vec::new()));
 }
@@ -1072,7 +1118,8 @@ async fn a_deleted_session_has_no_detail_and_goes_once() {
     let is_gone =
         |event: &UiEvent| matches!(event, UiEvent::SessionRemoved(gone) if *gone == session);
     let told = stream.until("the removal", is_gone).await;
-    // Whatever comes later in the same batch is there too.
+    // `told` has the rest of the removal's batch; `later`, the batches that
+    // came after it by now.
     let later = std::iter::from_fn(|| stream.0.try_recv().ok()).flat_map(|batch| batch.events);
     let removals = told
         .iter()
@@ -1486,6 +1533,141 @@ async fn a_cursor_of_another_chat_is_invalid_input() {
 
 // ---- Media (spec M3-12) -------------------------------------------------------------
 
+/// Two documents of 49 bytes each in the English chat, there before the
+/// server is added, and their files downloaded: the bridge, its stream read
+/// up to the second file's `MediaReady`, and the chat.
+async fn two_documents(dir: &TempDir, mock: &MockHandle) -> (Bridge, Stream, ChatRef) {
+    use waha_mock::seed::ENGLISH_CHAT;
+
+    use crate::dto::MediaVariant;
+
+    let bares = ["3EB0STOR01", "3EB0STOR02"];
+    let messages = bares
+        .iter()
+        .map(|bare| {
+            let url = format!("{}/api/files/{SESSION}/{bare}.pdf", mock.base_url());
+            json!({
+                "id": format!("false_{ENGLISH_CHAT}_{bare}"),
+                "timestamp": mock.now_ms() / 1000, "from": ENGLISH_CHAT,
+                "fromMe": false, "to": ME, "body": null, "hasMedia": true,
+                "media": { "url": url, "mimetype": "application/pdf", "error": null },
+                "_data": {},
+            })
+        })
+        .collect();
+    mock.store_messages(SESSION, messages).expect("stores");
+    let (bridge, mut stream, session) = with_mock(dir, mock).await;
+    let core = bridge.core().expect("runs");
+    let english = ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: ENGLISH_CHAT.to_owned(),
+    };
+    // The first sync stores the chat; its newest page, its messages.
+    within(
+        "the newest page",
+        core.messages(english.clone(), None, Direction::Older, 50),
+    )
+    .await
+    .expect("a page");
+    let empty = core.storage_usage().await.expect("reads");
+    assert_eq!(
+        (empty.media_files, empty.media_bytes, empty.cap_bytes),
+        (0, 0, 2 * 1024 * 1024 * 1024)
+    );
+    assert!(empty.db_bytes > 0, "store.db is there");
+    let mut last = None;
+    for bare in bares {
+        let msg = MsgRef {
+            server_id: session.server_id.clone(),
+            session: session.name.clone(),
+            msg_id: format!("false_{ENGLISH_CHAT}_{bare}"),
+        };
+        within(
+            "ensure_media",
+            core.ensure_media(msg.clone(), MediaVariant::Original),
+        )
+        .await
+        .expect("the file is here");
+        last = Some(msg);
+    }
+    let last = last.expect("two");
+    // What the downloads told: an event after it comes from what follows.
+    stream
+        .until(
+            "the second file",
+            |event| matches!(event, UiEvent::MediaReady { msg, .. } if *msg == last),
+        )
+        .await;
+    let full = core.storage_usage().await.expect("reads");
+    assert_eq!((full.media_files, full.media_bytes), (2, 98));
+    (bridge, stream, english)
+}
+
+/// Whether `event` tells that `chat`'s messages changed, too many to tell
+/// one by one: read them all again.
+fn all_changed(event: &UiEvent, chat: &ChatRef) -> bool {
+    matches!(event, UiEvent::MessagesChanged { chat: changed, pks } if changed == chat && pks.is_empty())
+}
+
+/// Spec M3-13 (R1, R4): the usage counts the media cache against its limit,
+/// and the database; a lower limit evicts before `set_setting` returns, and
+/// the chat whose message lost its file comes as `MessagesChanged` with an
+/// empty list.
+#[tokio::test]
+async fn a_lower_limit_evicts_before_set_setting_returns() {
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, mut stream, english) = two_documents(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+
+    within(
+        "the new limit",
+        core.set_setting("storage.media_cache_max_bytes".to_owned(), "50".to_owned()),
+    )
+    .await
+    .expect("stores");
+
+    let trimmed = core.storage_usage().await.expect("reads");
+    assert_eq!(
+        (trimmed.media_files, trimmed.media_bytes, trimmed.cap_bytes),
+        (1, 49, 50)
+    );
+    stream
+        .first("the thread changed", |event| all_changed(event, &english))
+        .await;
+}
+
+/// Spec M3-13 (R6, review M1): clearing frees every file and says how much,
+/// and the chat whose messages lost their files comes as `MessagesChanged`
+/// with an empty list, after the clear.
+#[tokio::test]
+async fn clearing_the_cache_tells_dart_each_chat_whose_files_went() {
+    use crate::dto::ClearResultDto;
+
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, mut stream, english) = two_documents(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+
+    let cleared = within("the clear", core.clear_media_cache())
+        .await
+        .expect("clears");
+
+    assert_eq!(
+        cleared,
+        ClearResultDto {
+            freed_bytes: 98,
+            skipped_files: 0
+        }
+    );
+    let after = core.storage_usage().await.expect("reads");
+    assert_eq!((after.media_files, after.media_bytes), (0, 0));
+    stream
+        .first("the thread changed", |event| all_changed(event, &english))
+        .await;
+}
+
 /// Spec M3-12 (R8, R10, R11): a message's media reaches Dart as a file in
 /// the app's cache folder, with `MediaReady` for it and its thumbnail, and
 /// never as a URL. What isn't there, or isn't one, has its error.
@@ -1545,15 +1727,14 @@ async fn media_reaches_dart_as_local_files() {
         assert!(file.path.starts_with(&cache), "{}", file.path);
         assert!(std::path::Path::new(&file.path).is_file());
         assert_eq!((file.width, file.height), (Some(64), Some(64)));
-        let events = stream
-            .until("MediaReady", |event| {
+        let ready = stream
+            .first("MediaReady", |event| {
                 matches!(event, UiEvent::MediaReady { msg: m, variant: v, .. }
                     if *m == msg && *v == variant)
             })
             .await;
-        let ready = events.last().expect("the event");
         assert_eq!(
-            *ready,
+            ready,
             UiEvent::MediaReady {
                 msg: msg.clone(),
                 variant,
@@ -1563,7 +1744,7 @@ async fn media_reaches_dart_as_local_files() {
             }
         );
         told.push(json_of(&file));
-        told.push(json_of(ready));
+        told.push(json_of(&ready));
     }
     let text = serde_json::to_string(&told).expect("serializes");
     let host = mock.addr().to_string();

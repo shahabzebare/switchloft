@@ -11,8 +11,9 @@
 use std::fmt;
 
 use rusqlite::OptionalExtension;
+use waha_types::{ChatId, SessionKey};
 
-use crate::repo::corrupt;
+use crate::repo::{chat_key, corrupt};
 use crate::{ReadConn, StoreError, WriteConn};
 
 /// The stored value wins where the new row doesn't know one; the waveform,
@@ -45,6 +46,20 @@ const OLDEST: &str = "SELECT hash, mime, bytes, path, width, height, duration_ms
      last_access_at FROM media ORDER BY last_access_at, rowid LIMIT ?1";
 
 const DELETE: &str = "DELETE FROM media WHERE hash = ?1";
+
+const USAGE: &str = "SELECT count(*), COALESCE(SUM(bytes), 0) FROM media";
+
+/// One scan of `chats`, with a lookup of `media` by its key for each avatar.
+const FORGET_CHAT_AVATARS: &str = "UPDATE chats SET avatar_media = NULL \
+     WHERE avatar_media IS NOT NULL \
+     AND NOT EXISTS (SELECT 1 FROM media WHERE media.hash = chats.avatar_media) \
+     RETURNING server_id, session, chat_id";
+
+/// One scan of `contacts`, like [`FORGET_CHAT_AVATARS`].
+const FORGET_CONTACT_AVATARS: &str = "UPDATE contacts \
+     SET avatar_media = NULL, avatar_fetched_at = NULL \
+     WHERE avatar_media IS NOT NULL \
+     AND NOT EXISTS (SELECT 1 FROM media WHERE media.hash = contacts.avatar_media)";
 
 /// One cached file.
 #[derive(Clone, PartialEq, Eq)]
@@ -189,6 +204,65 @@ pub fn oldest(conn: &ReadConn<'_>, limit: usize) -> Result<Vec<MediaRow>, StoreE
 pub fn delete(conn: &WriteConn<'_>, hash: &str) -> Result<bool, StoreError> {
     let deleted = conn.inner.prepare_cached(DELETE)?.execute([hash])?;
     Ok(deleted > 0)
+}
+
+/// How many files the cache holds, and their sizes summed (spec M3-13, R1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MediaUsage {
+    /// How many rows there are.
+    pub files: i64,
+    /// Every row's size, summed, as [`total_bytes`] has it.
+    pub bytes: i64,
+}
+
+/// How many files the cache holds, and their sizes summed (spec M3-13, R1),
+/// from the rows: the folder isn't walked.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn usage(conn: &ReadConn<'_>) -> Result<MediaUsage, StoreError> {
+    let usage = conn.inner.prepare_cached(USAGE)?.query_row([], |row| {
+        Ok(MediaUsage {
+            files: row.get(0)?,
+            bytes: row.get(1)?,
+        })
+    })?;
+    Ok(usage)
+}
+
+/// Forgets every avatar whose file has no row any more (spec M3-13, R6), so
+/// it loads again: a chat's `avatar_media`, and a contact's `avatar_media`
+/// with its `avatar_fetched_at`. An avatar whose row stays, as a file the OS
+/// wouldn't delete, stays too. Returns the chats whose avatar it forgot, but
+/// for one whose key doesn't decode: it can't be named to the UI.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn forget_lost_avatars(conn: &WriteConn<'_>) -> Result<Vec<(SessionKey, ChatId)>, StoreError> {
+    conn.inner
+        .prepare_cached(FORGET_CONTACT_AVATARS)?
+        .execute([])?;
+    let mut stmt = conn.inner.prepare_cached(FORGET_CHAT_AVATARS)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut chats: Vec<_> = rows
+        .into_iter()
+        .filter_map(|(server, session, chat)| chat_key(&server, session, &chat))
+        .collect();
+    // `RETURNING` gives no order.
+    chats.sort_by_cached_key(|(session, chat)| {
+        (session.server, session.name.clone(), chat.to_string())
+    });
+    Ok(chats)
 }
 
 /// A row as SQLite has it: the sizes in pixels are checked as it decodes.
@@ -395,6 +469,124 @@ mod tests {
             .expect("reads")
             .expect("stored");
         assert_eq!(stored.message.media_hash.as_deref(), Some("aa11"));
+    }
+
+    /// Spec M3-13, R1: the usage is how many rows there are and their
+    /// sizes summed; a row without a size counts as a file of 0 bytes.
+    #[test]
+    fn usage_counts_the_files_and_sums_their_sizes() {
+        let dir = TempDir::new("media-usage");
+        let conn = support::migrated_conn(&dir);
+        assert_eq!(
+            usage(&ReadConn::new(&conn)).expect("reads"),
+            MediaUsage { files: 0, bytes: 0 }
+        );
+        upsert(&WriteConn::new(&conn), &row("aa11", 100, Some(10))).expect("stores");
+        upsert(&WriteConn::new(&conn), &row("bb22", 250, Some(20))).expect("stores");
+        let no_size = MediaRow {
+            bytes: None,
+            ..row("cc33", 0, Some(30))
+        };
+        upsert(&WriteConn::new(&conn), &no_size).expect("stores");
+        assert_eq!(
+            usage(&ReadConn::new(&conn)).expect("reads"),
+            MediaUsage {
+                files: 3,
+                bytes: 350
+            }
+        );
+    }
+
+    /// One contact with an avatar file, fetched at `at`.
+    fn contact(conn: &rusqlite::Connection, key: &SessionKey, id: &str, avatar: &str, at: i64) {
+        conn.execute(
+            "INSERT INTO contacts (server_id, session, id, avatar_media, avatar_fetched_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![key.server.to_string(), key.name, id, avatar, at],
+        )
+        .expect("stores a contact");
+    }
+
+    /// A contact's avatar file and when it was fetched.
+    fn contact_avatar(conn: &rusqlite::Connection, id: &str) -> (Option<String>, Option<i64>) {
+        conn.query_row(
+            "SELECT avatar_media, avatar_fetched_at FROM contacts WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("reads a contact")
+    }
+
+    /// Spec M3-13, R6, R7: an avatar whose row is gone is forgotten, so it
+    /// loads again: a chat's file, and a contact's file and when it was
+    /// fetched. One whose row stays (a file the OS wouldn't delete) stays,
+    /// and a contact fetched without a picture keeps its time. The chats
+    /// whose avatar went come back.
+    #[test]
+    fn avatars_whose_file_is_gone_are_forgotten() {
+        let dir = TempDir::new("media-avatars");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        upsert(&WriteConn::new(&conn), &row("aa11", 100, Some(10))).expect("stores");
+        let gone = support::chat_id("15550001111");
+        let kept = support::chat_id("15550002222");
+        let plain = support::chat_id("15550003333");
+        for (chat, avatar) in [(&gone, Some("ff99")), (&kept, Some("aa11")), (&plain, None)] {
+            let chat = crate::repo::chats::Chat {
+                avatar_media: avatar.map(str::to_owned),
+                ..support::chat(&key, chat, 10)
+            };
+            crate::repo::chats::upsert(&WriteConn::new(&conn), &chat).expect("stores a chat");
+        }
+        contact(&conn, &key, "15550001111@c.us", "ff99", 40);
+        contact(&conn, &key, "15550002222@c.us", "aa11", 50);
+        conn.execute(
+            "INSERT INTO contacts (server_id, session, id, avatar_fetched_at) \
+             VALUES (?1, ?2, '15550003333@c.us', 60)",
+            rusqlite::params![key.server.to_string(), key.name],
+        )
+        .expect("stores a contact without a picture");
+
+        // Review L3: a chat whose id doesn't decode is forgotten too, and
+        // left out of what comes back.
+        conn.execute(
+            "INSERT INTO chats (server_id, session, chat_id, kind, avatar_media) \
+             VALUES (?1, ?2, 'not a chat', 'contact', 'ff99')",
+            rusqlite::params![key.server.to_string(), key.name],
+        )
+        .expect("stores a chat with a bad id");
+
+        let forgot = forget_lost_avatars(&WriteConn::new(&conn)).expect("forgets");
+        assert_eq!(forgot, [(key.clone(), gone.clone())]);
+        let bad: Option<String> = conn
+            .query_row(
+                "SELECT avatar_media FROM chats WHERE chat_id = 'not a chat'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("reads");
+        assert_eq!(bad, None);
+        let avatar = |chat: &ChatId| {
+            crate::repo::chats::get(&ReadConn::new(&conn), &key, chat)
+                .expect("reads")
+                .expect("stored")
+                .chat
+                .avatar_media
+        };
+        assert_eq!(avatar(&gone), None);
+        assert_eq!(avatar(&kept).as_deref(), Some("aa11"));
+        assert_eq!(avatar(&plain), None);
+        assert_eq!(contact_avatar(&conn, "15550001111@c.us"), (None, None));
+        assert_eq!(
+            contact_avatar(&conn, "15550002222@c.us"),
+            (Some("aa11".to_owned()), Some(50))
+        );
+        assert_eq!(contact_avatar(&conn, "15550003333@c.us"), (None, Some(60)));
+        assert_eq!(
+            forget_lost_avatars(&WriteConn::new(&conn)).expect("again"),
+            [],
+            "nothing more to forget"
+        );
     }
 
     /// R11: `Debug` never prints the source URL.

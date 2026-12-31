@@ -18,6 +18,7 @@ use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
 use switchloft_core::sessions::{HistoryItem, Me, SessionAction, SessionDetail};
+use switchloft_core::storage;
 use switchloft_core::sync::kinds::MessageKind;
 use switchloft_core::unread::UnreadSummary;
 use waha_types::{
@@ -27,14 +28,14 @@ use waha_types::{
 
 use crate::dto::{
     AckDto, ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatKindDto,
-    ChatPage, ChatRef, ChatRowDto, ConnectionDto, Cursor, Direction, DisconnectReasonDto,
-    EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto, InboxQuery, KeyProblemDto,
-    KeyScopeDto, MeDto, MediaDto, MediaFileDto, MediaStateDto, MediaVariant, MessageCappingDto,
-    MessageDto, MessageKindDto, MessagePage, MsgRef, PersonDto, PreviewDto, ProbeStateDto,
-    ProbeStepDto, QuotedDto, ReachoutTimelockDto, ReactionDto, ServerDto, SessionActionDto,
-    SessionDetailDto, SessionDto, SessionRef, SessionStatusDto, SessionUnreadDto, StatusChangeDto,
-    StatusDataDto, SupportDto, TierDto, TimelockDto, UiEvent, UnreadSummaryDto,
-    UnsupportedReasonDto,
+    ChatPage, ChatRef, ChatRowDto, ClearResultDto, ConnectionDto, Cursor, Direction,
+    DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto,
+    InboxQuery, KeyProblemDto, KeyScopeDto, MeDto, MediaDto, MediaFileDto, MediaStateDto,
+    MediaVariant, MessageCappingDto, MessageDto, MessageKindDto, MessagePage, MsgRef, PersonDto,
+    PreviewDto, ProbeStateDto, ProbeStepDto, QuotedDto, ReachoutTimelockDto, ReactionDto,
+    ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef, SessionStatusDto,
+    SessionUnreadDto, StatusChangeDto, StatusDataDto, StorageUsageDto, SupportDto, TierDto,
+    TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -542,6 +543,40 @@ pub(crate) fn media_file(file: media::MediaFile) -> MediaFileDto {
     }
 }
 
+/// A count of bytes or files, for Dart's `int`: one past `i64::MAX` is
+/// `i64::MAX`.
+fn dart_int(count: u64) -> i64 {
+    i64::try_from(count).unwrap_or(i64::MAX)
+}
+
+/// How much disk Switchloft uses, for Dart (spec M3-13, R1).
+pub(crate) fn storage_usage(usage: storage::StorageUsage) -> StorageUsageDto {
+    let storage::StorageUsage {
+        media_bytes,
+        media_files,
+        db_bytes,
+        cap_bytes,
+    } = usage;
+    StorageUsageDto {
+        media_bytes: dart_int(media_bytes),
+        media_files: dart_int(media_files),
+        db_bytes: dart_int(db_bytes),
+        cap_bytes: dart_int(cap_bytes),
+    }
+}
+
+/// What clearing the media cache did, for Dart (spec M3-13, R6, R7).
+pub(crate) fn cleared(cleared: storage::Cleared) -> ClearResultDto {
+    let storage::Cleared {
+        freed_bytes,
+        skipped_files,
+    } = cleared;
+    ClearResultDto {
+        freed_bytes: dart_int(freed_bytes),
+        skipped_files: dart_int(skipped_files),
+    }
+}
+
 // ---- Events --------------------------------------------------------------------
 
 /// The events for Dart: none for one that no screen shows yet.
@@ -580,6 +615,7 @@ pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
         core::UiEvent::ChatRemoved { chat, merged_into } => {
             return chat_removed(chat, merged_into);
         }
+        core::UiEvent::ThreadChanged { chat } => return thread_changed(chat),
         core::UiEvent::MediaReady {
             msg,
             variant,
@@ -693,6 +729,19 @@ fn chat_removed(chat: core::ChatRef, merged_into: Option<core::ChatRef>) -> Vec<
         merged_into: merged_into.map(chat_ref_dto),
     };
     std::iter::once(removed).chain(survivor).collect()
+}
+
+/// A chat whose messages changed in a way no event told, such as a merge
+/// without the old chat's row (spec M3-03b, R2): all of them, as after a
+/// [`chat_removed`] with a survivor. A view of it reads again what it shows.
+fn thread_changed(chat: core::ChatRef) -> Vec<UiEvent> {
+    if !inbox::listed_in_inbox(&chat.chat_id) {
+        return Vec::new();
+    }
+    vec![UiEvent::MessagesChanged {
+        chat: chat_ref_dto(chat),
+        pks: Vec::new(),
+    }]
 }
 
 /// How far the `add_server` call with this id got.
