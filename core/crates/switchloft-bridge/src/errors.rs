@@ -11,6 +11,7 @@ use std::error::Error as _;
 
 use switchloft_core::StoreError;
 use switchloft_core::app::SettingError;
+use switchloft_core::avatars::AvatarError;
 use switchloft_core::caps::Reason;
 use switchloft_core::inbox::InboxError;
 use switchloft_core::media::MediaError;
@@ -30,6 +31,7 @@ impl BridgeError {
             code,
             message: message.to_string(),
             trace_id: None,
+            retry_after_secs: None,
         }
     }
 }
@@ -103,6 +105,7 @@ impl From<AddServerError> for BridgeError {
                     code: answer_code(step, &source),
                     message: format!("{text}: {source}"),
                     trace_id: source.trace_id().map(str::to_owned),
+                    retry_after_secs: None,
                 };
             }
             AddServerError::Local(error) => return error.into(),
@@ -164,6 +167,26 @@ impl From<InboxError> for BridgeError {
             _ => ErrorCode::Internal,
         };
         Self::new(code, error)
+    }
+}
+
+impl From<AvatarError> for BridgeError {
+    /// A refresh within its cooldown says when it may run again, in whole
+    /// seconds, rounded up (spec M3-17, R7).
+    fn from(error: AvatarError) -> Self {
+        match error {
+            AvatarError::Cooldown { retry_after } => {
+                let seconds = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
+                Self {
+                    retry_after_secs: Some(i64::try_from(seconds).unwrap_or(i64::MAX)),
+                    ..Self::new(ErrorCode::Cooldown, &error)
+                }
+            }
+            AvatarError::NoAvatar => Self::new(ErrorCode::InvalidInput, error),
+            AvatarError::Media(error) => error.into(),
+            // `AvatarError` can get more cases.
+            error => Self::new(ErrorCode::Internal, error),
+        }
     }
 }
 
