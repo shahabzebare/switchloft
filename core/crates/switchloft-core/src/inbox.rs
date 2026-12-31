@@ -158,7 +158,9 @@ pub struct ChatRow {
     pub kind: ChatKind,
     /// Its name as the list shows it: see [`display_name`].
     pub display_name: String,
-    /// The avatar's file. `None` until the avatar cache stores one.
+    /// The avatar's file on this computer (spec M3-17, R4). `None` until
+    /// one is fetched, when the chat has no picture, or when the cache has
+    /// evicted it: `ensure_avatars` fetches it again.
     pub avatar_path: Option<String>,
     /// The session's color: an index into the six session colors.
     pub session_color: Option<u8>,
@@ -1427,14 +1429,27 @@ impl<'r, 'c> Names<'r, 'c> {
         Ok(engine)
     }
 
+    /// Where the cache has the file with this hash: its row is stored and
+    /// the file is there (spec M3-17, R4). A read thread: the check may
+    /// block.
+    fn cached_file(&mut self, hash: Option<&str>) -> Result<Option<String>, StoreError> {
+        let Some(hash) = hash.and_then(ContentHash::parse) else {
+            return Ok(None);
+        };
+        if media_repo::get(self.conn, hash.as_str())?.is_none() {
+            return Ok(None);
+        }
+        let path = self.media.cache.path(&hash);
+        Ok(path.exists().then(|| path.to_string_lossy().into_owned()))
+    }
+
     /// An inbox row (R6). `now` is in Unix seconds.
     fn chat_row(&mut self, stored: StoredChat, now: i64) -> Result<ChatRow, StoreError> {
         let Chat {
             session,
             chat_id,
             name,
-            // No avatar is cached yet: see `ChatRow::avatar_path`.
-            avatar_media: _,
+            avatar_media,
             last_msg_pk,
             last_ts,
             unread,
@@ -1466,7 +1481,7 @@ impl<'r, 'c> Names<'r, 'c> {
             chat: ChatRef { session, chat_id },
             pk: stored.pk,
             kind,
-            avatar_path: None,
+            avatar_path: self.cached_file(avatar_media.as_deref())?,
             session_color,
             last_ts,
             preview,
