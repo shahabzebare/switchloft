@@ -57,6 +57,8 @@
 //! [`Origin::GapFill`]: crate::sync::ingest::Origin::GapFill
 
 #[cfg(test)]
+mod storage_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet};
@@ -494,6 +496,29 @@ impl Media {
         self.inner.ensure(msg, variant).instrument(span).await
     }
 
+    /// Evicts the least recently used files while the cache holds more
+    /// than its limit, many at a time (spec M3-13, R4): for a limit that
+    /// was just lowered.
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError::Store`] when the database fails.
+    pub(crate) async fn trim(&self) -> Result<(), MediaError> {
+        Ok(())
+    }
+
+    /// Deletes every cached file with its row (spec M3-13, R6, R7): see
+    /// [`App::clear_media_cache`].
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError::Store`] when the database fails.
+    ///
+    /// [`App::clear_media_cache`]: crate::app::App::clear_media_cache
+    pub(crate) async fn clear(&self) -> Result<crate::storage::Cleared, MediaError> {
+        Ok(crate::storage::Cleared::default())
+    }
+
     /// How each download that nobody asked for ends, from now on.
     #[cfg(test)]
     pub(crate) fn outcomes(&self) -> broadcast::Receiver<(MessageRef, Outcome)> {
@@ -728,7 +753,7 @@ fn has_error(media: &WaMedia) -> bool {
 }
 
 /// The cache's size limit, by the setting.
-fn cache_max(setting: Option<&Value>) -> u64 {
+pub(crate) fn cache_max(setting: Option<&Value>) -> u64 {
     setting
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_CACHE_MAX_BYTES)

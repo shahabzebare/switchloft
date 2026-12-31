@@ -27,7 +27,7 @@ use crate::test_log::{capture_log, captured_log};
 /// Upper bound for one wait, so a bug fails the test instead of hanging it.
 const WAIT: Duration = Duration::from_secs(10);
 
-async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+pub(super) async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
     timeout(WAIT, future)
         .await
         .unwrap_or_else(|_| panic!("timed out: {what}"))
@@ -36,7 +36,7 @@ async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
 static FOLDERS: AtomicUsize = AtomicUsize::new(0);
 
 /// A fresh folder under the system temp folder, removed on drop.
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
     fn new() -> Self {
@@ -62,20 +62,20 @@ const JPEG: [u8; 2] = [0xFF, 0xD8];
 
 /// The core with the mock's server added, its socket open and its first
 /// sync done, so what comes from now on comes from the socket.
-struct Harness {
-    app: App,
-    events: mpsc::UnboundedReceiver<UiEvent>,
+pub(super) struct Harness {
+    pub(super) app: App,
+    pub(super) events: mpsc::UnboundedReceiver<UiEvent>,
     outcomes: broadcast::Receiver<(MessageRef, Outcome)>,
     /// The outcomes read while waiting for another one.
     seen: Vec<(MessageRef, Outcome)>,
-    mock: MockHandle,
+    pub(super) mock: MockHandle,
     server: ServerId,
-    session: SessionKey,
-    dir: TempDir,
+    pub(super) session: SessionKey,
+    pub(super) dir: TempDir,
 }
 
 impl Harness {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         Self::start_with(MockConfig::default()).await
     }
 
@@ -149,7 +149,7 @@ impl Harness {
         MessageId::parse(&format!("false_{ENGLISH_CHAT}_{bare}")).expect("an id")
     }
 
-    fn msg(&self, bare: &str) -> MessageRef {
+    pub(super) fn msg(&self, bare: &str) -> MessageRef {
         MessageRef {
             session: self.session.clone(),
             id: self.id(bare),
@@ -173,7 +173,7 @@ impl Harness {
 
     /// Sends `message.any` for `bare`, with a link to the mock's file
     /// `{bare}.{extension}` of type `mime`, which the event creates.
-    fn emit(&self, bare: &str, mime: &str, extension: &str) {
+    pub(super) fn emit(&self, bare: &str, mime: &str, extension: &str) {
         let url = self.file_url(&format!("{bare}.{extension}"));
         let media = json!({ "url": url, "mimetype": mime, "filename": null, "error": null });
         self.emit_payload(self.payload(bare, media));
@@ -187,7 +187,7 @@ impl Harness {
 
     /// How the download of `bare` that nobody asked for ended. Downloads
     /// end in any order: the others' outcomes are kept for later.
-    async fn outcome(&mut self, bare: &str) -> Outcome {
+    pub(super) async fn outcome(&mut self, bare: &str) -> Outcome {
         let wanted = self.msg(bare);
         if let Some(at) = self.seen.iter().position(|(msg, _)| *msg == wanted) {
             return self.seen.remove(at).1;
@@ -207,7 +207,7 @@ impl Harness {
 
     /// Every event up to the `MediaReady` of `bare`'s `variant`, which is
     /// last.
-    async fn ready(&mut self, bare: &str, variant: MediaVariant) -> Vec<UiEvent> {
+    pub(super) async fn ready(&mut self, bare: &str, variant: MediaVariant) -> Vec<UiEvent> {
         let wanted = self.msg(bare);
         let events = &mut self.events;
         let mut seen = Vec::new();
@@ -227,7 +227,7 @@ impl Harness {
     }
 
     /// The stored message `bare`.
-    async fn stored(&self, bare: &str) -> StoredMessage {
+    pub(super) async fn stored(&self, bare: &str) -> StoredMessage {
         let (session, id) = (self.session.clone(), self.id(bare));
         self.app
             .store()
@@ -246,7 +246,7 @@ impl Harness {
             .expect("reads")
     }
 
-    async fn rows(&self) -> Vec<media_repo::MediaRow> {
+    pub(super) async fn rows(&self) -> Vec<media_repo::MediaRow> {
         self.app
             .store()
             .read(|conn| media_repo::oldest(conn, 100))
@@ -255,7 +255,7 @@ impl Harness {
     }
 
     /// The media of `bare` as the thread shows it.
-    async fn info(&self, bare: &str) -> Option<MediaInfo> {
+    pub(super) async fn info(&self, bare: &str) -> Option<MediaInfo> {
         let chat = ChatRef {
             session: self.session.clone(),
             chat_id: ChatId::parse(ENGLISH_CHAT).expect("an id"),
@@ -276,7 +276,7 @@ impl Harness {
 
     /// The requests the mock got whose path names `bare`: method, path,
     /// query and status.
-    fn asked_for(&self, bare: &str) -> Vec<Asked> {
+    pub(super) fn asked_for(&self, bare: &str) -> Vec<Asked> {
         self.mock
             .requests()
             .into_iter()
@@ -285,7 +285,7 @@ impl Harness {
             .collect()
     }
 
-    fn cache_files(&self) -> Vec<PathBuf> {
+    pub(super) fn cache_files(&self) -> Vec<PathBuf> {
         fn walk(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 return;
@@ -307,10 +307,10 @@ impl Harness {
 }
 
 /// A request: method, path, query and status.
-type Asked = (String, String, Vec<(String, String)>, Option<u16>);
+pub(super) type Asked = (String, String, Vec<(String, String)>, Option<u16>);
 
 /// The `MediaReady` in `events`: path, width and height.
-fn ready_of(events: &[UiEvent]) -> (String, Option<u32>, Option<u32>) {
+pub(super) fn ready_of(events: &[UiEvent]) -> (String, Option<u32>, Option<u32>) {
     events
         .iter()
         .rev()
