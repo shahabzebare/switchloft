@@ -46,8 +46,17 @@ pub struct Cleared {
 /// The size of `store.db` in `data_dir` and of its WAL: a file that isn't
 /// there counts as 0 bytes.
 pub(crate) async fn db_bytes(data_dir: &Path) -> u64 {
-    let _ = (data_dir, STORE_FILE_NAME);
-    0
+    let files = [
+        data_dir.join(STORE_FILE_NAME),
+        data_dir.join(format!("{STORE_FILE_NAME}-wal")),
+    ];
+    let mut bytes = 0;
+    for file in files {
+        if let Ok(metadata) = tokio::fs::metadata(&file).await {
+            bytes += metadata.len();
+        }
+    }
+    bytes
 }
 
 #[cfg(test)]
