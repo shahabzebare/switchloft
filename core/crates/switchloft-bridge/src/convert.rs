@@ -580,6 +580,7 @@ pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
         core::UiEvent::ChatRemoved { chat, merged_into } => {
             return chat_removed(chat, merged_into);
         }
+        core::UiEvent::ThreadChanged { chat } => return thread_changed(chat),
         core::UiEvent::MediaReady {
             msg,
             variant,
@@ -693,6 +694,19 @@ fn chat_removed(chat: core::ChatRef, merged_into: Option<core::ChatRef>) -> Vec<
         merged_into: merged_into.map(chat_ref_dto),
     };
     std::iter::once(removed).chain(survivor).collect()
+}
+
+/// A chat whose messages changed in a way no event told, such as a merge
+/// without the old chat's row (spec M3-03b, R2): all of them, as after a
+/// [`chat_removed`] with a survivor. A view of it reads again what it shows.
+fn thread_changed(chat: core::ChatRef) -> Vec<UiEvent> {
+    if !inbox::listed_in_inbox(&chat.chat_id) {
+        return Vec::new();
+    }
+    vec![UiEvent::MessagesChanged {
+        chat: chat_ref_dto(chat),
+        pks: Vec::new(),
+    }]
 }
 
 /// How far the `add_server` call with this id got.

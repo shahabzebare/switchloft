@@ -17,7 +17,7 @@ use tokio::time::timeout;
 use waha_types::{Engine, ServerId, Tier};
 
 use super::*;
-use crate::normalize::{AliasSource, Normalizer};
+use crate::normalize::{AliasSource, MergeOutcome, Normalizer};
 
 /// Upper bound for one wait, so a bug fails the test instead of hanging it.
 const WAIT: Duration = Duration::from_secs(10);
@@ -328,7 +328,13 @@ async fn a_merge_tells_after_the_events_of_a_write_that_ran_before_it() {
         .expect("joins")
         .expect("writes");
     let merged = within("the merge", merge).await.expect("joins");
-    assert!(merged.expect("merges").is_some(), "the thread moved");
+    assert!(
+        matches!(
+            merged.expect("merges"),
+            Some(MergeOutcome::ChatMerged { .. })
+        ),
+        "the thread moved"
+    );
     assert_eq!(told[..4], earlier, "the first write's events come first");
     assert!(
         matches!(&told[4], UiEvent::ChatRemoved { chat, .. } if chat.chat_id == lid),

@@ -648,6 +648,29 @@ fn a_chat_removal_reaches_dart_with_its_survivor() {
     );
 }
 
+/// Spec M3-03b, R2: a thread that a merge changed reaches Dart as all of
+/// its messages changed, so a view of it reads again what it shows. A chat
+/// the inbox doesn't list has no thread there, and tells nothing.
+#[test]
+fn a_changed_thread_reaches_dart_as_all_its_messages() {
+    let phone = "15550001111@c.us";
+    assert_eq!(
+        event(core::UiEvent::ThreadChanged {
+            chat: chat_of(phone)
+        }),
+        [UiEvent::MessagesChanged {
+            chat: chat_dto(phone),
+            pks: Vec::new(),
+        }]
+    );
+    for unlisted in ["status@broadcast", "120363000000000003@newsletter"] {
+        let told = event(core::UiEvent::ThreadChanged {
+            chat: chat_of(unlisted),
+        });
+        assert_eq!(told, [], "{unlisted}");
+    }
+}
+
 /// The two lists have the same actions in the same order, by name.
 #[test]
 fn every_action_has_its_dto() {
