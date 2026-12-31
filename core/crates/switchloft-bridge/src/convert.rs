@@ -580,6 +580,7 @@ pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
         core::UiEvent::ChatRemoved { chat, merged_into } => {
             return chat_removed(chat, merged_into);
         }
+        core::UiEvent::ThreadChanged { .. } => return Vec::new(),
         core::UiEvent::MediaReady {
             msg,
             variant,

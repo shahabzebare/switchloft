@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use proptest::prelude::*;
 use switchloft_core::events::{ChatRef, UiEvent};
-use switchloft_core::normalize::{AliasSource, NormalizeError, Normalizer, merge_param};
+use switchloft_core::normalize::{
+    AliasSource, MergeOutcome, NormalizeError, Normalizer, merge_param,
+};
 use switchloft_store::repo::chats::{self, Chat, ChatFilter, StoredChat};
 use switchloft_store::repo::messages::{self, Message};
 use switchloft_store::repo::servers::{self, Server};
@@ -136,6 +138,38 @@ impl App {
                 .await
                 .expect("stores");
         }
+    }
+
+    /// Files a message under `chat` and leaves the chats table alone, so
+    /// the chat can have no row (spec M3-03b).
+    async fn file_without_a_row(&self, chat: &str, bare: &str, ts: i64, body: Option<&str>) {
+        let message = Message {
+            session: self.session.clone(),
+            chat_id: id(chat),
+            id: MessageId::parse(&format!("false_{chat}_{bare}")).expect("a valid message id"),
+            temp_id: None,
+            sender_id: Some(id(chat)),
+            ts,
+            kind: "text".to_owned(),
+            body: body.map(str::to_owned),
+            has_media: false,
+            media_hash: None,
+            quoted_msg_id: None,
+            quoted_body: None,
+            ack: None,
+            edited_at: None,
+            revoked: false,
+            source: None,
+            extra_json: None,
+            raw_json: None,
+        };
+        self.store
+            .write(move |conn| {
+                let pk = messages::upsert(conn, &message)?;
+                search::index_message(conn, pk, message.body.as_deref(), None)
+            })
+            .await
+            .expect("stores");
     }
 
     /// Every chat of the session, newest first.
@@ -473,8 +507,13 @@ async fn learning_an_alias_merges_two_threads_and_tells_the_ui() {
     assert_eq!(app.thread(LID).await, [""; 0]);
     assert_eq!(app.search("hello").await, 4, "each message is found once");
 
-    assert_eq!(outcome.removed, app.chat_ref(LID));
-    assert_eq!(outcome.survivor, survivor);
+    assert_eq!(
+        outcome,
+        MergeOutcome::ChatMerged {
+            removed: app.chat_ref(LID),
+            survivor: survivor.clone(),
+        }
+    );
     assert_eq!(
         app.sent(),
         [
@@ -518,7 +557,8 @@ async fn learning_the_phone_id_rekeys_a_lid_only_thread() {
 }
 
 /// R5: without a thread under the LID nothing disappears, so the UI hears
-/// nothing, however often the pair comes in.
+/// nothing, however often the pair comes in. Nothing of the phone id's
+/// thread changed either (spec M3-03b, R3, AC2).
 #[tokio::test]
 async fn a_pair_that_merges_nothing_sends_no_events() {
     let mut app = App::new().await;
@@ -528,6 +568,105 @@ async fn a_pair_that_merges_nothing_sends_no_events() {
     }
     assert_eq!(app.canonical(LID).await, PN);
     assert_eq!(app.sent(), []);
+}
+
+/// Spec M3-03b, AC1 (R1, R2): messages filed under the LID without a chat
+/// row move into the phone id's thread. No chat is gone, but the UI hears
+/// that the survivor's row and its thread changed.
+#[tokio::test]
+async fn messages_moved_without_a_lid_chat_row_reach_the_ui() {
+    let mut app = App::new().await;
+    app.deliver(PN, &["AAAA"]).await;
+    app.file_without_a_row(LID, "BBBB", 200, Some("hello BBBB"))
+        .await;
+    assert_eq!(app.chat_ids().await, [PN]);
+
+    let outcome = app
+        .normalizer
+        .learn_alias(&app.session, id(LID), id(PN), AliasSource::Payload)
+        .await
+        .expect("learns")
+        .expect("the thread changed");
+
+    assert_eq!(app.thread(PN).await, ["AAAA", "BBBB"]);
+    let chats = app.chats().await;
+    let [survivor] = <[StoredChat; 1]>::try_from(chats).expect("one chat row");
+    assert_eq!(survivor.chat.last_ts, 200, "the moved message is the last");
+    assert_eq!(
+        outcome,
+        MergeOutcome::ThreadChanged {
+            chat: app.chat_ref(PN),
+            survivor: Some(survivor.clone()),
+        }
+    );
+    assert_eq!(
+        app.sent(),
+        [
+            UiEvent::ChatsUpsert {
+                chats: vec![survivor],
+            },
+            UiEvent::ThreadChanged {
+                chat: app.chat_ref(PN),
+            },
+        ]
+    );
+    // R3: learned once, the pair has nothing left to move.
+    assert!(!app.learn(LID, PN).await);
+    assert_eq!(app.sent(), []);
+}
+
+/// Spec M3-03b, AC3: the LID has no chat row and no message moves, but its
+/// copy of a message the phone id's thread has brings the text that the
+/// placeholder there lacked. The UI hears of it as in AC1.
+#[tokio::test]
+async fn a_copy_folded_in_without_a_lid_chat_row_reaches_the_ui() {
+    let mut app = App::new().await;
+    let placeholder = Delivery {
+        with_text: false,
+        ..Delivery::new(PN, "AAAA", 100)
+    };
+    let session = app.session.clone();
+    app.store
+        .write(move |conn| ingest(conn, &session, &placeholder))
+        .await
+        .expect("stores");
+    app.file_without_a_row(LID, "AAAA", 100, Some("hello AAAA"))
+        .await;
+    assert_eq!(app.search("hello").await, 1, "only the copy has text");
+
+    let outcome = app
+        .normalizer
+        .learn_alias(&app.session, id(LID), id(PN), AliasSource::Payload)
+        .await
+        .expect("learns")
+        .expect("the thread changed");
+
+    assert_eq!(app.thread(PN).await, ["AAAA"]);
+    assert_eq!(
+        app.search("hello").await,
+        1,
+        "the kept message has the text"
+    );
+    let chats = app.chats().await;
+    let [survivor] = <[StoredChat; 1]>::try_from(chats).expect("one chat row");
+    assert_eq!(
+        outcome,
+        MergeOutcome::ThreadChanged {
+            chat: app.chat_ref(PN),
+            survivor: Some(survivor.clone()),
+        }
+    );
+    assert_eq!(
+        app.sent(),
+        [
+            UiEvent::ChatsUpsert {
+                chats: vec![survivor],
+            },
+            UiEvent::ThreadChanged {
+                chat: app.chat_ref(PN),
+            },
+        ]
+    );
 }
 
 /// R5: ten callers learn one pair at once, as ten messages of one person
