@@ -200,6 +200,10 @@ const UPSERT_BELOW: &str = upsert_sql!(
 const SET_TEMP_ID: &str =
     "UPDATE messages SET temp_id = ?4 WHERE server_id = ?1 AND session = ?2 AND msg_id = ?3";
 
+/// The index's order: by server, session and chat (spec M3-13, R6).
+const CHATS_WITH_FILE: &str = "SELECT DISTINCT server_id, session, chat_id FROM messages \
+     WHERE media_hash = ?1 ORDER BY server_id, session, chat_id";
+
 const SET_MEDIA_HASH: &str =
     "UPDATE messages SET media_hash = ?4 WHERE server_id = ?1 AND session = ?2 AND msg_id = ?3";
 
@@ -489,6 +493,44 @@ pub fn get_by_pk(conn: &ReadConn<'_>, pk: MessagePk) -> Result<StoredMessage, St
         .optional()?
         .ok_or(StoreError::NotFound)?
         .decode()
+}
+
+/// Each chat with a message whose file has this hash (spec M3-13, R6), once,
+/// through `messages_by_media_hash`: no message's row is read.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a chat's key doesn't decode, or any SQLite
+/// error.
+pub fn chats_with_file(
+    conn: &ReadConn<'_>,
+    media_hash: &str,
+) -> Result<Vec<(SessionKey, ChatId)>, StoreError> {
+    let mut stmt = conn.inner.prepare_cached(CHATS_WITH_FILE)?;
+    let rows = stmt
+        .query_map([media_hash], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(server, session, chat)| {
+            let server = server
+                .parse()
+                .map_err(|_| corrupt("messages", "server_id"))?;
+            let chat = ChatId::parse(&chat).map_err(|_| corrupt("messages", "chat_id"))?;
+            Ok((
+                SessionKey {
+                    server,
+                    name: session,
+                },
+                chat,
+            ))
+        })
+        .collect()
 }
 
 /// Deletes the message, with its reactions, receipts and search row.
@@ -1041,6 +1083,51 @@ mod tests {
 
     use super::*;
     use crate::test_support::{self as support, TempDir};
+
+    /// Spec M3-13, R6: each chat with a message that links a file comes
+    /// once, in the index's order, and a chat whose messages link another
+    /// file, or none, doesn't. The lookup reads the index only.
+    #[test]
+    fn the_chats_with_a_file_come_once_each_through_their_index() {
+        let dir = TempDir::new("messages-with-file");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let (one, two, other, plain) = (
+            support::chat_id("15550001111"),
+            support::chat_id("15550002222"),
+            support::chat_id("15550003333"),
+            support::chat_id("15550004444"),
+        );
+        let with = |chat: &ChatId, bare: &str, hash: Option<&str>| Message {
+            media_hash: hash.map(str::to_owned),
+            has_media: hash.is_some(),
+            ..support::message(&key, chat, bare, 10)
+        };
+        for message in [
+            with(&two, "B1", Some("aa11")),
+            with(&one, "A1", Some("aa11")),
+            with(&one, "A2", Some("aa11")),
+            with(&other, "C1", Some("bb22")),
+            with(&plain, "D1", None),
+        ] {
+            upsert(&WriteConn::new(&conn), &message).expect("stores");
+        }
+        let read = ReadConn::new(&conn);
+        assert_eq!(
+            chats_with_file(&read, "aa11").expect("reads"),
+            [(key.clone(), one), (key.clone(), two)]
+        );
+        assert_eq!(
+            chats_with_file(&read, "bb22").expect("reads"),
+            [(key.clone(), other)]
+        );
+        assert_eq!(chats_with_file(&read, "cc33").expect("reads"), []);
+        let plan = support::query_plan(&conn, CHATS_WITH_FILE);
+        assert!(
+            plan.contains("COVERING INDEX messages_by_media_hash"),
+            "{plan}"
+        );
+    }
 
     const ACKS: [Ack; 6] = [
         Ack::Error,
