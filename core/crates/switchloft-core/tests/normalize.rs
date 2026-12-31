@@ -679,7 +679,8 @@ async fn a_reaction_refiled_without_a_lid_chat_row_reaches_the_ui() {
     let mut app = App::new().await;
     app.deliver(PN, &["AAAA"]).await;
     let session = app.session.clone();
-    app.store
+    let stored = app
+        .store
         .write(move |conn| {
             let message = messages::find_by_short_id(conn, &session, "AAAA")?
                 .pop()
@@ -693,6 +694,7 @@ async fn a_reaction_refiled_without_a_lid_chat_row_reaches_the_ui() {
         })
         .await
         .expect("stores");
+    assert!(stored, "the reaction is stored under the LID");
 
     let outcome = app
         .normalizer

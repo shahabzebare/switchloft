@@ -1117,7 +1117,7 @@ mod tests {
 
             let case = format!("reaction: {reacted}, receipt: {received}");
             let survivor = person.chat(&person.pn);
-            assert!(survivor.is_some());
+            assert!(survivor.is_some(), "{case}");
             assert_eq!(merged, Some(Merged::ThreadChanged { survivor }), "{case}");
             let reactions: &[_] = if reacted {
                 &[reaction(message, &pn, "new", Some(100))]
