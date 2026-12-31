@@ -1174,6 +1174,33 @@ pub struct MediaFileDto {
     pub mime: Option<String>,
 }
 
+/// How much disk Switchloft uses (spec M3-13, R1), for Settings › Storage.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct StorageUsageDto {
+    /// The media cache's files, summed as its limit counts them: the
+    /// originals, whose thumbnails and previews go with them.
+    pub media_bytes: i64,
+    /// How many files the media cache holds.
+    pub media_files: i64,
+    /// The database: `store.db` and its WAL.
+    pub db_bytes: i64,
+    /// The media cache's limit: the `storage.media_cache_max_bytes` setting,
+    /// or its default of 2 GiB.
+    pub cap_bytes: i64,
+}
+
+/// What clearing the media cache did (spec M3-13, R6, R7).
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct ClearResultDto {
+    /// The deleted files' sizes, summed like [`StorageUsageDto::media_bytes`].
+    pub freed_bytes: i64,
+    /// The files the OS wouldn't delete now, as Windows doesn't while a
+    /// viewer has one open. They stay cached; a later clear tries again.
+    pub skipped_files: i64,
+}
+
 /// A shared location.
 #[derive(Clone, PartialEq)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]

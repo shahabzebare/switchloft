@@ -18,6 +18,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/010_uncounted_messages.sql")),
     M::up(include_str!("migrations/011_message_order.sql")),
     M::up(include_str!("migrations/012_media_eviction.sql")),
+    M::up(include_str!("migrations/013_messages_by_media.sql")),
 ];
 
 /// The migration set.
@@ -25,7 +26,7 @@ pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRAT
 
 /// The schema version of every open store: `user_version` after every
 /// migration.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 #[cfg(test)]
 mod tests {
@@ -266,7 +267,7 @@ mod tests {
     /// (spec M1-15b), v6's status history (spec M2-03), v7's marks of
     /// deleted sessions (spec M2-03b) and v10's uncounted messages (spec
     /// M3-07b). v8, v9 and v11 add columns only (spec M3-06, M3-06b,
-    /// M3-06e), and v12 an index (spec M3-12).
+    /// M3-06e), and v12 and v13 an index each (spec M3-12, M3-13).
     #[test]
     fn empty_file_migrates_to_the_latest_version() {
         let dir = TempDir::new("empty-file");
@@ -278,7 +279,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 12);
+        assert_eq!(MIGRATION_LIST.len(), 13);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -1454,6 +1455,57 @@ mod tests {
         let dir = TempDir::new("snapshot-v12");
         let conn = migrated(&dir, 12);
         insta::assert_snapshot!("schema_v12", schema_text(&conn));
+    }
+
+    /// Spec M3-13, R6: schema v13 indexes the messages with a file by its
+    /// hash, with their chat's key, so clearing the cache finds each chat
+    /// that showed a file without a scan. Messages without one aren't in it.
+    /// The rows stay as they were.
+    #[test]
+    fn migration_13_indexes_messages_by_their_file() {
+        let dir = TempDir::new("v13-messages");
+        let mut conn = migrated(&dir, 12);
+        let pk = insert_message(&conn, "A");
+        conn.execute(
+            "UPDATE messages SET media_hash = 'aa11' WHERE pk = ?1",
+            [pk],
+        )
+        .expect("links a file");
+        insert_message(&conn, "B");
+        MIGRATIONS.to_version(&mut conn, 13).expect("migrates");
+        let indexes = keys(&conn, "messages").indexes;
+        assert!(
+            indexes
+                .iter()
+                .any(|(name, columns)| name == "messages_by_media_hash"
+                    && *columns == owned(&["media_hash", "server_id", "session", "chat_id"])),
+            "{indexes:?}"
+        );
+        let entries: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM messages INDEXED BY messages_by_media_hash \
+                 WHERE media_hash IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("counts");
+        assert_eq!(entries, 1, "only the message with a file");
+        let kept: (i64, Option<String>) = conn
+            .query_row(
+                "SELECT count(*), max(media_hash) FROM messages",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("reads");
+        assert_eq!(kept, (2, Some("aa11".to_owned())));
+    }
+
+    /// Schema v13 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v13_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v13");
+        let conn = migrated(&dir, 13);
+        insta::assert_snapshot!("schema_v13", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

@@ -601,6 +601,162 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 new message} other{{count} new messages}}'**
   String threadNewMessages(int count);
+
+  /// Settings › Storage: heading of the card that shows how much space the photos, videos, voice notes and documents saved on this computer use.
+  ///
+  /// In en, this message translates to:
+  /// **'Media cache'**
+  String get settingsStorageMediaCache;
+
+  /// Settings › Storage: how much of its limit the media cache uses, for example "1.2 GB of 2 GB". Both are sizes formatted with the byteSize strings.
+  ///
+  /// In en, this message translates to:
+  /// **'{used} of {limit}'**
+  String settingsStorageUsage(String used, String limit);
+
+  /// Settings › Storage: screen reader label of the bar that shows how full the media cache is.
+  ///
+  /// In en, this message translates to:
+  /// **'The media cache uses {used} of {limit}'**
+  String settingsStorageUsageLabel(String used, String limit);
+
+  /// Settings › Storage: how many files the media cache holds, under its usage.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{No files} =1{1 file} other{{count} files}}'**
+  String settingsStorageFiles(int count);
+
+  /// Settings › Storage: label of the menu that picks the most space the media cache may use.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache limit'**
+  String get settingsStorageLimit;
+
+  /// Settings › Storage: one line under the cache limit that says what happens when the cache is full.
+  ///
+  /// In en, this message translates to:
+  /// **'When the cache is full, the files you haven\'t opened for the longest go first. They download again when you open them.'**
+  String get settingsStorageLimitHint;
+
+  /// Settings › Storage: the switch that downloads videos as soon as they arrive.
+  ///
+  /// In en, this message translates to:
+  /// **'Download videos automatically'**
+  String get settingsStorageAutoVideo;
+
+  /// Settings › Storage: one line under the switch that downloads videos as soon as they arrive.
+  ///
+  /// In en, this message translates to:
+  /// **'When this is off, a video downloads when you open it.'**
+  String get settingsStorageAutoVideoHint;
+
+  /// Settings › Storage: label of the size of the database, which holds the messages, chats and settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Database'**
+  String get settingsStorageDatabase;
+
+  /// Settings › Storage: one line under the database's size that says what it holds.
+  ///
+  /// In en, this message translates to:
+  /// **'Your messages, chats and settings. Clearing the media cache never deletes them.'**
+  String get settingsStorageDatabaseHint;
+
+  /// Settings › Storage: label of the space Switchloft uses in all: the media cache and the database.
+  ///
+  /// In en, this message translates to:
+  /// **'Total'**
+  String get settingsStorageTotal;
+
+  /// Settings › Storage: the button that deletes every file of the media cache, after a confirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear media cache'**
+  String get settingsStorageClear;
+
+  /// Settings › Storage: title of the confirmation before the media cache is cleared.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear the media cache?'**
+  String get settingsStorageClearTitle;
+
+  /// Settings › Storage: the confirmation's text: what clearing the media cache deletes, and that messages stay.
+  ///
+  /// In en, this message translates to:
+  /// **'This deletes the photos, videos, voice notes and documents saved on this computer. Your messages stay, and media downloads again when you open it.'**
+  String get settingsStorageClearBody;
+
+  /// Settings › Storage: the confirmation's button that clears the media cache.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get settingsStorageClearConfirm;
+
+  /// Settings › Storage: the confirmation's button that keeps the media cache as it is.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get settingsStorageClearCancel;
+
+  /// Settings › Storage: shown after the media cache was cleared: how much space it freed.
+  ///
+  /// In en, this message translates to:
+  /// **'Freed {size}.'**
+  String settingsStorageCleared(String size);
+
+  /// Settings › Storage: shown after a clear when some files couldn't be deleted because another app has them open, as a viewer on Windows does.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 file is in use and wasn\'t deleted. Close it, then clear the cache again.} other{{count} files are in use and weren\'t deleted. Close them, then clear the cache again.}}'**
+  String settingsStorageSkipped(int count);
+
+  /// Settings › Storage: shown when clearing the media cache failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t clear the media cache. Try again.'**
+  String get settingsStorageClearFailed;
+
+  /// Settings › Storage: shown in place of the section when its sizes can't be read.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t read how much space Switchloft uses.'**
+  String get settingsStorageLoadFailed;
+
+  /// Settings › Storage: the button that reads the sizes again after they couldn't be read.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get settingsStorageRetry;
+
+  /// Settings › Storage: shown when the cache limit or the video switch couldn't be saved. The section shows the stored value again.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save this setting. Try again.'**
+  String get settingsStorageSaveFailed;
+
+  /// A size in bytes, for example of the media cache. size is a number formatted for the language.
+  ///
+  /// In en, this message translates to:
+  /// **'{size} B'**
+  String byteSizeBytes(String size);
+
+  /// A size in kilobytes (1,024 bytes each). size is a number formatted for the language, with at most one decimal.
+  ///
+  /// In en, this message translates to:
+  /// **'{size} KB'**
+  String byteSizeKilobytes(String size);
+
+  /// A size in megabytes (1,024 KB each). size is a number formatted for the language, with at most one decimal.
+  ///
+  /// In en, this message translates to:
+  /// **'{size} MB'**
+  String byteSizeMegabytes(String size);
+
+  /// A size in gigabytes (1,024 MB each). size is a number formatted for the language, with at most one decimal.
+  ///
+  /// In en, this message translates to:
+  /// **'{size} GB'**
+  String byteSizeGigabytes(String size);
 }
 
 class _AppLocalizationsDelegate

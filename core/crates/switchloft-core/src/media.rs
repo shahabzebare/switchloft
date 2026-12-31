@@ -37,6 +37,13 @@
 //! now is skipped, and tried again after the next download. A message whose
 //! row is gone reads as not downloaded.
 //!
+//! **A lower limit and clearing** (spec M3-13). A limit that was just
+//! lowered evicts down to it at once ([`Media::trim`]), and clearing deletes
+//! every file ([`Media::clear`]). Both go in batches of files,
+//! each file holding its lock, with one store write for their rows, and tell
+//! each chat with a message whose file went: [`UiEvent::ThreadChanged`]. A
+//! file the OS won't delete now stays with its row.
+//!
 //! **Failed** (R7). A download that fails is remembered in memory for the
 //! rest of the run, with the payload's `media.error`: a restart forgets it,
 //! and [`App::ensure_media`] tries again whenever it is asked. A link found
@@ -57,6 +64,8 @@
 //! [`Origin::GapFill`]: crate::sync::ingest::Origin::GapFill
 
 #[cfg(test)]
+mod storage_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet};
@@ -69,6 +78,7 @@ use switchloft_media::cache::{CacheError, ContentHash, MediaCache, Sealed, Varia
 use switchloft_media::download::{self, Eager, MediaKind};
 use switchloft_media::{thumbs, url_rules};
 use switchloft_store::StoreError;
+use switchloft_store::repo::chats as chats_repo;
 use switchloft_store::repo::media::{self as media_repo, MediaRow};
 use switchloft_store::repo::servers as stored_servers;
 use switchloft_store::repo::sessions as stored_sessions;
@@ -80,10 +90,11 @@ use waha_api::{ApiError, Url, WahaClient};
 use waha_types::{MessageId, ServerId, SessionKey, WaMedia, WaMessage};
 
 use crate::caps::{Action, Capability, Caps, Reason, ServerFacts};
-use crate::events::{Changes, StoredMessage, UiEvent};
+use crate::events::{Changes, ChatRef, StoredMessage, UiEvent};
 use crate::inbox::MessageRef;
 use crate::servers::WeakServers;
 use crate::sleep::{Clock, unix_ms};
+use crate::storage::Cleared;
 use crate::sync::engine::{Unavailable, messages_unreadable};
 use crate::sync::ingest::{Ingested, Origin};
 use crate::sync::kinds::MessageKind;
@@ -108,6 +119,10 @@ const THUMBS_AT_ONCE: usize = 2;
 
 /// The most new messages the listener looks at in one store read.
 const EAGER_BATCH: usize = 256;
+
+/// How many files a lowered limit or a clear deletes in one go, with one
+/// store write for their rows (spec M3-13).
+const REMOVE_BATCH: usize = 128;
 
 /// How many locks a map of locks holds before it sweeps those that nobody
 /// holds or waits for.
@@ -494,6 +509,31 @@ impl Media {
         self.inner.ensure(msg, variant).instrument(span).await
     }
 
+    /// Evicts the least recently used files while the cache holds more
+    /// than its limit, many at a time (spec M3-13, R4): for a limit that
+    /// was just lowered.
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError::Store`] when the database fails.
+    pub(crate) async fn trim(&self) -> Result<(), MediaError> {
+        let span = tracing::debug_span!("media");
+        self.inner.trim().instrument(span).await
+    }
+
+    /// Deletes every cached file with its row (spec M3-13, R6, R7): see
+    /// [`App::clear_media_cache`].
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError::Store`] when the database fails.
+    ///
+    /// [`App::clear_media_cache`]: crate::app::App::clear_media_cache
+    pub(crate) async fn clear(&self) -> Result<Cleared, MediaError> {
+        let span = tracing::debug_span!("media");
+        self.inner.clear().instrument(span).await
+    }
+
     /// How each download that nobody asked for ends, from now on.
     #[cfg(test)]
     pub(crate) fn outcomes(&self) -> broadcast::Receiver<(MessageRef, Outcome)> {
@@ -728,7 +768,7 @@ fn has_error(media: &WaMedia) -> bool {
 }
 
 /// The cache's size limit, by the setting.
-fn cache_max(setting: Option<&Value>) -> u64 {
+pub(crate) fn cache_max(setting: Option<&Value>) -> u64 {
     setting
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_CACHE_MAX_BYTES)
@@ -1409,13 +1449,7 @@ impl Inner {
         let mut skipped: HashSet<String> = HashSet::from([keep.to_string()]);
         while let Some(picked) = self.over_the_limit(&skipped).await? {
             #[cfg(test)]
-            {
-                let hold = lock(&self.evict_hold).take();
-                if let Some((held, release)) = hold {
-                    let _ = held.send(());
-                    let _ = release.await;
-                }
-            }
+            self.hold_eviction().await;
             let Some(hash) = ContentHash::parse(&picked.hash) else {
                 // Not a name the cache gave: there is no file to delete.
                 let key = picked.hash.clone();
@@ -1447,6 +1481,209 @@ impl Inner {
             );
         }
         Ok(())
+    }
+}
+
+/// What [`Inner::remove_files`] did.
+#[derive(Default)]
+struct Removed {
+    /// The deleted files' sizes, summed.
+    freed_bytes: u64,
+    /// The files the OS wouldn't delete now: they stay with their rows.
+    skipped: Vec<String>,
+}
+
+impl Inner {
+    /// Waits while a test holds the eviction that has picked what to evict:
+    /// see [`Media::hold_next_eviction`].
+    #[cfg(test)]
+    async fn hold_eviction(&self) {
+        let hold = lock(&self.evict_hold).take();
+        if let Some((held, release)) = hold {
+            let _ = held.send(());
+            let _ = release.await;
+        }
+    }
+
+    /// The least recently used rows, at most [`REMOVE_BATCH`], whose files
+    /// take the cache down to its limit, but for `skipped`. Empty while it
+    /// holds no more than its limit.
+    async fn over_by(&self, skipped: &HashSet<String>) -> Result<Vec<MediaRow>, MediaError> {
+        let page = skipped.len() + REMOVE_BATCH;
+        let read = self.changes.store.read(move |conn| {
+            let max = cache_max(settings::get(conn, CACHE_MAX_BYTES)?.as_ref());
+            let total = media_repo::total_bytes(conn)?;
+            let oldest = media_repo::oldest(conn, page)?;
+            Ok((max, total, oldest))
+        });
+        let (max, total, oldest) = read.await?;
+        let mut over = total.saturating_sub(i64::try_from(max).unwrap_or(i64::MAX));
+        let mut picked = Vec::new();
+        for row in oldest {
+            if over <= 0 || picked.len() == REMOVE_BATCH {
+                break;
+            }
+            if skipped.contains(&row.hash) {
+                continue;
+            }
+            over = over.saturating_sub(row.bytes.unwrap_or(0));
+            picked.push(row);
+        }
+        Ok(picked)
+    }
+
+    /// Evicts the least recently used files while the cache holds more than
+    /// its limit, [`REMOVE_BATCH`] at a time (spec M3-13, R4). A file used
+    /// after it was picked, and before its lock was taken, is the most
+    /// recently used now: it stays. One the OS won't delete now stays with
+    /// its row, until the next eviction.
+    async fn trim(&self) -> Result<(), MediaError> {
+        let _one = self.evicting.lock().await;
+        let mut skipped = HashSet::new();
+        let mut freed = 0;
+        loop {
+            let picked = self.over_by(&skipped).await?;
+            if picked.is_empty() {
+                break;
+            }
+            #[cfg(test)]
+            self.hold_eviction().await;
+            let files = self.lock_files(&picked).await;
+            // No file is used while its lock is held: what is still picked
+            // now goes.
+            let still: HashSet<String> = self
+                .over_by(&skipped)
+                .await?
+                .into_iter()
+                .map(|row| row.hash)
+                .collect();
+            let picked = picked
+                .into_iter()
+                .filter(|row| still.contains(&row.hash))
+                .collect();
+            let removed = self.remove_files(picked, files).await?;
+            freed += removed.freed_bytes;
+            skipped.extend(removed.skipped);
+        }
+        tracing::debug!(
+            freed,
+            skipped = skipped.len(),
+            "the media cache was evicted to its limit"
+        );
+        Ok(())
+    }
+
+    /// Deletes every cached file with its row, [`REMOVE_BATCH`] at a time
+    /// (spec M3-13, R6, R7), then forgets the avatars whose file went. A
+    /// file that comes meanwhile goes too. One the OS won't delete now stays
+    /// with its row, and is counted.
+    async fn clear(&self) -> Result<Cleared, MediaError> {
+        let _one = self.evicting.lock().await;
+        let mut skipped: HashSet<String> = HashSet::new();
+        let mut cleared = Cleared::default();
+        loop {
+            let page = skipped.len() + REMOVE_BATCH;
+            let oldest = self
+                .changes
+                .store
+                .read(move |conn| media_repo::oldest(conn, page))
+                .await?;
+            let batch: Vec<MediaRow> = oldest
+                .into_iter()
+                .filter(|row| !skipped.contains(&row.hash))
+                .take(REMOVE_BATCH)
+                .collect();
+            if batch.is_empty() {
+                break;
+            }
+            let files = self.lock_files(&batch).await;
+            let removed = self.remove_files(batch, files).await?;
+            cleared.freed_bytes += removed.freed_bytes;
+            cleared.skipped_files += u64::try_from(removed.skipped.len()).unwrap_or(u64::MAX);
+            skipped.extend(removed.skipped);
+        }
+        // So they load again (R6).
+        self.changes
+            .write(|conn| {
+                let mut chats = Vec::new();
+                for (session, chat_id) in media_repo::forget_lost_avatars(conn)? {
+                    chats.extend(chats_repo::get(conn, &session, &chat_id)?);
+                }
+                let events = if chats.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![UiEvent::ChatsUpsert { chats }]
+                };
+                Ok(((), events))
+            })
+            .await?;
+        tracing::debug!(
+            freed = cleared.freed_bytes,
+            skipped = cleared.skipped_files,
+            "the media cache was cleared"
+        );
+        Ok(cleared)
+    }
+
+    /// Each row's file lock, in the rows' order. Nothing that holds a file's
+    /// lock waits for another's but [`Inner::trim`] and [`Inner::clear`],
+    /// one at a time, so taking many can't deadlock.
+    async fn lock_files(&self, rows: &[MediaRow]) -> Vec<Held<'_, ContentHash>> {
+        let mut files = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some(hash) = ContentHash::parse(&row.hash) {
+                files.push(self.files.lock(hash).await);
+            }
+        }
+        files
+    }
+
+    /// Deletes the rows' files, holding `files`, their locks, then the rows
+    /// in one write. A file the OS won't delete now stays with its row, and
+    /// is in [`Removed::skipped`]. Each chat with a message whose file went
+    /// hears that its thread changed: its messages read as not downloaded.
+    async fn remove_files(
+        &self,
+        rows: Vec<MediaRow>,
+        files: Vec<Held<'_, ContentHash>>,
+    ) -> Result<Removed, MediaError> {
+        let mut removed = Removed::default();
+        let mut gone = Vec::with_capacity(rows.len());
+        for row in rows {
+            // A row whose hash isn't a name the cache gave has no file.
+            if let Some(hash) = ContentHash::parse(&row.hash)
+                && let Err(error) = self.lookup.cache.remove(&hash).await
+            {
+                tracing::debug!(%error, hash = hash.short(), "a cached file stays for now");
+                removed.skipped.push(row.hash);
+                continue;
+            }
+            removed.freed_bytes += row
+                .bytes
+                .and_then(|bytes| u64::try_from(bytes).ok())
+                .unwrap_or(0);
+            gone.push(row.hash);
+        }
+        if !gone.is_empty() {
+            self.changes
+                .write(move |conn| {
+                    let mut seen = HashSet::new();
+                    let mut events = Vec::new();
+                    for hash in &gone {
+                        media_repo::delete(conn, hash)?;
+                        for (session, chat_id) in messages::chats_with_file(conn, hash)? {
+                            let chat = ChatRef { session, chat_id };
+                            if seen.insert(chat.clone()) {
+                                events.push(UiEvent::ThreadChanged { chat });
+                            }
+                        }
+                    }
+                    Ok(((), events))
+                })
+                .await?;
+        }
+        drop(files);
+        Ok(removed)
     }
 }
 

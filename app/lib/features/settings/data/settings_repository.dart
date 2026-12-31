@@ -14,6 +14,14 @@ abstract final class SettingKeys {
 
   /// The app's language: `"en"`, `"ar"` or `"system"` (R3).
   static const String language = 'language';
+
+  /// The most bytes the media cache holds: a JSON integer (spec M3-13, R3).
+  /// The core evicts down to a lower one as it is stored (R4).
+  static const String mediaCacheMaxBytes = 'storage.media_cache_max_bytes';
+
+  /// Whether videos download as soon as they come: a JSON bool, off when
+  /// missing (spec M3-13, R5; spec M3-12, R3).
+  static const String autoDownloadVideo = 'media.auto_download_video';
 }
 
 /// The user's settings in the core's `settings` table, through `get_settings`

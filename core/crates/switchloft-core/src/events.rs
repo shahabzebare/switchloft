@@ -165,7 +165,9 @@ pub enum UiEvent {
     /// This chat's messages changed in a way no other event tells: a merge
     /// moved another thread's messages into it, folded copies into its
     /// messages, or filed reactions or receipts in it under another id (spec
-    /// M3-03b, R2). A view of its messages reads again what it shows.
+    /// M3-03b, R2); or the media cache deleted files of its messages, which
+    /// read as not downloaded now, after a lower limit or a clear (spec
+    /// M3-13). A view of its messages reads again what it shows.
     ThreadChanged {
         /// The chat.
         chat: ChatRef,

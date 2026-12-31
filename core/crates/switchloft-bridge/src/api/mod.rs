@@ -12,6 +12,7 @@ pub mod media;
 pub mod servers;
 pub mod sessions;
 pub mod settings;
+pub mod storage;
 pub mod thread;
 
 use std::sync::LazyLock;

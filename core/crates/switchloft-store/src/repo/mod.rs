@@ -77,6 +77,25 @@ pub(crate) fn into_page<T, C>(
     Page { items: rows, next }
 }
 
+/// A chat's key from its columns, or `None` when the server id or the chat
+/// id doesn't decode (spec M3-13, review L3): what names chats to the UI
+/// leaves such a row out, and the write that found it still goes through.
+pub(crate) fn chat_key(
+    server: &str,
+    session: String,
+    chat: &str,
+) -> Option<(waha_types::SessionKey, waha_types::ChatId)> {
+    let server = server.parse().ok()?;
+    let chat = waha_types::ChatId::parse(chat).ok()?;
+    Some((
+        waha_types::SessionKey {
+            server,
+            name: session,
+        },
+        chat,
+    ))
+}
+
 /// The error for a stored value that doesn't decode.
 pub(crate) fn corrupt(table: &'static str, column: &'static str) -> StoreError {
     StoreError::Corrupt { table, column }

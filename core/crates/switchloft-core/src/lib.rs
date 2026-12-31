@@ -17,7 +17,8 @@
 //! (Plan §6.4). [`unread`] counts each chat's unread messages and mentions as
 //! they come (Plan §4.9). [`inbox`] reads the chats and their threads for the
 //! UI (Plan §4.10). [`media`] downloads received media into the cache
-//! and hands the UI its local files (Plan §4.6).
+//! and hands the UI its local files (Plan §4.6), and [`storage`] says how
+//! much disk that and the database use (Plan §5.3).
 
 pub mod app;
 pub mod caps;
@@ -28,6 +29,7 @@ pub mod normalize;
 pub mod servers;
 pub mod sessions;
 pub mod sleep;
+pub mod storage;
 pub mod sync;
 pub mod unread;
 

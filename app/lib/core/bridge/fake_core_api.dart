@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show Int64List;
 
@@ -117,6 +118,33 @@ class FakeCoreApi implements CoreApi {
 
   /// What the next call throws, once.
   BridgeError? nextError;
+
+  /// What [storageUsage] returns. A lower `storage.media_cache_max_bytes`
+  /// through [setSetting] evicts in it as the core does: the cache's bytes
+  /// and files drop to fit the limit. [clearMediaCache] empties it, but for
+  /// [clearResult]'s skipped files.
+  StorageUsageDto storage = const StorageUsageDto(
+    mediaBytes: 0,
+    mediaFiles: 0,
+    dbBytes: 0,
+    capBytes: 2 * 1024 * 1024 * 1024,
+  );
+
+  /// How many skipped files [clearMediaCache] says there were, each of
+  /// [skippedFileBytes].
+  int skippedFiles = 0;
+
+  /// The size of each skipped file.
+  int skippedFileBytes = 0;
+
+  /// How many times [storageUsage] was called.
+  int storageUsageCalls = 0;
+
+  /// How many times [clearMediaCache] was called.
+  int clearMediaCacheCalls = 0;
+
+  /// What [clearMediaCache] waits for before it answers, while it is set.
+  Completer<void>? holdClear;
 
   /// What [setWindowState] was told, in order.
   final List<({bool visible, ChatRef? focusedChat})> windowStates = [];
@@ -475,6 +503,50 @@ class FakeCoreApi implements CoreApi {
   Future<void> setSetting(String key, String valueJson) async {
     _failOnce();
     settings[key] = valueJson;
+    if (key == 'storage.media_cache_max_bytes') {
+      final limit = jsonDecode(valueJson);
+      if (limit is int) _evictTo(limit);
+    }
+  }
+
+  /// Keeps the cache within [limit], as the core's eviction does: whole
+  /// files go, each of the average size.
+  void _evictTo(int limit) {
+    var StorageUsageDto(:mediaBytes, :mediaFiles) = storage;
+    final each = mediaFiles == 0 ? 0 : mediaBytes ~/ mediaFiles;
+    while (mediaBytes > limit && mediaFiles > 0) {
+      mediaBytes -= each;
+      mediaFiles -= 1;
+    }
+    storage = StorageUsageDto(
+      mediaBytes: mediaFiles == 0 ? 0 : mediaBytes,
+      mediaFiles: mediaFiles,
+      dbBytes: storage.dbBytes,
+      capBytes: limit,
+    );
+  }
+
+  @override
+  Future<StorageUsageDto> storageUsage() async {
+    storageUsageCalls += 1;
+    _failOnce();
+    return storage;
+  }
+
+  @override
+  Future<ClearResultDto> clearMediaCache() async {
+    clearMediaCacheCalls += 1;
+    await holdClear?.future;
+    _failOnce();
+    final kept = skippedFiles * skippedFileBytes;
+    final freed = storage.mediaBytes - kept;
+    storage = StorageUsageDto(
+      mediaBytes: kept,
+      mediaFiles: skippedFiles,
+      dbBytes: storage.dbBytes,
+      capBytes: storage.capBytes,
+    );
+    return ClearResultDto(freedBytes: freed, skippedFiles: skippedFiles);
   }
 }
 

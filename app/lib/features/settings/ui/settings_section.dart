@@ -17,7 +17,8 @@ enum SettingsSection {
   /// A placeholder until #81 and #82.
   privacy(Icons.lock_outline),
 
-  /// A placeholder until #75.
+  /// The media cache and the database: their sizes, the cache's limit,
+  /// automatic video downloads, and clearing the cache (spec M3-13).
   storage(Icons.storage_outlined),
 
   /// A placeholder until #101.
@@ -47,8 +48,8 @@ enum SettingsSection {
 
   /// Whether it only says that it comes in a later version (R5).
   bool get isPlaceholder => switch (this) {
-    notifications || privacy || storage || shortcuts => true,
-    appearance || language || about => false,
+    notifications || privacy || shortcuts => true,
+    appearance || language || storage || about => false,
   };
 
   /// The section named [name] in a route, if there is one.

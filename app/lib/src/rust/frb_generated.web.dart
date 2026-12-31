@@ -13,6 +13,7 @@ import 'api/media.dart';
 import 'api/servers.dart';
 import 'api/sessions.dart';
 import 'api/settings.dart';
+import 'api/storage.dart';
 import 'api/thread.dart';
 
 import 'dart:async';
@@ -193,6 +194,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChatRowDto dco_decode_chat_row_dto(dynamic raw);
+
+  @protected
+  ClearResultDto dco_decode_clear_result_dto(dynamic raw);
 
   @protected
   ConnectionDto dco_decode_connection_dto(dynamic raw);
@@ -460,6 +464,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StatusDataDto dco_decode_status_data_dto(dynamic raw);
 
   @protected
+  StorageUsageDto dco_decode_storage_usage_dto(dynamic raw);
+
+  @protected
   SupportDto dco_decode_support_dto(dynamic raw);
 
   @protected
@@ -679,6 +686,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChatRowDto sse_decode_chat_row_dto(SseDeserializer deserializer);
+
+  @protected
+  ClearResultDto sse_decode_clear_result_dto(SseDeserializer deserializer);
 
   @protected
   ConnectionDto sse_decode_connection_dto(SseDeserializer deserializer);
@@ -978,6 +988,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StatusDataDto sse_decode_status_data_dto(SseDeserializer deserializer);
 
   @protected
+  StorageUsageDto sse_decode_storage_usage_dto(SseDeserializer deserializer);
+
+  @protected
   SupportDto sse_decode_support_dto(SseDeserializer deserializer);
 
   @protected
@@ -1269,6 +1282,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_chat_row_dto(ChatRowDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_clear_result_dto(
+    ClearResultDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_connection_dto(ConnectionDto self, SseSerializer serializer);
@@ -1662,6 +1681,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_status_data_dto(StatusDataDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_storage_usage_dto(
+    StorageUsageDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_support_dto(SupportDto self, SseSerializer serializer);
