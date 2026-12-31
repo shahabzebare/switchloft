@@ -39,7 +39,7 @@
 //!
 //! **A lower limit and clearing** (spec M3-13). A limit that was just
 //! lowered evicts down to it at once ([`Media::trim`]), and clearing deletes
-//! every file ([`Media::clear`]). Both go 128 files at a time,
+//! every file ([`Media::clear`]). Both go in batches of files,
 //! each file holding its lock, with one store write for their rows, and tell
 //! each chat with a message whose file went: [`UiEvent::ThreadChanged`]. A
 //! file the OS won't delete now stays with its row.
