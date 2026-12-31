@@ -150,11 +150,11 @@ pub fn merge_into(
     if from == into {
         return Ok(None);
     }
-    let moved = merge_messages(conn, session, from, into)?;
+    let thread_changed = merge_messages(conn, session, from, into)?;
     move_chat(conn, MOVE_OUTBOX, session, from, into)?;
 
     let other = chats::get(conn, session, from)?;
-    if other.is_none() && moved == 0 {
+    if other.is_none() && !thread_changed {
         return Ok(None);
     }
     let survivor = chats::get(conn, session, into)?;
@@ -176,7 +176,7 @@ pub fn merge_into(
         .max();
     let chat_is_gone = other.is_some();
     let mut merged = match (survivor, other) {
-        (None, None) => return Ok(None),
+        (None, None) => return Ok(Some(Merged::ThreadChanged { survivor: None })),
         (Some(survivor), None) => survivor,
         (None, Some(other)) => StoredChat {
             pk: other.pk,
@@ -199,18 +199,26 @@ pub fn merge_into(
     merged.chat.last_ts = last_ts.unwrap_or(merged.chat.last_ts);
     merged.chat.last_msg_pk = last_msg_pk;
     chats::replace(conn, &merged)?;
-    Ok(chat_is_gone.then_some(Merged::RowRemoved { survivor: merged }))
+    Ok(Some(if chat_is_gone {
+        Merged::RowRemoved { survivor: merged }
+    } else {
+        Merged::ThreadChanged {
+            survivor: Some(merged),
+        }
+    }))
 }
 
 /// Moves the messages of `from`, dropping the copies, and files the person's
-/// reactions and receipts in the thread under `into`. Returns how many
-/// messages moved.
+/// reactions and receipts in the thread under `into`. Returns whether that
+/// changed the thread of `into`: a message moved into it, a copy was folded
+/// into one of its messages, or a reaction or receipt of `from` in it was
+/// filed under `into` (spec M3-03b, R2).
 fn merge_messages(
     conn: &WriteConn<'_>,
     session: &SessionKey,
     from: &ChatId,
     into: &ChatId,
-) -> Result<usize, StoreError> {
+) -> Result<bool, StoreError> {
     let duplicates: Vec<(MessagePk, MessagePk)> = conn
         .inner
         .prepare_cached(DUPLICATES)?
@@ -224,6 +232,7 @@ fn merge_messages(
             |row| Ok((MessagePk::new(row.get(0)?), MessagePk::new(row.get(1)?))),
         )?
         .collect::<Result<_, _>>()?;
+    let folded = !duplicates.is_empty();
     for (dropped, kept) in duplicates {
         absorb_message(conn, dropped, kept)?;
     }
@@ -231,9 +240,9 @@ fn merge_messages(
     // Last, when every message of the thread is in `into`: the ones that
     // stayed there can have rows under `from` too.
     move_chat(conn, REFILE_REACTIONS, session, from, into)?;
-    move_chat(conn, DELETE_REACTIONS, session, from, into)?;
-    refile_receipts(conn, session, from, into)?;
-    Ok(moved)
+    let reactions = move_chat(conn, DELETE_REACTIONS, session, from, into)?;
+    let receipts = refile_receipts(conn, session, from, into)?;
+    Ok(folded || moved > 0 || reactions > 0 || receipts > 0)
 }
 
 /// Runs a statement that refiles rows from one chat id (`?3`) to another
@@ -280,13 +289,14 @@ fn absorb_message(
     messages::delete(conn, dropped)
 }
 
-/// Files the receipts of `from` in the chat `into` under `into`.
+/// Files the receipts of `from` in the chat `into` under `into`. Returns how
+/// many receipts of `from` there were.
 fn refile_receipts(
     conn: &WriteConn<'_>,
     session: &SessionKey,
     from: &ChatId,
     into: &ChatId,
-) -> Result<(), StoreError> {
+) -> Result<usize, StoreError> {
     let into_text = into.to_string();
     let params = rusqlite::params![
         session.server.to_string(),
@@ -303,8 +313,7 @@ fn refile_receipts(
             },
         )?;
     }
-    move_chat(conn, DELETE_RECEIPTS, session, from, into)?;
-    Ok(())
+    move_chat(conn, DELETE_RECEIPTS, session, from, into)
 }
 
 /// A row of `receipts`.

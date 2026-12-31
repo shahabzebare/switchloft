@@ -167,8 +167,11 @@ impl Normalizer {
     /// `lid` becomes the thread of `pn`, in one write transaction (R4), and
     /// once that is committed the UI gets [`UiEvent::ChatRemoved`] and
     /// [`UiEvent::ChatsUpsert`] (R5), then [`UiEvent::SessionUpsert`] when
-    /// the session's unread totals changed with it (spec M3-07, R6).
-    /// Returns the merge, or `None` when there was no such thread.
+    /// the session's unread totals changed with it (spec M3-07, R6). When
+    /// `lid` had no chat row but the merge changed the thread of `pn`, the
+    /// UI gets [`UiEvent::ChatsUpsert`] when `pn` has a row, and
+    /// [`UiEvent::ThreadChanged`] (spec M3-03b, R1, R2). Returns what
+    /// changed, or `None` when nothing did.
     ///
     /// It is cheap to call with a pair that is known already.
     ///

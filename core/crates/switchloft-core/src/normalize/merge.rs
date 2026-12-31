@@ -53,7 +53,13 @@ impl MergeOutcome {
                     chats: vec![survivor.clone()],
                 },
             ],
-            Self::ThreadChanged { .. } => Vec::new(),
+            Self::ThreadChanged { chat, survivor } => {
+                let row = survivor.iter().map(|survivor| UiEvent::ChatsUpsert {
+                    chats: vec![survivor.clone()],
+                });
+                let thread = UiEvent::ThreadChanged { chat: chat.clone() };
+                row.chain([thread]).collect()
+            }
         }
     }
 }
@@ -107,14 +113,24 @@ pub(super) fn learn(
     let mut outcomes = Vec::new();
     for (lid, pn) in news(conn, session, pairs, source)? {
         aliases::upsert(conn, session, &lid, &pn)?;
-        if let Some(Merged::RowRemoved { survivor }) = chats::merge_into(conn, session, &lid, &pn)?
-        {
-            let removed = ChatRef {
-                session: session.clone(),
-                chat_id: lid,
-            };
-            outcomes.push(MergeOutcome::ChatMerged { removed, survivor });
-        }
+        let outcome = match chats::merge_into(conn, session, &lid, &pn)? {
+            None => continue,
+            Some(Merged::RowRemoved { survivor }) => MergeOutcome::ChatMerged {
+                removed: ChatRef {
+                    session: session.clone(),
+                    chat_id: lid,
+                },
+                survivor,
+            },
+            Some(Merged::ThreadChanged { survivor }) => MergeOutcome::ThreadChanged {
+                chat: ChatRef {
+                    session: session.clone(),
+                    chat_id: pn,
+                },
+                survivor,
+            },
+        };
+        outcomes.push(outcome);
     }
     Ok(outcomes)
 }
