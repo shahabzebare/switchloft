@@ -403,5 +403,171 @@
         "example": "5"
       }
     }
+  },
+  "settingsStorageMediaCache": "Media cache",
+  "@settingsStorageMediaCache": {
+    "description": "Settings › Storage: heading of the card that shows how much space the photos, videos, voice notes and documents saved on this computer use."
+  },
+  "settingsStorageUsage": "{used} of {limit}",
+  "@settingsStorageUsage": {
+    "description": "Settings › Storage: how much of its limit the media cache uses, for example \"1.2 GB of 2 GB\". Both are sizes formatted with the byteSize strings.",
+    "placeholders": {
+      "used": {
+        "type": "String",
+        "example": "1.2 GB"
+      },
+      "limit": {
+        "type": "String",
+        "example": "2 GB"
+      }
+    }
+  },
+  "settingsStorageUsageLabel": "The media cache uses {used} of {limit}",
+  "@settingsStorageUsageLabel": {
+    "description": "Settings › Storage: screen reader label of the bar that shows how full the media cache is.",
+    "placeholders": {
+      "used": {
+        "type": "String",
+        "example": "1.2 GB"
+      },
+      "limit": {
+        "type": "String",
+        "example": "2 GB"
+      }
+    }
+  },
+  "settingsStorageFiles": "{count, plural, =0{No files} =1{1 file} other{{count} files}}",
+  "@settingsStorageFiles": {
+    "description": "Settings › Storage: how many files the media cache holds, under its usage.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "312"
+      }
+    }
+  },
+  "settingsStorageLimit": "Cache limit",
+  "@settingsStorageLimit": {
+    "description": "Settings › Storage: label of the menu that picks the most space the media cache may use."
+  },
+  "settingsStorageLimitHint": "When the cache is full, the files you haven't opened for the longest go first. They download again when you open them.",
+  "@settingsStorageLimitHint": {
+    "description": "Settings › Storage: one line under the cache limit that says what happens when the cache is full."
+  },
+  "settingsStorageAutoVideo": "Download videos automatically",
+  "@settingsStorageAutoVideo": {
+    "description": "Settings › Storage: the switch that downloads videos as soon as they arrive."
+  },
+  "settingsStorageAutoVideoHint": "When this is off, a video downloads when you open it.",
+  "@settingsStorageAutoVideoHint": {
+    "description": "Settings › Storage: one line under the switch that downloads videos as soon as they arrive."
+  },
+  "settingsStorageDatabase": "Database",
+  "@settingsStorageDatabase": {
+    "description": "Settings › Storage: label of the size of the database, which holds the messages, chats and settings."
+  },
+  "settingsStorageDatabaseHint": "Your messages, chats and settings. Clearing the media cache never deletes them.",
+  "@settingsStorageDatabaseHint": {
+    "description": "Settings › Storage: one line under the database's size that says what it holds."
+  },
+  "settingsStorageTotal": "Total",
+  "@settingsStorageTotal": {
+    "description": "Settings › Storage: label of the space Switchloft uses in all: the media cache and the database."
+  },
+  "settingsStorageClear": "Clear media cache",
+  "@settingsStorageClear": {
+    "description": "Settings › Storage: the button that deletes every file of the media cache, after a confirmation."
+  },
+  "settingsStorageClearTitle": "Clear the media cache?",
+  "@settingsStorageClearTitle": {
+    "description": "Settings › Storage: title of the confirmation before the media cache is cleared."
+  },
+  "settingsStorageClearBody": "This deletes the photos, videos, voice notes and documents saved on this computer. Your messages stay, and media downloads again when you open it.",
+  "@settingsStorageClearBody": {
+    "description": "Settings › Storage: the confirmation's text: what clearing the media cache deletes, and that messages stay."
+  },
+  "settingsStorageClearConfirm": "Clear",
+  "@settingsStorageClearConfirm": {
+    "description": "Settings › Storage: the confirmation's button that clears the media cache."
+  },
+  "settingsStorageClearCancel": "Cancel",
+  "@settingsStorageClearCancel": {
+    "description": "Settings › Storage: the confirmation's button that keeps the media cache as it is."
+  },
+  "settingsStorageCleared": "Freed {size}.",
+  "@settingsStorageCleared": {
+    "description": "Settings › Storage: shown after the media cache was cleared: how much space it freed.",
+    "placeholders": {
+      "size": {
+        "type": "String",
+        "example": "1.2 GB"
+      }
+    }
+  },
+  "settingsStorageSkipped": "{count, plural, =1{1 file is in use and wasn't deleted. Close it, then clear the cache again.} other{{count} files are in use and weren't deleted. Close them, then clear the cache again.}}",
+  "@settingsStorageSkipped": {
+    "description": "Settings › Storage: shown after a clear when some files couldn't be deleted because another app has them open, as a viewer on Windows does.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "2"
+      }
+    }
+  },
+  "settingsStorageClearFailed": "Couldn't clear the media cache. Try again.",
+  "@settingsStorageClearFailed": {
+    "description": "Settings › Storage: shown when clearing the media cache failed."
+  },
+  "settingsStorageLoadFailed": "Couldn't read how much space Switchloft uses.",
+  "@settingsStorageLoadFailed": {
+    "description": "Settings › Storage: shown in place of the section when its sizes can't be read."
+  },
+  "settingsStorageRetry": "Try again",
+  "@settingsStorageRetry": {
+    "description": "Settings › Storage: the button that reads the sizes again after they couldn't be read."
+  },
+  "settingsStorageSaveFailed": "Couldn't save this setting. Try again.",
+  "@settingsStorageSaveFailed": {
+    "description": "Settings › Storage: shown when the cache limit or the video switch couldn't be saved. The section shows the stored value again."
+  },
+  "byteSizeBytes": "{size} B",
+  "@byteSizeBytes": {
+    "description": "A size in bytes, for example of the media cache. size is a number formatted for the language.",
+    "placeholders": {
+      "size": {
+        "type": "String",
+        "example": "512"
+      }
+    }
+  },
+  "byteSizeKilobytes": "{size} KB",
+  "@byteSizeKilobytes": {
+    "description": "A size in kilobytes (1,024 bytes each). size is a number formatted for the language, with at most one decimal.",
+    "placeholders": {
+      "size": {
+        "type": "String",
+        "example": "12.5"
+      }
+    }
+  },
+  "byteSizeMegabytes": "{size} MB",
+  "@byteSizeMegabytes": {
+    "description": "A size in megabytes (1,024 KB each). size is a number formatted for the language, with at most one decimal.",
+    "placeholders": {
+      "size": {
+        "type": "String",
+        "example": "512"
+      }
+    }
+  },
+  "byteSizeGigabytes": "{size} GB",
+  "@byteSizeGigabytes": {
+    "description": "A size in gigabytes (1,024 MB each). size is a number formatted for the language, with at most one decimal.",
+    "placeholders": {
+      "size": {
+        "type": "String",
+        "example": "1.2"
+      }
+    }
   }
 }

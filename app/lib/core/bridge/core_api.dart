@@ -12,6 +12,7 @@ import '../../src/rust/api/lifecycle.dart' as rust;
 import '../../src/rust/api/servers.dart' as rust;
 import '../../src/rust/api/sessions.dart' as rust;
 import '../../src/rust/api/settings.dart' as rust;
+import '../../src/rust/api/storage.dart' as rust;
 import '../../src/rust/api/thread.dart' as rust;
 import '../../src/rust/dto.dart';
 import '../../src/rust/frb_generated.dart';
@@ -104,8 +105,19 @@ abstract class CoreApi {
   /// Every setting that was stored.
   Future<List<SettingDto>> getSettings();
 
-  /// Stores a setting. [valueJson] is JSON text.
+  /// Stores a setting. [valueJson] is JSON text. A lower
+  /// `storage.media_cache_max_bytes` evicts down to it before this returns
+  /// (spec M3-13, R4).
   Future<void> setSetting(String key, String valueJson);
+
+  /// How much disk Switchloft uses: the media cache against its limit, and
+  /// the database (spec M3-13, R1).
+  Future<StorageUsageDto> storageUsage();
+
+  /// Deletes every file of the media cache; messages and settings stay
+  /// (spec M3-13, R6). Files the OS won't delete now stay, and are counted
+  /// (R7).
+  Future<ClearResultDto> clearMediaCache();
 }
 
 /// The real core, in the Rust library that ships with the app.
@@ -185,4 +197,10 @@ class RustCoreApi implements CoreApi {
   @override
   Future<void> setSetting(String key, String valueJson) =>
       rust.setSetting(key: key, valueJson: valueJson);
+
+  @override
+  Future<StorageUsageDto> storageUsage() => rust.storageUsage();
+
+  @override
+  Future<ClearResultDto> clearMediaCache() => rust.clearMediaCache();
 }
