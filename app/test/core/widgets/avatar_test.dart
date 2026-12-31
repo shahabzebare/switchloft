@@ -55,6 +55,34 @@ void main() {
       expect(find.byType(Image), findsNothing);
     });
 
+    testWidgets("the initials keep the name's own direction in either "
+        'window', (tester) async {
+      for (final window in TextDirection.values) {
+        await _pump(
+          tester,
+          Directionality(
+            textDirection: window,
+            child: const Column(
+              children: [
+                Avatar(name: '🎉 Party crew', tint: Colors.orange),
+                Avatar(name: 'سارة أحمد', tint: Colors.pink),
+              ],
+            ),
+          ),
+        );
+        expect(
+          tester.widget<Text>(find.text('🎉P')).textDirection,
+          TextDirection.ltr,
+          reason: '$window',
+        );
+        expect(
+          tester.widget<Text>(find.text('سأ')).textDirection,
+          TextDirection.rtl,
+          reason: '$window',
+        );
+      }
+    });
+
     testWidgets('a person without initials has a person icon', (tester) async {
       await _pump(tester, const Avatar(name: '+1 555 0100', tint: Colors.red));
       expect(find.byIcon(Icons.person_outline), findsOneWidget);

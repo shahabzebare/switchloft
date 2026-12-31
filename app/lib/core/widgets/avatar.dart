@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../text/text_direction.dart';
 import '../theme/theme.dart';
 
 /// What an [Avatar] stands for, which picks the icon of its placeholder.
@@ -130,6 +131,12 @@ class _Placeholder extends StatelessWidget {
             : Text(
                 initials,
                 maxLines: 1,
+                // The name's own direction (plan §5.5): "🎉P" stays in its
+                // order in an Arabic window.
+                textDirection: switch (firstStrongDirection(name)) {
+                  StrongDirection.rtl => TextDirection.rtl,
+                  StrongDirection.ltr || null => TextDirection.ltr,
+                },
                 style: Theme.of(context).textTheme.titleSmall
                     ?.copyWith(color: colors.ink, fontWeight: FontWeight.w600),
               ),
