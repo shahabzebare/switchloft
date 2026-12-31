@@ -14,6 +14,7 @@ use switchloft_core::normalize::{
 };
 use switchloft_store::repo::chats::{self, Chat, ChatFilter, StoredChat};
 use switchloft_store::repo::messages::{self, Message};
+use switchloft_store::repo::reactions::{self, Reaction};
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions::{self, Session};
 use switchloft_store::repo::{Direction, aliases};
@@ -119,7 +120,8 @@ impl App {
             .await
     }
 
-    /// Learns a pair from a payload. Returns whether two threads merged.
+    /// Learns a pair from a payload. Returns whether that changed anything:
+    /// a chat row merged, or only a thread (spec M3-03b).
     async fn learn(&self, lid: &str, pn: &str) -> bool {
         self.normalizer
             .learn_alias(&self.session, id(lid), id(pn), AliasSource::Payload)
@@ -666,6 +668,91 @@ async fn a_copy_folded_in_without_a_lid_chat_row_reaches_the_ui() {
                 chat: app.chat_ref(PN),
             },
         ]
+    );
+}
+
+/// Spec M3-03b, AC3 (review M1): nothing is filed under the LID but its
+/// reaction to a message of the phone id's thread. Filed under the phone
+/// id, it changed that thread, and the UI hears of it as in AC1.
+#[tokio::test]
+async fn a_reaction_refiled_without_a_lid_chat_row_reaches_the_ui() {
+    let mut app = App::new().await;
+    app.deliver(PN, &["AAAA"]).await;
+    let session = app.session.clone();
+    app.store
+        .write(move |conn| {
+            let message = messages::find_by_short_id(conn, &session, "AAAA")?
+                .pop()
+                .expect("the message is stored");
+            let by_lid = Reaction {
+                sender_id: id(LID),
+                emoji: "👍".to_owned(),
+                ts: Some(150),
+            };
+            reactions::set(conn, message.pk, &by_lid)
+        })
+        .await
+        .expect("stores");
+
+    let outcome = app
+        .normalizer
+        .learn_alias(&app.session, id(LID), id(PN), AliasSource::Payload)
+        .await
+        .expect("learns")
+        .expect("the thread changed");
+
+    let chats = app.chats().await;
+    let [survivor] = <[StoredChat; 1]>::try_from(chats).expect("one chat row");
+    assert_eq!(
+        outcome,
+        MergeOutcome::ThreadChanged {
+            chat: app.chat_ref(PN),
+            survivor: Some(survivor.clone()),
+        }
+    );
+    assert_eq!(
+        app.sent(),
+        [
+            UiEvent::ChatsUpsert {
+                chats: vec![survivor],
+            },
+            UiEvent::ThreadChanged {
+                chat: app.chat_ref(PN),
+            },
+        ]
+    );
+}
+
+/// Spec M3-03b, R1, R2 (review L3): neither id has a chat row, and a
+/// message filed under the LID moves. There is no row to tell, but the
+/// thread changed.
+#[tokio::test]
+async fn messages_moved_without_any_chat_row_tell_only_the_thread() {
+    let mut app = App::new().await;
+    app.file_without_a_row(LID, "AAAA", 100, Some("hello AAAA"))
+        .await;
+
+    let outcome = app
+        .normalizer
+        .learn_alias(&app.session, id(LID), id(PN), AliasSource::Payload)
+        .await
+        .expect("learns")
+        .expect("the thread changed");
+
+    assert_eq!(app.thread(PN).await, ["AAAA"]);
+    assert_eq!(app.chats().await, []);
+    assert_eq!(
+        outcome,
+        MergeOutcome::ThreadChanged {
+            chat: app.chat_ref(PN),
+            survivor: None,
+        }
+    );
+    assert_eq!(
+        app.sent(),
+        [UiEvent::ThreadChanged {
+            chat: app.chat_ref(PN),
+        }]
     );
 }
 

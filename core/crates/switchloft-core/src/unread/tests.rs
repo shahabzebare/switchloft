@@ -22,7 +22,7 @@ use waha_ws::{Envelope, Event};
 
 use super::*;
 use crate::events::{SessionView, UiEvent};
-use crate::normalize::{AliasSource, Normalizer};
+use crate::normalize::{AliasSource, MergeOutcome, Normalizer};
 use crate::sync::ingest::Ingest;
 
 /// The account of both sessions: the ids of the #64 fixtures' `me`.
@@ -1165,7 +1165,10 @@ async fn a_merge_of_two_unread_threads_tells_the_lower_totals() {
         )
         .await
         .expect("learns");
-    assert!(merged.is_some(), "the threads were merged");
+    assert!(
+        matches!(merged, Some(MergeOutcome::ChatMerged { .. })),
+        "the threads were merged"
+    );
     assert_eq!(h.counts(DEFAULT, CONTACT).await, (2, 1));
     let events = h.events();
     assert_eq!(
@@ -1188,7 +1191,10 @@ async fn a_merge_of_two_unread_threads_tells_the_lower_totals() {
         )
         .await
         .expect("learns");
-    assert!(merged.is_some(), "the thread moved to the phone id");
+    assert!(
+        matches!(merged, Some(MergeOutcome::ChatMerged { .. })),
+        "the thread moved to the phone id"
+    );
     assert_eq!(h.counts(DEFAULT, OTHER).await, (1, 0));
     assert_eq!(told_totals(&h.events()), [], "the same totals");
 }

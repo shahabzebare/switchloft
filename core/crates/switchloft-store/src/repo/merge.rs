@@ -81,6 +81,9 @@ const SET_RECEIPT: &str = "INSERT INTO receipts (message_pk, participant, ack, t
      ON CONFLICT (message_pk, participant) DO UPDATE SET ack = excluded.ack, ts = excluded.ts";
 
 /// What [`merge_into`] changed (spec M3-03b).
+///
+/// **Privacy:** it holds phone numbers, names and drafts. Never log its
+/// `Debug` output at `info` or above.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Merged {
     /// The row of `from` is gone. Everything is in the chat that is left:
@@ -100,8 +103,9 @@ pub enum Merged {
 
 /// Moves everything filed under `from` to `into`, the canonical chat of the
 /// same person, and deletes the row of `from`. Returns what changed, or
-/// `None` when nothing did: `from` had no row, and nothing of the thread of
-/// `into` changed.
+/// `None` when nothing the UI shows did: `from` had no row, and nothing of
+/// the thread of `into` changed. Queued sends of `from` can move even then:
+/// no view reads the outbox.
 ///
 /// Call it in the write operation that stores the pair
 /// ([`aliases::upsert`](crate::repo::aliases::upsert)), so both commit or
@@ -1091,26 +1095,43 @@ mod tests {
         }
     }
 
-    /// Nothing is filed under the `@lid` but a reaction and a receipt, on a
-    /// message of the phone id's thread: no chat merges, and they still get
-    /// the canonical id. That changed the thread (spec M3-03b, R2).
+    /// Nothing is filed under the `@lid` but a reaction, a receipt or both,
+    /// on a message of the phone id's thread: no chat merges, and they still
+    /// get the canonical id. Each of them alone changed the thread (spec
+    /// M3-03b, R2, AC3; review M1).
     #[test]
     fn merge_without_a_lid_thread_still_refiles_reactions_and_receipts() {
-        let person = Person::new("merge-refile-only");
-        person.store_chat(&support::chat(&person.key, &person.pn, 10));
-        let message = person.store(&person.pn, "AAAA", 10, "one");
-        let pn = person.pn.to_string();
-        person.react(message, &person.lid.to_string(), "new", Some(100));
-        person.receipt(message, &person.lid.to_string(), 3, 100);
-        let merged = person.merge();
-        let survivor = person.chat(&person.pn);
-        assert!(survivor.is_some());
-        assert_eq!(merged, Some(Merged::ThreadChanged { survivor }));
-        assert_eq!(
-            person.reactions(),
-            [reaction(message, &pn, "new", Some(100))]
-        );
-        assert_eq!(person.receipts(), [receipt(message, &pn, 3, 100)]);
+        for (reacted, received) in [(true, false), (false, true), (true, true)] {
+            let person = Person::new("merge-refile-only");
+            person.store_chat(&support::chat(&person.key, &person.pn, 10));
+            let message = person.store(&person.pn, "AAAA", 10, "one");
+            let (pn, lid) = (person.pn.to_string(), person.lid.to_string());
+            if reacted {
+                person.react(message, &lid, "new", Some(100));
+            }
+            if received {
+                person.receipt(message, &lid, 3, 100);
+            }
+
+            let merged = person.merge();
+
+            let case = format!("reaction: {reacted}, receipt: {received}");
+            let survivor = person.chat(&person.pn);
+            assert!(survivor.is_some());
+            assert_eq!(merged, Some(Merged::ThreadChanged { survivor }), "{case}");
+            let reactions: &[_] = if reacted {
+                &[reaction(message, &pn, "new", Some(100))]
+            } else {
+                &[]
+            };
+            assert_eq!(person.reactions(), reactions, "{case}");
+            let receipts: &[_] = if received {
+                &[receipt(message, &pn, 3, 100)]
+            } else {
+                &[]
+            };
+            assert_eq!(person.receipts(), receipts, "{case}");
+        }
     }
 
     /// A reaction and a receipt come in for one message of the person's
