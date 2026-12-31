@@ -17,8 +17,8 @@ use rusqlite::{OptionalExtension, Row};
 use waha_types::{Ack, ChatId, MessageId, SessionKey};
 
 use crate::repo::{
-    Direction, MAX_PAGE_LIMIT, Page, ack_from_column, corrupt, fetch_limit, into_page, merge_ack,
-    page_limit,
+    Direction, MAX_PAGE_LIMIT, Page, ack_from_column, chat_key, corrupt, fetch_limit, into_page,
+    merge_ack, page_limit,
 };
 use crate::{ReadConn, StoreError, WriteConn};
 
@@ -496,12 +496,12 @@ pub fn get_by_pk(conn: &ReadConn<'_>, pk: MessagePk) -> Result<StoredMessage, St
 }
 
 /// Each chat with a message whose file has this hash (spec M3-13, R6), once,
-/// through `messages_by_media_hash`: no message's row is read.
+/// through `messages_by_media_hash`: no message's row is read. A chat whose
+/// key doesn't decode is left out: it can't be named to the UI.
 ///
 /// # Errors
 ///
-/// [`StoreError::Corrupt`] when a chat's key doesn't decode, or any SQLite
-/// error.
+/// Any SQLite error.
 pub fn chats_with_file(
     conn: &ReadConn<'_>,
     media_hash: &str,
@@ -516,21 +516,10 @@ pub fn chats_with_file(
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter()
-        .map(|(server, session, chat)| {
-            let server = server
-                .parse()
-                .map_err(|_| corrupt("messages", "server_id"))?;
-            let chat = ChatId::parse(&chat).map_err(|_| corrupt("messages", "chat_id"))?;
-            Ok((
-                SessionKey {
-                    server,
-                    name: session,
-                },
-                chat,
-            ))
-        })
-        .collect()
+    Ok(rows
+        .into_iter()
+        .filter_map(|(server, session, chat)| chat_key(&server, session, &chat))
+        .collect())
 }
 
 /// Deletes the message, with its reactions, receipts and search row.
@@ -1122,6 +1111,22 @@ mod tests {
             [(key.clone(), other)]
         );
         assert_eq!(chats_with_file(&read, "cc33").expect("reads"), []);
+        // Review L3: a message whose chat id doesn't decode is left out, so
+        // a clear still deletes the file's row.
+        conn.execute(
+            "INSERT INTO messages (server_id, session, chat_id, msg_id, short_id, from_me, ts, \
+             kind, media_hash) VALUES (?1, ?2, 'not a chat', 'false_x_Z1', 'Z1', 0, 1, 'image', \
+             'aa11')",
+            rusqlite::params![key.server.to_string(), key.name],
+        )
+        .expect("stores a message with a bad chat id");
+        assert_eq!(
+            chats_with_file(&ReadConn::new(&conn), "aa11").expect("reads"),
+            [
+                (key.clone(), support::chat_id("15550001111")),
+                (key.clone(), support::chat_id("15550002222"))
+            ]
+        );
         let plan = support::query_plan(&conn, CHATS_WITH_FILE);
         assert!(
             plan.contains("COVERING INDEX messages_by_media_hash"),

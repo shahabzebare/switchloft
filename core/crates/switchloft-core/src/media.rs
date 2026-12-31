@@ -39,7 +39,7 @@
 //!
 //! **A lower limit and clearing** (spec M3-13). A limit that was just
 //! lowered evicts down to it at once ([`Media::trim`]), and clearing deletes
-//! every file ([`Media::clear`]). Both go [`REMOVE_BATCH`] files at a time,
+//! every file ([`Media::clear`]). Both go 128 files at a time,
 //! each file holding its lock, with one store write for their rows, and tell
 //! each chat with a message whose file went: [`UiEvent::ThreadChanged`]. A
 //! file the OS won't delete now stays with its row.
@@ -122,7 +122,7 @@ const EAGER_BATCH: usize = 256;
 
 /// How many files a lowered limit or a clear deletes in one go, with one
 /// store write for their rows (spec M3-13).
-pub(crate) const REMOVE_BATCH: usize = 128;
+const REMOVE_BATCH: usize = 128;
 
 /// How many locks a map of locks holds before it sweeps those that nobody
 /// holds or waits for.
@@ -1506,7 +1506,7 @@ impl Inner {
     }
 
     /// The least recently used rows, at most [`REMOVE_BATCH`], whose files
-    /// take the cache down to its limit, but for `skipped`. None while it
+    /// take the cache down to its limit, but for `skipped`. Empty while it
     /// holds no more than its limit.
     async fn over_by(&self, skipped: &HashSet<String>) -> Result<Vec<MediaRow>, MediaError> {
         let page = skipped.len() + REMOVE_BATCH;

@@ -164,14 +164,16 @@ impl Drop for Busy {
 #[tokio::test]
 async fn the_usage_counts_the_cache_the_database_and_the_limit() {
     let mut h = Harness::start().await;
+    // Read first: `store.db` only grows, so the usage read after has at
+    // least this (review L9).
+    let db = std::fs::metadata(h.dir.0.join("data").join("store.db"))
+        .expect("store.db is there")
+        .len();
     let empty = h.app.storage_usage().await.expect("reads");
     assert_eq!(
         (empty.media_files, empty.media_bytes, empty.cap_bytes),
         (0, 0, DEFAULT_CACHE_MAX_BYTES)
     );
-    let db = std::fs::metadata(h.dir.0.join("data").join("store.db"))
-        .expect("store.db is there")
-        .len();
     assert!(db > 0);
     assert!(empty.db_bytes >= db, "{} < {db}", empty.db_bytes);
 
@@ -278,6 +280,45 @@ async fn a_file_used_while_a_lower_limit_evicts_stays() {
     assert!(Path::new(&paths[0]).exists(), "the used file stays");
     assert!(!Path::new(&paths[1]).exists(), "the next goes");
     assert!(Path::new(&paths[2]).exists(), "the newest stays");
+}
+
+/// R4, R7 (review M2): a lower limit skips a file the OS won't delete now,
+/// which stays with its row, and evicts the next least recently used
+/// instead, down to the limit.
+#[tokio::test]
+async fn a_lower_limit_skips_a_file_the_os_wont_delete() {
+    let mut h = Harness::start().await;
+    let docs = ["3EB0TBY001", "3EB0TBY002", "3EB0TBY003"];
+    let mut paths = Vec::new();
+    for bare in docs {
+        paths.push(document(&mut h, bare).await);
+    }
+    for other in &paths[1..] {
+        assert_ne!(folder(&paths[0]), folder(other), "a folder of its own");
+    }
+
+    let busy = Busy::on(&paths[0]);
+    let stored = within(
+        "the new limit",
+        h.app.set_setting(CACHE_MAX_BYTES.to_owned(), json!(100)),
+    )
+    .await;
+    drop(busy);
+    stored.expect("stores");
+
+    assert!(Path::new(&paths[0]).exists(), "the busy file stays");
+    assert!(!Path::new(&paths[1]).exists(), "the next goes instead");
+    assert!(Path::new(&paths[2]).exists(), "the newest stays");
+    let trimmed = h.app.storage_usage().await.expect("reads");
+    assert_eq!(
+        (trimmed.media_files, trimmed.media_bytes),
+        (2, 2 * DOC_BYTES)
+    );
+    assert_eq!(
+        h.info(docs[0]).await.map(|info| info.state),
+        Some(MediaState::Ready),
+        "its row stays"
+    );
 }
 
 // ---- AC2 (R6, R8) -----------------------------------------------------------

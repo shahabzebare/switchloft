@@ -13,7 +13,7 @@ use std::fmt;
 use rusqlite::OptionalExtension;
 use waha_types::{ChatId, SessionKey};
 
-use crate::repo::corrupt;
+use crate::repo::{chat_key, corrupt};
 use crate::{ReadConn, StoreError, WriteConn};
 
 /// The stored value wins where the new row doesn't know one; the waveform,
@@ -234,12 +234,12 @@ pub fn usage(conn: &ReadConn<'_>) -> Result<MediaUsage, StoreError> {
 /// Forgets every avatar whose file has no row any more (spec M3-13, R6), so
 /// it loads again: a chat's `avatar_media`, and a contact's `avatar_media`
 /// with its `avatar_fetched_at`. An avatar whose row stays, as a file the OS
-/// wouldn't delete, stays too. Returns the chats whose avatar it forgot.
+/// wouldn't delete, stays too. Returns the chats whose avatar it forgot, but
+/// for one whose key doesn't decode: it can't be named to the UI.
 ///
 /// # Errors
 ///
-/// [`StoreError::Corrupt`] when a chat's key doesn't decode, or any SQLite
-/// error.
+/// Any SQLite error.
 pub fn forget_lost_avatars(conn: &WriteConn<'_>) -> Result<Vec<(SessionKey, ChatId)>, StoreError> {
     conn.inner
         .prepare_cached(FORGET_CONTACT_AVATARS)?
@@ -254,23 +254,13 @@ pub fn forget_lost_avatars(conn: &WriteConn<'_>) -> Result<Vec<(SessionKey, Chat
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut chats = rows
+    let mut chats: Vec<_> = rows
         .into_iter()
-        .map(|(server, session, chat)| {
-            let server = server.parse().map_err(|_| corrupt("chats", "server_id"))?;
-            let chat = ChatId::parse(&chat).map_err(|_| corrupt("chats", "chat_id"))?;
-            Ok((
-                SessionKey {
-                    server,
-                    name: session,
-                },
-                chat,
-            ))
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
+        .filter_map(|(server, session, chat)| chat_key(&server, session, &chat))
+        .collect();
     // `RETURNING` gives no order.
-    chats.sort_by(|(a, a_chat), (b, b_chat)| {
-        (a.server, &a.name, a_chat.to_string()).cmp(&(b.server, &b.name, b_chat.to_string()))
+    chats.sort_by_cached_key(|(session, chat)| {
+        (session.server, session.name.clone(), chat.to_string())
     });
     Ok(chats)
 }
@@ -557,8 +547,25 @@ mod tests {
         )
         .expect("stores a contact without a picture");
 
+        // Review L3: a chat whose id doesn't decode is forgotten too, and
+        // left out of what comes back.
+        conn.execute(
+            "INSERT INTO chats (server_id, session, chat_id, kind, avatar_media) \
+             VALUES (?1, ?2, 'not a chat', 'contact', 'ff99')",
+            rusqlite::params![key.server.to_string(), key.name],
+        )
+        .expect("stores a chat with a bad id");
+
         let forgot = forget_lost_avatars(&WriteConn::new(&conn)).expect("forgets");
         assert_eq!(forgot, [(key.clone(), gone.clone())]);
+        let bad: Option<String> = conn
+            .query_row(
+                "SELECT avatar_media FROM chats WHERE chat_id = 'not a chat'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("reads");
+        assert_eq!(bad, None);
         let avatar = |chat: &ChatId| {
             crate::repo::chats::get(&ReadConn::new(&conn), &key, chat)
                 .expect("reads")

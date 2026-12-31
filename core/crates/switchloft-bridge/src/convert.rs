@@ -543,8 +543,8 @@ pub(crate) fn media_file(file: media::MediaFile) -> MediaFileDto {
     }
 }
 
-/// A count of bytes or files, for Dart's `int`: one past its range is the
-/// most it holds.
+/// A count of bytes or files, for Dart's `int`: one past `i64::MAX` is
+/// `i64::MAX`.
 fn dart_int(count: u64) -> i64 {
     i64::try_from(count).unwrap_or(i64::MAX)
 }
