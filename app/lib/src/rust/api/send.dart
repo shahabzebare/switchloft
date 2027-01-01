@@ -30,10 +30,12 @@ Future<void> retrySend({required String tempId}) =>
     RustLib.instance.api.crateApiSendRetrySend(tempId: tempId);
 
 /// Drops a send that waits or failed, with its message: a
-/// `MessagesChanged` of the chat tells it.
+/// `MessagesChanged` of the chat tells it. A send that the last run left on
+/// its way can be dropped too while its session can't send yet: no request
+/// of it is in flight.
 ///
 /// # Errors
 /// `InvalidInput` for a temp id that isn't one or isn't a send's, or a send
-/// that is on its way or went out; and `Store`.
+/// that may be on its way now or went out; and `Store`.
 Future<void> cancelSend({required String tempId}) =>
     RustLib.instance.api.crateApiSendCancelSend(tempId: tempId);
