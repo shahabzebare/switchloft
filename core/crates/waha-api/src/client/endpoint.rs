@@ -212,10 +212,24 @@ impl Call<'_> {
     /// In debug builds, when `T` isn't the model that the endpoint lists: the
     /// contract test checks only that one.
     pub(crate) async fn send<T: DeserializeOwned + WireType>(self) -> Result<T, ApiError> {
-        let (client, endpoint, scope) = (self.client, self.endpoint, self.scope.clone());
+        self.send_accepting(|_| false).await
+    }
+
+    /// [`Self::send`] for a call that takes the errors `accepted` says yes
+    /// to for success, as a 422 that means "nothing pending": those aren't
+    /// told to the observer. The caller still gets them, to map.
+    pub(crate) async fn send_accepting<T: DeserializeOwned + WireType>(
+        self,
+        accepted: impl Fn(&ApiError) -> bool,
+    ) -> Result<T, ApiError> {
+        let (client, endpoint) = (self.client, self.endpoint);
+        // Cloned only for an observer to hear it.
+        let scope = client.has_observer().then(|| self.scope.clone());
         let result = self.send_untold().await;
-        if let Err(error) = &result {
-            client.tell_failed(endpoint, &scope, error);
+        if let (Err(error), Some(scope)) = (&result, &scope)
+            && !accepted(error)
+        {
+            client.tell_failed(endpoint, scope, error);
         }
         result
     }
@@ -223,14 +237,11 @@ impl Call<'_> {
     /// [`Self::send`] for an endpoint whose 2xx means that it worked,
     /// whatever the body: WAHA documents none, or none that this crate needs.
     pub(crate) async fn send_ignoring_body(self) -> Result<(), ApiError> {
-        let (client, endpoint, scope) = (self.client, self.endpoint, self.scope.clone());
-        match self.send_untold().await {
+        let sent = self.send_accepting(|error| matches!(error, ApiError::Decode { .. }));
+        match sent.await {
             // `Decode` only comes from a 2xx, here one that isn't JSON.
             Ok(IgnoredAny) | Err(ApiError::Decode { .. }) => Ok(()),
-            Err(error) => {
-                client.tell_failed(endpoint, &scope, &error);
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 

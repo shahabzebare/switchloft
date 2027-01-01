@@ -506,6 +506,19 @@ impl WahaClient {
         ApiError::Network { kind, trace_id }
     }
 
+    /// Whether a [`CallObserver`] hears this client's failures.
+    pub(crate) fn has_observer(&self) -> bool {
+        self.inner.observer.is_some()
+    }
+
+    /// `text` scrubbed (see [`waha_types::redact::scrub`]), with every copy
+    /// of this client's API key as `***`, for text that may hold it, such
+    /// as a name the user typed (spec M5-05, R5). The key itself is never
+    /// handed out.
+    pub fn mask_key(&self, text: &str) -> String {
+        self.loggable(text)
+    }
+
     /// Tells the observer, if there is one, that a request to `endpoint`
     /// failed.
     pub(crate) fn tell_failed(

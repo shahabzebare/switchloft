@@ -1569,10 +1569,10 @@ async fn a_call_that_worked_tells_nothing() {
 /// without an observer works as before.
 #[tokio::test]
 async fn a_network_failure_is_heard_with_its_kind() {
-    // Nothing listens on port 1.
+    let addr = closed_port();
     let heard = Arc::new(Heard::default());
-    let client = observed("http://127.0.0.1:1", &heard);
-    let result = client.delete_session("default").await;
+    let observed = observed(&format!("http://{addr}"), &heard);
+    let result = observed.delete_session("default").await;
     assert!(result.is_err(), "{result:?}");
     let calls = heard.calls();
     assert_eq!(calls.len(), 1, "{calls:?}");
@@ -1580,4 +1580,79 @@ async fn a_network_failure_is_heard_with_its_kind() {
     assert_eq!(calls[0].method, "DELETE");
     assert_eq!(calls[0].kind, "Network");
     assert_eq!(calls[0].status, None);
+
+    let unobserved = client(&format!("http://{addr}"));
+    let result = unobserved.delete_session("default").await;
+    assert!(
+        matches!(
+            result,
+            Err(ApiError::Network {
+                kind: NetworkKind::Connect,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+/// R3: an answer that the call itself takes for success is no failure: a
+/// pairing code request whose 2xx has no JSON, and a 422 for a passkey step
+/// that has nothing pending. Other errors of the same calls are.
+#[tokio::test]
+async fn an_error_the_call_takes_for_success_is_not_heard() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/default/auth/request-code"))
+        .respond_with(ResponseTemplate::new(201).set_body_string("sent"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/default/auth/passkey/challenge"))
+        .respond_with(json_error(422, "nothing pending"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/default/auth/passkey/confirmation"))
+        .respond_with(json_error(422, "nothing pending"))
+        .mount(&server)
+        .await;
+    let heard = Arc::new(Heard::default());
+    let client = observed(&server.uri(), &heard);
+    let code = client
+        .request_code("default", "491701234567", None)
+        .await
+        .expect("sent, without a code");
+    assert_eq!(code.code, None);
+    assert!(
+        client
+            .passkey_challenge("default")
+            .await
+            .expect("none")
+            .is_none()
+    );
+    let confirmation = client.passkey_confirmation("default").await;
+    assert!(confirmation.expect("none").is_none());
+    assert_eq!(heard.calls(), []);
+
+    // The same request failing for real is heard.
+    Mock::given(method("POST"))
+        .and(path("/api/default/auth/request-code"))
+        .respond_with(json_error(500, "boom"))
+        .mount(&server)
+        .await;
+    let failed = client.request_code("default", "491701234567", None).await;
+    assert!(failed.is_err(), "{failed:?}");
+    let routes: Vec<&str> = heard.calls().iter().map(|call| call.route).collect();
+    assert_eq!(routes, ["/api/{session}/auth/request-code"]);
+}
+
+/// Spec M5-05, R5: a name the user typed loses the client's key and any
+/// `x-api-key=` value, and the key itself is never handed out.
+#[test]
+fn mask_key_takes_the_key_out_of_text() {
+    let client = client("http://127.0.0.1:9");
+    assert_eq!(client.mask_key(&format!("prod {KEY} box")), "prod *** box");
+    assert_eq!(client.mask_key("lab x-api-key=abc123"), "lab x-api-key=***");
+    assert_eq!(client.mask_key("nothing"), "nothing");
 }
