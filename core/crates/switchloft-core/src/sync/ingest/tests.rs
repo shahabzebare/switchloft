@@ -1458,12 +1458,44 @@ mod cache {
         ))
         .await;
         h.settle().await;
+        let cache = h.group_cache().await;
+        assert!(cache.contains("1767226300"), "{cache}");
+        assert!(!cache.contains(ME_LID), "no row of the account: {cache}");
+        h.live(members(
+            ParticipantsChange::Join,
+            std::slice::from_ref(&own),
+            1_767_226_400,
+        ))
+        .await;
+        h.settle().await;
+        assert_eq!(h.group_cache().await, cache, "a repeat changes nothing");
+    }
+
+    /// Fix round 3, M1: an own join that comes as `left`, with no leave
+    /// stored before, records one at its time; a repeat, also a later one,
+    /// keeps the first time, and the account has no row.
+    #[tokio::test]
+    async fn an_own_join_as_left_marks_the_account_out() {
+        let h = Harness::new().await.with_account().await;
+        h.live(join(1_767_225_650)).await;
+        let own = member(ME_LID, Some(ME), Role::Left);
+        for at in [1_767_226_400, 1_767_226_400, 1_767_226_500] {
+            h.live(members(
+                ParticipantsChange::Join,
+                std::slice::from_ref(&own),
+                at,
+            ))
+            .await;
+        }
+        h.settle().await;
         let (session, id) = (h.session(), chat_id(GROUP));
         let group = h
             .read(move |conn| stored::get(conn, &session, &id))
             .await
             .expect("stored");
-        assert_eq!(group.left_at, Some(1_767_226_300));
+        assert_eq!(group.left_at, Some(1_767_226_400));
+        let cache = h.group_cache().await;
+        assert!(!cache.contains(ME_LID), "no row of the account: {cache}");
     }
 
     /// Review of fix round 2, Low 2: a join without a subject isn't a

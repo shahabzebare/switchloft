@@ -916,6 +916,63 @@ async fn a_refresh_listing_the_account_as_left_keeps_it_out() {
         .expect("reads");
     assert!(!view.is_member);
     assert_eq!(view.member_count, 3, "the left entry isn't stored");
+    let left_at = harness.stored_group().await.expect("stored").left_at;
+    assert_eq!(left_at, Some(1), "the first leave's time stays");
+}
+
+/// Fix round 3, M1: a refresh that lists the account as `left`, with no
+/// leave stored before, records one: it isn't a member, and no admin.
+#[tokio::test]
+async fn a_refresh_listing_the_account_as_left_marks_it_out() {
+    let mut harness = Harness::start().await;
+    harness.change_group(|info| {
+        info["participants"][0]["role"] = json!("left");
+    });
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(harness.refresh_ended().await, Ok(()));
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(!view.is_member);
+    assert!(!view.me_is_admin);
+    assert_eq!(view.member_count, 3, "the account's entry isn't stored");
+    let now = unix_ms(harness.clock.now()) / 1000;
+    let left_at = harness.stored_group().await.expect("stored").left_at;
+    assert_eq!(left_at, Some(now));
+}
+
+/// Fix round 3, L1: settings that don't decode don't stop the drawer: the
+/// group reads as not cached, and the refresh that heals it starts.
+#[tokio::test]
+async fn a_group_whose_settings_do_not_decode_refreshes_and_heals() {
+    let mut harness = Harness::start().await;
+    harness.opened().await;
+    let db =
+        rusqlite::Connection::open(harness._dir.0.join("data").join("store.db")).expect("opens");
+    db.busy_timeout(WAIT).expect("sets the timeout");
+    db.execute("UPDATE groups SET settings_json = 'nope'", [])
+        .expect("breaks it");
+    let broken = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(broken.loading, "it refreshes");
+    assert_eq!(broken.fields, GroupFields::default());
+    assert_eq!(harness.refresh_ended().await, Ok(()));
+    let healed = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(healed.fields.subject.as_deref(), Some("Switchloft Team"));
+    assert_eq!(healed.fields.settings.members_can_send_messages, Some(true));
 }
 
 /// Review of fix round 2, Low 6: an answer in a foreign shape leaves the

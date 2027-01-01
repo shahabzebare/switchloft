@@ -622,7 +622,8 @@ enum What {
 
 /// What a group event says (spec M3-22, R4).
 enum GroupChange {
-    /// `group.v2.join`: the account is in the group, which is as this says.
+    /// `group.v2.join`: the account is in the group, which is as this says:
+    /// the whole group when it has a subject, else only what it carries.
     Join {
         fields: GroupFields,
         /// The members, when sent.
@@ -1642,27 +1643,23 @@ fn store_group_change(
             signals.extend(store_message(conn, row, at, pending, hooks, touched)?);
             let stored: Vec<_> = members.iter().map(people::participant).collect();
             groups_repo::apply_participants(conn, session, id, change, &stored)?;
-            // The account among them: as a member, or as one that comes as
-            // `left`, which is out whatever the change says (review of fix
-            // round 2, Medium 1).
-            let (mut own, mut own_out) = (false, false);
-            for member in &members {
-                if people::is_own(conn, session, &member.id, member.pn.as_deref())? {
-                    if people::has_left(member) {
-                        own_out = true;
-                    } else {
-                        own = true;
-                    }
-                }
-            }
-            match change {
-                // WAHA can repeat them (research contacts gotcha 13): each
-                // write is the same again.
-                ParticipantChange::Leave if own || own_out => {
+            // WAHA can repeat them (research contacts gotcha 13): each write
+            // is the same again.
+            let own = people::own_in(conn, session, &members)?;
+            match (change, own) {
+                (_, people::Own::Absent) => {}
+                (ParticipantChange::Leave, _) => {
                     groups_repo::set_left(conn, session, id, Some(when))?;
                 }
-                ParticipantChange::Join if own => groups_repo::set_left(conn, session, id, None)?,
-                _ => {}
+                (ParticipantChange::Join, people::Own::Member) => {
+                    groups_repo::set_left(conn, session, id, None)?;
+                }
+                // A join that comes as `left` is out: it records a leave
+                // unless one is stored (fix round 3, M1).
+                (ParticipantChange::Join, people::Own::Left) => {
+                    groups_repo::mark_left(conn, session, id, when)?;
+                }
+                (ParticipantChange::Promote | ParticipantChange::Demote, _) => {}
             }
         }
     }

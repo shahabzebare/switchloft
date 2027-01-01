@@ -28,8 +28,9 @@
 //! covers reading a group, so none is asked first.
 //!
 //! **Whole answers.** A refresh replaces the stored details: what the group
-//! no longer has goes. Its members include the account when it is one
-//! again, which ends a stored leave (R8).
+//! no longer has goes. When its members list the account as a member, that
+//! ends a stored leave; when they list it only as `left`, that records one,
+//! unless one is stored (R8). When they don't list it, nothing changes.
 //!
 //! **Members** (R6) are read whole and sorted, filtered and paged here: a
 //! group has at most about 1,024 of them. The core sends each one's name
@@ -266,7 +267,15 @@ impl Groups {
         }
         let (session, id) = (chat.session.clone(), chat.chat_id.clone());
         let read = self.inner.changes.store.read(move |conn| {
-            let group = stored::get(conn, &session, &id)?;
+            // Settings that don't decode read as nothing cached: the refresh
+            // starts, and its whole answer replaces them (fix round 3, L1).
+            let group = match stored::get(conn, &session, &id) {
+                Err(StoreError::Corrupt { table, column }) => {
+                    tracing::debug!(table, column, "a group's row doesn't decode: refreshing it");
+                    None
+                }
+                read => read?,
+            };
             let members = stored::participants(conn, &session, &id)?;
             let me = Me::of(conn, &session)?;
             let left = group.as_ref().is_some_and(|group| group.left_at.is_some());
@@ -517,18 +526,15 @@ impl Inner {
             if !members.is_empty() {
                 let stored_members: Vec<_> = members.iter().map(participant).collect();
                 stored::replace_participants(conn, &session, &id, &stored_members)?;
-                // Among them, the account is a member again, as after it
-                // was added back while the app was closed (fix round 2, M3).
-                // Its absence says nothing: the list can be partial.
-                // One that comes as `left` is out (review of fix round 2,
-                // Medium 1).
-                let me = Me::of(conn, &session)?;
-                let mut own = false;
-                for member in members.iter().filter(|member| !has_left(member)) {
-                    own = own || me.is(conn, &session, &member.id, member.pn.as_deref())?;
-                }
-                if own {
-                    stored::set_left(conn, &session, &id, None)?;
+                // Listed as a member, the account is one again, as after it
+                // was added back while the app was closed (fix round 2, M3);
+                // listed only as `left`, it isn't, since now unless a leave
+                // is stored (fix round 3, M1). Not listed says nothing: the
+                // list can be partial.
+                match own_in(conn, &session, &members)? {
+                    Own::Member => stored::set_left(conn, &session, &id, None)?,
+                    Own::Left => stored::mark_left(conn, &session, &id, now)?,
+                    Own::Absent => {}
                 }
             }
             let pairs = pairs(&members);
@@ -599,6 +605,42 @@ pub(crate) fn participant(member: &GroupParticipant) -> Participant {
     }
 }
 
+/// Where a list of members has the session's own account (R8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Own {
+    /// Not in the list.
+    Absent,
+    /// In it as a member, with any role but `left`.
+    Member,
+    /// In it only as `left`.
+    Left,
+}
+
+/// Where `members` has the session's own account, by `me.id` or `me.lid`,
+/// as sent or as the store files them: as a member when any of its entries
+/// is one, else as `left` when one of them comes so.
+///
+/// # Errors
+///
+/// Any [`StoreError`].
+pub(crate) fn own_in(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    members: &[GroupParticipant],
+) -> Result<Own, StoreError> {
+    let me = Me::of(conn, session)?;
+    let mut own = Own::Absent;
+    for member in members {
+        if me.is(conn, session, &member.id, member.pn.as_deref())? {
+            if !has_left(member) {
+                return Ok(Own::Member);
+            }
+            own = Own::Left;
+        }
+    }
+    Ok(own)
+}
+
 /// Whether a member comes as `left`: no longer one (R3).
 pub(crate) fn has_left(member: &GroupParticipant) -> bool {
     matches!(member.role, Some(WireRole::Left))
@@ -628,22 +670,6 @@ fn waits_after(reason: GroupsUnavailable, at: i64, now: i64) -> bool {
     };
     let wait = i64::try_from(wait.as_secs()).unwrap_or(i64::MAX);
     (0..wait).contains(&now.saturating_sub(at))
-}
-
-/// Whether the member with this id and phone id is the session's own
-/// account, by `me.id` or `me.lid`, as sent or as the store files them
-/// (R6, R8).
-///
-/// # Errors
-///
-/// Any [`StoreError`].
-pub(crate) fn is_own(
-    conn: &ReadConn<'_>,
-    session: &SessionKey,
-    id: &str,
-    pn: Option<&str>,
-) -> Result<bool, StoreError> {
-    Me::of(conn, session)?.is(conn, session, id, pn)
 }
 
 /// Drops the session's own account from the group's stored members, every

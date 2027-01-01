@@ -3,10 +3,10 @@
 //! a REST refresh and by `group.v2.*` events.
 //!
 //! **Whole or partial writes.** [`upsert_info`] replaces every field with a
-//! whole group (a REST refresh, `group.v2.join`), so what the group no
-//! longer has goes, and writes only the fields it is given for a
-//! `group.v2.update`, which carries only what changed (research contacts
-//! gotcha 13), so the rest stays. The settings are kept in `settings_json`
+//! whole group (a REST refresh, a `group.v2.join` that has a subject), so
+//! what the group no longer has goes, and writes only the fields it is
+//! given for a `group.v2.update`, which carries only what changed (research
+//! contacts gotcha 13), or a join without a subject, so the rest stays. The settings are kept in `settings_json`
 //! under `GroupInfo`'s own names (`membersCanSendMessages`,
 //! `membersCanAddNewMember`, `newMembersApprovalRequired`), merged key by
 //! key by an update: the security-settings endpoints name them inverted
@@ -52,6 +52,8 @@ const REPLACE_INFO: &str = "UPDATE groups SET \
      settings_json = ?6, fetched_at = coalesce(?7, fetched_at) WHERE pk = ?1";
 
 const SET_LEFT: &str = "UPDATE groups SET left_at = ?2 WHERE pk = ?1";
+
+const MARK_LEFT: &str = "UPDATE groups SET left_at = coalesce(left_at, ?2) WHERE pk = ?1";
 
 const PK: &str = "SELECT pk FROM groups WHERE server_id = ?1 AND session = ?2 AND id = ?3";
 
@@ -166,8 +168,9 @@ pub enum InfoWrite {
     /// What changed (`group.v2.update`): only what is `Some` is written,
     /// each setting by itself, and the rest stays (gotcha 13).
     Patch,
-    /// The whole group (a REST refresh, `group.v2.join`): `None` is written
-    /// as not known, so what the group no longer has goes.
+    /// The whole group (a REST refresh, a `group.v2.join` that has a
+    /// subject): `None` is written as not known, so what the group no
+    /// longer has goes.
     Replace,
 }
 
@@ -205,8 +208,8 @@ pub fn get(
 ///
 /// # Errors
 ///
-/// [`StoreError::Corrupt`] when the stored settings don't decode, or any
-/// SQLite error.
+/// For a [`InfoWrite::Patch`], [`StoreError::Corrupt`] when the stored
+/// settings don't decode: a Replace doesn't read them. Any SQLite error.
 pub fn upsert_info(
     conn: &WriteConn<'_>,
     session: &SessionKey,
@@ -368,6 +371,26 @@ pub fn set_left(
     let pk = group_pk(conn, session, id)?;
     conn.inner
         .prepare_cached(SET_LEFT)?
+        .execute(rusqlite::params![pk, at])?;
+    Ok(())
+}
+
+/// Records that the account is no longer a member since `at`, in Unix
+/// seconds, unless a leave is stored: then its time stays (R8). Idempotent.
+/// Adds the group when it isn't stored.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn mark_left(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    id: &ChatId,
+    at: i64,
+) -> Result<(), StoreError> {
+    let pk = group_pk(conn, session, id)?;
+    conn.inner
+        .prepare_cached(MARK_LEFT)?
         .execute(rusqlite::params![pk, at])?;
     Ok(())
 }
@@ -1133,6 +1156,23 @@ mod tests {
             set_left(&WriteConn::new(&conn), &key, &group(), None).expect("writes");
         }
         assert_eq!(left(&conn), Some(None));
+    }
+
+    /// Fix round 3, M1: `mark_left` records a leave only when none is
+    /// stored, keeps the first time, and adds a group it doesn't know.
+    #[test]
+    fn marking_a_leave_keeps_the_first_time() {
+        let dir = TempDir::new("groups-mark-left");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let left = || left_at(&ReadConn::new(&conn), &key, &group()).expect("reads");
+        for at in [300, 300, 400] {
+            mark_left(&WriteConn::new(&conn), &key, &group(), at).expect("marks");
+        }
+        assert_eq!(left(), Some(300));
+        set_left(&WriteConn::new(&conn), &key, &group(), None).expect("joins");
+        mark_left(&WriteConn::new(&conn), &key, &group(), 500).expect("marks");
+        assert_eq!(left(), Some(500));
     }
 
     /// Groups belong to their session: another session's group of the same
