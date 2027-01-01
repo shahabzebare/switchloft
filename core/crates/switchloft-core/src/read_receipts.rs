@@ -15,9 +15,10 @@
 //!   the user's phone meanwhile (research receiving, gotcha 19), so `mark`
 //!   reads a chat at most once in [`GAP`]: the first read at once, and what
 //!   is asked in the [`GAP`] after it as one read when the gap ends (the
-//!   trailing edge). A `mark` in the gap when the chat's last stored message
-//!   is still the one the read that went saw asks nothing: that read
-//!   covered it, whether it is still on its way or just went (review 4). A
+//!   trailing edge). A `mark` in the gap asks nothing while the read that
+//!   went covers it: that read is on its way or succeeded, and no message
+//!   from the other side was stored for the chat since it went, whatever the
+//!   message's time (reviews 4 and 5). A read that fails covers nothing. A
 //!   chat has a timer only while a read waits; nothing polls.
 //!   `mark_on_phone` goes at once.
 //! - **A read that waited** goes only if, when its turn comes, the setting is
@@ -33,8 +34,11 @@
 //!   app's window calls are synchronous, off the runtime, so they spawn
 //!   nothing). It looks at the view at once when a read becomes owed, so a
 //!   chat back in view while the read that waited looked at the store gets
-//!   it. Owed reads are forgotten when the setting goes off and when their
-//!   session is removed.
+//!   it. A look that finds the chat out of view after all, or fails, looks
+//!   again at the next change of the window. An owed read is matched by the
+//!   id the store keeps its chat under at the look, so an alias learned
+//!   meanwhile doesn't strand it. Owed reads are forgotten when the setting
+//!   goes off and when their session is removed.
 //! - **How** (R5). `POST /api/{session}/chats/{chat}/messages/read`. Where
 //!   the capability registry says that the server can't
 //!   ([`Action::ReadMessages`]), `POST /api/sendSeen` with the session and
@@ -49,8 +53,8 @@
 //!   and a failure the session's config may explain must not be learned for
 //!   the whole server (lead decision, 2027-01-01).
 //! - **Failures** (R6). A read of `mark` that fails is logged, without an id,
-//!   and the counts stay at 0: the next `mark` tries again, in its turn.
-//!   `mark_on_phone` returns its error.
+//!   and the counts stay at 0. It covers nothing: the next `mark` tries
+//!   again, at once or when the gap ends. `mark_on_phone` returns its error.
 //! - **Quitting.** A read that still waits for its turn, or is owed, when the
 //!   app quits is lost, and nothing starts or goes after that; one already on
 //!   its way ends with its request, by the REST client's own timeout at the
@@ -70,8 +74,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
-use switchloft_store::repo::messages::MessagePk;
-use switchloft_store::repo::{aliases, chats, servers, sessions, settings};
+use switchloft_store::repo::{aliases, servers, sessions, settings};
 use switchloft_store::{Store, StoreError};
 use tokio::sync::{Notify, watch};
 use tokio::task::AbortHandle;
@@ -149,14 +152,37 @@ impl Drop for ReadReceipts {
 #[derive(Clone)]
 pub(crate) struct WeakReadReceipts(Weak<Shared>);
 
-/// Forgets the owed reads of each session the UI hears was removed (review
-/// 4). It only changes a set: it may run on any thread.
-pub(crate) fn forget_removed(receipts: Arc<OnceLock<WeakReadReceipts>>) -> Watcher {
+/// What the read receipts hear from the store's events: each session the UI
+/// hears was removed forgets its owed reads (review 4), and each message
+/// from the other side stored for a chat ends what the chat's last read
+/// covered (review 5). It only changes maps: it may run on any thread.
+pub(crate) fn watcher(receipts: Arc<OnceLock<WeakReadReceipts>>) -> Watcher {
     Arc::new(move |event| {
-        if let UiEvent::SessionRemoved { session } = event
-            && let Some(shared) = receipts.get().and_then(|weak| weak.0.upgrade())
-        {
-            shared.forget_session(session);
+        let shared = || receipts.get().and_then(|weak| weak.0.upgrade());
+        match event {
+            UiEvent::SessionRemoved { session } => {
+                if let Some(shared) = shared() {
+                    shared.forget_session(session);
+                }
+            }
+            UiEvent::MessagesUpsert { messages } => {
+                let incoming = messages.iter().filter(|row| !row.message.id.from_me());
+                let mut incoming = incoming.peekable();
+                if incoming.peek().is_none() {
+                    return;
+                }
+                if let Some(shared) = shared() {
+                    let mut state = shared.state();
+                    for row in incoming {
+                        let chat = ChatRef {
+                            session: row.message.session.clone(),
+                            chat_id: row.message.chat_id.clone(),
+                        };
+                        state.turns.stored(&chat);
+                    }
+                }
+            }
+            _ => {}
         }
     })
 }
@@ -180,6 +206,10 @@ struct Shared {
     /// and the view, before it decides: a test's race.
     #[cfg(test)]
     hold: Mutex<Option<(tokio::sync::oneshot::Sender<()>, Arc<Notify>)>>,
+    /// What the look at an owed read waits for, one after the other: before
+    /// it checks that the chat still shows, then after: a test's race.
+    #[cfg(test)]
+    look_holds: Mutex<std::collections::VecDeque<(tokio::sync::oneshot::Sender<()>, Arc<Notify>)>>,
 }
 
 #[derive(Default)]
@@ -219,9 +249,9 @@ struct Turn {
     next: Instant,
     /// Whether a read waits for `next`.
     waits: bool,
-    /// The chat's last stored message when the last read went, if known:
-    /// that read covered it.
-    seen: Option<MessagePk>,
+    /// Whether the last read that went covers the chat: it is on its way or
+    /// succeeded, and no message from the other side was stored since.
+    covered: bool,
 }
 
 /// What a read asked for at some time does.
@@ -233,15 +263,13 @@ enum Asked {
     At(Instant),
     /// A read waits already: it goes with that one.
     Joined,
-    /// Nothing was stored since the last read went, which covered it, on
-    /// its way or done: nothing goes.
+    /// The last read that went covers it: nothing goes.
     Covered,
 }
 
 impl Turns {
-    /// A read of `chat` is asked for at `now`, when the chat's last stored
-    /// message is `last`.
-    fn ask(&mut self, chat: &ChatRef, now: Instant, last: Option<MessagePk>) -> Asked {
+    /// A read of `chat` is asked for at `now`.
+    fn ask(&mut self, chat: &ChatRef, now: Instant) -> Asked {
         // A chat read at least a gap ago is like one never read.
         self.chats.retain(|_, turn| turn.waits || turn.next > now);
         match self.chats.get_mut(chat) {
@@ -249,13 +277,13 @@ impl Turns {
                 let turn = Turn {
                     next: now + GAP,
                     waits: false,
-                    seen: last,
+                    covered: true,
                 };
                 self.chats.insert(chat.clone(), turn);
                 Asked::Now
             }
             Some(turn) if turn.waits => Asked::Joined,
-            Some(turn) if last.is_some() && turn.seen == last => Asked::Covered,
+            Some(turn) if turn.covered => Asked::Covered,
             Some(turn) => {
                 turn.waits = true;
                 Asked::At(turn.next)
@@ -269,23 +297,36 @@ impl Turns {
         self.chats.remove(chat);
     }
 
-    /// The read of `chat` that waited goes at `now`, when the chat's last
-    /// stored message is `last`.
-    fn went(&mut self, chat: &ChatRef, now: Instant, last: Option<MessagePk>) {
+    /// The read of `chat` that waited goes at `now`.
+    fn went(&mut self, chat: &ChatRef, now: Instant) {
         let turn = Turn {
             next: now + GAP,
             waits: false,
-            seen: last,
+            covered: true,
         };
         self.chats.insert(chat.clone(), turn);
     }
+
+    /// The read of `chat` that went failed: it covers nothing (R6).
+    fn failed(&mut self, chat: &ChatRef) {
+        if let Some(turn) = self.chats.get_mut(chat) {
+            turn.covered = false;
+        }
+    }
+
+    /// A message from the other side was stored for `chat`: the last read
+    /// doesn't cover it.
+    fn stored(&mut self, chat: &ChatRef) {
+        if let Some(turn) = self.chats.get_mut(chat) {
+            turn.covered = false;
+        }
+    }
 }
 
-/// What a read goes with: the chat as the store keeps it, its last stored
-/// message, and what the capability registry needs.
+/// What a read goes with: the chat as the store keeps it, and what the
+/// capability registry needs.
 struct Target {
     chat: ChatRef,
-    last: Option<MessagePk>,
     server: ServerFacts,
     facts: SessionFacts,
 }
@@ -297,6 +338,17 @@ enum Reader {
     App,
     /// [`ReadReceipts::mark_on_phone`]: whatever the setting says.
     User,
+}
+
+/// What a look at the read owed to the chat in view found.
+enum Owed {
+    /// It goes.
+    Go(Target),
+    /// It is still owed: the chat isn't in view after all, or the look
+    /// failed.
+    Later,
+    /// None is owed to the chat, or it may not go and is forgotten.
+    Nothing,
 }
 
 /// What a read that waited does once it looked at the store and the view.
@@ -332,6 +384,8 @@ impl ReadReceipts {
             sent: AtomicUsize::new(0),
             #[cfg(test)]
             hold: Mutex::default(),
+            #[cfg(test)]
+            look_holds: Mutex::default(),
         };
         Self {
             shared: Arc::new(shared),
@@ -423,6 +477,16 @@ impl ReadReceipts {
         *lock(&self.shared.hold) = Some((reached, Arc::clone(&release)));
         (held, release)
     }
+
+    /// Makes the next look at an owed read wait: the first call's hold
+    /// before it checks that the chat still shows, the second's after.
+    #[cfg(test)]
+    pub(crate) fn hold_look(&self) -> (tokio::sync::oneshot::Receiver<()>, Arc<Notify>) {
+        let (reached, held) = tokio::sync::oneshot::channel();
+        let release = Arc::new(Notify::new());
+        lock(&self.shared.look_holds).push_back((reached, Arc::clone(&release)));
+        (held, release)
+    }
 }
 
 /// A poisoned lock is recovered: every change is a few map writes.
@@ -473,7 +537,7 @@ impl Shared {
             return Ok(());
         };
         if let Some(target) = self.take_turn(target) {
-            self.send_logged(&target).await;
+            self.send_turn(&target).await;
         }
         Ok(())
     }
@@ -488,11 +552,11 @@ impl Shared {
         }
         let key = target.chat.clone();
         state.owed.remove(&key);
-        match state.turns.ask(&key, Instant::now(), target.last) {
+        match state.turns.ask(&key, Instant::now()) {
             Asked::Now => Some(target),
             Asked::At(at) => {
                 let wait = Arc::clone(self).wait_and_send(key.clone(), at);
-                let task = tokio::spawn(wait.in_current_span()).abort_handle();
+                let task = tokio::spawn(wait.instrument(detached())).abort_handle();
                 let waiting = Waiting {
                     #[cfg(test)]
                     at,
@@ -542,11 +606,19 @@ impl Shared {
             }
             match looked {
                 Ok(Some((target, true))) => {
-                    state.turns.went(&chat, Instant::now(), target.last);
+                    // The turn is the chat's as the store keeps it now: an
+                    // alias learned in the gap moves it off the LID. A read
+                    // of it that waits meanwhile is covered by this one.
+                    state.turns.dropped(&chat);
+                    if let Some(other) = state.waiting.remove(&target.chat) {
+                        other.task.abort();
+                    }
+                    state.turns.went(&target.chat, Instant::now());
                     Verdict::Go(target)
                 }
                 Ok(Some((target, false))) => {
                     state.turns.dropped(&chat);
+                    state.turns.dropped(&target.chat);
                     // By the id the store keeps it under now.
                     state.owed.insert(target.chat);
                     self.watch_owed(&mut state);
@@ -564,7 +636,7 @@ impl Shared {
             }
         };
         if let Verdict::Go(target) = verdict {
-            self.send_logged(&target).await;
+            self.send_turn(&target).await;
         }
     }
 
@@ -582,12 +654,16 @@ impl Shared {
     /// at the view at once, or wakes the one that runs to look again. Call
     /// it on the runtime, with the state locked.
     fn watch_owed(self: &Arc<Self>, state: &mut State) {
-        if state.watcher.is_some() {
+        if state
+            .watcher
+            .as_ref()
+            .is_some_and(|watcher| !watcher.is_finished())
+        {
             self.owed_added.notify_one();
             return;
         }
         let watch = Arc::clone(self).watch();
-        state.watcher = Some(tokio::spawn(watch.in_current_span()).abort_handle());
+        state.watcher = Some(tokio::spawn(watch.instrument(detached())).abort_handle());
     }
 
     /// The watch for owed reads: looks at the view at once, then after each
@@ -606,7 +682,10 @@ impl Shared {
             // what is in view changed, or one more read is owed.
             if look || in_view != looked_at {
                 looked_at.clone_from(&in_view);
-                self.send_owed(in_view).await;
+                if matches!(self.send_owed(in_view).await, Owed::Later) {
+                    // Look again at the next change, whatever is in view.
+                    looked_at = None;
+                }
             }
             {
                 let mut state = self.state();
@@ -633,52 +712,114 @@ impl Shared {
 
     /// Sends the read owed to `shown`, the chat in view, if it is owed one,
     /// the setting and R7 allow it, and the chat still shows just before it
-    /// goes.
-    async fn send_owed(self: &Arc<Self>, shown: Option<ChatRef>) {
+    /// goes. Returns what it found; a read that went is [`Owed::Nothing`]
+    /// (its target is dropped).
+    async fn send_owed(self: &Arc<Self>, shown: Option<ChatRef>) -> Owed {
         #[cfg(test)]
         let _running = Running::start(self);
         let Some(shown) = shown else {
-            return;
+            return Owed::Nothing;
         };
-        let server = shown.session.server;
-        let owed = self.owed_target(shown).await;
-        let target = match owed {
-            Ok(Some(target)) => target,
-            Ok(None) => return,
-            Err(error) => {
-                tracing::warn!(%server, %error, "the read receipts were not sent");
-                return;
+        match self.owed_target(shown).await {
+            Owed::Go(target) => {
+                if let Some(target) = self.take_turn(target) {
+                    self.send_turn(&target).await;
+                }
+                Owed::Nothing
             }
-        };
-        if let Some(target) = self.take_turn(target) {
-            self.send_logged(&target).await;
+            other => other,
         }
     }
 
-    /// What the read owed to `shown` goes with, when it is owed one and may
-    /// go now. One the setting or R7 stops is owed no more; one whose chat
-    /// left the view meanwhile is still owed.
-    async fn owed_target(&self, shown: ChatRef) -> Result<Option<Target>, StoreError> {
+    /// What a look at the read owed to `shown` finds. The session's owed
+    /// chats are looked up by the ids the store keeps them under now, as is
+    /// `shown`: an alias learned since a read was owed doesn't strand it. One
+    /// the setting or R7 stops is forgotten.
+    async fn owed_target(&self, shown: ChatRef) -> Owed {
+        let server = shown.session.server;
         let session = shown.session.clone();
-        let canonical = self
+        let keys: Vec<ChatId> = self
+            .state()
+            .owed
+            .iter()
+            .filter(|chat| chat.session == session)
+            .map(|chat| chat.chat_id.clone())
+            .collect();
+        if keys.is_empty() {
+            return Owed::Nothing;
+        }
+        let looked = self
             .store
-            .read(move |conn| aliases::canonical(conn, &shown.session, &shown.chat_id))
-            .await?;
+            .read(move |conn| {
+                let canonical = aliases::canonical(conn, &shown.session, &shown.chat_id)?;
+                let mut owed = None;
+                for key in keys {
+                    if aliases::canonical(conn, &shown.session, &key)? == canonical {
+                        owed = Some(key);
+                        break;
+                    }
+                }
+                Ok(owed.map(|key| (key, canonical)))
+            })
+            .await;
+        let (key, canonical) = match looked {
+            Ok(Some(found)) => found,
+            Ok(None) => return Owed::Nothing,
+            Err(error) => {
+                tracing::warn!(%server, %error, "the read receipts were not sent");
+                return Owed::Later;
+            }
+        };
         let chat = ChatRef {
             session,
             chat_id: canonical,
         };
-        if !self.state().owed.contains(&chat) {
-            return Ok(None);
+        {
+            let mut state = self.state();
+            let old = ChatRef {
+                session: chat.session.clone(),
+                chat_id: key,
+            };
+            if !state.owed.remove(&old) {
+                return Owed::Nothing;
+            }
+            state.owed.insert(chat.clone());
         }
-        let Some(target) = self.target(chat.clone(), Reader::App).await? else {
-            self.state().owed.remove(&chat);
-            return Ok(None);
+        let target = match self.target(chat.clone(), Reader::App).await {
+            Ok(Some(target)) => target,
+            Ok(None) => {
+                self.state().owed.remove(&chat);
+                return Owed::Nothing;
+            }
+            Err(error) => {
+                tracing::warn!(%server, %error, "the read receipts were not sent");
+                return Owed::Later;
+            }
         };
-        if !self.shows(&target.chat).await? {
-            return Ok(None);
+        #[cfg(test)]
+        self.look_held().await;
+        let shows = self.shows(&target.chat).await;
+        #[cfg(test)]
+        self.look_held().await;
+        match shows {
+            Ok(true) => Owed::Go(target),
+            Ok(false) => Owed::Later,
+            Err(error) => {
+                tracing::warn!(%server, %error, "the read receipts were not sent");
+                Owed::Later
+            }
         }
-        Ok(Some(target))
+    }
+
+    /// Waits for the next of what a test set with
+    /// [`ReadReceipts::hold_look`], if anything.
+    #[cfg(test)]
+    async fn look_held(&self) {
+        let hold = lock(&self.look_holds).pop_front();
+        if let Some((reached, release)) = hold {
+            let _ = reached.send(());
+            release.notified().await;
+        }
     }
 
     /// Forgets the owed reads of `session`, which was removed.
@@ -728,11 +869,8 @@ impl Shared {
                     return Ok(None);
                 };
                 let chat_id = aliases::canonical(conn, &session, &chat_id)?;
-                let last = chats::get(conn, &session, &chat_id)?
-                    .and_then(|stored| stored.chat.last_msg_pk);
                 Ok(Some(Target {
                     chat: ChatRef { session, chat_id },
-                    last,
                     server: ServerFacts::of(&server),
                     facts: SessionFacts::from_config_json(row.config_json.as_deref()),
                 }))
@@ -740,8 +878,9 @@ impl Shared {
             .await
     }
 
-    /// [`Shared::send`], with a failure logged (R6).
-    async fn send_logged(&self, target: &Target) {
+    /// Sends the read whose turn it is. One that fails is logged (R6), and
+    /// covers nothing: the chat's next `mark` tries again.
+    async fn send_turn(&self, target: &Target) {
         let session = &target.chat.session;
         let sent = self
             .send(target)
@@ -749,6 +888,7 @@ impl Shared {
             .await;
         if let Err(error) = sent {
             tracing::warn!(server = %session.server, %error, "the read receipts were not sent");
+            self.state().turns.failed(&target.chat);
         }
     }
 
@@ -801,6 +941,12 @@ impl Shared {
             tracing::warn!(server = %server.id, %error, "that the server has no messages/read was not saved");
         }
     }
+}
+
+/// The span of a task of its own: not the span of the call that started it
+/// (as the presence policy's).
+fn detached() -> tracing::Span {
+    tracing::debug_span!(parent: None, "read receipts")
 }
 
 /// Whether the app's reads go to WAHA, by the stored setting (R1): yes when

@@ -291,6 +291,19 @@ impl Harness {
         spin("the facts", stored).await.expect("stored");
     }
 
+    /// The chat's last message, by row id and time, as the store has it.
+    async fn last(&self, chat: &ChatRef) -> (Option<MessagePk>, i64) {
+        let ChatRef { session, chat_id } = chat.clone();
+        let row = self
+            .app
+            .store()
+            .read(move |conn| chats::get(conn, &session, &chat_id))
+            .await
+            .expect("reads")
+            .expect("stored");
+        (row.chat.last_msg_pk, row.chat.last_ts)
+    }
+
     /// Lets what the last change of the window set off finish.
     async fn settle(&self) {
         for _ in 0..32 {
@@ -397,10 +410,16 @@ impl Harness {
     /// A message from the other person in the chat `chat`, as the socket
     /// brings it, and once the core stored it ([`step_until`]).
     async fn message_in(&self, chat: &str, n: u32) {
+        let ts = self.mock.now_ms() / 1000 + i64::from(n);
+        self.message_at(chat, n, ts).await;
+    }
+
+    /// [`Harness::message_in`], sent at `ts`, in Unix seconds.
+    async fn message_at(&self, chat: &str, n: u32, ts: i64) {
         let bare = format!("3EB0READ{n:04}");
         let payload = json!({
             "id": format!("false_{chat}_{bare}"),
-            "timestamp": self.mock.now_ms() / 1000 + i64::from(n),
+            "timestamp": ts,
             "from": chat, "fromMe": false, "to": ME,
             "body": format!("message {n}"), "hasMedia": false, "_data": {},
         });
@@ -441,46 +460,36 @@ async fn a_chat_is_read_at_most_once_in_five_seconds_the_last_ask_at_the_gaps_en
     let (english, other) = (chat(ENGLISH_CHAT), chat("33333333333@c.us"));
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
-    let m = |pk: i64| Some(MessagePk::new(pk));
     let mut turns = Turns::default();
 
-    assert_eq!(turns.ask(&english, at(0), m(1)), Asked::Now);
-    assert_eq!(turns.ask(&english, at(1_000), m(2)), Asked::At(at(5_000)));
-    assert_eq!(turns.ask(&english, at(4_900), m(3)), Asked::Joined);
-    assert_eq!(
-        turns.ask(&other, at(4_900), m(9)),
-        Asked::Now,
-        "its own turns"
-    );
-    turns.went(&english, at(5_000), m(3));
-    assert_eq!(turns.ask(&english, at(9_999), m(4)), Asked::At(at(10_000)));
-    turns.went(&english, at(10_000), m(4));
-    assert_eq!(
-        turns.ask(&english, at(15_000), m(4)),
-        Asked::Now,
-        "a gap later"
-    );
+    assert_eq!(turns.ask(&english, at(0)), Asked::Now);
+    turns.stored(&english);
+    assert_eq!(turns.ask(&english, at(1_000)), Asked::At(at(5_000)));
+    assert_eq!(turns.ask(&english, at(4_900)), Asked::Joined);
+    assert_eq!(turns.ask(&other, at(4_900)), Asked::Now, "its own turns");
+    turns.went(&english, at(5_000));
+    turns.stored(&english);
+    assert_eq!(turns.ask(&english, at(9_999)), Asked::At(at(10_000)));
+    turns.went(&english, at(10_000));
+    assert_eq!(turns.ask(&english, at(15_000)), Asked::Now, "a gap later");
     assert_eq!(
         turns.chats.len(),
         1,
         "a chat read a gap ago is forgotten: {:?}",
         turns.chats
     );
-    assert_eq!(turns.ask(&english, at(16_000), m(5)), Asked::At(at(20_000)));
+    turns.stored(&english);
+    assert_eq!(turns.ask(&english, at(16_000)), Asked::At(at(20_000)));
     turns.dropped(&english);
-    assert_eq!(
-        turns.ask(&english, at(20_000), m(5)),
-        Asked::Now,
-        "none went"
-    );
+    assert_eq!(turns.ask(&english, at(20_000)), Asked::Now, "none went");
 }
 
-/// R3 (review 4): a read asked in the gap after one went, while the chat's
-/// last stored message is still the one that read saw, asks nothing: that
-/// read covered it, on its way or done. With a newer message, or when the
-/// last message isn't known, the gap's rules hold.
+/// R3, R6 (reviews 4 and 5): a read asked in the gap after one went asks
+/// nothing while that read covers the chat: it is on its way or succeeded,
+/// and no message from the other side was stored since. A message stored,
+/// or the read failing, ends that, and the gap's rules hold.
 #[test]
-fn a_read_asked_with_nothing_new_since_the_last_one_went_is_covered() {
+fn a_read_asked_while_the_last_one_covers_the_chat_is_covered() {
     let english = ChatRef {
         session: SessionKey {
             server: ServerId::new(),
@@ -490,23 +499,20 @@ fn a_read_asked_with_nothing_new_since_the_last_one_went_is_covered() {
     };
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
-    let m = |pk: i64| Some(MessagePk::new(pk));
     let mut turns = Turns::default();
 
-    assert_eq!(turns.ask(&english, at(0), m(7)), Asked::Now);
-    assert_eq!(turns.ask(&english, at(100), m(7)), Asked::Covered);
-    assert_eq!(turns.ask(&english, at(4_000), m(7)), Asked::Covered);
-    assert_eq!(turns.ask(&english, at(4_100), None), Asked::At(at(5_000)));
+    assert_eq!(turns.ask(&english, at(0)), Asked::Now);
+    assert_eq!(turns.ask(&english, at(100)), Asked::Covered);
+    assert_eq!(turns.ask(&english, at(4_000)), Asked::Covered);
+    turns.stored(&english);
+    assert_eq!(turns.ask(&english, at(4_100)), Asked::At(at(5_000)));
 
     let mut turns = Turns::default();
-    assert_eq!(turns.ask(&english, at(0), None), Asked::Now);
-    assert_eq!(turns.ask(&english, at(100), None), Asked::At(at(5_000)));
-
-    let mut turns = Turns::default();
-    assert_eq!(turns.ask(&english, at(0), m(7)), Asked::Now);
-    assert_eq!(turns.ask(&english, at(100), m(8)), Asked::At(at(5_000)));
-    turns.went(&english, at(5_000), m(8));
-    assert_eq!(turns.ask(&english, at(5_100), m(8)), Asked::Covered);
+    assert_eq!(turns.ask(&english, at(0)), Asked::Now);
+    turns.failed(&english);
+    assert_eq!(turns.ask(&english, at(100)), Asked::At(at(5_000)), "failed");
+    turns.went(&english, at(5_000));
+    assert_eq!(turns.ask(&english, at(5_100)), Asked::Covered);
 }
 
 // ---- AC2 (R2, R3) ---------------------------------------------------------------
@@ -720,7 +726,7 @@ async fn a_removed_sessions_owed_reads_are_forgotten() {
     h.owe_english().await;
     let slot = Arc::new(OnceLock::new());
     let _ = slot.set(h.app.receipts().downgrade());
-    let watcher = forget_removed(slot);
+    let watcher = watcher(slot);
     watcher(&UiEvent::SessionRemoved {
         session: h.key(STOPPED_SESSION),
     });
@@ -1110,4 +1116,132 @@ async fn mark_on_phone_returns_its_failure() {
         ),
         "{failed:?}"
     );
+}
+
+// ---- Review 5 ---------------------------------------------------------------------
+
+/// R6 (review 5, H1): a read that failed covered nothing: a mark in its gap,
+/// with no new message, waits for the gap's end and tries again.
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_is_tried_again_by_a_mark_in_its_gap() {
+    let h = Harness::new().await;
+    let english = h.english();
+    h.show(Some(&english), true);
+    // The chat's last message is known.
+    h.message_comes(1).await;
+    assert!(h.last(&english).await.0.is_some());
+    h.mock
+        .fault(READ_ROUTE, Fault::status(500).method("POST"))
+        .expect("a fault");
+    h.mark_read(&english).await;
+    h.advance(Duration::from_secs(1)).await;
+    h.mark_read(&english).await;
+    h.advance(GAP).await;
+    let path = read_path(SESSION);
+    assert_eq!(
+        reads(&h.mock),
+        [(path.clone(), Some(500)), (path, Some(201))]
+    );
+}
+
+/// R3 (review 5, H1): a message stored after the read went is read, also
+/// when it sorts before the chat's last message (it was sent earlier, and
+/// came late), so the chat's last message doesn't change.
+#[tokio::test(start_paused = true)]
+async fn a_message_sorting_before_the_last_still_gets_its_read() {
+    let h = Harness::new().await;
+    let english = h.english();
+    h.show(Some(&english), true);
+    h.message_comes(1).await;
+    h.mark_read(&english).await;
+    let (last, last_ts) = h.last(&english).await;
+    assert!(last.is_some(), "the chat's last message is known");
+    h.message_at(ENGLISH_CHAT, 200, last_ts - 3_600).await;
+    assert_eq!(h.last(&english).await.0, last, "it sorts before the last");
+    h.mark_read(&english).await;
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 2);
+}
+
+/// Review 5 (L1): the chat flickers out of view while the look at its owed
+/// read checks the view, and is back in view before the watch looks again:
+/// the read still goes, with no other change of the window.
+#[tokio::test(start_paused = true)]
+async fn a_chat_that_flickers_out_of_view_during_a_look_still_gets_its_read() {
+    let h = Harness::new().await;
+    h.owe_english().await;
+    let receipts = h.app.receipts();
+    let (before, go_on) = receipts.hold_look();
+    let (after, go_on_after) = receipts.hold_look();
+    h.show(Some(&h.english()), true);
+    spin("the look", before).await.expect("held");
+    h.app.set_window_focus(false);
+    go_on.notify_one();
+    spin("the look", after).await.expect("held");
+    h.app.set_window_focus(true);
+    go_on_after.notify_one();
+    h.until_reads(2).await;
+}
+
+/// Review 5 (L2): the read is owed under a LID chat, and the LID is filed
+/// under the phone chat after that: the read still goes once the chat shows.
+#[tokio::test(start_paused = true)]
+async fn an_alias_learned_after_a_read_is_owed_does_not_strand_it() {
+    let h = Harness::new().await;
+    let lid = h.chat(SESSION, UNKNOWN_LID);
+    h.show(Some(&lid), true);
+    h.message_in(UNKNOWN_LID, 99).await;
+    h.mark_read(&lid).await;
+    h.message_in(UNKNOWN_LID, 100).await;
+    h.mark_read(&lid).await;
+    h.show(Some(&h.chat(SESSION, ARABIC_CHAT)), true);
+    h.advance(GAP).await;
+    assert_eq!(h.app.receipts().owed(), 1, "owed under the LID");
+    h.alias(UNKNOWN_LID, ENGLISH_CHAT).await;
+    h.show(Some(&h.english()), true);
+    h.until_reads(2).await;
+    assert_eq!(reads(&h.mock)[1].0, read_path(SESSION), "the phone chat");
+}
+
+/// Review 5 (L3): the read that waited goes for the phone chat, once the
+/// LID it was asked for is filed under it: the turn is the phone chat's, so
+/// a mark of it in the gap waits.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_went_after_an_alias_was_learned_holds_the_phone_chats_turn() {
+    let h = Harness::new().await;
+    let lid = h.chat(SESSION, UNKNOWN_LID);
+    h.show(Some(&lid), true);
+    h.message_in(UNKNOWN_LID, 99).await;
+    h.mark_read(&lid).await;
+    h.message_in(UNKNOWN_LID, 100).await;
+    h.mark_read(&lid).await;
+    h.alias(UNKNOWN_LID, ENGLISH_CHAT).await;
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 2);
+    assert_eq!(reads(&h.mock)[1].0, read_path(SESSION), "the phone chat");
+    h.message_comes(101).await;
+    h.mark_read(&h.english()).await;
+    assert_eq!(
+        reads(&h.mock).len(),
+        2,
+        "within the gap of the read that went"
+    );
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 3);
+}
+
+/// Review 5 (L4): a session deleted on the server is removed at the next
+/// connect, and the running core forgets what it owed the session.
+#[tokio::test(start_paused = true)]
+async fn a_session_deleted_on_the_server_forgets_its_owed_reads() {
+    let h = Harness::new().await;
+    h.owe_english().await;
+    h.mock.remove_session(SESSION).expect("removes");
+    let reconnected = spin("the reconnect", h.app.servers().connect_all()).await;
+    reconnected.expect("reconnects");
+    let receipts = h.app.receipts();
+    step_until("the session is removed", FIRST_SYNC_BUDGET, async || {
+        receipts.owed() == 0
+    })
+    .await;
 }

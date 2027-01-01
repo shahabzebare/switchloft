@@ -288,8 +288,9 @@ impl App {
         // taps (spec M3-19).
         let signals = Signals::new();
         // Sync stops the work of each session the UI hears was removed (spec
-        // M3-06b, R4), and the read receipts forget what they owe it (spec
-        // M3-18). Both start below, after the `Changes` that tell.
+        // M3-06b, R4), and the read receipts forget what they owe it and
+        // hear which chats got messages (spec M3-18). Both start below,
+        // after the `Changes` that tell.
         let sync_slot = Arc::new(OnceLock::new());
         let receipts_slot = Arc::new(OnceLock::new());
         // One order for the events of every writer (see `Changes`): ingest
@@ -303,7 +304,7 @@ impl App {
                 signals.watcher(),
                 both(
                     forget_removed(Arc::clone(&sync_slot)),
-                    read_receipts::forget_removed(Arc::clone(&receipts_slot)),
+                    read_receipts::watcher(Arc::clone(&receipts_slot)),
                 ),
             ),
         );
@@ -712,8 +713,11 @@ impl App {
     /// receipts go to WhatsApp when the user lets them, the session is
     /// `WORKING` and the chat isn't a status or a channel, at most once in
     /// 5 s per chat (spec M3-18, R3, R7). The app calls it while the chat
-    /// shows in a focused window (R2, R3). A read that fails is logged, and
-    /// the next call tries again (R6).
+    /// shows in a focused window (R2, R3). A call while the last read covers
+    /// the chat (it is on its way or succeeded, and no message from the other
+    /// side was stored since) asks nothing. A read that fails is logged and
+    /// covers nothing: the next call tries again, at once or when its 5 s
+    /// end (R6).
     ///
     /// # Errors
     ///

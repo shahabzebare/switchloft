@@ -36,8 +36,10 @@ pub async fn chat_rows(q: InboxQuery, chats: Vec<ChatRef>) -> Result<Vec<ChatRow
 /// chat. Receipts held back for the 5 s go only if the chat still shows in
 /// a visible, focused window then, as `set_window_state` and
 /// `set_window_focus` last said; otherwise the core sends them itself once
-/// the chat shows again. Receipts that fail are logged, and the next call
-/// tries again.
+/// the chat shows again. A call while the last receipts cover the chat
+/// (they are on their way or went, and no new message was stored since)
+/// asks nothing. Receipts that fail are logged and cover nothing: the next
+/// call tries again, at once or when its 5 s end.
 ///
 /// # Errors
 /// `InvalidInput` for a chat that isn't one, and `Store` when the database
