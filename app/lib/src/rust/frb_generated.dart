@@ -8,6 +8,7 @@ import 'api/caps.dart';
 import 'api/inbox.dart';
 import 'api/lifecycle.dart';
 import 'api/media.dart';
+import 'api/search.dart';
 import 'api/servers.dart';
 import 'api/sessions.dart';
 import 'api/settings.dart';
@@ -79,7 +80,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 444116256;
+  int get rustContentHash => 31852557;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -151,6 +152,8 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiAvatarsRefreshAvatar({required ChatRef chat});
 
   Future<void> crateApiServersRemoveServer({required String id});
+
+  Future<SearchPageDto> crateApiSearchSearch({required SearchQueryDto q});
 
   Future<void> crateApiSessionsSessionAction({
     required SessionRef s,
@@ -762,6 +765,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "remove_server", argNames: ["id"]);
 
   @override
+  Future<SearchPageDto> crateApiSearchSearch({required SearchQueryDto q}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_search_query_dto(q, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 20,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_search_page_dto,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiSearchSearchConstMeta,
+        argValues: [q],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSearchSearchConstMeta =>
+      const TaskConstMeta(debugName: "search", argNames: ["q"]);
+
+  @override
   Future<void> crateApiSessionsSessionAction({
     required SessionRef s,
     required SessionActionDto action,
@@ -775,7 +806,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 21,
             port: port_,
           );
         },
@@ -808,7 +839,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -840,7 +871,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 23,
             port: port_,
           );
         },
@@ -874,7 +905,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 24,
             port: port_,
           );
         },
@@ -904,7 +935,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 25,
             port: port_,
           );
         },
@@ -934,7 +965,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 25,
+              funcId: 26,
               port: port_,
             );
           },
@@ -963,7 +994,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 27,
             port: port_,
           );
         },
@@ -995,7 +1026,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 27,
+            funcId: 28,
             port: port_,
           );
         },
@@ -1222,6 +1253,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_reachout_timelock_dto(raw);
+  }
+
+  @protected
+  SearchQueryDto dco_decode_box_autoadd_search_query_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_search_query_dto(raw);
   }
 
   @protected
@@ -1579,6 +1616,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  HighlightDto dco_decode_highlight_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return HighlightDto(
+      start: dco_decode_u_32(arr[0]),
+      end: dco_decode_u_32(arr[1]),
+    );
+  }
+
+  @protected
   int dco_decode_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -1666,6 +1715,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<HighlightDto> dco_decode_list_highlight_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_highlight_dto).toList();
+  }
+
+  @protected
   List<MessageDto> dco_decode_list_message_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_message_dto).toList();
@@ -1693,6 +1748,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<ReactionDto> dco_decode_list_reaction_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_reaction_dto).toList();
+  }
+
+  @protected
+  List<SearchHitDto> dco_decode_list_search_hit_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_search_hit_dto).toList();
   }
 
   @protected
@@ -2131,6 +2192,55 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SearchHitDto dco_decode_search_hit_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return SearchHitDto(
+      msg: dco_decode_msg_ref(arr[0]),
+      chat: dco_decode_chat_ref(arr[1]),
+      chatName: dco_decode_String(arr[2]),
+      sessionName: dco_decode_String(arr[3]),
+      sessionColor: dco_decode_opt_box_autoadd_u_8(arr[4]),
+      senderName: dco_decode_opt_String(arr[5]),
+      ts: dco_decode_i_64(arr[6]),
+      snippet: dco_decode_snippet_dto(arr[7]),
+    );
+  }
+
+  @protected
+  SearchPageDto dco_decode_search_page_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return SearchPageDto(
+      items: dco_decode_list_search_hit_dto(arr[0]),
+      next: dco_decode_opt_box_autoadd_cursor(arr[1]),
+      total: dco_decode_opt_box_autoadd_u_32(arr[2]),
+    );
+  }
+
+  @protected
+  SearchQueryDto dco_decode_search_query_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return SearchQueryDto(
+      text: dco_decode_String(arr[0]),
+      sessions: dco_decode_list_session_ref(arr[1]),
+      chat: dco_decode_opt_box_autoadd_chat_ref(arr[2]),
+      sender: dco_decode_opt_String(arr[3]),
+      fromTs: dco_decode_opt_box_autoadd_i_64(arr[4]),
+      toTs: dco_decode_opt_box_autoadd_i_64(arr[5]),
+      cursor: dco_decode_opt_box_autoadd_cursor(arr[6]),
+      limit: dco_decode_u_32(arr[7]),
+    );
+  }
+
+  @protected
   ServerDto dco_decode_server_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -2302,6 +2412,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return SettingDto(
       name: dco_decode_String(arr[0]),
       valueJson: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
+  SnippetDto dco_decode_snippet_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return SnippetDto(
+      text: dco_decode_String(arr[0]),
+      highlights: dco_decode_list_highlight_dto(arr[1]),
     );
   }
 
@@ -2763,6 +2885,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SearchQueryDto sse_decode_box_autoadd_search_query_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_search_query_dto(deserializer));
+  }
+
+  @protected
   ServerDto sse_decode_box_autoadd_server_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_server_dto(deserializer));
@@ -3154,6 +3284,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  HighlightDto sse_decode_highlight_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_start = sse_decode_u_32(deserializer);
+    var var_end = sse_decode_u_32(deserializer);
+    return HighlightDto(start: var_start, end: var_end);
+  }
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getInt32();
@@ -3277,6 +3415,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<HighlightDto> sse_decode_list_highlight_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <HighlightDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_highlight_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<MessageDto> sse_decode_list_message_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -3322,6 +3474,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <ReactionDto>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_reaction_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<SearchHitDto> sse_decode_list_search_hit_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <SearchHitDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_search_hit_dto(deserializer));
     }
     return ans_;
   }
@@ -3972,6 +4138,61 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SearchHitDto sse_decode_search_hit_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_msg = sse_decode_msg_ref(deserializer);
+    var var_chat = sse_decode_chat_ref(deserializer);
+    var var_chatName = sse_decode_String(deserializer);
+    var var_sessionName = sse_decode_String(deserializer);
+    var var_sessionColor = sse_decode_opt_box_autoadd_u_8(deserializer);
+    var var_senderName = sse_decode_opt_String(deserializer);
+    var var_ts = sse_decode_i_64(deserializer);
+    var var_snippet = sse_decode_snippet_dto(deserializer);
+    return SearchHitDto(
+      msg: var_msg,
+      chat: var_chat,
+      chatName: var_chatName,
+      sessionName: var_sessionName,
+      sessionColor: var_sessionColor,
+      senderName: var_senderName,
+      ts: var_ts,
+      snippet: var_snippet,
+    );
+  }
+
+  @protected
+  SearchPageDto sse_decode_search_page_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_items = sse_decode_list_search_hit_dto(deserializer);
+    var var_next = sse_decode_opt_box_autoadd_cursor(deserializer);
+    var var_total = sse_decode_opt_box_autoadd_u_32(deserializer);
+    return SearchPageDto(items: var_items, next: var_next, total: var_total);
+  }
+
+  @protected
+  SearchQueryDto sse_decode_search_query_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_text = sse_decode_String(deserializer);
+    var var_sessions = sse_decode_list_session_ref(deserializer);
+    var var_chat = sse_decode_opt_box_autoadd_chat_ref(deserializer);
+    var var_sender = sse_decode_opt_String(deserializer);
+    var var_fromTs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_toTs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_cursor = sse_decode_opt_box_autoadd_cursor(deserializer);
+    var var_limit = sse_decode_u_32(deserializer);
+    return SearchQueryDto(
+      text: var_text,
+      sessions: var_sessions,
+      chat: var_chat,
+      sender: var_sender,
+      fromTs: var_fromTs,
+      toTs: var_toTs,
+      cursor: var_cursor,
+      limit: var_limit,
+    );
+  }
+
+  @protected
   ServerDto sse_decode_server_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
@@ -4173,6 +4394,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_name = sse_decode_String(deserializer);
     var var_valueJson = sse_decode_String(deserializer);
     return SettingDto(name: var_name, valueJson: var_valueJson);
+  }
+
+  @protected
+  SnippetDto sse_decode_snippet_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_text = sse_decode_String(deserializer);
+    var var_highlights = sse_decode_list_highlight_dto(deserializer);
+    return SnippetDto(text: var_text, highlights: var_highlights);
   }
 
   @protected
@@ -4691,6 +4920,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_search_query_dto(
+    SearchQueryDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_search_query_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_server_dto(
     ServerDto self,
     SseSerializer serializer,
@@ -5037,6 +5275,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_highlight_dto(HighlightDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.start, serializer);
+    sse_encode_u_32(self.end, serializer);
+  }
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putInt32(self);
@@ -5134,6 +5379,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_highlight_dto(
+    List<HighlightDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_highlight_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_message_dto(
     List<MessageDto> self,
     SseSerializer serializer,
@@ -5186,6 +5443,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_reaction_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_search_hit_dto(
+    List<SearchHitDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_search_hit_dto(item, serializer);
     }
   }
 
@@ -5762,6 +6031,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_search_hit_dto(SearchHitDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_msg_ref(self.msg, serializer);
+    sse_encode_chat_ref(self.chat, serializer);
+    sse_encode_String(self.chatName, serializer);
+    sse_encode_String(self.sessionName, serializer);
+    sse_encode_opt_box_autoadd_u_8(self.sessionColor, serializer);
+    sse_encode_opt_String(self.senderName, serializer);
+    sse_encode_i_64(self.ts, serializer);
+    sse_encode_snippet_dto(self.snippet, serializer);
+  }
+
+  @protected
+  void sse_encode_search_page_dto(
+    SearchPageDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_search_hit_dto(self.items, serializer);
+    sse_encode_opt_box_autoadd_cursor(self.next, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.total, serializer);
+  }
+
+  @protected
+  void sse_encode_search_query_dto(
+    SearchQueryDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.text, serializer);
+    sse_encode_list_session_ref(self.sessions, serializer);
+    sse_encode_opt_box_autoadd_chat_ref(self.chat, serializer);
+    sse_encode_opt_String(self.sender, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.fromTs, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.toTs, serializer);
+    sse_encode_opt_box_autoadd_cursor(self.cursor, serializer);
+    sse_encode_u_32(self.limit, serializer);
+  }
+
+  @protected
   void sse_encode_server_dto(ServerDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.id, serializer);
@@ -5909,6 +6218,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.name, serializer);
     sse_encode_String(self.valueJson, serializer);
+  }
+
+  @protected
+  void sse_encode_snippet_dto(SnippetDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.text, serializer);
+    sse_encode_list_highlight_dto(self.highlights, serializer);
   }
 
   @protected

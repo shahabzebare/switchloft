@@ -1,10 +1,10 @@
 //! Search normalization (spec R1, Plan §4.5): the one function that turns
 //! both indexed text and query text into the form the FTS5 index holds.
 
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::{canonical_combining_class, is_combining_mark};
+use unicode_normalization::char::{canonical_combining_class, compose, decompose_compatible};
 
 /// The normalization's version. Bump it whenever [`normalize_for_search`]
 /// gives a different result for any text: the store then rebuilds the
@@ -62,26 +62,198 @@ const ALEF_MARKS: RangeInclusive<char> = '\u{0653}'..='\u{0655}';
 pub fn normalize_for_search(text: &str, options: &NormalizeOptions) -> String {
     let lower = text.nfkd().collect::<String>().to_lowercase();
     let mut folded = String::with_capacity(lower.len());
-    // Whether the last starter (combining class 0) was an alef: a mark
-    // after it would compose with it.
-    let mut after_alef = false;
-    for c in lower.chars() {
+    let mut folds = Folds::new(options);
+    folded.extend(lower.chars().filter_map(|c| folds.step(c)));
+    folded.nfkc().collect()
+}
+
+/// The removals and folds of [`normalize_for_search`], one character at a
+/// time, on decomposed lowercase text.
+struct Folds<'o> {
+    options: &'o NormalizeOptions,
+    /// Whether the last starter (combining class 0) was an alef: a mark
+    /// after it would compose with it.
+    after_alef: bool,
+}
+
+impl<'o> Folds<'o> {
+    fn new(options: &'o NormalizeOptions) -> Self {
+        Self {
+            options,
+            after_alef: false,
+        }
+    }
+
+    /// What `c` becomes, or `None` when it goes.
+    fn step(&mut self, c: char) -> Option<char> {
         if c == TATWEEL || c == ZWNJ || HARAKAT.contains(&c) {
-            continue;
+            return None;
         }
         let c = if c.is_control() {
             ' '
         } else {
-            fold(c, options)
+            fold(c, self.options)
         };
         if canonical_combining_class(c) == 0 {
-            after_alef = c == ALEF;
-        } else if after_alef && ALEF_MARKS.contains(&c) {
-            continue;
+            self.after_alef = c == ALEF;
+        } else if self.after_alef && ALEF_MARKS.contains(&c) {
+            return None;
         }
-        folded.push(c);
+        Some(c)
     }
-    folded.nfkc().collect()
+}
+
+/// Text as [`normalize_for_search`] normalizes it, with where each of its
+/// characters came from in the original (spec M3-21, design notes): for a
+/// search hit's highlights, which are found in the normalized text and
+/// shown in the original.
+///
+/// **Privacy:** it holds message text. Never log it at `info` or above.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Normalized {
+    /// Exactly what [`normalize_for_search`] returns for the same text and
+    /// options.
+    pub text: String,
+    /// One range per character of `text`, in order: the bytes of the
+    /// original text it came from, on character boundaries and never
+    /// empty. Normalization drops characters (they are in no range), merges
+    /// them (one range covers several) and expands them (NFKC can make
+    /// several characters of one, which share its range). The starts and
+    /// the ends never go down from one character to the next: where NFKC
+    /// reorders marks, a range is widened to cover its neighbours', so a run
+    /// of normalized characters maps to one run of the original, from the
+    /// first's start to the last's end.
+    pub sources: Vec<Range<usize>>,
+}
+
+/// [`normalize_for_search`], with the source of each normalized character:
+/// see [`Normalized`]. Slower than [`normalize_for_search`], which indexing
+/// uses; the search UI runs it on a page of hits.
+pub fn normalize_with_sources(text: &str, options: &NormalizeOptions) -> Normalized {
+    // The steps of `normalize_for_search`, each on characters that carry
+    // their source. NFKD and NFKC are done by hand, with the functions that
+    // unicode-normalization's iterators are made of, so each character's
+    // source goes where it goes: the tests check that the text comes out
+    // the same.
+    let mut traced: Vec<Traced> = Vec::with_capacity(text.len());
+    for (start, c) in text.char_indices() {
+        let source = (start, start + c.len_utf8());
+        decompose_compatible(c, |d| traced.push((d, source)));
+    }
+    reorder(&mut traced);
+
+    // Lowercase as the standard library does for the whole text (final
+    // sigma depends on what is around it), and take each character's
+    // source from the one it came from: every character lowercases to as
+    // many characters as `char::to_lowercase` gives it, Σ included.
+    let decomposed: String = traced.iter().map(|(c, _)| *c).collect();
+    let lower = decomposed.to_lowercase();
+    let mut lowered = lower.chars();
+    let mut cased: Vec<Traced> = Vec::with_capacity(lower.len());
+    for (c, source) in &traced {
+        for _ in c.to_lowercase() {
+            if let Some(l) = lowered.next() {
+                cased.push((l, *source));
+            }
+        }
+    }
+    debug_assert!(
+        lowered.next().is_none(),
+        "str::to_lowercase gave as many chars as char::to_lowercase"
+    );
+
+    let mut folds = Folds::new(options);
+    let mut folded: Vec<Traced> = Vec::with_capacity(cased.len());
+    for (c, source) in cased {
+        if let Some(f) = folds.step(c) {
+            decompose_compatible(f, |d| folded.push((d, source)));
+        }
+    }
+    reorder(&mut folded);
+    let composed = compose_traced(folded);
+
+    let mut sources: Vec<Range<usize>> = composed
+        .iter()
+        .map(|(_, (start, end))| *start..*end)
+        .collect();
+    // Never down: each start is at most every later start, each end at
+    // least every earlier end.
+    for n in (1..sources.len()).rev() {
+        let next = sources[n].start;
+        if sources[n - 1].start > next {
+            sources[n - 1].start = next;
+        }
+    }
+    for n in 1..sources.len() {
+        let before = sources[n - 1].end;
+        if sources[n].end < before {
+            sources[n].end = before;
+        }
+    }
+    Normalized {
+        text: composed.into_iter().map(|(c, _)| c).collect(),
+        sources,
+    }
+}
+
+/// A character, and the bytes of the original text it came from.
+type Traced = (char, (usize, usize));
+
+/// The canonical ordering of NFD and NFKD: each run of non-starters
+/// (combining class above 0) sorted by class, stably.
+fn reorder(chars: &mut [Traced]) {
+    let mut start = 0;
+    for end in 0..=chars.len() {
+        let starter = chars
+            .get(end)
+            .is_none_or(|(c, _)| canonical_combining_class(*c) == 0);
+        if starter {
+            if let Some(run) = chars.get_mut(start..end) {
+                run.sort_by_key(|(c, _)| canonical_combining_class(*c));
+            }
+            start = end + 1;
+        }
+    }
+}
+
+/// The canonical composition of NFC and NFKC, as unicode-normalization's
+/// `Recompositions` does it, on decomposed and reordered text: a character
+/// composed of two has both their sources.
+fn compose_traced(chars: Vec<Traced>) -> Vec<Traced> {
+    let join = |(a, b): (usize, usize), (c, d): (usize, usize)| (a.min(c), b.max(d));
+    let mut out = Vec::with_capacity(chars.len());
+    // The starter that what follows may compose with.
+    let mut composee: Option<Traced> = None;
+    // The non-starters after it that didn't compose with it.
+    let mut pending: Vec<Traced> = Vec::new();
+    for (c, source) in chars {
+        let class = canonical_combining_class(c);
+        let Some((k, k_source)) = composee else {
+            if class == 0 {
+                composee = Some((c, source));
+            } else {
+                out.push((c, source));
+            }
+            continue;
+        };
+        // A character is blocked from the starter by a non-starter before
+        // it of the same or a higher class, and a starter by any.
+        let blocked = pending
+            .last()
+            .is_some_and(|(p, _)| canonical_combining_class(*p) >= class);
+        if !blocked && let Some(r) = compose(k, c) {
+            composee = Some((r, join(k_source, source)));
+        } else if class == 0 {
+            out.push((k, k_source));
+            out.append(&mut pending);
+            composee = Some((c, source));
+        } else {
+            pending.push((c, source));
+        }
+    }
+    out.extend(composee);
+    out.append(&mut pending);
+    out
 }
 
 /// The Arabic letter folds.
@@ -93,14 +265,6 @@ fn fold(c: char, options: &NormalizeOptions) -> char {
         TEH_MARBUTA if options.fold_teh_marbuta => HEH,
         c => c,
     }
-}
-
-/// Whether `text` has a letter or a digit. A combining mark doesn't count,
-/// although Unicode calls some of them alphabetic: FTS5 doesn't index marks
-/// on their own.
-pub(crate) fn has_letter_or_digit(text: &str) -> bool {
-    text.chars()
-        .any(|c| (c.is_alphabetic() && !is_combining_mark(c)) || c.is_numeric())
 }
 
 #[cfg(test)]
@@ -326,34 +490,6 @@ mod tests {
         );
     }
 
-    /// R5, R7: letters and digits of any script count; marks, punctuation,
-    /// symbols, spaces and controls don't.
-    #[test]
-    fn has_letter_or_digit_ignores_marks_and_punctuation() {
-        for text in ["a", "Z", "٣", "7", "ب", "x!", "\"a", "ﻻ", "中", "ä"] {
-            assert!(has_letter_or_digit(text), "{text:?}");
-        }
-        for text in [
-            "",
-            " ",
-            "\"",
-            "*",
-            "(",
-            ")",
-            "-",
-            "؟",
-            "،",
-            "\u{064E}",
-            "\u{0670}",
-            "\u{0301}",
-            "\u{0}",
-            "\u{2}\u{3}",
-            "😀",
-        ] {
-            assert!(!has_letter_or_digit(text), "{}", code_points(text));
-        }
-    }
-
     /// Letters, marks and controls the normalization treats specially, with
     /// Latin characters whose case or composition is unusual.
     const TRICKY: &[char] = &[
@@ -367,6 +503,159 @@ mod tests {
         '\u{2126}', '\u{0301}', '\u{0316}', '\u{030C}', '\u{0307}', '\u{0345}', ' ', '\u{0}',
         '\u{2}', '\u{3}', '"', '*',
     ];
+
+    /// The original text each normalized character came from.
+    fn source_texts<'t>(text: &'t str, normalized: &Normalized) -> Vec<&'t str> {
+        normalized
+            .sources
+            .iter()
+            .map(|range| text.get(range.clone()).expect("a char range"))
+            .collect()
+    }
+
+    /// Checks what spec M3-21 (design notes) asks of the map: the text is
+    /// `normalize_for_search`'s, one non-empty range per character, on
+    /// character boundaries, within the text, and neither starts nor ends
+    /// go down.
+    fn check_sources(text: &str, options: &NormalizeOptions) -> Result<(), String> {
+        let normalized = normalize_with_sources(text, options);
+        let expected = normalize_for_search(text, options);
+        if normalized.text != expected {
+            return Err(format!(
+                "text {} != {}",
+                code_points(&normalized.text),
+                code_points(&expected)
+            ));
+        }
+        let count = normalized.text.chars().count();
+        if normalized.sources.len() != count {
+            return Err(format!(
+                "{} ranges for {count} chars",
+                normalized.sources.len()
+            ));
+        }
+        for (n, range) in normalized.sources.iter().enumerate() {
+            if range.start >= range.end || range.end > text.len() {
+                return Err(format!("range {n} is {range:?} of {}", text.len()));
+            }
+            if !text.is_char_boundary(range.start) || !text.is_char_boundary(range.end) {
+                return Err(format!("range {n} ({range:?}) cuts a char"));
+            }
+        }
+        for (n, pair) in normalized.sources.windows(2).enumerate() {
+            if pair[1].start < pair[0].start || pair[1].end < pair[0].end {
+                return Err(format!("ranges {n} and {} go down: {pair:?}", n + 1));
+            }
+        }
+        Ok(())
+    }
+
+    /// Spec M3-21 (D1): each normalized letter maps to the letter it came
+    /// from, with the marks NFKC composed into it; removed characters
+    /// (harakat, shadda, tatweel, ZWNJ) are in no range.
+    #[test]
+    fn sources_map_each_normalized_char_to_what_it_came_from() {
+        let cases: &[(&str, &[&str])] = &[
+            ("Hello", &["H", "e", "l", "l", "o"]),
+            // Harakat and shadda go: each letter keeps only itself.
+            ("مُحَمَّد", &["م", "ح", "م", "د"]),
+            // Tatweel goes.
+            ("مـرحبا", &["م", "ر", "ح", "ب", "ا"]),
+            // ZWNJ goes.
+            ("می\u{200C}خواهم", &["م", "ی", "خ", "و", "ا", "ه", "م"]),
+            // A hamza alef folds to a bare alef: one char from one.
+            ("أحمد", &["أ", "ح", "م", "د"]),
+            // A bare alef and a hamza mark: the mark goes with the fold,
+            // like a haraka, so it is in no range.
+            ("\u{0627}\u{0654}حمد", &["\u{0627}", "ح", "م", "د"]),
+            // NFKC composes a letter and its accent: one char from two.
+            ("Cafe\u{0301}", &["C", "a", "f", "e\u{0301}"]),
+            // NFKC expands a ligature: two chars from one.
+            ("\u{FEFB}", &["\u{FEFB}", "\u{FEFB}"]),
+            ("\u{FB01}le", &["\u{FB01}", "\u{FB01}", "l", "e"]),
+            // Lowercasing expands İ into i and a dot.
+            ("\u{0130}x", &["\u{0130}", "\u{0130}", "x"]),
+            // Persian yeh and keheh fold.
+            ("کتاب علی", &["ک", "ت", "ا", "ب", " ", "ع", "ل", "ی"]),
+            // A control becomes a space.
+            ("a\u{0}b", &["a", "\u{0}", "b"]),
+        ];
+        for (text, expected) in cases {
+            let normalized = normalize_with_sources(text, &OFF);
+            assert_eq!(
+                normalized.text,
+                normalize_for_search(text, &OFF),
+                "{}",
+                code_points(text)
+            );
+            assert_eq!(
+                source_texts(text, &normalized),
+                *expected,
+                "{}",
+                code_points(text)
+            );
+        }
+    }
+
+    /// Spec M3-21 (D1): where NFKC reorders marks that a removed character
+    /// had kept apart, the ranges widen so they never go down.
+    #[test]
+    fn sources_never_go_down_where_marks_are_reordered() {
+        // a, acute (230), ZWNJ, grave below (220): with the ZWNJ gone, NFKC
+        // puts the grave below first and composes á from a and the acute.
+        let text = "a\u{0301}\u{200C}\u{0316}";
+        check_sources(text, &OFF).expect("a valid map");
+        let normalized = normalize_with_sources(text, &OFF);
+        assert_eq!(normalized.text, "\u{00E1}\u{0316}");
+        assert_eq!(normalized.sources[0].start, 0);
+        assert_eq!(normalized.sources[1].end, text.len());
+        for text in [
+            "\u{0623}\u{0653}",
+            "\u{0649}\u{0654}",
+            "\u{064A}\u{0640}\u{0654}",
+            "J\u{030C}",
+            "\u{0130}\u{0316}",
+            "ΣΑΣ ΣΑΣ.",
+            "\u{AC00}\u{11A8}",
+            "\u{1100}\u{1161}\u{11A8}",
+        ] {
+            check_sources(text, &OFF)
+                .unwrap_or_else(|error| panic!("{}: {error}", code_points(text)));
+            check_sources(text, &ON)
+                .unwrap_or_else(|error| panic!("{}: {error}", code_points(text)));
+        }
+    }
+
+    proptest! {
+        /// Spec M3-21 (D1): for any text, the map's text is
+        /// `normalize_for_search`'s, and the map is within bounds and never
+        /// goes down.
+        #[test]
+        fn prop_sources_match_normalize_for_search_for_any_text(
+            chars in proptest::collection::vec(any::<char>(), 0..64),
+            fold_teh_marbuta in any::<bool>(),
+        ) {
+            let text: String = chars.into_iter().collect();
+            let options = NormalizeOptions { fold_teh_marbuta };
+            prop_assert_eq!(check_sources(&text, &options), Ok(()));
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1024))]
+
+        /// Spec M3-21 (D1): the same, on text made of the characters most
+        /// likely to break it.
+        #[test]
+        fn prop_sources_match_normalize_for_search_for_arabic_marks_and_letters(
+            picks in proptest::collection::vec(0..TRICKY.len(), 0..24),
+            fold_teh_marbuta in any::<bool>(),
+        ) {
+            let text: String = picks.into_iter().map(|n| TRICKY[n]).collect();
+            let options = NormalizeOptions { fold_teh_marbuta };
+            prop_assert_eq!(check_sources(&text, &options), Ok(()));
+        }
+    }
 
     proptest! {
         /// AC2: any text, controls and unassigned code points included.

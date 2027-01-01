@@ -14,6 +14,7 @@ use switchloft_core::inbox::{
     MessageView, Person, Preview, Quoted, ReactionCount,
 };
 use switchloft_core::media;
+use switchloft_core::search;
 use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
@@ -30,12 +31,13 @@ use crate::dto::{
     AckDto, ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatKindDto,
     ChatPage, ChatRef, ChatRowDto, ClearResultDto, ConnectionDto, Cursor, Direction,
     DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto,
-    InboxQuery, KeyProblemDto, KeyScopeDto, MeDto, MediaDto, MediaFileDto, MediaStateDto,
-    MediaVariant, MessageCappingDto, MessageDto, MessageKindDto, MessagePage, MsgRef, PersonDto,
-    PreviewDto, ProbeStateDto, ProbeStepDto, QuotedDto, ReachoutTimelockDto, ReactionDto,
-    ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef, SessionStatusDto,
-    SessionUnreadDto, StatusChangeDto, StatusDataDto, StorageUsageDto, SupportDto, TierDto,
-    TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
+    HighlightDto, InboxQuery, KeyProblemDto, KeyScopeDto, MeDto, MediaDto, MediaFileDto,
+    MediaStateDto, MediaVariant, MessageCappingDto, MessageDto, MessageKindDto, MessagePage,
+    MsgRef, PersonDto, PreviewDto, ProbeStateDto, ProbeStepDto, QuotedDto, ReachoutTimelockDto,
+    ReactionDto, SearchHitDto, SearchPageDto, SearchQueryDto, ServerDto, SessionActionDto,
+    SessionDetailDto, SessionDto, SessionRef, SessionStatusDto, SessionUnreadDto, SnippetDto,
+    StatusChangeDto, StatusDataDto, StorageUsageDto, SupportDto, TierDto, TimelockDto, UiEvent,
+    UnreadSummaryDto, UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -234,6 +236,189 @@ pub(crate) fn message_cursor(
         ord,
         pk: inbox::MessagePk::new(pk),
     })
+}
+
+// ---- Search (spec M3-21) -----------------------------------------------------
+
+/// What a search cursor starts with: its list, and the version of its text.
+const SEARCH_CURSOR: &str = "s1";
+
+/// The core's query for the one Dart sends, and the text that names the
+/// query in its cursors ([`search_scope`]). A cursor of another query is
+/// `InvalidInput`: its keyset would page this one from a place in the
+/// other's results.
+pub(crate) fn search_query(
+    query: SearchQueryDto,
+) -> Result<(search::SearchQuery, String), BridgeError> {
+    let SearchQueryDto {
+        text,
+        sessions,
+        chat,
+        sender,
+        from_ts,
+        to_ts,
+        cursor,
+        limit,
+    } = query;
+    let sessions: Vec<SessionKey> = sessions
+        .into_iter()
+        .map(session_key)
+        .collect::<Result<_, _>>()?;
+    let chat = chat.map(chat_ref).transpose()?;
+    // White space around the sender isn't part of it, and a blank one is
+    // none: the same query, whose cursors are the same (review 2, L6).
+    let sender = sender
+        .as_deref()
+        .map(str::trim)
+        .filter(|sender| !sender.is_empty())
+        .map(str::to_owned);
+    let scope = search_scope(
+        &text,
+        &sessions,
+        chat.as_ref(),
+        sender.as_deref(),
+        from_ts,
+        to_ts,
+    );
+    let cursor = cursor
+        .map(|cursor| search_cursor(cursor, &scope))
+        .transpose()?;
+    let query = search::SearchQuery {
+        text,
+        sessions,
+        chat,
+        sender,
+        from_ts,
+        to_ts,
+        cursor,
+        limit,
+    };
+    Ok((query, scope))
+}
+
+/// The text that names a search in its cursors: FNV-1a (64 bits, in hex)
+/// of everything the query has but its cursor and limit, each part with its
+/// length first, so no two queries run together. Dart never reads it, and
+/// a cursor lives no longer than the app, so it needs no other stability.
+/// The ids are parsed first: the same chat named two ways, such as by
+/// `@s.whatsapp.net` and `@c.us`, is the same query.
+fn search_scope(
+    text: &str,
+    sessions: &[SessionKey],
+    chat: Option<&core::ChatRef>,
+    sender: Option<&str>,
+    from_ts: Option<i64>,
+    to_ts: Option<i64>,
+) -> String {
+    const OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01B3;
+    let mut hash = OFFSET;
+    let mut add = |bytes: &[u8]| {
+        for byte in u64::try_from(bytes.len())
+            .unwrap_or(u64::MAX)
+            .to_le_bytes()
+            .iter()
+            .chain(bytes)
+        {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(PRIME);
+        }
+    };
+    add(text.as_bytes());
+    add(&u64::try_from(sessions.len())
+        .unwrap_or(u64::MAX)
+        .to_le_bytes());
+    for session in sessions {
+        add(session.server.to_string().as_bytes());
+        add(session.name.as_bytes());
+    }
+    match chat {
+        Some(chat) => add(chat_scope(chat).as_bytes()),
+        None => add(b"-"),
+    }
+    match sender {
+        Some(sender) => {
+            add(b"+");
+            add(sender.as_bytes());
+        }
+        None => add(b"-"),
+    }
+    for bound in [from_ts, to_ts] {
+        match bound {
+            Some(ts) => add(&ts.to_le_bytes()),
+            None => add(b"-"),
+        }
+    }
+    format!("{hash:016x}")
+}
+
+/// Where a search page goes on, for Dart. The cursor names its query.
+pub(crate) fn search_cursor_dto(cursor: MessageCursor, scope: &str) -> Cursor {
+    let MessageCursor { ts, ord, pk } = cursor;
+    cursor_text(SEARCH_CURSOR, [ts, ord, pk.get()], Some(scope))
+}
+
+/// The core's search cursor for the one Dart sends back with the query of
+/// `scope`. One of another query is `InvalidInput`, like one of the wrong
+/// kind.
+pub(crate) fn search_cursor(cursor: Cursor, scope: &str) -> Result<MessageCursor, BridgeError> {
+    let ([ts, ord, pk], of) = cursor_parts(SEARCH_CURSOR, &cursor)?;
+    match of {
+        None => return Err(not_a_cursor()),
+        // The error doesn't repeat either query: they are what the user
+        // typed.
+        Some(of) if of != scope => {
+            return Err(BridgeError::new(
+                ErrorCode::InvalidInput,
+                "a cursor of another search",
+            ));
+        }
+        Some(_) => {}
+    }
+    Ok(MessageCursor {
+        ts,
+        ord,
+        pk: inbox::MessagePk::new(pk),
+    })
+}
+
+/// A search page, with its cursor for the query of `scope`.
+pub(crate) fn search_page(page: search::SearchPage, scope: &str) -> SearchPageDto {
+    let search::SearchPage { items, next, total } = page;
+    SearchPageDto {
+        items: items.into_iter().map(search_hit).collect(),
+        next: next.map(|next| search_cursor_dto(next, scope)),
+        total,
+    }
+}
+
+fn search_hit(hit: search::SearchHit) -> SearchHitDto {
+    let search::SearchHit {
+        msg,
+        chat,
+        chat_name,
+        session_name,
+        session_color,
+        sender_name,
+        ts,
+        snippet,
+    } = hit;
+    let search::Snippet { text, highlights } = snippet;
+    SearchHitDto {
+        msg: msg_ref(msg),
+        chat: chat_ref_dto(chat),
+        chat_name,
+        session_name,
+        session_color,
+        sender_name,
+        ts,
+        snippet: SnippetDto {
+            text,
+            highlights: highlights
+                .into_iter()
+                .map(|search::Highlight { start, end }| HighlightDto { start, end })
+                .collect(),
+        },
+    }
 }
 
 /// The core's direction for the one Dart names.

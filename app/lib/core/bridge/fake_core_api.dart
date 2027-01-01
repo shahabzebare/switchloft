@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show Int64List;
 
@@ -19,6 +20,7 @@ class FakeCoreApi implements CoreApi {
     List<ChatRowDto> chats = const [],
     Map<ChatRef, Set<String>> chatLabels = const {},
     Map<ChatRef, List<MessageDto>> history = const {},
+    List<SearchHitDto> searchHits = const [],
     this.caps = const CapsDto(capabilities: []),
     this.appInfo = const AppInfo(
       appVersion: '0.0.0',
@@ -32,7 +34,8 @@ class FakeCoreApi implements CoreApi {
        chatLabels = {...chatLabels},
        history = {
          for (final MapEntry(:key, :value) in history.entries) key: [...value],
-       };
+       },
+       searchHits = [...searchHits];
 
   /// What [listServers] returns. The calls that change servers change it.
   final List<ServerDto> servers;
@@ -60,6 +63,19 @@ class FakeCoreApi implements CoreApi {
   /// older page never comes back empty short of the start. A test changes
   /// it, then pushes the [UiEvent_MessagesChanged] that says so.
   final Map<ChatRef, List<MessageDto>> history;
+
+  /// What [search] finds, in any order: a hit matches when its snippet has
+  /// each word of the query's text (case-insensitive) and it passes the
+  /// query's filters, the sender by its name. They come newest first, a
+  /// page at a time, with the count on the first page, as the core does
+  /// (spec M3-21).
+  final List<SearchHitDto> searchHits;
+
+  /// Every [search] call, in order.
+  final List<SearchQueryDto> searchCalls = [];
+
+  /// What [search] waits for before it answers, while it is set.
+  Completer<void>? holdSearch;
 
   /// Every [messages] call, in order.
   final List<({ChatRef chat, Cursor? cursor, Direction dir, int limit})>
@@ -497,6 +513,53 @@ class FakeCoreApi implements CoreApi {
   }
 
   @override
+  Future<SearchPageDto> search(SearchQueryDto query) async {
+    _failOnce();
+    searchCalls.add(query);
+    final words = query.text
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((word) => word.isNotEmpty)
+        .toList();
+    final sessions = query.sessions.toSet();
+    final sender = query.sender?.toLowerCase();
+    final found = [
+      for (final hit in searchHits)
+        if (words.isNotEmpty &&
+            words.every(hit.snippet.text.toLowerCase().contains) &&
+            (sessions.isEmpty ||
+                sessions.contains(
+                  SessionRef(
+                    serverId: hit.chat.serverId,
+                    name: hit.chat.session,
+                  ),
+                )) &&
+            (query.chat == null || query.chat == hit.chat) &&
+            (sender == null ||
+                (hit.senderName ?? '').toLowerCase().contains(sender)) &&
+            (query.fromTs == null || hit.ts >= query.fromTs!) &&
+            (query.toTs == null || hit.ts <= query.toTs!))
+          hit,
+    ]..sort((a, b) => b.ts.compareTo(a.ts));
+    final from = switch (query.cursor?.value.split(':')) {
+      ['fake-s', final at] => int.parse(at),
+      _ => 0,
+    };
+    final limit = query.limit.clamp(1, 500);
+    final items = found.skip(from).take(limit).toList();
+    final page = SearchPageDto(
+      items: items,
+      next: from + limit < found.length
+          ? Cursor(value: 'fake-s:${from + limit}')
+          : null,
+      total: query.cursor == null ? math.min(found.length, 1000) : null,
+    );
+    final hold = holdSearch;
+    if (hold != null) await hold.future;
+    return page;
+  }
+
+  @override
   Future<List<SettingDto>> getSettings() async {
     _failOnce();
     return [
@@ -697,3 +760,40 @@ MessageDto fakeMessage({
   quoted: quoted,
   reactions: const [],
 );
+
+/// A search hit for a test (spec M3-21): a message of `server-1`'s
+/// `default` session's chat [chatId], with [text] as its snippet and the
+/// first match of [highlight] in it highlighted.
+SearchHitDto fakeSearchHit({
+  required int pk,
+  required int ts,
+  String text = 'Hello there',
+  String? highlight,
+  String chatId = '15550000001@c.us',
+  String chatName = 'Chat',
+  String serverId = 'server-1',
+  String session = 'default',
+  int? sessionColor = 0,
+  String? senderName = '+15550000001',
+}) {
+  final at = highlight == null ? -1 : text.indexOf(highlight);
+  return SearchHitDto(
+    msg: MsgRef(
+      serverId: serverId,
+      session: session,
+      msgId: 'false_${chatId}_M$pk',
+    ),
+    chat: ChatRef(serverId: serverId, session: session, chatId: chatId),
+    chatName: chatName,
+    sessionName: session,
+    sessionColor: sessionColor,
+    senderName: senderName,
+    ts: ts,
+    snippet: SnippetDto(
+      text: text,
+      highlights: [
+        if (at >= 0) HighlightDto(start: at, end: at + highlight!.length),
+      ],
+    ),
+  );
+}

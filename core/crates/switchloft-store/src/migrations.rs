@@ -791,11 +791,14 @@ mod tests {
         assert_eq!(keys(&conn, "message_search").primary, ["pk"]);
         assert_eq!(columns(&conn, "messages_fts"), ["body_norm", "sender_norm"]);
         let fts = table_sql(&conn, "messages_fts");
+        // The tokenizer is the one the highlights ask (spec M3-21, review 2
+        // L1): one constant for both.
+        let tokenizer = format!("tokenize = '{}'", crate::search::TOKENIZER);
         for option in [
             "USING fts5",
             "content = 'message_search'",
             "content_rowid = 'pk'",
-            "tokenize = 'unicode61 remove_diacritics 2'",
+            tokenizer.as_str(),
         ] {
             assert!(fts.contains(option), "{option} in {fts}");
         }

@@ -10,6 +10,7 @@ import '../../src/rust/api/avatars.dart' as rust;
 import '../../src/rust/api/caps.dart' as rust;
 import '../../src/rust/api/inbox.dart' as rust;
 import '../../src/rust/api/lifecycle.dart' as rust;
+import '../../src/rust/api/search.dart' as rust;
 import '../../src/rust/api/servers.dart' as rust;
 import '../../src/rust/api/sessions.dart' as rust;
 import '../../src/rust/api/settings.dart' as rust;
@@ -102,6 +103,13 @@ abstract class CoreApi {
   /// the chat's order, each once (spec M3-10, R10). A row id of another chat,
   /// or of no message, is left out. At most 200 row ids a call.
   Future<List<MessageDto>> messageRows(ChatRef chat, List<int> pks);
+
+  /// One page of the stored messages that [query] finds, newest first, each
+  /// with a snippet and its matched words highlighted (spec M3-21). Only
+  /// what this computer stores is searched. The first page (no cursor) also
+  /// counts the hits, up to 1,000. A cursor is for its query only: with
+  /// another one it throws [ErrorCode.invalidInput].
+  Future<SearchPageDto> search(SearchQueryDto query);
 
   /// Every setting that was stored.
   Future<List<SettingDto>> getSettings();
@@ -203,6 +211,9 @@ class RustCoreApi implements CoreApi {
   @override
   Future<List<MessageDto>> messageRows(ChatRef chat, List<int> pks) =>
       rust.messageRows(chat: chat, pks: Int64List.fromList(pks));
+
+  @override
+  Future<SearchPageDto> search(SearchQueryDto query) => rust.search(q: query);
 
   @override
   Future<List<SettingDto>> getSettings() => rust.getSettings();

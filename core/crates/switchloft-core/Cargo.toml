@@ -15,6 +15,12 @@ workspace = true
 # in their [dev-dependencies], so the app itself can never use it.
 test-util = ["switchloft-sys/test-util"]
 
+# The search benchmark (spec M3-21, AC6): keys in memory, so it needs
+# `test-util`. Run it with `--features test-util` (see the file).
+[[example]]
+name = "search_perf"
+required-features = ["test-util"]
+
 [dependencies]
 waha-types.workspace = true
 waha-api.workspace = true
@@ -36,6 +42,9 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 # servers and normalize: a span per server. servers: what went wrong in the
 # background.
 tracing.workspace = true
+# search (spec M3-21): a highlight and a cut to characters keep a word's
+# marks with it (`is_combining_mark`).
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 # servers and normalize: integration tests run against the mock (Plan §9). A
@@ -46,6 +55,8 @@ switchloft-sys = { workspace = true, features = ["test-util"] }
 # servers: a second connection to store.db, to make a write fail and to look
 # for rows that a removed server left behind.
 rusqlite.workspace = true
+# search: the store's fixed-seed 10k corpus (spec M3-21, AC1 and AC6).
+switchloft-store = { workspace = true, features = ["test-util"] }
 # caps: property tests for the learned-set and session-config parsers.
 # servers: for the URL and key scope parsers.
 proptest.workspace = true

@@ -8,6 +8,7 @@ import '../../../core/bridge/core_api.dart';
 import '../../../core/events/ui_event_dispatcher.dart';
 import '../data/thread_repository.dart';
 import 'message_window.dart';
+import 'pending_jump.dart';
 
 part 'thread_controller.g.dart';
 
@@ -273,8 +274,27 @@ class ThreadController extends _$ThreadController {
       listener.dispose();
       _highlight?.cancel();
     });
-    unawaited(_open(++_generation));
+    final pending = ref.read(pendingJumpProvider);
+    if (pending != null && pending.chat == chat) {
+      unawaited(_openAt(pending));
+    } else {
+      unawaited(_open(++_generation));
+    }
     return ThreadState(window: _window, layout: _window.layout);
+  }
+
+  /// Opens at [jump]'s message, the search hit it was opened for (spec
+  /// M3-21, R5), and takes the jump. A jump that doesn't find it opens at
+  /// the newest page, unless something newer took over.
+  Future<void> _openAt(ThreadJump jump) async {
+    // Not while the thread is built: it changes another provider.
+    await Future<void>.value();
+    if (!ref.mounted) return;
+    ref.read(pendingJumpProvider.notifier).clear(jump);
+    final result = await jumpToMessage(jump.msg);
+    if (!ref.mounted) return;
+    if (result == JumpResult.jumped || result == JumpResult.cancelled) return;
+    await _open(++_generation);
   }
 
   // ---- Pages (R2) ----------------------------------------------------------
@@ -513,6 +533,9 @@ class ThreadController extends _$ThreadController {
     }
     _generation++;
     _window.replace(page, anchorPk: target.pk);
+    // A thread that opened at a jump (spec M3-21, R5) has its events now.
+    final waiting = _waiting;
+    _waiting = null;
     _countedAhead.removeWhere(_window.contains);
     _olderStalled = false;
     _viewport = null;
@@ -525,12 +548,15 @@ class ThreadController extends _$ThreadController {
     state = state.copyWith(
       layout: _window.layout,
       revision: state.revision + 1,
+      loaded: true,
+      setError: true,
       jumping: false,
       generation: state.generation + 1,
       placement: ThreadPlacement.jump,
       highlighted: target.pk,
       setHighlighted: true,
     );
+    waiting?.forEach(_apply);
     return JumpResult.jumped;
   }
 

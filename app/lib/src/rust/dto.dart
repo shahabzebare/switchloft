@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'dto.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`
 
 /// A message's ticks.
 enum AckDto {
@@ -891,6 +891,30 @@ class FailureDto {
           rawJson == other.rawJson;
 }
 
+/// Where a matched word is in a [`SnippetDto`]: UTF-16 code units from the
+/// start of its text, as Dart's strings count them, `start` included and
+/// `end` not.
+class HighlightDto {
+  /// The first code unit.
+  final int start;
+
+  /// Past the last code unit.
+  final int end;
+
+  const HighlightDto({required this.start, required this.end});
+
+  @override
+  int get hashCode => start.hashCode ^ end.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HighlightDto &&
+          runtimeType == other.runtimeType &&
+          start == other.start &&
+          end == other.end;
+}
+
 /// Which chats an `inbox` page lists, and from where. Status updates and
 /// channels are never in it.
 class InboxQuery {
@@ -1740,6 +1764,174 @@ class ReactionDto {
           mine == other.mine;
 }
 
+/// A message that matched.
+class SearchHitDto {
+  /// The message: jump to it with `messages_around`.
+  final MsgRef msg;
+
+  /// Its chat.
+  final ChatRef chat;
+
+  /// The chat's name, as [`ChatRowDto::display_name`].
+  final String chatName;
+
+  /// The session's name.
+  final String sessionName;
+
+  /// The session's color: an index into the six session colors.
+  final int? sessionColor;
+
+  /// Who sent it, as the thread names them: the account for its own.
+  final String? senderName;
+
+  /// When it was sent.
+  final PlatformInt64 ts;
+
+  /// Its text around the first match.
+  final SnippetDto snippet;
+
+  const SearchHitDto({
+    required this.msg,
+    required this.chat,
+    required this.chatName,
+    required this.sessionName,
+    this.sessionColor,
+    this.senderName,
+    required this.ts,
+    required this.snippet,
+  });
+
+  @override
+  int get hashCode =>
+      msg.hashCode ^
+      chat.hashCode ^
+      chatName.hashCode ^
+      sessionName.hashCode ^
+      sessionColor.hashCode ^
+      senderName.hashCode ^
+      ts.hashCode ^
+      snippet.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SearchHitDto &&
+          runtimeType == other.runtimeType &&
+          msg == other.msg &&
+          chat == other.chat &&
+          chatName == other.chatName &&
+          sessionName == other.sessionName &&
+          sessionColor == other.sessionColor &&
+          senderName == other.senderName &&
+          ts == other.ts &&
+          snippet == other.snippet;
+}
+
+/// One page of hits, newest first.
+class SearchPageDto {
+  /// The hits, newest first.
+  final List<SearchHitDto> items;
+
+  /// Where the next page starts: none when this is the last.
+  final Cursor? next;
+
+  /// How many hits there are, counted up to 1,000: 1,000 means that many
+  /// or more. On the first page only.
+  final int? total;
+
+  const SearchPageDto({required this.items, this.next, this.total});
+
+  @override
+  int get hashCode => items.hashCode ^ next.hashCode ^ total.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SearchPageDto &&
+          runtimeType == other.runtimeType &&
+          items == other.items &&
+          next == other.next &&
+          total == other.total;
+}
+
+/// What to search for, and where. Only what this computer stores is
+/// searched.
+class SearchQueryDto {
+  /// The words to find: each finds the messages with a word that starts
+  /// with it in their text, whatever its case, accents, harakat and
+  /// Arabic letter forms. Senders' names aren't searched (#256). Text
+  /// without a word finds nothing. Status updates and channels are never
+  /// searched, as the inbox never lists them.
+  final String text;
+
+  /// Only these sessions' messages; every session's when empty.
+  final List<SessionRef> sessions;
+
+  /// Only this chat's messages: the search in a thread. With `sessions`
+  /// set, its session must be one of them, or nothing is found.
+  final ChatRef? chat;
+
+  /// Only messages from this sender: a person's WhatsApp id, or the
+  /// number the app shows for them without a name (`+digits` is a phone
+  /// number; bare digits are tried as a phone number and as a `@lid`, as
+  /// the app shows an unnamed `@lid`), or words that start the words of
+  /// their name as the app shows it (the account's own name finds its own
+  /// messages).
+  /// Each person is found by all their ids, `@lid` and `@c.us`. Blank is
+  /// no filter, and white space around it doesn't count.
+  final String? sender;
+
+  /// Only messages sent at or after this time.
+  final PlatformInt64? fromTs;
+
+  /// Only messages sent at or before this time.
+  final PlatformInt64? toTs;
+
+  /// [`SearchPageDto::next`] of the page before, for the same query;
+  /// none for the first page. A cursor of another query is
+  /// `InvalidInput`.
+  final Cursor? cursor;
+
+  /// How many hits, at most 500. 0 counts as 1.
+  final int limit;
+
+  const SearchQueryDto({
+    required this.text,
+    required this.sessions,
+    this.chat,
+    this.sender,
+    this.fromTs,
+    this.toTs,
+    this.cursor,
+    required this.limit,
+  });
+
+  @override
+  int get hashCode =>
+      text.hashCode ^
+      sessions.hashCode ^
+      chat.hashCode ^
+      sender.hashCode ^
+      fromTs.hashCode ^
+      toTs.hashCode ^
+      cursor.hashCode ^
+      limit.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SearchQueryDto &&
+          runtimeType == other.runtimeType &&
+          text == other.text &&
+          sessions == other.sessions &&
+          chat == other.chat &&
+          sender == other.sender &&
+          fromTs == other.fromTs &&
+          toTs == other.toTs &&
+          cursor == other.cursor &&
+          limit == other.limit;
+}
+
 /// A server.
 class ServerDto {
   /// The local id. It is never used again for another server.
@@ -2224,6 +2416,31 @@ class SettingDto {
           runtimeType == other.runtimeType &&
           name == other.name &&
           valueJson == other.valueJson;
+}
+
+/// Part of a message's text, as the sender wrote it, with the words that
+/// matched.
+class SnippetDto {
+  /// About 12 words around the first match, `…` where the text was cut,
+  /// each run of white space one space. Its direction is its first
+  /// strong character's.
+  final String text;
+
+  /// The matched words in `text`, in order, apart from each other.
+  final List<HighlightDto> highlights;
+
+  const SnippetDto({required this.text, required this.highlights});
+
+  @override
+  int get hashCode => text.hashCode ^ highlights.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SnippetDto &&
+          runtimeType == other.runtimeType &&
+          text == other.text &&
+          highlights == other.highlights;
 }
 
 /// One change of a session's status.

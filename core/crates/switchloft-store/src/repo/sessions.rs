@@ -6,7 +6,7 @@ use std::fmt;
 use rusqlite::{OptionalExtension, Row};
 use waha_types::{ChatId, ServerId, SessionKey, SessionStatus};
 
-use crate::repo::corrupt;
+use crate::repo::{SessionScope, corrupt};
 use crate::{ReadConn, StoreError, WriteConn};
 
 /// The columns every session query reads, in [`RawSession::from_row`]'s
@@ -367,6 +367,51 @@ pub fn list_by_server(conn: &ReadConn<'_>, server: ServerId) -> Result<Vec<Sessi
         .query_map([server.to_string()], RawSession::from_row)?
         .collect::<Result<Vec<_>, _>>()?;
     raw.into_iter().map(RawSession::decode).collect()
+}
+
+/// The sessions whose account has a name, of the sessions `?1` (a JSON
+/// array of pairs; every one when NULL), with the name.
+const NAMED_ACCOUNTS: &str = "SELECT server_id, name, me_pushname FROM sessions \
+     WHERE me_pushname IS NOT NULL AND me_pushname <> '' \
+     AND (?1 IS NULL OR (server_id, name) IN \
+     (SELECT s.value ->> 0, s.value ->> 1 FROM json_each(?1) AS s))";
+
+/// The accounts with a name, in `scope`: each session and its account's
+/// name, in no order. For a search by sender, which finds the account's
+/// own messages by its name (spec M3-21, review H1). A row whose key
+/// doesn't decode is left out. The name is kept on the session's row, so
+/// [`SessionScope::All`] sees only sessions that still have one: a removed
+/// session's own messages are not found by the account's name.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn named_accounts(
+    conn: &ReadConn<'_>,
+    scope: SessionScope<'_>,
+) -> Result<Vec<(SessionKey, String)>, StoreError> {
+    let pairs = scope.pairs();
+    let rows = conn
+        .inner
+        .prepare_cached(NAMED_ACCOUNTS)?
+        .query_map([pairs], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(server, name, pushname)| {
+            let key = SessionKey {
+                server: server.parse().ok()?,
+                name,
+            };
+            Some((key, pushname))
+        })
+        .collect())
 }
 
 /// The keys of the server's sessions, by name.
@@ -926,5 +971,43 @@ mod tests {
             assert!(!is_deleted(&r, key).expect("reads"), "{}", key.name);
         }
         assert_eq!(forget_deleted_marks(&w).expect("forgets"), 0);
+    }
+
+    /// Spec M3-21, review H1: the accounts with a name, of the sessions
+    /// asked for: every session's with a row for [`SessionScope::All`],
+    /// none for no sessions. The name is kept on the session's row, so a
+    /// session whose row is deleted has no named account.
+    #[test]
+    fn named_accounts_are_the_sessions_whose_account_has_a_name() {
+        let dir = TempDir::new("sessions-named-accounts");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let write = WriteConn::new(&conn);
+        let named = support::session_key(support::server_id(1), "named");
+        let session = Session {
+            me_pushname: Some("Sam".to_owned()),
+            ..support::session(named.clone())
+        };
+        upsert(&write, &session).expect("stores");
+        let read = ReadConn::new(&conn);
+        assert_eq!(
+            named_accounts(&read, SessionScope::All).expect("reads"),
+            [(named.clone(), "Sam".to_owned())]
+        );
+        let others = [key];
+        assert_eq!(
+            named_accounts(&read, SessionScope::Sessions(&others)).expect("reads"),
+            []
+        );
+        assert_eq!(
+            named_accounts(&read, SessionScope::Sessions(&[])).expect("reads"),
+            []
+        );
+        assert!(delete(&write, &named).expect("deletes"));
+        assert_eq!(
+            named_accounts(&read, SessionScope::All).expect("reads"),
+            [],
+            "a removed session's account has no name"
+        );
     }
 }

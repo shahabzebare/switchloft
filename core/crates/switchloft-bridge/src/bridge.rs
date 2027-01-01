@@ -18,9 +18,9 @@ use crate::convert;
 use crate::dto::{
     AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, ChatRowDto, ClearResultDto,
     Cursor, Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessageDto,
-    MessagePage, MsgRef, ServerDto, ServerPatchInput, SessionActionDto, SessionDetailDto,
-    SessionDto, SessionFilter, SessionRef, SettingDto, StorageUsageDto, UiEvent, UiEventBatch,
-    UnreadSummaryDto,
+    MessagePage, MsgRef, SearchPageDto, SearchQueryDto, ServerDto, ServerPatchInput,
+    SessionActionDto, SessionDetailDto, SessionDto, SessionFilter, SessionRef, SettingDto,
+    StorageUsageDto, UiEvent, UiEventBatch, UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -313,6 +313,12 @@ impl Core {
         let chat = convert::chat_ref(chat)?;
         let found = self.app.message_at_or_after(chat, ts).await?;
         Ok(found.map(convert::msg_ref))
+    }
+
+    pub(crate) async fn search(&self, query: SearchQueryDto) -> Result<SearchPageDto, BridgeError> {
+        let (query, scope) = convert::search_query(query)?;
+        let page = self.app.search(query).await?;
+        Ok(convert::search_page(page, &scope))
     }
 
     pub(crate) async fn mark_read(&self, chat: ChatRef) -> Result<(), BridgeError> {

@@ -2741,6 +2741,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "waha-api",
  "waha-mock",
  "waha-types",
@@ -2773,6 +2774,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tracing",
  "unicode-normalization",
  "waha-types",
 ]

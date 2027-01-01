@@ -65,6 +65,7 @@ use crate::caps::{Action, Capability, Caps, ServerFacts, SessionFacts};
 use crate::events::{Changes, ChatRef};
 use crate::media::MediaLookup;
 use crate::normalize::without_device;
+use crate::search::{self, SearchPage, SearchQuery};
 use crate::sleep::{Clock, unix_ms};
 use crate::sync::SyncError;
 use crate::sync::engine::SyncEngine;
@@ -636,6 +637,16 @@ impl Inbox {
             })
         });
         Ok(page.await?)
+    }
+
+    /// One page of search results (spec M3-21): see [`crate::search`]. One
+    /// read, on the store's read pool (R8).
+    pub(crate) async fn search(&self, query: SearchQuery) -> Result<SearchPage, StoreError> {
+        let media = self.media.clone();
+        self.changes
+            .store
+            .read(move |conn| search::page(conn, &media, &query))
+            .await
     }
 
     /// The rows of `chats` that [`Self::inbox`] lists for `query`, on any of
@@ -1227,7 +1238,7 @@ impl Inbox {
 /// What a page shows besides its rows, looked up once per read: each
 /// session's account and color, each server's engine, and each person's
 /// name.
-struct Names<'r, 'c> {
+pub(crate) struct Names<'r, 'c> {
     conn: &'r ReadConn<'c>,
     /// What a message's media state is read from.
     media: &'r MediaLookup,
@@ -1250,7 +1261,7 @@ struct Account {
 }
 
 impl<'r, 'c> Names<'r, 'c> {
-    fn new(conn: &'r ReadConn<'c>, media: &'r MediaLookup) -> Self {
+    pub(crate) fn new(conn: &'r ReadConn<'c>, media: &'r MediaLookup) -> Self {
         Self {
             conn,
             media,
@@ -1289,8 +1300,13 @@ impl<'r, 'c> Names<'r, 'c> {
         Ok(self.accounts.get(session).and_then(Option::as_ref))
     }
 
+    /// The session's color, when the session is stored and has one.
+    pub(crate) fn session_color(&mut self, session: &SessionKey) -> Result<Option<u8>, StoreError> {
+        Ok(self.account(session)?.and_then(|account| account.color))
+    }
+
     /// The session's account as a person, when it is known.
-    fn me(&mut self, session: &SessionKey) -> Result<Option<Person>, StoreError> {
+    pub(crate) fn me(&mut self, session: &SessionKey) -> Result<Option<Person>, StoreError> {
         Ok(self
             .account(session)?
             .and_then(|account| account.me.clone()))
@@ -1298,7 +1314,11 @@ impl<'r, 'c> Names<'r, 'c> {
 
     /// The person `id`, by the id the store keeps them under, with their
     /// name: the account's own, or the name of their direct chat.
-    fn person(&mut self, session: &SessionKey, id: &ChatId) -> Result<Person, StoreError> {
+    pub(crate) fn person(
+        &mut self,
+        session: &SessionKey,
+        id: &ChatId,
+    ) -> Result<Person, StoreError> {
         let id = aliases::canonical(self.conn, session, id)?;
         let me = self
             .account(session)?

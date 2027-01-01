@@ -91,6 +91,13 @@ impl<'c> ReadConn<'c> {
     pub(crate) fn with_search(inner: &'c Connection, search: NormalizeOptions) -> Self {
         Self { inner, search }
     }
+
+    /// The store's search normalization options: the ones the index was
+    /// built with, which [`search`](crate::search::search) normalizes
+    /// queries with (spec M3-21, D2: a hit's highlights use them too).
+    pub fn search_options(&self) -> NormalizeOptions {
+        self.search
+    }
 }
 
 /// The writer's connection, inside the batch's transaction: what

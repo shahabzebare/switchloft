@@ -20,6 +20,8 @@
 //! and hands the UI its local files (Plan §4.6), and [`storage`] says how
 //! much disk that and the database use (Plan §5.3). [`avatars`] fetches the
 //! profile pictures the UI shows into the same cache (Plan §4.9).
+//! [`search`] finds stored messages, with snippets of what the sender wrote
+//! (Plan §4.10).
 
 pub mod app;
 pub mod avatars;
@@ -28,6 +30,7 @@ pub mod events;
 pub mod inbox;
 pub mod media;
 pub mod normalize;
+pub mod search;
 pub mod servers;
 pub mod sessions;
 pub mod sleep;

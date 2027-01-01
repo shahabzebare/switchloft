@@ -1679,3 +1679,239 @@ fn a_message_from_dart_is_the_cores_or_invalid_input() {
         assert!(!error.message.contains("15550001111"), "{error:?}");
     }
 }
+
+// ---- Search (spec M3-21) -------------------------------------------------------
+
+fn search_dto(text: &str) -> SearchQueryDto {
+    SearchQueryDto {
+        text: text.to_owned(),
+        sessions: vec![SessionRef {
+            server_id: SERVER.to_owned(),
+            name: "default".to_owned(),
+        }],
+        chat: None,
+        sender: None,
+        from_ts: None,
+        to_ts: None,
+        cursor: None,
+        limit: 20,
+    }
+}
+
+fn hit(ts: i64) -> search::SearchHit {
+    search::SearchHit {
+        msg: MessageRef {
+            session: key(),
+            id: MessageId::parse("false_15550001111@c.us_ABC").expect("an id"),
+        },
+        chat: thread(),
+        chat_name: "Layla".to_owned(),
+        session_name: "default".to_owned(),
+        session_color: Some(2),
+        sender_name: Some("Layla".to_owned()),
+        ts,
+        snippet: search::Snippet {
+            text: "…see you at the café…".to_owned(),
+            highlights: vec![search::Highlight { start: 17, end: 21 }],
+        },
+    }
+}
+
+/// R1, R4: a page's hits go to Dart field by field, with their message,
+/// chat, names, color and snippet; its cursor names the query.
+#[test]
+fn a_search_page_goes_to_dart_field_by_field() {
+    let (query, scope) = search_query(search_dto("café")).expect("a query");
+    assert_eq!(query.sessions, [key()]);
+    let at = MessageCursor {
+        ts: 7,
+        ord: -1,
+        pk: MessagePk::new(42),
+    };
+    let page = search_page(
+        search::SearchPage {
+            items: vec![hit(7)],
+            next: Some(at),
+            total: Some(1_000),
+        },
+        &scope,
+    );
+    assert_eq!(
+        serde_json::to_value(&page.items).expect("plain data"),
+        json!([{
+            "msg": {
+                "server_id": SERVER,
+                "session": "default",
+                "msg_id": "false_15550001111@c.us_ABC",
+            },
+            "chat": {
+                "server_id": SERVER,
+                "session": "default",
+                "chat_id": thread().chat_id.to_string(),
+            },
+            "chat_name": "Layla",
+            "session_name": "default",
+            "session_color": 2,
+            "sender_name": "Layla",
+            "ts": 7,
+            "snippet": {
+                "text": "…see you at the café…",
+                "highlights": [{ "start": 17, "end": 21 }],
+            },
+        }])
+    );
+    assert_eq!(page.total, Some(1_000));
+    let next = page.next.expect("a cursor");
+    let again = SearchQueryDto {
+        cursor: Some(next),
+        ..search_dto("café")
+    };
+    assert_eq!(
+        search_query(again).expect("the same query").0.cursor,
+        Some(at)
+    );
+}
+
+/// D3: a search cursor is for its query only. With another text, sessions,
+/// chat, sender or dates it is `InvalidInput`, and so is a thread's cursor
+/// or text that isn't one; the same query with another limit takes it, and
+/// so does a sender of only white space, which is no sender (review 2, L6),
+/// or the same sender with white space around it.
+#[test]
+fn a_search_cursor_of_another_query_is_invalid_input() {
+    let (_, scope) = search_query(search_dto("hello")).expect("a query");
+    let at = MessageCursor {
+        ts: 1_767_139_200,
+        ord: 0,
+        pk: MessagePk::new(9),
+    };
+    let cursor = search_cursor_dto(at, &scope);
+    let with = |dto: SearchQueryDto| SearchQueryDto {
+        cursor: Some(cursor.clone()),
+        ..dto
+    };
+    assert_eq!(
+        search_query(with(SearchQueryDto {
+            limit: 5,
+            ..search_dto("hello")
+        }))
+        .map(|(query, _)| query.cursor),
+        Ok(Some(at))
+    );
+    for blank in ["", "  "] {
+        let same = search_query(with(SearchQueryDto {
+            sender: Some(blank.to_owned()),
+            ..search_dto("hello")
+        }));
+        assert_eq!(
+            same.map(|(query, _)| (query.cursor, query.sender)),
+            Ok((Some(at), None)),
+            "{blank:?} is no sender"
+        );
+    }
+    let (_, layla) = search_query(SearchQueryDto {
+        sender: Some("layla".to_owned()),
+        ..search_dto("hello")
+    })
+    .expect("a query");
+    let padded = SearchQueryDto {
+        sender: Some(" layla ".to_owned()),
+        cursor: Some(search_cursor_dto(at, &layla)),
+        ..search_dto("hello")
+    };
+    assert_eq!(
+        search_query(padded).map(|(query, _)| query.sender),
+        Ok(Some("layla".to_owned()))
+    );
+    let others = [
+        search_dto("hello world"),
+        search_dto("Hello"),
+        SearchQueryDto {
+            sessions: vec![],
+            ..search_dto("hello")
+        },
+        SearchQueryDto {
+            chat: Some(ChatRef {
+                server_id: SERVER.to_owned(),
+                session: "default".to_owned(),
+                chat_id: "15550001111@c.us".to_owned(),
+            }),
+            ..search_dto("hello")
+        },
+        SearchQueryDto {
+            sender: Some("layla".to_owned()),
+            ..search_dto("hello")
+        },
+        SearchQueryDto {
+            from_ts: Some(0),
+            ..search_dto("hello")
+        },
+        SearchQueryDto {
+            to_ts: Some(0),
+            ..search_dto("hello")
+        },
+    ];
+    for other in others {
+        let error = search_query(with(other)).expect_err("another query");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+    let thread_cursor = message_cursor_dto(at, &thread());
+    for bad in [
+        thread_cursor,
+        Cursor {
+            value: "garbage".to_owned(),
+        },
+        Cursor {
+            value: format!("s1:1:2:x:{scope}"),
+        },
+    ] {
+        let error = search_query(SearchQueryDto {
+            cursor: Some(bad),
+            ..search_dto("hello")
+        })
+        .expect_err("not a search cursor");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+}
+
+/// R1: a session or chat that isn't one is `InvalidInput`.
+#[test]
+fn a_search_with_a_bad_session_or_chat_is_invalid_input() {
+    let bad_session = SearchQueryDto {
+        sessions: vec![SessionRef {
+            server_id: "not a ulid".to_owned(),
+            name: "default".to_owned(),
+        }],
+        ..search_dto("hello")
+    };
+    let bad_chat = SearchQueryDto {
+        chat: Some(ChatRef {
+            server_id: SERVER.to_owned(),
+            session: "default".to_owned(),
+            chat_id: "not a chat".to_owned(),
+        }),
+        ..search_dto("hello")
+    };
+    for bad in [bad_session, bad_chat] {
+        let error = search_query(bad).expect_err("invalid");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+}
+
+proptest! {
+    /// D3: any text sent back as a search cursor is a cursor or
+    /// `InvalidInput`, never a panic.
+    #[test]
+    fn any_text_is_a_search_cursor_or_invalid_input(
+        text in "\\PC{0,40}|s1:-?[0-9]{0,3}:-?[0-9]{0,3}:[0-9]{0,3}:[0-9a-f]{0,16}\\PC{0,4}",
+        words in "\\PC{0,12}",
+    ) {
+        let query = SearchQueryDto {
+            cursor: Some(Cursor { value: text }),
+            ..search_dto(&words)
+        };
+        if let Err(error) = search_query(query) {
+            prop_assert_eq!(error.code, ErrorCode::InvalidInput);
+        }
+    }
+}

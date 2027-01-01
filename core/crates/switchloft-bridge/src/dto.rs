@@ -1244,6 +1244,105 @@ pub struct SystemDto {
     pub participants: Vec<PersonDto>,
 }
 
+// ---- Search (spec M3-21) -------------------------------------------------------
+
+/// What to search for, and where. Only what this computer stores is
+/// searched.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct SearchQueryDto {
+    /// The words to find: each finds the messages with a word that starts
+    /// with it in their text, whatever its case, accents, harakat and
+    /// Arabic letter forms. Senders' names aren't searched (#256). Text
+    /// without a word finds nothing. Status updates and channels are never
+    /// searched, as the inbox never lists them.
+    pub text: String,
+    /// Only these sessions' messages; every session's when empty.
+    pub sessions: Vec<SessionRef>,
+    /// Only this chat's messages: the search in a thread. With `sessions`
+    /// set, its session must be one of them, or nothing is found.
+    pub chat: Option<ChatRef>,
+    /// Only messages from this sender: a person's WhatsApp id, or the
+    /// number the app shows for them without a name (`+digits` is a phone
+    /// number; bare digits are tried as a phone number and as a `@lid`, as
+    /// the app shows an unnamed `@lid`), or words that start the words of
+    /// their name as the app shows it (the account's own name finds its own
+    /// messages).
+    /// Each person is found by all their ids, `@lid` and `@c.us`. Blank is
+    /// no filter, and white space around it doesn't count.
+    pub sender: Option<String>,
+    /// Only messages sent at or after this time.
+    pub from_ts: Option<i64>,
+    /// Only messages sent at or before this time.
+    pub to_ts: Option<i64>,
+    /// [`SearchPageDto::next`] of the page before, for the same query;
+    /// none for the first page. A cursor of another query is
+    /// `InvalidInput`.
+    pub cursor: Option<Cursor>,
+    /// How many hits, at most 500. 0 counts as 1.
+    pub limit: u32,
+}
+
+/// One page of hits, newest first.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct SearchPageDto {
+    /// The hits, newest first.
+    pub items: Vec<SearchHitDto>,
+    /// Where the next page starts: none when this is the last.
+    pub next: Option<Cursor>,
+    /// How many hits there are, counted up to 1,000: 1,000 means that many
+    /// or more. On the first page only.
+    pub total: Option<u32>,
+}
+
+/// A message that matched.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct SearchHitDto {
+    /// The message: jump to it with `messages_around`.
+    pub msg: MsgRef,
+    /// Its chat.
+    pub chat: ChatRef,
+    /// The chat's name, as [`ChatRowDto::display_name`].
+    pub chat_name: String,
+    /// The session's name.
+    pub session_name: String,
+    /// The session's color: an index into the six session colors.
+    pub session_color: Option<u8>,
+    /// Who sent it, as the thread names them: the account for its own.
+    pub sender_name: Option<String>,
+    /// When it was sent.
+    pub ts: i64,
+    /// Its text around the first match.
+    pub snippet: SnippetDto,
+}
+
+/// Part of a message's text, as the sender wrote it, with the words that
+/// matched.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct SnippetDto {
+    /// About 12 words around the first match, `…` where the text was cut,
+    /// each run of white space one space. Its direction is its first
+    /// strong character's.
+    pub text: String,
+    /// The matched words in `text`, in order, apart from each other.
+    pub highlights: Vec<HighlightDto>,
+}
+
+/// Where a matched word is in a [`SnippetDto`]: UTF-16 code units from the
+/// start of its text, as Dart's strings count them, `start` included and
+/// `end` not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct HighlightDto {
+    /// The first code unit.
+    pub start: u32,
+    /// Past the last code unit.
+    pub end: u32,
+}
+
 // ---- Settings -------------------------------------------------------------------------
 
 /// A setting of the user.

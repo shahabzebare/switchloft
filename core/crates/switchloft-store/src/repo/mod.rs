@@ -28,7 +28,7 @@ pub mod status_history;
 pub mod sync_state;
 pub mod uncounted;
 
-use waha_types::{Ack, Engine, Tier};
+use waha_types::{Ack, Engine, SessionKey, Tier};
 
 use crate::StoreError;
 
@@ -42,6 +42,34 @@ pub struct Page<T, C> {
     pub items: Vec<T>,
     /// The cursor for the next page: `Some` only when more rows exist.
     pub next: Option<C>,
+}
+
+/// Which sessions a read covers (spec M3-21, review 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionScope<'s> {
+    /// Every session the store has rows of, whether its `sessions` row is
+    /// still there or not (what is stored of a session outlives its row:
+    /// see [`accounts`]), without what is kept apart of an earlier account.
+    All,
+    /// These sessions only; none when empty.
+    Sessions(&'s [SessionKey]),
+}
+
+impl SessionScope<'_> {
+    /// The sessions as a JSON array of `[server, name]` pairs, for
+    /// `json_each`; `None` for [`SessionScope::All`].
+    pub(crate) fn pairs(self) -> Option<String> {
+        match self {
+            Self::All => None,
+            Self::Sessions(sessions) => {
+                let pairs: Vec<[String; 2]> = sessions
+                    .iter()
+                    .map(|key| [key.server.to_string(), key.name.clone()])
+                    .collect();
+                Some(serde_json::Value::from(pairs).to_string())
+            }
+        }
+    }
 }
 
 /// Which way a message page reads from its cursor.

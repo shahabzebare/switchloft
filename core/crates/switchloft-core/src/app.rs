@@ -44,6 +44,7 @@ use crate::media::{
     CACHE_MAX_BYTES, Media, MediaError, MediaFile, MediaLookup, MediaVariant, cache_max,
 };
 use crate::normalize::Normalizer;
+use crate::search::{SearchPage, SearchQuery};
 use crate::servers::{ServerOutput, Servers};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
@@ -669,6 +670,20 @@ impl App {
         ts: i64,
     ) -> Result<Option<MessageRef>, InboxError> {
         self.inbox.message_at_or_after(chat, ts).await
+    }
+
+    /// One page of the stored messages that `query` finds, newest first,
+    /// each with a snippet of its text and its matched words highlighted
+    /// (spec M3-21): see [`crate::search`]. The first page also counts them,
+    /// up to [`TOTAL_CAP`](crate::search::TOTAL_CAP). Read on the store's
+    /// read pool; nothing is asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read. No query text is an
+    /// error: FTS5's syntax in it is searched as text.
+    pub async fn search(&self, query: SearchQuery) -> Result<SearchPage, StoreError> {
+        self.inbox.search(query).await
     }
 
     /// Marks a chat read (spec M3-08, R8): its counts go to 0, and read

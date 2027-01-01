@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/theme.dart';
 import '../../../core/theme/tokens.dart';
-import 'chat_list_pane.dart';
+import 'search_panel.dart';
 import 'thread_area.dart';
 
 /// The Inbox screen (spec M3-09, R1; plan §5.3): the chat list of every
@@ -21,7 +21,10 @@ class _InboxPageState extends State<InboxPage> {
   bool _drawerOpen = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => SearchShortcuts(child: _panes(context));
+
+  /// The panes, the chat list's or the search panel first (spec M3-21).
+  Widget _panes(BuildContext context) {
     final colors = context.colors;
     final divider = BorderSide(color: colors.line);
     return Row(
@@ -32,7 +35,7 @@ class _InboxPageState extends State<InboxPage> {
           child: const SizedBox(
             key: ValueKey('chat-list-pane'),
             width: SwitchloftSizes.chatListPane,
-            child: ChatListPane(),
+            child: ChatListOrSearch(),
           ),
         ),
         Expanded(

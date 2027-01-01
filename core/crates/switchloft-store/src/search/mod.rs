@@ -12,7 +12,16 @@
 //!   the sender name that is indexed.
 //! - [`search`] pages through the messages that have a word starting with
 //!   each query word, newest first, with a marked snippet per hit. Revoked
-//!   messages are left out.
+//!   messages are left out. Its filters (spec M3-21, R1) are a server,
+//!   sessions, a chat, senders ([`SenderFilter`]: ids, the indexed sender
+//!   name, the account's own messages) and a time range; [`count`] counts
+//!   what it finds, up to a cap.
+//! - [`normalize_with_sources`] normalizes like [`normalize_for_search`],
+//!   and says where each normalized character came from; [`index_words`]
+//!   splits normalized text into the index's words, as SQLite's tokenizer
+//!   does, and [`term_words`] and [`find_term`] find a query's terms in
+//!   them: with them the search UI highlights a hit in the original text
+//!   (spec M3-21, R4).
 //!
 //! The index remembers what it was built with (the [`NORMALIZE_VERSION`],
 //! the options and the Unicode versions) in `settings` under
@@ -20,7 +29,7 @@
 //! [`Store::open`](crate::Store::open) rebuilds the index before it returns.
 //!
 //! Snippets show normalized text, not what the sender wrote; the search UI
-//! (#84) can highlight the original. A word with an attached clitic isn't
+//! (#84) highlights the original instead. A word with an attached clitic isn't
 //! found by its stem (`الكتاب` for `كتاب`): Plan §4.5 defers a trigram index.
 //!
 //! Arabic marks other than the harakat are kept (R1 names only U+064B to
@@ -36,19 +45,31 @@
 //! queries, hits and snippets are personal data. Never log them at `info`
 //! or above.
 
+#[cfg(any(test, feature = "test-util"))]
+pub mod corpus;
 mod index;
 mod normalize;
 mod query;
+mod words;
 
 #[cfg(test)]
 mod corpus_tests;
 
 pub(crate) use index::{IndexMarker, ensure_current, index_merged};
 pub use index::{index_body, index_message, remove_message};
-pub use normalize::{NORMALIZE_VERSION, NormalizeOptions, normalize_for_search};
-pub use query::{
-    MAX_QUERY_CHARS, MAX_QUERY_TERMS, SNIPPET_END, SNIPPET_START, SearchHit, SearchQuery, search,
+pub use normalize::{
+    NORMALIZE_VERSION, NormalizeOptions, Normalized, normalize_for_search, normalize_with_sources,
 };
+pub use query::{
+    MAX_QUERY_CHARS, MAX_QUERY_TERMS, SNIPPET_END, SNIPPET_START, SearchHit, SearchQuery,
+    SenderFilter, count, query_terms, search,
+};
+pub use words::{IndexWord, find_term, index_words, term_words};
+
+/// The tokenizer of `messages_fts` (migration 002, spec M1-11), which
+/// [`index_words`] asks: a test checks that the migration creates the
+/// index with it (spec M3-21, review 2 L1).
+pub(crate) const TOKENIZER: &str = "unicode61 remove_diacritics 2";
 
 /// The `settings` key that records what the search index was built with.
 pub const NORMALIZE_SETTINGS_KEY: &str = "search.normalize";
