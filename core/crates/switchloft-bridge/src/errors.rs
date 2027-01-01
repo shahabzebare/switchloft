@@ -200,7 +200,7 @@ impl From<MediaError> for BridgeError {
             MediaError::NoMedia | MediaError::NoVariant => ErrorCode::InvalidInput,
             MediaError::Unavailable(_) => ErrorCode::Unsupported,
             MediaError::NotConnected => ErrorCode::Unreachable,
-            MediaError::Failed | MediaError::BadLink => ErrorCode::Server,
+            MediaError::Failed | MediaError::BadLink | MediaError::NotAPicture => ErrorCode::Server,
             MediaError::Api(source) => match source {
                 ApiError::Network {
                     kind: NetworkKind::Tls,

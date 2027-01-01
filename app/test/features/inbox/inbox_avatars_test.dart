@@ -163,6 +163,19 @@ void main() {
     expect(core.ensureAvatarsCalls.single, _shown(tester));
   });
 
+  testWidgets('a list that goes away shows nothing any more (PR #251 '
+      'review)', (tester) async {
+    final core = FakeCoreApi(chats: _chats(50));
+    await _pump(tester, core);
+    expect(core.ensureAvatarsCalls.single, isNotEmpty);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+
+    expect(core.ensureAvatarsCalls, hasLength(2));
+    expect(core.ensureAvatarsCalls.last, isEmpty);
+  });
+
   testWidgets('R4: a row with a picture shows it', (tester) async {
     final chats = [
       fakeChat(pk: 1, displayName: 'Lina Haddad', avatarPath: '/tmp/a.jpg'),

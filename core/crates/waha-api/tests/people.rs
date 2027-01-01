@@ -319,3 +319,47 @@ async fn contact_picture_decodes_a_null_url() {
         })
     );
 }
+
+/// Spec M3-17, R7 (PR #251 review): `refresh=true` makes WAHA ask WhatsApp,
+/// which can answer `rate-overlimit`: a picture asked for with it is sent
+/// once, never retried. One without it is a `GET` like any other, and is.
+#[tokio::test]
+async fn a_picture_refresh_is_sent_once_and_a_fetch_is_retried() {
+    use std::num::NonZeroU32;
+    use std::time::Duration;
+
+    use waha_api::{ClientConfig, RateLimit, RetryPolicy, Url, WahaClient};
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer};
+
+    let mock = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&mock)
+        .await;
+    let mut config = ClientConfig::new(Url::parse(&mock.uri()).expect("the mock's URL parses"));
+    let lots = NonZeroU32::new(10_000).expect("non-zero");
+    config.session_rate = RateLimit::new(lots, lots);
+    config.retry = RetryPolicy {
+        max_retries: 1,
+        min_delay: Duration::ZERO,
+    };
+    let client = WahaClient::new(config).expect("client builds");
+    let sent = || async {
+        mock.received_requests()
+            .await
+            .expect("request recording is on")
+            .len()
+    };
+    let (person, group) = (chat("123@c.us"), chat("123@g.us"));
+
+    for refresh in [true, false] {
+        let before = sent().await;
+        let chat_picture = client.chat_picture("default", &person, refresh).await;
+        let group_picture = client.group_picture("default", &group, refresh).await;
+        let contact_picture = client.contact_picture("default", &person, refresh).await;
+        assert!(chat_picture.is_err() && group_picture.is_err() && contact_picture.is_err());
+        let each = if refresh { 1 } else { 2 };
+        assert_eq!(sent().await - before, 3 * each, "refresh={refresh}");
+    }
+}

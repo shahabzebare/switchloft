@@ -186,6 +186,10 @@ pub enum MediaError {
     /// The server isn't connected.
     #[error("the server isn't connected")]
     NotConnected,
+    /// A picture's link answered a file that isn't a picture, as an HTML
+    /// page (spec M3-17).
+    #[error("the file isn't a picture")]
+    NotAPicture,
     /// The server couldn't download the media: its payload has
     /// `media.error`, or asking for the message again brought no link.
     #[error("the server couldn't download the media")]
@@ -1342,8 +1346,9 @@ impl Inner {
     /// Puts a picture in the cache under its hash and stores its row, the
     /// most recently used, holding the file's lock (spec M3-17, R4). No
     /// message links it, and the UI hears nothing here: the avatar's owner
-    /// does. A new file whose row couldn't be stored is deleted again. Then
-    /// the cache evicts to its limit.
+    /// does. A new file whose row couldn't be stored, or that isn't a
+    /// picture ([`MediaError::NotAPicture`]), is deleted again. Then the
+    /// cache evicts to its limit.
     async fn store_picture(&self, fetched: Fetched) -> Result<String, MediaError> {
         let Fetched {
             sealed,
@@ -1359,7 +1364,14 @@ impl Inner {
             let (width, height) =
                 match tokio::task::spawn_blocking(move || thumbs::dimensions(&path)).await {
                     Ok(Ok((width, height))) => (Some(width), Some(height)),
-                    _ => (None, None),
+                    // Not the avatar: the caller tries the next link (PR #251
+                    // review).
+                    _ => {
+                        if stored.new {
+                            let _ = tokio::fs::remove_file(&stored.path).await;
+                        }
+                        return Err(MediaError::NotAPicture);
+                    }
                 };
             let now = self.now();
             let row = MediaRow {

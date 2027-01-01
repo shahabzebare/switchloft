@@ -43,7 +43,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 use switchloft_store::StoreError;
 use switchloft_store::repo::media as media_repo;
-use switchloft_store::repo::{aliases, avatars as stored, chats};
+use switchloft_store::repo::{aliases, avatars as stored, chats, sessions};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tracing::Instrument;
@@ -210,9 +210,12 @@ struct State {
     next: u64,
     /// Each session's [`AVATARS_PER_SESSION`] turns.
     sessions: HashMap<SessionKey, Arc<Semaphore>>,
-    /// When the user last refreshed each chat's picture (R7), by the chat
-    /// the store files it under.
+    /// When a refresh last asked WAHA for each chat's picture (R7), by the
+    /// chat the store files it under.
     refreshed: HashMap<ChatRef, SystemTime>,
+    /// The chats whose refresh waits for its turns: another refresh of one
+    /// is a cooldown too.
+    refreshing: HashSet<ChatRef>,
     /// The chats whose fetches failed in a row (review M4).
     failed: HashMap<ChatRef, Failures>,
 }
@@ -303,6 +306,11 @@ impl Avatars {
             let now = self.inner.clock.now();
             {
                 let mut state = lock(&self.inner.state);
+                if state.refreshing.contains(&filed) {
+                    return Err(AvatarError::Cooldown {
+                        retry_after: REFRESH_COOLDOWN,
+                    });
+                }
                 let since = |at: &SystemTime| {
                     now.duration_since(*at)
                         .ok()
@@ -315,8 +323,14 @@ impl Avatars {
                 }
                 // Only the chats whose cooldown runs are kept.
                 state.refreshed.retain(|_, at| since(at).is_some());
-                state.refreshed.insert(filed, now);
+                state.refreshing.insert(filed.clone());
             }
+            // Its cooldown starts when it asks WAHA (PR #251 review); until
+            // then, and also when it stops before, only this reservation.
+            let _reserved = Reserved {
+                state: &self.inner.state,
+                chat: filed,
+            };
             let _turn = self.inner.session_turn(&chat.session).await;
             self.inner.fetch(&chat, None).await?;
             lock(&self.inner.state).failed.remove(&chat);
@@ -341,6 +355,13 @@ impl Avatars {
             held.extend(self.inner.session_turn(session).await);
         }
         held
+    }
+
+    /// Whether a refresh of `chat`, as the store files it, holds its
+    /// reservation.
+    #[cfg(test)]
+    pub(crate) fn is_refreshing(&self, chat: &ChatRef) -> bool {
+        lock(&self.inner.state).refreshing.contains(chat)
     }
 
     /// How many fetches wait for one of their server's download turns.
@@ -371,7 +392,10 @@ fn overview_picture(raw_json: Option<&str>) -> Option<String> {
 /// Whether a download from a link failed because of the link: it expired,
 /// isn't one, or is forbidden now. The endpoint may have a new one.
 fn link_failed(error: &MediaError) -> bool {
-    matches!(error, MediaError::Api(_) | MediaError::BadLink)
+    matches!(
+        error,
+        MediaError::Api(_) | MediaError::BadLink | MediaError::NotAPicture
+    )
 }
 
 /// Whether a server answered the fetch with a failure, which the chat waits
@@ -382,7 +406,12 @@ fn link_failed(error: &MediaError) -> bool {
 fn server_failed(error: &AvatarError) -> bool {
     match error {
         AvatarError::Media(MediaError::Api(error)) => error.status().is_some(),
-        AvatarError::Media(MediaError::BadLink | MediaError::TooLarge | MediaError::Failed) => true,
+        AvatarError::Media(
+            MediaError::BadLink
+            | MediaError::TooLarge
+            | MediaError::Failed
+            | MediaError::NotAPicture,
+        ) => true,
         _ => false,
     }
 }
@@ -410,6 +439,19 @@ impl Drop for Busy<'_> {
         if state.busy.get(&self.chat) == Some(&self.number) {
             state.busy.remove(&self.chat);
         }
+    }
+}
+
+/// Holds a chat's refresh reservation until the refresh ends, also when it
+/// is cancelled.
+struct Reserved<'a> {
+    state: &'a Mutex<State>,
+    chat: ChatRef,
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        lock(self.state).refreshing.remove(&self.chat);
     }
 }
 
@@ -598,6 +640,14 @@ impl Inner {
             None => self.server_turn(chat).await?,
         };
         let (name, id) = (&chat.session.name, &known.id);
+        if refresh {
+            // The cooldown starts now, as WAHA is asked (R7).
+            let filed = ChatRef {
+                session: chat.session.clone(),
+                chat_id: known.id.clone(),
+            };
+            lock(&self.state).refreshed.insert(filed, self.clock.now());
+        }
         let link = match known.whose {
             Whose::Chat => client.chat_picture(name, id, refresh).await?.url,
             Whose::Group => client.group_picture(name, id, refresh).await?.url,
@@ -651,6 +701,9 @@ impl Inner {
                         }
                         stored.is_some()
                     }
+                    // A session deleted meanwhile keeps no contact: this
+                    // would add it again (PR #251 review).
+                    Whose::Contact if sessions::is_deleted(conn, &session)? => false,
                     Whose::Contact => {
                         stored::set_contact(conn, &session, &id, hash.as_deref(), now)?;
                         true

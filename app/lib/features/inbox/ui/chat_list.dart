@@ -35,8 +35,22 @@ class _ChatListState extends ConsumerState<ChatList> {
   final ScrollController _scroll = ScrollController();
   bool _loadScheduled = false;
 
+  /// Asks for the avatars of the rows that show: read here, as `ref` can't
+  /// be used in [dispose].
+  late final InboxRepository _avatars = ref.read(inboxRepositoryProvider);
+
+  @override
+  void initState() {
+    super.initState();
+    // Read now, for [dispose].
+    _avatars;
+  }
+
   @override
   void dispose() {
+    // The list shows nothing any more: the core drops the avatars it still
+    // waits to fetch for it (PR #251 review).
+    _askForAvatars(const []);
     _focus.dispose();
     _scroll.dispose();
     super.dispose();
@@ -190,9 +204,13 @@ class _ChatListState extends ConsumerState<ChatList> {
       ))
         entry.chat,
     ];
+    _askForAvatars(chats);
+  }
+
+  /// Tells the core which chats' avatars the list shows now.
+  void _askForAvatars(List<ChatRef> chats) {
     unawaited(
-      ref
-          .read(inboxRepositoryProvider)
+      _avatars
           .ensureAvatars(chats)
           .catchError(
             // Its type only: the text could say anything. The next stop asks

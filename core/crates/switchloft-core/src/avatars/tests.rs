@@ -859,3 +859,99 @@ async fn an_avatar_deleted_behind_the_caches_back_is_fetched_again() {
     );
     assert!(Path::new(&path).exists(), "it came back");
 }
+
+/// PR #251 review (Copilot): the cooldown runs from when WAHA was asked,
+/// not from when the refresh was called: one that waited for its turn
+/// doesn't let the next one ask again sooner. While it waits, another
+/// refresh of the chat is a cooldown too.
+#[tokio::test]
+async fn the_cooldown_runs_from_when_the_refresh_asked() {
+    let h = Harness::start().await;
+    let english = h.chat(ENGLISH_CHAT);
+    let held = h.app.avatars().hold_turns(&h.session).await;
+    let waiting = {
+        let app = &h.app;
+        let english = english.clone();
+        async move { app.refresh_avatar(english).await }
+    };
+    let during = async {
+        while !h.app.avatars().is_refreshing(&english) {
+            tokio::task::yield_now().await;
+        }
+        assert!(matches!(
+            h.app.refresh_avatar(english.clone()).await,
+            Err(AvatarError::Cooldown { .. })
+        ));
+        h.clock.move_by(Duration::from_secs(9 * 60));
+        drop(held);
+    };
+    let (first, ()) = within("the refresh", async { tokio::join!(waiting, during) }).await;
+    first.expect("refreshes");
+    assert_eq!(h.picture_asks(ENGLISH_CHAT), ["true"]);
+
+    h.clock.move_by(Duration::from_secs(2 * 60));
+    match h.app.refresh_avatar(english.clone()).await {
+        Err(AvatarError::Cooldown { retry_after }) => {
+            assert_eq!(retry_after, Duration::from_secs(8 * 60));
+        }
+        other => panic!("not a cooldown: {other:?}"),
+    }
+    assert_eq!(h.picture_asks(ENGLISH_CHAT), ["true"], "nothing asked");
+}
+
+/// PR #251 review (Copilot): a contact's avatar that comes after its session
+/// was deleted isn't stored: the contact isn't added again.
+#[tokio::test]
+async fn a_deleted_sessions_contact_isnt_added_again() {
+    use switchloft_store::repo::sessions;
+
+    let mut h = Harness::start().await;
+    let member = h.chat("15550009999@c.us");
+    let session = h.session.clone();
+    h.app
+        .store()
+        .write(move |conn| sessions::mark_deleted(conn, &session, 1))
+        .await
+        .expect("marks the session deleted");
+
+    h.app.ensure_avatars(vec![member.clone()]);
+
+    assert_eq!(
+        h.ended(std::slice::from_ref(&member)).await,
+        [Outcome::Failed]
+    );
+    let (session, id) = (member.session.clone(), member.chat_id.clone());
+    let contact = h
+        .app
+        .store()
+        .read(move |conn| stored::contact(conn, &session, &id))
+        .await
+        .expect("reads");
+    assert_eq!(contact, None);
+}
+
+/// PR #251 review (Copilot): an overview link that answers something that
+/// isn't a picture, as an HTML page, isn't the avatar: the endpoint's is.
+#[tokio::test]
+async fn a_link_that_isnt_a_picture_falls_back_to_the_endpoint() {
+    let mut h = Harness::start().await;
+    let english = h.chat(ENGLISH_CHAT);
+    let foreign = h.mock.start_foreign_origin().await.expect("starts");
+    let page = format!("{}/pictures/22222222222.html", foreign.base_url());
+    h.set_overview_picture(&english, &page).await;
+
+    h.app.ensure_avatars(vec![english.clone()]);
+
+    assert_eq!(
+        h.ended(std::slice::from_ref(&english)).await,
+        [Outcome::Picture]
+    );
+    assert_eq!(
+        h.picture_asks(ENGLISH_CHAT),
+        ["false"],
+        "the endpoint was asked"
+    );
+    let path = h.avatar_path(&english).await.expect("a file");
+    let bytes = std::fs::read(&path).expect("reads");
+    assert_eq!(bytes.get(..2), Some(&[0xFF, 0xD8][..]), "a JPEG");
+}

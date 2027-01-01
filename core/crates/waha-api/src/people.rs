@@ -5,6 +5,7 @@ use reqwest::Method;
 use serde_json::Value;
 use waha_types::{ChatId, GroupParticipant};
 
+use crate::client::ResponseRule;
 use crate::client::endpoint::{Call, Param, endpoints};
 use crate::models::people::{
     ContactPicture, ContactsSortBy, LidCount, LidPair, NumberStatus, Picture,
@@ -54,6 +55,17 @@ fn page(limit: u32, offset: u32) -> [Param; 2] {
 /// On NOWEB, contacts and LIDs need the session's store to be enabled. Every
 /// request that reaches WhatsApp marks the session online for 90 s by default,
 /// which silences the user's phone. Callers must not poll.
+/// A picture request with `refresh=true` makes WAHA ask WhatsApp, which
+/// can answer `rate-overlimit`: it is sent once and never retried (spec
+/// M3-17, R7). Without it, the `GET` is retried as usual.
+fn refreshing(call: Call<'_>, refresh: bool) -> Call<'_> {
+    if refresh {
+        call.rule(ResponseRule::Once)
+    } else {
+        call
+    }
+}
+
 impl WahaClient {
     /// Whether a phone number is on WhatsApp, and which chat id to message:
     /// `GET /api/contacts/check-exists`.
@@ -195,7 +207,8 @@ impl WahaClient {
     ///
     /// **`refresh = true` skips the server's 24 h cache and can trigger
     /// WhatsApp's `rate-overlimit`.** Pass it only when the user asks for a
-    /// new picture, never automatically.
+    /// new picture, never automatically. With it, the request is sent once
+    /// and never retried.
     ///
     /// # Errors
     ///
@@ -206,10 +219,13 @@ impl WahaClient {
         chat: &ChatId,
         refresh: bool,
     ) -> Result<Picture, ApiError> {
-        self.about(&CHAT_PICTURE, session, chat)
-            .query([("refresh", refresh.to_string())])
-            .send()
-            .await
+        refreshing(
+            self.about(&CHAT_PICTURE, session, chat)
+                .query([("refresh", refresh.to_string())]),
+            refresh,
+        )
+        .send()
+        .await
     }
 
     /// The picture of a contact: `GET /api/contacts/profile-picture`. `None`
@@ -217,7 +233,8 @@ impl WahaClient {
     ///
     /// **`refresh = true` skips the server's 24 h cache and can trigger
     /// WhatsApp's `rate-overlimit`.** Pass it only when the user asks for a
-    /// new picture, never automatically.
+    /// new picture, never automatically. With it, the request is sent once
+    /// and never retried.
     ///
     /// # Errors
     ///
@@ -233,17 +250,21 @@ impl WahaClient {
             ("session", session.to_owned()),
             ("refresh", refresh.to_string()),
         ];
-        self.call(&CONTACT_PICTURE, session_scope(session), &[])
-            .query(query)
-            .send()
-            .await
+        refreshing(
+            self.call(&CONTACT_PICTURE, session_scope(session), &[])
+                .query(query),
+            refresh,
+        )
+        .send()
+        .await
     }
 
     /// The picture of a group: `GET /api/{s}/groups/{id}/picture`.
     ///
     /// **`refresh = true` skips the server's 24 h cache and can trigger
     /// WhatsApp's `rate-overlimit`.** Pass it only when the user asks for a
-    /// new picture, never automatically.
+    /// new picture, never automatically. With it, the request is sent once
+    /// and never retried.
     ///
     /// # Errors
     ///
@@ -254,10 +275,13 @@ impl WahaClient {
         group: &ChatId,
         refresh: bool,
     ) -> Result<Picture, ApiError> {
-        self.about(&GROUP_PICTURE, session, group)
-            .query([("refresh", refresh.to_string())])
-            .send()
-            .await
+        refreshing(
+            self.about(&GROUP_PICTURE, session, group)
+                .query([("refresh", refresh.to_string())]),
+            refresh,
+        )
+        .send()
+        .await
     }
 
     /// A request about one chat, person or group of the session.
