@@ -40,13 +40,15 @@ use waha_ws::WsOutput;
 use crate::avatars::{AvatarError, Avatars};
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
 use crate::events::{Changes, ChatRef, SessionView, UiEvent, Watcher};
-use crate::inbox::{ChatPage, Direction, Inbox, InboxError, InboxQuery, MessagePage, MessageRef};
+use crate::inbox::{
+    ChatPage, Direction, Inbox, InboxError, InboxQuery, MessagePage, MessageRef, SEND_READ_RECEIPTS,
+};
 use crate::media::{
     CACHE_MAX_BYTES, Media, MediaError, MediaFile, MediaLookup, MediaVariant, cache_max,
 };
 use crate::normalize::Normalizer;
 use crate::presence::{PresencePolicy, Signals};
-use crate::read_receipts::Screen;
+use crate::read_receipts::{self, Screen};
 use crate::servers::{ServerOutput, Servers, Taps};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
@@ -286,15 +288,24 @@ impl App {
         // taps (spec M3-19).
         let signals = Signals::new();
         // Sync stops the work of each session the UI hears was removed (spec
-        // M3-06b, R4). It starts below, after the `Changes` that tell.
+        // M3-06b, R4), and the read receipts forget what they owe it (spec
+        // M3-18). Both start below, after the `Changes` that tell.
         let sync_slot = Arc::new(OnceLock::new());
+        let receipts_slot = Arc::new(OnceLock::new());
         // One order for the events of every writer (see `Changes`): ingest
         // and the resets, merges, and the sessions of every server. Each
-        // event goes to the presence policy, then to sync, before the UI.
+        // event goes to the presence policy, then to sync and the read
+        // receipts, before the UI.
         let changes = Changes::watched(
             store.clone(),
             sender,
-            both(signals.watcher(), forget_removed(Arc::clone(&sync_slot))),
+            both(
+                signals.watcher(),
+                both(
+                    forget_removed(Arc::clone(&sync_slot)),
+                    read_receipts::forget_removed(Arc::clone(&receipts_slot)),
+                ),
+            ),
         );
         let normalizer = Normalizer::with_changes(changes.clone());
         let taps: Taps = {
@@ -359,6 +370,7 @@ impl App {
         );
         // Set once: nothing else sets it.
         let _ = sync_slot.set(sync.downgrade());
+        let _ = receipts_slot.set(inbox.receipts_handle());
         tokio::spawn(sync.clone().listen(servers.resynced()).in_current_span());
         tokio::spawn(feed(outputs, ingest, sync.clone()).in_current_span());
         servers.load_caps().await;
@@ -487,9 +499,15 @@ impl App {
             return Err(SettingError::Reserved);
         }
         let limit = key == CACHE_MAX_BYTES;
+        // Read receipts held back for a chat out of view are forgotten when
+        // the user turns them off (spec M3-18).
+        let receipts_off = key == SEND_READ_RECEIPTS && value != Value::Bool(true);
         self.store
             .write(move |conn| settings::set(conn, &key, &value))
             .await?;
+        if receipts_off {
+            self.inbox.read_receipts_off();
+        }
         if limit && let Err(error) = self.media.trim().await {
             tracing::debug!(%error, "the media cache wasn't evicted to its new limit");
         }
@@ -760,10 +778,11 @@ impl App {
     }
 
     /// Says what the window shows now. A chat whose read receipts were held
-    /// back while it was out of view gets them once it shows (spec M3-18).
+    /// back while it was out of view gets them once it shows (spec M3-18):
+    /// the core watches this on its own runtime. It only sets a watch, so
+    /// it may be called from any thread.
     pub fn set_window(&self, state: WindowState) {
         self.window.send_replace(state);
-        self.inbox.view_changed();
     }
 
     /// What the window shows, now and after each change.
@@ -773,10 +792,11 @@ impl App {
 
     /// Says that the window got (`true`) or lost the keyboard focus, for the
     /// presence policy (spec M3-19, R1) and the read receipts (spec M3-18: a
-    /// read that waited goes only for a chat in view).
+    /// read that waited goes only for a chat in view). It only sets a watch,
+    /// so it may be called from any thread, as the bridge's synchronous call
+    /// does.
     pub fn set_window_focus(&self, focused: bool) {
         self.presence.focus(focused);
-        self.inbox.view_changed();
     }
 
     /// Says that the user typed, clicked or scrolled in the window, for the

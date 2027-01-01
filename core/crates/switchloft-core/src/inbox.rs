@@ -65,7 +65,7 @@ use crate::caps::{Caps, ServerFacts};
 use crate::events::{Changes, ChatRef};
 use crate::media::MediaLookup;
 use crate::normalize::without_device;
-use crate::read_receipts::{ReadError, ReadReceipts, Screen};
+use crate::read_receipts::{ReadError, ReadReceipts, Screen, WeakReadReceipts};
 use crate::sleep::{Clock, unix_ms};
 use crate::sync::SyncError;
 use crate::sync::engine::SyncEngine;
@@ -881,9 +881,15 @@ impl Inbox {
         Ok(self.receipts.mark_on_phone(chat).await?)
     }
 
-    /// The window changed: see [`ReadReceipts::view_changed`].
-    pub(crate) fn view_changed(&self) {
-        self.receipts.view_changed();
+    /// The user's read receipts setting went off: see
+    /// [`ReadReceipts::setting_off`].
+    pub(crate) fn read_receipts_off(&self) {
+        self.receipts.setting_off();
+    }
+
+    /// For what must not keep the read receipts alive.
+    pub(crate) fn receipts_handle(&self) -> WeakReadReceipts {
+        self.receipts.downgrade()
     }
 
     /// What WAHA hears when a chat is marked read.

@@ -14,13 +14,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 
 use serde_json::{Value, json};
+use switchloft_store::repo::messages::MessagePk;
 use switchloft_store::repo::{aliases, chats, messages, servers, sessions, sync_state};
 use tokio::sync::mpsc;
-use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, LID_CHAT, ME, SESSION, STOPPED_SESSION};
+use waha_mock::seed::{
+    ARABIC_CHAT, ENGLISH_CHAT, LID_CHAT, ME, SESSION, STOPPED_SESSION, UNKNOWN_LID,
+};
 use waha_mock::{DEFAULT_API_KEY, Fault, MockConfig, MockHandle, MockServer};
 use waha_types::{Engine, MessageId, ServerId, SessionKey};
 
 use super::*;
+use std::sync::OnceLock;
+
 use crate::app::{App, Keys, WindowState};
 use crate::caps::Reason;
 use crate::events::UiEvent;
@@ -294,6 +299,46 @@ impl Harness {
         until("the reads are done", || self.app.receipts().is_idle()).await;
     }
 
+    /// Waits until the mock got `count` reads: the watch for owed reads
+    /// hears of the window on its own.
+    async fn until_reads(&self, count: usize) {
+        until("the reads", || reads(&self.mock).len() >= count).await;
+        self.settle().await;
+    }
+
+    /// Waits until nothing is owed and the watch for owed reads ended.
+    async fn until_nothing_owed(&self) {
+        let receipts = self.app.receipts();
+        until("nothing owed", || {
+            receipts.owed() == 0 && !receipts.is_watching()
+        })
+        .await;
+        self.settle().await;
+    }
+
+    /// Shows `chat`, marks it, a message comes, and it is marked again: the
+    /// second read waits for the gap's end.
+    async fn read_then_wait(&self, chat: &ChatRef) {
+        self.show(Some(chat), true);
+        self.mark_read(chat).await;
+        self.message_comes(100).await;
+        self.mark_read(chat).await;
+    }
+
+    /// [`Harness::read_then_wait`] for the English chat, then another chat
+    /// shows, and the gap ends: the read that waited is owed.
+    async fn owe_english(&self) {
+        self.read_then_wait(&self.english()).await;
+        self.show(Some(&self.chat(SESSION, ARABIC_CHAT)), true);
+        self.advance(GAP).await;
+        assert_eq!(
+            reads(&self.mock).len(),
+            1,
+            "the read that waited was dropped"
+        );
+        assert_eq!(self.app.receipts().owed(), 1);
+    }
+
     /// Files `alias` under `chat` in the session's alias table.
     async fn alias(&self, alias: &str, chat: &str) {
         let key = self.key(SESSION);
@@ -346,17 +391,23 @@ impl Harness {
     /// A message from the other person in the English chat, as the socket
     /// brings it, and once the core stored it ([`step_until`]).
     async fn message_comes(&self, n: u32) {
+        self.message_in(ENGLISH_CHAT, n).await;
+    }
+
+    /// A message from the other person in the chat `chat`, as the socket
+    /// brings it, and once the core stored it ([`step_until`]).
+    async fn message_in(&self, chat: &str, n: u32) {
         let bare = format!("3EB0READ{n:04}");
         let payload = json!({
-            "id": format!("false_{ENGLISH_CHAT}_{bare}"),
+            "id": format!("false_{chat}_{bare}"),
             "timestamp": self.mock.now_ms() / 1000 + i64::from(n),
-            "from": ENGLISH_CHAT, "fromMe": false, "to": ME,
+            "from": chat, "fromMe": false, "to": ME,
             "body": format!("message {n}"), "hasMedia": false, "_data": {},
         });
         self.mock
             .emit(SESSION, "message.any", payload)
             .expect("emits");
-        let id = MessageId::parse(&format!("false_{ENGLISH_CHAT}_{bare}")).expect("an id");
+        let id = MessageId::parse(&format!("false_{chat}_{bare}")).expect("an id");
         let key = self.key(SESSION);
         step_until("the message is stored", MESSAGE_BUDGET, async || {
             let (key, id) = (key.clone(), id.clone());
@@ -390,25 +441,72 @@ async fn a_chat_is_read_at_most_once_in_five_seconds_the_last_ask_at_the_gaps_en
     let (english, other) = (chat(ENGLISH_CHAT), chat("33333333333@c.us"));
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
+    let m = |pk: i64| Some(MessagePk::new(pk));
     let mut turns = Turns::default();
 
-    assert_eq!(turns.ask(&english, at(0)), Asked::Now);
-    assert_eq!(turns.ask(&english, at(1_000)), Asked::At(at(5_000)));
-    assert_eq!(turns.ask(&english, at(4_900)), Asked::Joined);
-    assert_eq!(turns.ask(&other, at(4_900)), Asked::Now, "its own turns");
-    turns.went(&english, at(5_000));
-    assert_eq!(turns.ask(&english, at(9_999)), Asked::At(at(10_000)));
-    turns.went(&english, at(10_000));
-    assert_eq!(turns.ask(&english, at(15_000)), Asked::Now, "a gap later");
+    assert_eq!(turns.ask(&english, at(0), m(1)), Asked::Now);
+    assert_eq!(turns.ask(&english, at(1_000), m(2)), Asked::At(at(5_000)));
+    assert_eq!(turns.ask(&english, at(4_900), m(3)), Asked::Joined);
+    assert_eq!(
+        turns.ask(&other, at(4_900), m(9)),
+        Asked::Now,
+        "its own turns"
+    );
+    turns.went(&english, at(5_000), m(3));
+    assert_eq!(turns.ask(&english, at(9_999), m(4)), Asked::At(at(10_000)));
+    turns.went(&english, at(10_000), m(4));
+    assert_eq!(
+        turns.ask(&english, at(15_000), m(4)),
+        Asked::Now,
+        "a gap later"
+    );
     assert_eq!(
         turns.chats.len(),
         1,
         "a chat read a gap ago is forgotten: {:?}",
         turns.chats
     );
-    assert_eq!(turns.ask(&english, at(16_000)), Asked::At(at(20_000)));
+    assert_eq!(turns.ask(&english, at(16_000), m(5)), Asked::At(at(20_000)));
     turns.dropped(&english);
-    assert_eq!(turns.ask(&english, at(20_000)), Asked::Now, "none went");
+    assert_eq!(
+        turns.ask(&english, at(20_000), m(5)),
+        Asked::Now,
+        "none went"
+    );
+}
+
+/// R3 (review 4): a read asked in the gap after one went, while the chat's
+/// last stored message is still the one that read saw, asks nothing: that
+/// read covered it, on its way or done. With a newer message, or when the
+/// last message isn't known, the gap's rules hold.
+#[test]
+fn a_read_asked_with_nothing_new_since_the_last_one_went_is_covered() {
+    let english = ChatRef {
+        session: SessionKey {
+            server: ServerId::new(),
+            name: SESSION.to_owned(),
+        },
+        chat_id: ChatId::parse(ENGLISH_CHAT).expect("a chat id"),
+    };
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let m = |pk: i64| Some(MessagePk::new(pk));
+    let mut turns = Turns::default();
+
+    assert_eq!(turns.ask(&english, at(0), m(7)), Asked::Now);
+    assert_eq!(turns.ask(&english, at(100), m(7)), Asked::Covered);
+    assert_eq!(turns.ask(&english, at(4_000), m(7)), Asked::Covered);
+    assert_eq!(turns.ask(&english, at(4_100), None), Asked::At(at(5_000)));
+
+    let mut turns = Turns::default();
+    assert_eq!(turns.ask(&english, at(0), None), Asked::Now);
+    assert_eq!(turns.ask(&english, at(100), None), Asked::At(at(5_000)));
+
+    let mut turns = Turns::default();
+    assert_eq!(turns.ask(&english, at(0), m(7)), Asked::Now);
+    assert_eq!(turns.ask(&english, at(100), m(8)), Asked::At(at(5_000)));
+    turns.went(&english, at(5_000), m(8));
+    assert_eq!(turns.ask(&english, at(5_100), m(8)), Asked::Covered);
 }
 
 // ---- AC2 (R2, R3) ---------------------------------------------------------------
@@ -463,6 +561,8 @@ async fn a_waiting_read_goes_only_if_the_setting_is_still_on() {
     let english = h.english();
     h.show(Some(&english), true);
     h.mark_read(&english).await;
+    // A new message, so the second mark isn't covered by the first read.
+    h.message_comes(100).await;
     h.mark_read(&english).await;
     assert_eq!(reads(&h.mock).len(), 1);
     h.set(SEND_READ_RECEIPTS, json!(false)).await;
@@ -479,6 +579,8 @@ async fn a_waiting_read_is_dropped_when_the_session_stops_meanwhile() {
     let english = h.english();
     h.show(Some(&english), true);
     h.mark_read(&english).await;
+    // A new message, so the second mark isn't covered by the first read.
+    h.message_comes(100).await;
     h.mark_read(&english).await;
     h.set_status(SESSION, SessionStatus::Stopped).await;
     h.advance(GAP).await;
@@ -507,6 +609,8 @@ async fn a_waiting_read_is_dropped_when(leave: Leave) {
     let english = h.english();
     h.show(Some(&english), true);
     h.mark_read(&english).await;
+    // A new message, so the second mark isn't covered by the first read.
+    h.message_comes(100).await;
     h.mark_read(&english).await;
     match leave {
         Leave::AnotherChat => h.show(Some(&h.chat(SESSION, ARABIC_CHAT)), true),
@@ -547,6 +651,8 @@ async fn a_dropped_read_goes_once_the_chat_is_back_in_view(leave: Leave) {
     let english = h.english();
     h.show(Some(&english), true);
     h.mark_read(&english).await;
+    // A new message, so the second mark isn't covered by the first read.
+    h.message_comes(100).await;
     h.mark_read(&english).await;
     match leave {
         Leave::AnotherChat => h.show(Some(&h.chat(SESSION, ARABIC_CHAT)), true),
@@ -561,15 +667,15 @@ async fn a_dropped_read_goes_once_the_chat_is_back_in_view(leave: Leave) {
         Leave::AnotherChat | Leave::Hidden => h.show(Some(&english), true),
         Leave::Blurred => h.app.set_window_focus(true),
     }
-    h.settle().await;
+    h.until_reads(2).await;
     let path = read_path(SESSION);
     assert_eq!(
         reads(&h.mock),
         [(path.clone(), Some(201)), (path, Some(201))],
         "{leave:?}: back in view"
     );
+    h.until_nothing_owed().await;
     h.show(Some(&h.chat(SESSION, ARABIC_CHAT)), true);
-    h.settle().await;
     h.show(Some(&english), true);
     h.settle().await;
     h.advance(GAP).await;
@@ -591,23 +697,149 @@ async fn a_read_dropped_for_a_blurred_window_goes_once_it_has_the_focus_again() 
     a_dropped_read_goes_once_the_chat_is_back_in_view(Leave::Blurred).await;
 }
 
-/// R1, R7: an owed read still goes only with the setting on: turned off
-/// meanwhile, nothing goes when the chat is back in view.
+/// R1, review 4 (L4): owed reads are forgotten when the user turns read
+/// receipts off; back in view, nothing goes, also once they are on again.
 #[tokio::test(start_paused = true)]
-async fn an_owed_read_goes_only_with_the_setting_on() {
+async fn turning_read_receipts_off_forgets_the_owed_reads() {
     let h = Harness::new().await;
+    h.owe_english().await;
+    h.set(SEND_READ_RECEIPTS, json!(false)).await;
+    assert_eq!(h.app.receipts().owed(), 0);
+    h.set(SEND_READ_RECEIPTS, json!(true)).await;
+    h.show(Some(&h.english()), true);
+    h.until_nothing_owed().await;
+    assert_eq!(reads(&h.mock).len(), 1);
+    assert_eq!(seens(&h.mock), []);
+}
+
+/// Review 4 (L4): the owed reads of a session the UI hears was removed are
+/// forgotten; another session's stay.
+#[tokio::test(start_paused = true)]
+async fn a_removed_sessions_owed_reads_are_forgotten() {
+    let h = Harness::new().await;
+    h.owe_english().await;
+    let slot = Arc::new(OnceLock::new());
+    let _ = slot.set(h.app.receipts().downgrade());
+    let watcher = forget_removed(slot);
+    watcher(&UiEvent::SessionRemoved {
+        session: h.key(STOPPED_SESSION),
+    });
+    assert_eq!(h.app.receipts().owed(), 1, "another session's");
+    watcher(&UiEvent::SessionRemoved {
+        session: h.key(SESSION),
+    });
+    assert_eq!(h.app.receipts().owed(), 0);
+}
+
+/// Review 4 (critical): the bridge tells the window's focus synchronously,
+/// on the Dart thread, outside the core's runtime. Told there, nothing
+/// panics, and the owed read goes: the core's own task watches the window.
+#[tokio::test(start_paused = true)]
+async fn a_focus_told_off_the_runtime_sends_the_owed_read_without_a_panic() {
+    let h = Harness::new().await;
+    let off_the_runtime = |focused: bool| {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| h.app.set_window_focus(focused))
+                .join()
+                .expect("no panic off the runtime");
+        });
+    };
+    h.read_then_wait(&h.english()).await;
+    off_the_runtime(false);
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 1, "dropped while blurred");
+    off_the_runtime(true);
+    h.until_reads(2).await;
+    let shown = WindowState {
+        visible: true,
+        focused_chat: Some(h.english()),
+    };
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| h.app.set_window(shown))
+            .join()
+            .expect("no panic off the runtime");
+    });
+}
+
+/// Review 4 (medium): coming back to a chat whose read is owed, after new
+/// messages came, the owed read and the app's mark make one read, not a
+/// second 5 s later: the app's mark finds nothing new since the owed read.
+#[tokio::test(start_paused = true)]
+async fn coming_back_to_a_chat_with_new_messages_makes_one_read() {
+    let h = Harness::new().await;
+    h.owe_english().await;
+    h.message_comes(101).await;
     let english = h.english();
     h.show(Some(&english), true);
     h.mark_read(&english).await;
-    h.mark_read(&english).await;
-    h.show(None, true);
-    h.settle().await;
+    h.until_reads(2).await;
     h.advance(GAP).await;
-    h.set(SEND_READ_RECEIPTS, json!(false)).await;
+    assert_eq!(reads(&h.mock).len(), 2);
+    assert_eq!(h.unread(&english).await, Some(0));
+}
+
+/// Review 4 (L3): an owed read is kept under the chat's id as the store
+/// keeps it when the read is dropped, so an alias learned during the gap
+/// doesn't strand it.
+#[tokio::test(start_paused = true)]
+async fn an_owed_read_survives_an_alias_learned_in_the_gap() {
+    let h = Harness::new().await;
+    // A LID the mock can't pair: the core files it under itself.
+    let lid = h.chat(SESSION, UNKNOWN_LID);
+    h.show(Some(&lid), true);
+    h.message_in(UNKNOWN_LID, 99).await;
+    h.mark_read(&lid).await;
+    h.message_in(UNKNOWN_LID, 100).await;
+    h.mark_read(&lid).await;
+    h.alias(UNKNOWN_LID, ENGLISH_CHAT).await;
+    h.show(Some(&h.chat(SESSION, ARABIC_CHAT)), true);
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 1, "dropped");
+    h.show(Some(&h.english()), true);
+    h.until_reads(2).await;
+    assert_eq!(reads(&h.mock)[1].0, read_path(SESSION), "the phone chat");
+}
+
+/// Review 4 (reviewer L1 of review 3): the chat comes back in view while
+/// its read that waited looks at the store, after it found it out of view
+/// and before it is owed. Nothing else changes the window after that, and
+/// the read still goes.
+#[tokio::test(start_paused = true)]
+async fn a_chat_back_in_view_while_its_dropped_read_looked_gets_it() {
+    let h = Harness::new().await;
+    let english = h.english();
+    h.read_then_wait(&english).await;
+    h.show(Some(&h.chat(SESSION, ARABIC_CHAT)), true);
+    let (reached, release) = h.app.receipts().hold();
+    tokio::time::advance(GAP).await;
+    spin("the read looked", reached).await.expect("held");
     h.show(Some(&english), true);
-    h.settle().await;
-    assert_eq!(reads(&h.mock).len(), 1);
-    assert_eq!(seens(&h.mock), []);
+    release.notify_one();
+    h.until_reads(2).await;
+    h.until_nothing_owed().await;
+}
+
+/// Review 4 (L7): a read that woke before the app went, and looks at the
+/// store while it goes, sends nothing after it, and starts nothing.
+#[tokio::test(start_paused = true)]
+async fn nothing_goes_after_the_app_is_gone() {
+    let h = Harness::new().await;
+    h.read_then_wait(&h.english()).await;
+    let counts = h.app.receipts().counts();
+    let (reached, release) = h.app.receipts().hold();
+    tokio::time::advance(GAP).await;
+    spin("the read looked", reached).await.expect("held");
+    let (sent, _) = counts();
+    let Harness {
+        app, mock, _dir, ..
+    } = h;
+    drop(app);
+    release.notify_one();
+    until("the read ended", || counts().1 == 0).await;
+    assert_eq!(counts().0, sent, "nothing sent after the app went");
+    assert_eq!(reads(&mock).len(), 1);
 }
 
 /// R3: a person's `@lid` chat and phone chat are one chat once the alias is
@@ -619,6 +851,7 @@ async fn a_persons_lid_and_phone_chats_share_one_turn() {
     let (english, lid) = (h.english(), h.chat(SESSION, LID_CHAT));
     h.show(Some(&lid), true);
     h.mark_read(&english).await;
+    h.message_comes(100).await;
     h.mark_read(&lid).await;
     assert_eq!(
         reads(&h.mock).len(),
