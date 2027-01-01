@@ -14,11 +14,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 
 use serde_json::{Value, json};
-use switchloft_store::repo::{aliases, chats, messages, sessions, sync_state};
+use switchloft_store::repo::{aliases, chats, messages, servers, sessions, sync_state};
 use tokio::sync::mpsc;
 use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, LID_CHAT, ME, SESSION, STOPPED_SESSION};
 use waha_mock::{DEFAULT_API_KEY, Fault, MockConfig, MockHandle, MockServer};
-use waha_types::{MessageId, ServerId, SessionKey};
+use waha_types::{Engine, MessageId, ServerId, SessionKey};
 
 use super::*;
 use crate::app::{App, Keys, WindowState};
@@ -79,6 +79,38 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     spin(what, async {
         while !done() {
             tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+/// The most virtual time [`Harness::new`] may move the clock for the first
+/// sync.
+const FIRST_SYNC_BUDGET: Duration = Duration::from_secs(1);
+
+/// The most virtual time [`Harness::message_comes`] may move the clock for
+/// one message.
+const MESSAGE_BUDGET: Duration = Duration::from_millis(250);
+
+/// [`spin`] until `done` holds, moving the paused clock 1 ms after every 32
+/// turns of the runtime while it doesn't: ingest gathers what comes for
+/// 16 ms before it stores it. How far the clock moves depends on how fast
+/// the computer is, so more than `budget` fails at once: the clock must
+/// never get near the socket's heartbeat (10 s and 20 s), the REST timeout
+/// (30 s) or the presence policy's minute.
+async fn step_until(what: &str, budget: Duration, mut done: impl AsyncFnMut() -> bool) {
+    let started = Instant::now();
+    spin(what, async {
+        while !done().await {
+            for _ in 0..32 {
+                tokio::task::yield_now().await;
+            }
+            let stepped = Instant::now() - started;
+            assert!(
+                stepped < budget,
+                "{what}: the clock moved {stepped:?}, more than {budget:?}"
+            );
+            tokio::time::advance(Duration::from_millis(1)).await;
         }
     })
     .await;
@@ -162,28 +194,18 @@ impl Harness {
             _dir: dir,
         };
         // The first sync is over: its row is there, so messages from the
-        // socket count (spec M3-07b), and it stored the English chat. Ingest
-        // gathers what comes for 16 ms before it stores it, so the clock
-        // moves on meanwhile, 1 ms at a time.
+        // socket count (spec M3-07b), and it stored the English chat.
         let english = harness.english();
         let key = harness.key(SESSION);
-        spin("the first sync", async {
-            loop {
-                let key = key.clone();
-                let synced = harness
-                    .app
-                    .store()
-                    .read(move |conn| sync_state::get(conn, &key))
-                    .await
-                    .expect("reads");
-                if synced.is_some() && harness.unread(&english).await.is_some() {
-                    return;
-                }
-                for _ in 0..32 {
-                    tokio::task::yield_now().await;
-                }
-                tokio::time::advance(Duration::from_millis(1)).await;
-            }
+        step_until("the first sync", FIRST_SYNC_BUDGET, async || {
+            let key = key.clone();
+            let synced = harness
+                .app
+                .store()
+                .read(move |conn| sync_state::get(conn, &key))
+                .await
+                .expect("reads");
+            synced.is_some() && harness.unread(&english).await.is_some()
         })
         .await;
         harness
@@ -249,6 +271,29 @@ impl Harness {
         spin("the status", stored).await.expect("stored");
     }
 
+    /// Sets what the store says of the server's engine, and of the
+    /// session's config.
+    async fn set_facts(&self, engine: Engine, config_json: Option<String>) {
+        let key = self.key(SESSION);
+        let stored = self.app.store().write(move |conn| {
+            let mut server = servers::get(conn, key.server)?.expect("stored");
+            server.engine = engine;
+            servers::update(conn, &server)?;
+            let mut row = sessions::get(conn, &key)?.expect("stored");
+            row.config_json = config_json;
+            sessions::upsert(conn, &row)
+        });
+        spin("the facts", stored).await.expect("stored");
+    }
+
+    /// Lets what the last change of the window set off finish.
+    async fn settle(&self) {
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        until("the reads are done", || self.app.receipts().is_idle()).await;
+    }
+
     /// Files `alias` under `chat` in the session's alias table.
     async fn alias(&self, alias: &str, chat: &str) {
         let key = self.key(SESSION);
@@ -299,9 +344,7 @@ impl Harness {
     }
 
     /// A message from the other person in the English chat, as the socket
-    /// brings it, and once the core stored it. Ingest gathers what comes for
-    /// 16 ms before it stores it, so the clock moves on meanwhile, 1 ms at a
-    /// time.
+    /// brings it, and once the core stored it ([`step_until`]).
     async fn message_comes(&self, n: u32) {
         let bare = format!("3EB0READ{n:04}");
         let payload = json!({
@@ -315,23 +358,15 @@ impl Harness {
             .expect("emits");
         let id = MessageId::parse(&format!("false_{ENGLISH_CHAT}_{bare}")).expect("an id");
         let key = self.key(SESSION);
-        spin("the message is stored", async {
-            loop {
-                let (key, id) = (key.clone(), id.clone());
-                let stored = self
-                    .app
-                    .store()
-                    .read(move |conn| messages::get(conn, &key, &id))
-                    .await
-                    .expect("reads");
-                if stored.is_some() {
-                    return;
-                }
-                for _ in 0..32 {
-                    tokio::task::yield_now().await;
-                }
-                tokio::time::advance(Duration::from_millis(1)).await;
-            }
+        step_until("the message is stored", MESSAGE_BUDGET, async || {
+            let (key, id) = (key.clone(), id.clone());
+            let stored = self
+                .app
+                .store()
+                .read(move |conn| messages::get(conn, &key, &id))
+                .await
+                .expect("reads");
+            stored.is_some()
         })
         .await;
     }
@@ -465,8 +500,8 @@ enum Leave {
 /// R2, R3: a read that waits for its turn goes only if the chat still shows
 /// in a visible window that has the focus when the turn comes: otherwise
 /// `messages/read` would mark read what came meanwhile, which the user
-/// never saw. Once the chat is back in view, the app's next mark goes at
-/// once: the read that didn't go started no gap.
+/// never saw. What happens once the chat is back in view is
+/// [`a_dropped_read_goes_once_the_chat_is_back_in_view`]'s.
 async fn a_waiting_read_is_dropped_when(leave: Leave) {
     let h = Harness::new().await;
     let english = h.english();
@@ -485,12 +520,6 @@ async fn a_waiting_read_is_dropped_when(leave: Leave) {
     // M3-07, R2): in a blurred window the message doesn't count.
     let counted = u32::from(!matches!(leave, Leave::Blurred));
     assert_eq!(h.unread(&english).await, Some(counted), "{leave:?}");
-
-    h.show(Some(&english), true);
-    h.app.set_window_focus(true);
-    h.mark_read(&english).await;
-    assert_eq!(reads(&h.mock).len(), 2, "{leave:?}: back in view, at once");
-    assert_eq!(h.unread(&english).await, Some(0), "{leave:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -506,6 +535,79 @@ async fn a_waiting_read_is_dropped_when_the_window_is_hidden_meanwhile() {
 #[tokio::test(start_paused = true)]
 async fn a_waiting_read_is_dropped_when_the_window_is_blurred_meanwhile() {
     a_waiting_read_is_dropped_when(Leave::Blurred).await;
+}
+
+/// R2, R3: a read that waited and was dropped because its chat left the
+/// user's view is owed: it goes, once, as soon as the chat is back in view,
+/// with no new message and no new mark from the app. Only the core knows
+/// that it was dropped (lead decision, review 3). It goes at once: the read
+/// that didn't go started no gap.
+async fn a_dropped_read_goes_once_the_chat_is_back_in_view(leave: Leave) {
+    let h = Harness::new().await;
+    let english = h.english();
+    h.show(Some(&english), true);
+    h.mark_read(&english).await;
+    h.mark_read(&english).await;
+    match leave {
+        Leave::AnotherChat => h.show(Some(&h.chat(SESSION, ARABIC_CHAT)), true),
+        Leave::Hidden => h.show(Some(&english), false),
+        Leave::Blurred => h.app.set_window_focus(false),
+    }
+    h.settle().await;
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 1, "{leave:?}: dropped");
+
+    match leave {
+        Leave::AnotherChat | Leave::Hidden => h.show(Some(&english), true),
+        Leave::Blurred => h.app.set_window_focus(true),
+    }
+    h.settle().await;
+    let path = read_path(SESSION);
+    assert_eq!(
+        reads(&h.mock),
+        [(path.clone(), Some(201)), (path, Some(201))],
+        "{leave:?}: back in view"
+    );
+    h.show(Some(&h.chat(SESSION, ARABIC_CHAT)), true);
+    h.settle().await;
+    h.show(Some(&english), true);
+    h.settle().await;
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 2, "{leave:?}: once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_dropped_for_another_chat_goes_once_the_chat_shows_again() {
+    a_dropped_read_goes_once_the_chat_is_back_in_view(Leave::AnotherChat).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_dropped_for_a_hidden_window_goes_once_it_shows_again() {
+    a_dropped_read_goes_once_the_chat_is_back_in_view(Leave::Hidden).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_dropped_for_a_blurred_window_goes_once_it_has_the_focus_again() {
+    a_dropped_read_goes_once_the_chat_is_back_in_view(Leave::Blurred).await;
+}
+
+/// R1, R7: an owed read still goes only with the setting on: turned off
+/// meanwhile, nothing goes when the chat is back in view.
+#[tokio::test(start_paused = true)]
+async fn an_owed_read_goes_only_with_the_setting_on() {
+    let h = Harness::new().await;
+    let english = h.english();
+    h.show(Some(&english), true);
+    h.mark_read(&english).await;
+    h.mark_read(&english).await;
+    h.show(None, true);
+    h.settle().await;
+    h.advance(GAP).await;
+    h.set(SEND_READ_RECEIPTS, json!(false)).await;
+    h.show(Some(&english), true);
+    h.settle().await;
+    assert_eq!(reads(&h.mock).len(), 1);
+    assert_eq!(seens(&h.mock), []);
 }
 
 /// R3: a person's `@lid` chat and phone chat are one chat once the alias is
@@ -613,6 +715,42 @@ async fn after_a_404_for_messages_read_the_reads_go_to_send_seen() {
     h.mark_read(&english).await;
     assert_eq!(reads(&h.mock).len(), 1, "never again");
     assert_eq!(seens(&h.mock).len(), 2);
+}
+
+/// R5 (lead decision, 2027-01-01, review 3): a 404 teaches the registry
+/// only where the server's version isn't known. An unknown engine, or a
+/// NOWEB session whose config isn't stored, make `can` Unknown too, with
+/// the version known: there the 404 falls back for that read and teaches
+/// nothing (and a failure the session's config may explain must not be
+/// learned for the whole server: `Caps::learn`).
+async fn a_404_teaches_nothing_with(engine: Engine, config: Option<&str>) {
+    let h = Harness::new().await;
+    h.set_facts(engine, config.map(str::to_owned)).await;
+    assert_eq!(
+        h.can_read_messages().await,
+        Some(Capability::Unknown),
+        "{engine:?}"
+    );
+    h.mock
+        .fault(READ_ROUTE, Fault::status(404).method("POST"))
+        .expect("a fault");
+    h.mark_read(&h.english()).await;
+    assert_eq!(seens(&h.mock).len(), 1, "{engine:?}: it fell back");
+    assert_eq!(
+        h.can_read_messages().await,
+        Some(Capability::Unknown),
+        "{engine:?}: nothing learned"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_404_teaches_nothing_where_only_the_engine_is_unknown() {
+    a_404_teaches_nothing_with(Engine::Unknown, Some("{}")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_404_teaches_nothing_for_a_noweb_session_whose_config_isnt_stored() {
+    a_404_teaches_nothing_with(Engine::Noweb, None).await;
 }
 
 /// R5 (lead decision, 2027-01-01): on a server whose version is known to

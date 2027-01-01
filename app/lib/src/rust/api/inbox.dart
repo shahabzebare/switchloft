@@ -40,8 +40,9 @@ Future<List<ChatRowDto>> chatRows({
 /// working, the server sends read receipts too, at most once in 5 s per
 /// chat. Receipts held back for the 5 s go only if the chat still shows in
 /// a visible, focused window then, as `set_window_state` and
-/// `set_window_focus` last said. Receipts that fail are logged, and the
-/// next call tries again.
+/// `set_window_focus` last said; otherwise the core sends them itself once
+/// the chat shows again. Receipts that fail are logged, and the next call
+/// tries again.
 ///
 /// # Errors
 /// `InvalidInput` for a chat that isn't one, and `Store` when the database

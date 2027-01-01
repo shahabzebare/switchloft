@@ -73,9 +73,10 @@ pub(crate) const KEEP_PHONE_NOTIFICATIONS: &str = "privacy.keep_phone_notificati
 /// JSON bool, `false` when it was never stored (R4).
 pub(crate) const ONLINE_ON_FOCUS: &str = "privacy.online_on_focus";
 
-/// What the window has done, as the policy sees it.
+/// What the window has done, as the policy sees it. The read receipts read
+/// its focus too (spec M3-18): [`Window::is_focused`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Window {
+pub(crate) struct Window {
     /// Whether it has the keyboard focus.
     focused: bool,
     /// The last focus, or input while focused: what puts the app in use.
@@ -86,6 +87,11 @@ struct Window {
 }
 
 impl Window {
+    /// Whether the window has the keyboard focus, as the app last said.
+    pub(crate) fn is_focused(&self) -> bool {
+        self.focused
+    }
+
     /// A focused window, used at `now`: the app has just started. Until the
     /// app says otherwise, the minute counts from here.
     fn new(now: Instant) -> Self {
@@ -174,6 +180,12 @@ impl Signals {
             notify: Notify::new(),
             busy: AtomicUsize::new(0),
         })
+    }
+
+    /// The window, now and after each change: the one copy of its focus,
+    /// which the read receipts read too (spec M3-18).
+    pub(crate) fn window(&self) -> watch::Receiver<Window> {
+        self.window.subscribe()
     }
 
     /// A poisoned lock is recovered: nothing panics while it is held.

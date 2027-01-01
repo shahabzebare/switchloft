@@ -364,7 +364,7 @@ impl Harness {
         // A visible window without a thread, and with the focus.
         let screen = crate::read_receipts::Screen::new(
             watch::channel(crate::app::WindowState::default()).1,
-            watch::channel(true).1,
+            crate::presence::Signals::new().window(),
         );
         let inbox = Inbox::new(changes, sync.clone(), caps, remote, screen, clock, media);
         Self {

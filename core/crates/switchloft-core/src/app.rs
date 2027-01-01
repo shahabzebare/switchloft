@@ -206,9 +206,6 @@ pub struct App {
     servers: Servers,
     caps: Arc<Caps>,
     window: watch::Sender<WindowState>,
-    /// Whether the window has the keyboard focus, as the app last said:
-    /// for the read receipts (spec M3-18). The presence policy keeps its own.
-    focused: watch::Sender<bool>,
     presence: PresencePolicy,
     sync: SyncEngine,
     inbox: Inbox,
@@ -349,9 +346,8 @@ impl App {
             Arc::clone(&remote),
             Arc::new(SystemClock),
         );
-        // Focused until the app says otherwise, as the presence policy starts.
-        let focused = watch::Sender::new(true);
-        let screen = Screen::new(window.subscribe(), focused.subscribe());
+        // The focus is the presence policy's (spec M3-19, R1).
+        let screen = Screen::new(window.subscribe(), signals.window());
         let inbox = Inbox::new(
             changes.clone(),
             sync.clone(),
@@ -374,7 +370,6 @@ impl App {
             servers,
             caps,
             window,
-            focused,
             presence,
             sync,
             inbox,
@@ -764,9 +759,11 @@ impl App {
         self.avatars.refresh(chat).await
     }
 
-    /// Says what the window shows now.
+    /// Says what the window shows now. A chat whose read receipts were held
+    /// back while it was out of view gets them once it shows (spec M3-18).
     pub fn set_window(&self, state: WindowState) {
         self.window.send_replace(state);
+        self.inbox.view_changed();
     }
 
     /// What the window shows, now and after each change.
@@ -778,8 +775,8 @@ impl App {
     /// presence policy (spec M3-19, R1) and the read receipts (spec M3-18: a
     /// read that waited goes only for a chat in view).
     pub fn set_window_focus(&self, focused: bool) {
-        self.focused.send_replace(focused);
         self.presence.focus(focused);
+        self.inbox.view_changed();
     }
 
     /// Says that the user typed, clicked or scrolled in the window, for the

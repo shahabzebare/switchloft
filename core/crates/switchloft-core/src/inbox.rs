@@ -881,6 +881,11 @@ impl Inbox {
         Ok(self.receipts.mark_on_phone(chat).await?)
     }
 
+    /// The window changed: see [`ReadReceipts::view_changed`].
+    pub(crate) fn view_changed(&self) {
+        self.receipts.view_changed();
+    }
+
     /// What WAHA hears when a chat is marked read.
     #[cfg(test)]
     pub(crate) fn receipts(&self) -> &ReadReceipts {
