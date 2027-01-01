@@ -1829,13 +1829,20 @@ async fn the_report_has_dart_s_side_and_the_build_s() {
     }
 }
 
-/// R4: the git commit is a short hash, or `unknown` without git, as in a
-/// source tarball.
+/// R4, LOW-2: the git commit is a hash of 12 digits or more, `unknown`
+/// without git, as in a source tarball, or what `SWITCHLOFT_GIT_COMMIT`
+/// said when the build had it, as a Flatpak build does.
 #[test]
-fn the_git_commit_is_a_hash_or_unknown() {
+fn the_git_commit_is_a_hash_unknown_or_the_override() {
     let commit = crate::build_info::GIT_COMMIT;
-    let is_hash = (7..=40).contains(&commit.len()) && commit.chars().all(|c| c.is_ascii_hexdigit());
-    assert!(is_hash || commit == "unknown", "{commit}");
+    match std::env::var("SWITCHLOFT_GIT_COMMIT") {
+        Ok(given) if !given.trim().is_empty() => assert_eq!(commit, given.trim()),
+        _ => {
+            let is_hash =
+                (12..=40).contains(&commit.len()) && commit.chars().all(|c| c.is_ascii_hexdigit());
+            assert!(is_hash || commit == "unknown", "{commit}");
+        }
+    }
 }
 
 /// R4: flutter_rust_bridge's version is the one the bindings were made
