@@ -5,6 +5,7 @@
 //! Every function but `init` fails with `NotInitialized` before `init` has
 //! finished. `ui_events` says it in its stream.
 
+pub mod avatars;
 pub mod caps;
 pub mod inbox;
 pub mod lifecycle;

@@ -12,8 +12,9 @@
 //! presence policy keeps the user's phone notifying while the app isn't
 //! used (spec M3-19). The media service downloads what ingest stores into
 //! the cache, and hands out local files (spec M3-12); Settings › Storage
-//! counts and clears it (spec M3-13). It returns the one channel that says
-//! what changed ([`UiEvent`]).
+//! counts and clears it (spec M3-13). The avatars fetch the profile pictures
+//! the UI shows into the same cache (spec M3-17). It returns the one channel
+//! that says what changed ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
 //! gives one back. A session's stored config, which can hold a proxy password,
@@ -36,6 +37,7 @@ use tracing::Instrument;
 use waha_types::{MessageId, ServerId, SessionKey};
 use waha_ws::WsOutput;
 
+use crate::avatars::{AvatarError, Avatars};
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
 use crate::events::{Changes, ChatRef, SessionView, UiEvent, Watcher};
 use crate::inbox::{ChatPage, Direction, Inbox, InboxError, InboxQuery, MessagePage, MessageRef};
@@ -48,7 +50,7 @@ use crate::servers::{ServerOutput, Servers, Taps};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
 };
-use crate::sleep::SystemClock;
+use crate::sleep::{Clock, SystemClock};
 use crate::storage::{self, Cleared, StorageUsage};
 use crate::sync::engine::{LastEventTs, SyncEngine, forget_removed};
 use crate::sync::ingest::{Ingest, TxHook};
@@ -207,6 +209,7 @@ pub struct App {
     sync: SyncEngine,
     inbox: Inbox,
     media: Media,
+    avatars: Avatars,
 }
 
 impl Drop for App {
@@ -244,6 +247,32 @@ impl App {
         data_dir: &Path,
         cache_dir: &Path,
         keys: Keys,
+    ) -> Result<(Self, mpsc::Receiver<UiEvent>), StoreError> {
+        Self::start_inner(data_dir, cache_dir, keys, Arc::new(SystemClock)).await
+    }
+
+    /// [`App::start_with`], with the media service and the avatars reading
+    /// the time from `clock`, and REST clients that send as many requests as
+    /// they like.
+    #[cfg(test)]
+    pub(crate) async fn start_with_clock(
+        data_dir: &Path,
+        cache_dir: &Path,
+        keys: Keys,
+        clock: Arc<dyn Clock>,
+    ) -> Result<(Self, mpsc::Receiver<UiEvent>), StoreError> {
+        let started = Self::start_inner(data_dir, cache_dir, keys, clock).await?;
+        started.0.servers.unlimited_rest();
+        Ok(started)
+    }
+
+    /// See [`App::start_with`]. The media service and the avatars read the
+    /// time from `clock`.
+    async fn start_inner(
+        data_dir: &Path,
+        cache_dir: &Path,
+        keys: Keys,
+        clock: Arc<dyn Clock>,
     ) -> Result<(Self, mpsc::Receiver<UiEvent>), StoreError> {
         let store = Store::open(data_dir).await?;
         // A Delete's mark lasts until the app starts again (spec M2-03b, R1).
@@ -303,10 +332,11 @@ impl App {
             changes.clone(),
             servers.downgrade(),
             media_lookup.clone(),
-            Arc::new(SystemClock),
+            Arc::clone(&clock),
             ingest.subscribe(),
         )
         .await;
+        let avatars = Avatars::new(changes.clone(), media.pictures(), clock);
         let remote: Arc<dyn Remote> = Arc::new(ServersRemote::new(servers.downgrade()));
         let sync = SyncEngine::start(
             changes.clone(),
@@ -340,6 +370,7 @@ impl App {
             sync,
             inbox,
             media,
+            avatars,
         };
         Ok((app, events))
     }
@@ -688,6 +719,25 @@ impl App {
         self.media.ensure(msg, variant).await
     }
 
+    /// Fetches the avatars of `chats`, what a list shows now, in the
+    /// background (spec M3-17, R1 to R6): see [`crate::avatars`]. The UI
+    /// hears each one that changed as [`UiEvent::ChatsUpsert`].
+    pub fn ensure_avatars(&self, chats: Vec<ChatRef>) {
+        self.avatars.ensure(chats);
+    }
+
+    /// Asks WAHA for the chat's new picture, skipping its 24 h cache, and
+    /// stores it (spec M3-17, R7).
+    ///
+    /// # Errors
+    ///
+    /// [`AvatarError::Cooldown`] within 10 minutes of the chat's last
+    /// refresh, when nothing is asked; [`AvatarError::NoAvatar`] for a chat
+    /// that has none; or the fetch's own error.
+    pub async fn refresh_avatar(&self, chat: ChatRef) -> Result<(), AvatarError> {
+        self.avatars.refresh(chat).await
+    }
+
     /// Says what the window shows now.
     pub fn set_window(&self, state: WindowState) {
         self.window.send_replace(state);
@@ -727,6 +777,12 @@ impl App {
     #[cfg(test)]
     pub(crate) fn media(&self) -> &Media {
         &self.media
+    }
+
+    /// The avatars.
+    #[cfg(test)]
+    pub(crate) fn avatars(&self) -> &Avatars {
+        &self.avatars
     }
 
     /// The store.

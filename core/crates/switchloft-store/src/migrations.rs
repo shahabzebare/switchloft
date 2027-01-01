@@ -19,6 +19,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/011_message_order.sql")),
     M::up(include_str!("migrations/012_media_eviction.sql")),
     M::up(include_str!("migrations/013_messages_by_media.sql")),
+    M::up(include_str!("migrations/014_chat_avatar_fetched_at.sql")),
 ];
 
 /// The migration set.
@@ -26,7 +27,7 @@ pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRAT
 
 /// The schema version of every open store: `user_version` after every
 /// migration.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 #[cfg(test)]
 mod tests {
@@ -267,7 +268,8 @@ mod tests {
     /// (spec M1-15b), v6's status history (spec M2-03), v7's marks of
     /// deleted sessions (spec M2-03b) and v10's uncounted messages (spec
     /// M3-07b). v8, v9 and v11 add columns only (spec M3-06, M3-06b,
-    /// M3-06e), and v12 and v13 an index each (spec M3-12, M3-13).
+    /// M3-06e), v12 and v13 an index each (spec M3-12, M3-13), and v14 a
+    /// column (spec M3-17).
     #[test]
     fn empty_file_migrates_to_the_latest_version() {
         let dir = TempDir::new("empty-file");
@@ -279,7 +281,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 13);
+        assert_eq!(MIGRATION_LIST.len(), 14);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -1506,6 +1508,45 @@ mod tests {
         let dir = TempDir::new("snapshot-v13");
         let conn = migrated(&dir, 13);
         insta::assert_snapshot!("schema_v13", schema_text(&conn));
+    }
+
+    /// Spec M3-17, R3: schema v14 gives chats `avatar_fetched_at`, NULL for
+    /// the chats that were there, which have never fetched an avatar. Their
+    /// rows stay as they were.
+    #[test]
+    fn migration_14_gives_chats_when_their_avatar_was_fetched() {
+        let dir = TempDir::new("v14-chats");
+        let mut conn = migrated(&dir, 13);
+        insert_message(&conn, "A");
+        conn.execute(
+            "INSERT INTO chats (server_id, session, chat_id, kind, avatar_media) \
+             VALUES (?1, 'default', '1@c.us', 'contact', 'aa11')",
+            [support::server_id(1).to_string()],
+        )
+        .expect("inserts a chat");
+        MIGRATIONS.to_version(&mut conn, 14).expect("migrates");
+        assert!(columns(&conn, "chats").contains(&"avatar_fetched_at".to_owned()));
+        assert!(
+            table_sql(&conn, "chats").contains("avatar_fetched_at INTEGER"),
+            "{}",
+            table_sql(&conn, "chats")
+        );
+        let kept: (String, Option<i64>) = conn
+            .query_row(
+                "SELECT avatar_media, avatar_fetched_at FROM chats",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("reads");
+        assert_eq!(kept, ("aa11".to_owned(), None));
+    }
+
+    /// Schema v14 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v14_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v14");
+        let conn = migrated(&dir, 14);
+        insta::assert_snapshot!("schema_v14", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

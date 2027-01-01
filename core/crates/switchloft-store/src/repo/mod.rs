@@ -14,6 +14,7 @@
 
 pub mod accounts;
 pub mod aliases;
+pub mod avatars;
 pub mod chats;
 pub mod media;
 mod merge;

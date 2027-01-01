@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +9,8 @@ import '../../../core/bridge/core_api.dart';
 import '../../../core/l10n/l10n.dart';
 import '../../../core/theme/theme.dart';
 import '../../../core/theme/tokens.dart';
+import '../../../core/widgets/visible_rows.dart';
+import '../data/inbox_repository.dart';
 import '../state/inbox_controller.dart';
 import 'chat_row.dart';
 
@@ -31,8 +35,22 @@ class _ChatListState extends ConsumerState<ChatList> {
   final ScrollController _scroll = ScrollController();
   bool _loadScheduled = false;
 
+  /// Asks for the avatars of the rows that show: read here, as `ref` can't
+  /// be used in [dispose].
+  late final InboxRepository _avatars = ref.read(inboxRepositoryProvider);
+
+  @override
+  void initState() {
+    super.initState();
+    // Read now, for [dispose].
+    _avatars;
+  }
+
   @override
   void dispose() {
+    // The list shows nothing any more: the core drops the avatars it still
+    // waits to fetch for it (PR #251 review).
+    _askForAvatars(const []);
     _focus.dispose();
     _scroll.dispose();
     super.dispose();
@@ -144,28 +162,63 @@ class _ChatListState extends ConsumerState<ChatList> {
     };
     // A page that failed after the first: a row to try it again.
     final retryRow = failed && hasMore;
-    return ListView.builder(
-      key: const ValueKey('inbox-list-view'),
+    return VisibleRows(
       controller: _scroll,
       itemExtent: SwitchloftSizes.chatRow,
-      addRepaintBoundaries: false,
-      itemCount: entries.length + (retryRow ? 1 : 0),
-      findChildIndexCallback: (key) =>
-          key is ValueKey<ChatRef> ? places[key.value] : null,
-      itemBuilder: (context, index) {
-        if (index >= entries.length) {
-          return _RetryRow(onRetry: _controller.loadMore);
-        }
-        if (hasMore && !loadingMore && !failed) {
-          if (index >= entries.length - _prefetchRows) _loadMoreSoon();
-        }
-        final chat = entries[index].chat;
-        return ChatRowTile(
-          key: ValueKey<ChatRef>(chat),
-          chat: chat,
-          listFocused: _focus.hasFocus,
-        );
-      },
+      itemCount: entries.length,
+      rows: entries,
+      onVisible: (start, end) => _ensureAvatars(entries, start, end),
+      child: ListView.builder(
+        key: const ValueKey('inbox-list-view'),
+        controller: _scroll,
+        itemExtent: SwitchloftSizes.chatRow,
+        addRepaintBoundaries: false,
+        itemCount: entries.length + (retryRow ? 1 : 0),
+        findChildIndexCallback: (key) =>
+            key is ValueKey<ChatRef> ? places[key.value] : null,
+        itemBuilder: (context, index) {
+          if (index >= entries.length) {
+            return _RetryRow(onRetry: _controller.loadMore);
+          }
+          if (hasMore && !loadingMore && !failed) {
+            if (index >= entries.length - _prefetchRows) _loadMoreSoon();
+          }
+          final chat = entries[index].chat;
+          return ChatRowTile(
+            key: ValueKey<ChatRef>(chat),
+            chat: chat,
+            listFocused: _focus.hasFocus,
+          );
+        },
+      ),
+    );
+  }
+
+  /// Asks the core for the avatars of the rows from [start] to before
+  /// [end], which show now that scrolling has stopped (spec M3-17, R2).
+  void _ensureAvatars(List<InboxEntry> entries, int start, int end) {
+    final chats = [
+      for (final entry in entries.sublist(
+        start,
+        end.clamp(start, entries.length),
+      ))
+        entry.chat,
+    ];
+    _askForAvatars(chats);
+  }
+
+  /// Tells the core which chats' avatars the list shows now.
+  void _askForAvatars(List<ChatRef> chats) {
+    unawaited(
+      _avatars
+          .ensureAvatars(chats)
+          .catchError(
+            // Its type only: the text could say anything. The next stop asks
+            // again.
+            (Object error) => debugPrint(
+              'Switchloft: avatars were not asked for: ${error.runtimeType}',
+            ),
+          ),
     );
   }
 }

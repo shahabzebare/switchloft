@@ -124,10 +124,16 @@ class FakeCoreApi implements CoreApi {
   /// What the next [setWindowFocus] or [noteUserInput] throws, once.
   BridgeError? nextWindowError;
 
+  /// Every [ensureAvatars] call, in order.
+  final List<List<ChatRef>> ensureAvatarsCalls = [];
+
+  /// Every [refreshAvatar] call, in order.
+  final List<ChatRef> refreshAvatarCalls = [];
+
   /// What [storageUsage] returns. A lower `storage.media_cache_max_bytes`
   /// through [setSetting] evicts in it as the core does: the cache's bytes
   /// and files drop to fit the limit. [clearMediaCache] empties it, but for
-  /// [clearResult]'s skipped files.
+  /// the [skippedFiles].
   StorageUsageDto storage = const StorageUsageDto(
     mediaBytes: 0,
     mediaFiles: 0,
@@ -556,6 +562,18 @@ class FakeCoreApi implements CoreApi {
   }
 
   @override
+  Future<void> ensureAvatars(List<ChatRef> chats) async {
+    _failOnce();
+    ensureAvatarsCalls.add(List.unmodifiable(chats));
+  }
+
+  @override
+  Future<void> refreshAvatar(ChatRef chat) async {
+    _failOnce();
+    refreshAvatarCalls.add(chat);
+  }
+
+  @override
   Future<StorageUsageDto> storageUsage() async {
     storageUsageCalls += 1;
     _failOnce();
@@ -621,6 +639,7 @@ ChatRowDto fakeChat({
   String session = 'default',
   ChatKindDto kind = ChatKindDto.direct,
   String? displayName,
+  String? avatarPath,
   int? sessionColor = 0,
   int lastTs = 1767139200,
   PreviewDto? preview = const PreviewDto(
@@ -646,6 +665,7 @@ ChatRowDto fakeChat({
   pk: pk,
   kind: kind,
   displayName: displayName ?? 'Chat $pk',
+  avatarPath: avatarPath,
   sessionName: session,
   sessionColor: sessionColor,
   lastTs: lastTs,

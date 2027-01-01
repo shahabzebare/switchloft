@@ -57,6 +57,7 @@ impl CoreRuntime {
             code: ErrorCode::Internal,
             message: format!("the core's threads can't be started: {error}"),
             trace_id: None,
+            retry_after_secs: None,
         })?;
         Ok(self.runtime.get_or_init(|| runtime))
     }

@@ -6,6 +6,7 @@ library;
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show Int64List;
 
+import '../../src/rust/api/avatars.dart' as rust;
 import '../../src/rust/api/caps.dart' as rust;
 import '../../src/rust/api/inbox.dart' as rust;
 import '../../src/rust/api/lifecycle.dart' as rust;
@@ -114,6 +115,18 @@ abstract class CoreApi {
   /// Every setting that was stored.
   Future<List<SettingDto>> getSettings();
 
+  /// Fetches, in the background, the avatars of [chats], what the lists
+  /// show once scrolling has stopped (spec M3-17, R1, R2). Each call
+  /// replaces the one before: when two lists show at once, pass the rows of
+  /// both. Each chat whose picture changed comes as a `ChatChanged`. Throws
+  /// `InvalidInput` for a chat that isn't one.
+  Future<void> ensureAvatars(List<ChatRef> chats);
+
+  /// Asks for [chat]'s new picture, when the user asks for it (spec M3-17,
+  /// R7). Throws a [BridgeError] with [ErrorCode.cooldown] and
+  /// `retryAfterSecs` within 10 minutes of the chat's last refresh.
+  Future<void> refreshAvatar(ChatRef chat);
+
   /// Stores a setting. [valueJson] is JSON text. A lower
   /// `storage.media_cache_max_bytes` evicts down to it before this returns
   /// (spec M3-13, R4).
@@ -220,6 +233,13 @@ class RustCoreApi implements CoreApi {
   @override
   Future<void> setSetting(String key, String valueJson) =>
       rust.setSetting(key: key, valueJson: valueJson);
+
+  @override
+  Future<void> ensureAvatars(List<ChatRef> chats) =>
+      rust.ensureAvatars(chats: chats);
+
+  @override
+  Future<void> refreshAvatar(ChatRef chat) => rust.refreshAvatar(chat: chat);
 
   @override
   Future<StorageUsageDto> storageUsage() => rust.storageUsage();

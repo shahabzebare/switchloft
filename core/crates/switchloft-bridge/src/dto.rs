@@ -55,6 +55,9 @@ pub struct BridgeError {
     pub message: String,
     /// The server's trace id, to find the request in WAHA's log.
     pub trace_id: Option<String>,
+    /// For [`ErrorCode::Cooldown`]: in how many seconds it may be asked
+    /// again. `None` for every other code.
+    pub retry_after_secs: Option<i64>,
 }
 
 /// The kinds of problem.
@@ -111,6 +114,10 @@ pub enum ErrorCode {
     NotCached,
     /// A newer call for the same chat took over. Nothing to show.
     Cancelled,
+    /// It was asked a moment ago, and may be asked again only after a while:
+    /// `retry_after_secs` says when. A chat's picture refreshes once in 10
+    /// minutes (spec M3-17, R7).
+    Cooldown,
 }
 
 // ---- Servers ---------------------------------------------------------------------
