@@ -191,6 +191,23 @@ fn a_body_without_spaces_is_cut_to_characters_around_the_match() {
     assert_eq!(highlighted(&snippet), ["needle"]);
 }
 
+/// Review 2 L4: a cut to characters takes at most a few marks after it, so
+/// a letter with thousands of marks gives a snippet of bounded length.
+#[test]
+fn a_cut_takes_a_bounded_number_of_marks() {
+    let body = format!("a{}", "\u{0301}".repeat(60_000));
+    for query in ["a", "zzz"] {
+        let snippet = snip(&body, query);
+        assert!(
+            snippet.text.chars().count() <= SNIPPET_CHARS + 32 + 2,
+            "{query}: {} chars",
+            snippet.text.chars().count()
+        );
+        let units = u32::try_from(snippet.text.encode_utf16().count()).expect("fits");
+        assert!(snippet.highlights.iter().all(|h| h.end <= units));
+    }
+}
+
 /// R4: white space runs show as one space; the rest is as written.
 #[test]
 fn white_space_runs_show_as_one_space() {
@@ -640,7 +657,16 @@ async fn corpus_filters_narrow_and_paging_returns_each_hit_once() {
         .await;
     assert_eq!((none.len(), total), (0, Some(0)));
 
-    // Sender 2 is ليلى حسن, with the id 15550000002@c.us.
+    // Sender 2 is ليلى حسن, with the id 15550000002@c.us: the app names
+    // her by her direct chat (review 2, M2: not by the index's names).
+    let main = corpus.main.clone();
+    fixture
+        .store
+        .write(move |conn| {
+            chats_repo::upsert(conn, &chat_row(&main, &corpus::sender_id(2), "ليلى حسن")).map(drop)
+        })
+        .await
+        .expect("stores");
     let (by_name, _) = fixture
         .walk(SearchQuery {
             sender: Some("ليلى".to_owned()),
@@ -655,11 +681,17 @@ async fn corpus_filters_narrow_and_paging_returns_each_hit_once() {
         .await;
     assert!(!by_name.is_empty());
     narrowed("sender", &by_name, by_id.len());
-    assert!(
-        by_name
-            .iter()
-            .all(|hit| hit.sender_name.as_deref() == Some("+15550000002"))
-    );
+    // Named in the main session; in the work session, where no chat names
+    // her, she is her number.
+    for hit in &by_name {
+        let expected = if hit.msg.session == corpus.main {
+            "ليلى حسن"
+        } else {
+            "+15550000002"
+        };
+        assert_eq!(hit.sender_name.as_deref(), Some(expected));
+    }
+    assert!(by_name.iter().any(|hit| hit.msg.session == corpus.main));
 
     let from = corpus::BASE_TS + 60_000;
     let to = corpus::BASE_TS + 120_000;
@@ -915,6 +947,12 @@ struct Senders {
     layla_lid: MessageId,
     omar: MessageId,
     own: MessageId,
+    /// From an unnamed `@lid` without an alias, which the app shows as its
+    /// bare number.
+    stranger: MessageId,
+    /// From Zed, whose name is indexed with the message but who has no
+    /// named chat.
+    zed: MessageId,
 }
 
 async fn senders() -> Senders {
@@ -928,6 +966,7 @@ async fn senders() -> Senders {
     let layla_lid = ChatId::parse("99887766@lid").expect("valid");
     let omar = contact("15550003333");
     let me = contact("15559999999");
+    let stranger = ChatId::parse("55443322@lid").expect("valid");
     let rows = [
         text(
             &key,
@@ -961,6 +1000,22 @@ async fn senders() -> Senders {
             1,
             "lunch at four",
         ),
+        text(
+            &key,
+            &group,
+            "false_120363000000000009@g.us_E_55443322@lid",
+            Some(&stranger),
+            0,
+            "lunch at five",
+        ),
+        text(
+            &key,
+            &group,
+            "false_120363000000000009@g.us_F_15550004444@c.us",
+            Some(&contact("15550004444")),
+            -1,
+            "lunch at six",
+        ),
     ];
     let ids = rows.clone().map(|row| row.id);
     {
@@ -980,20 +1035,27 @@ async fn senders() -> Senders {
                 chats_repo::upsert(conn, &chat_row(&key, &layla, "Layla Hassan"))?;
                 for row in &rows {
                     let pk = messages::upsert(conn, row)?;
-                    switchloft_store::search::index_body(conn, pk, row.body.as_deref())?;
+                    if row.body.as_deref() == Some("lunch at six") {
+                        // A name in the index, as #256 may index them.
+                        index_message(conn, pk, row.body.as_deref(), Some("Zed Quill"))?;
+                    } else {
+                        switchloft_store::search::index_body(conn, pk, row.body.as_deref())?;
+                    }
                 }
                 switchloft_store::repo::aliases::upsert(conn, &key, &layla_lid, &layla)
             })
             .await
             .expect("stores");
     }
-    let [layla, layla_lid, omar, own] = ids;
+    let [layla, layla_lid, omar, own, stranger, zed] = ids;
     Senders {
         fixture,
         layla,
         layla_lid,
         omar,
         own,
+        stranger,
+        zed,
     }
 }
 
@@ -1044,9 +1106,37 @@ async fn the_sender_filter_finds_people_by_the_name_the_app_shows() {
         s.layla_lid.clone(),
         s.omar.clone(),
         s.own.clone(),
+        s.stranger.clone(),
+        s.zed.clone(),
     ];
     assert_eq!(s.from("  ").await, all, "an empty sender is no filter");
     assert_eq!(s.from("layla omar").await, Vec::<MessageId>::new());
+}
+
+/// Review 2 M1: an unnamed `@lid` without an alias, which the app shows as
+/// its bare number, is found by that number as typed.
+#[tokio::test]
+async fn the_sender_filter_finds_an_unnamed_lid_by_the_number_the_app_shows() {
+    let s = senders().await;
+    assert_eq!(s.from("55443322").await, std::slice::from_ref(&s.stranger));
+    assert_eq!(
+        s.from("55443322@lid").await,
+        std::slice::from_ref(&s.stranger)
+    );
+    // With a "+" it is a phone number, as the app shows a `@c.us` id.
+    assert_eq!(s.from("+55443322").await, Vec::<MessageId>::new());
+}
+
+/// Review 2 M2: until #256 indexes sender names, the sender filter looks
+/// only at what the app shows; a name in the index alone doesn't count.
+#[tokio::test]
+async fn the_sender_filter_leaves_indexed_sender_names_alone() {
+    let s = senders().await;
+    assert_eq!(s.from("zed").await, Vec::<MessageId>::new());
+    assert_eq!(
+        s.from("+1 555 000 4444").await,
+        std::slice::from_ref(&s.zed)
+    );
 }
 
 /// Review H2 (WAHA pitfall: `@lid` and `@c.us` are one person): a sender id

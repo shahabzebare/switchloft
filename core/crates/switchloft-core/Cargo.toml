@@ -42,8 +42,8 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 # servers and normalize: a span per server. servers: what went wrong in the
 # background.
 tracing.workspace = true
-# search (spec M3-21): the highlights fold Latin accents as FTS5's
-# remove_diacritics does (NFD), and keep a word's marks with it.
+# search (spec M3-21): a highlight and a cut to characters keep a word's
+# marks with it (`is_combining_mark`).
 unicode-normalization.workspace = true
 
 [dev-dependencies]

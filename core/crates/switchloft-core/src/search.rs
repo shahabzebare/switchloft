@@ -4,17 +4,19 @@
 //!
 //! [`SearchQuery`]'s text is normalized with the store's options, the ones
 //! the index was built with, and each of its words finds the messages with
-//! a word that starts with it, in the body or the sender's indexed name
-//! (see [`switchloft_store::search`]). Every word is a prefix, as #31's
-//! index search has it, not only the last as spec M3-21's R2 says. Hits
-//! come newest first, by `(ts, ord, pk)`, a page at a time. The first page
-//! also counts them, up to [`TOTAL_CAP`].
+//! a word that starts with it, in the body or the sender's indexed name, of
+//! which ingest indexes none yet (#256; see [`switchloft_store::search`]).
+//! Every word is a prefix (the lead's decision on #84). Status updates and
+//! channels are left out, as the inbox never lists them. Hits come newest
+//! first, by `(ts, ord, pk)`, a page at a time. The first page also counts
+//! them, up to [`TOTAL_CAP`].
 //!
 //! **The sender filter** finds people by what the app shows for them (R5;
 //! review H1, H2): their id or phone number, or words of their name (a
 //! direct chat's name, or the account's own name for its own messages),
 //! each person by all their ids, `@lid` and `@c.us`. Ingest indexes no
-//! sender names, so the names come from the chats and the sessions.
+//! sender names (#256), so the names come from the chats and the sessions,
+//! and the index's sender names are not asked for.
 //!
 //! **Snippets** show what the sender wrote, never the normalized text the
 //! index holds (R4): up to [`SNIPPET_WORDS`] words of the body around the
@@ -34,7 +36,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use switchloft_store::repo::messages::{self, MessageCursor};
@@ -42,7 +44,7 @@ use switchloft_store::repo::sessions as sessions_repo;
 use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases, chats};
 use switchloft_store::search::{
     self as store_search, NormalizeOptions, SenderFilter, find_term, index_words,
-    normalize_for_search, normalize_with_sources,
+    normalize_for_search, normalize_with_sources, query_terms,
 };
 use switchloft_store::{ReadConn, StoreError};
 use unicode_normalization::char::is_combining_mark;
@@ -69,6 +71,10 @@ const SNIPPET_CHARS: usize = 160;
 /// How many characters before the first match a snippet cut by
 /// [`SNIPPET_CHARS`] keeps.
 const CHARS_BEFORE: usize = 40;
+
+/// The most marks (and joiners) a cut or a highlight takes along with the
+/// character they are on: more are cut (review 2, L4).
+const MAX_JOINED: usize = 32;
 
 /// What to search for, and where (R1).
 ///
@@ -181,6 +187,13 @@ pub(crate) fn page(
         None => (query.sessions.clone(), None),
     };
     let options = conn.search_options();
+    // A text without a term finds nothing: no sender is looked up for it.
+    if query_terms(&query.text, &options).is_empty() {
+        return Ok(SearchPage {
+            total: first.then_some(0),
+            ..SearchPage::default()
+        });
+    }
     // An empty sender is no filter, not a filter that keeps nothing.
     let sender = query
         .sender
@@ -304,8 +317,9 @@ fn matches(body: &str, terms: &[Vec<String>], options: &NormalizeOptions) -> Vec
             };
             let mut end = last.end;
             // The marks on its last letter are the word's, those the
-            // normalization dropped too.
-            while let Some(c) = body.get(end..).and_then(|rest| rest.chars().next()) {
+            // normalization dropped too; a few of them.
+            let after = body.get(end..).unwrap_or_default().chars();
+            for c in after.take(MAX_JOINED) {
                 if !is_combining_mark(c) && c != '\u{0640}' {
                     break;
                 }
@@ -351,34 +365,45 @@ fn phone_number(text: &str) -> Option<String> {
 /// Whom the sender filter `text` names (R1, R5; review H1, H2), in
 /// `sessions` (every session when empty):
 ///
-/// - a WhatsApp id as typed (`…@c.us`, `…@lid`, `…@s.whatsapp.net`), or a
-///   phone number, which the app shows for a person without a name;
+/// - a WhatsApp id as typed (`…@c.us`, `…@lid`, `…@s.whatsapp.net`), or
+///   the number the app shows for a person without a name: `+digits` for a
+///   `@c.us` id, bare digits for a `@lid` (bare digits are tried as both);
 /// - the people whose name, as the app shows it, has a word starting with
 ///   each word of the text, normalized: a direct chat's stored name;
 /// - the account, by its own name: its own messages.
 ///
-/// Each person's every id goes in, `@lid` and `@c.us` alike. The text also
-/// matches the sender names the index holds.
+/// Each person's every id goes in, `@lid` and `@c.us` alike, in the
+/// sessions the search covers. The sender names the index can hold are not
+/// asked for: ingest indexes none yet (#256).
 fn senders(
     conn: &ReadConn<'_>,
     text: &str,
     sessions: &[SessionKey],
     options: &NormalizeOptions,
 ) -> Result<SenderFilter, StoreError> {
-    let mut ids = Vec::new();
+    let mut ids = HashSet::new();
     if let Ok(id) = ChatId::parse(text) {
-        ids.push(id);
-    } else if let Some(number) = phone_number(text)
-        && let Ok(id) = ChatId::parse(&format!("{number}@c.us"))
-    {
-        ids.push(id);
+        ids.insert(id);
+    } else if let Some(number) = phone_number(text) {
+        // The app shows a `@c.us` id as `+digits` and an unnamed `@lid` as
+        // its bare digits (inbox::display_name): bare digits are either.
+        let suffixes: &[&str] = if text.starts_with('+') {
+            &["c.us"]
+        } else {
+            &["c.us", "lid"]
+        };
+        for suffix in suffixes {
+            if let Ok(id) = ChatId::parse(&format!("{number}@{suffix}")) {
+                ids.insert(id);
+            }
+        }
     }
     let terms = term_words(text, options);
     let mut own_in = Vec::new();
     if !terms.is_empty() {
         for (_, id, name) in chats::named_people(conn, sessions)? {
-            if name_has(&name, &terms, options) && !ids.contains(&id) {
-                ids.push(id);
+            if name_has(&name, &terms, options) {
+                ids.insert(id);
             }
         }
         for (session, name) in sessions_repo::named_accounts(conn, sessions)? {
@@ -387,9 +412,18 @@ fn senders(
             }
         }
     }
+    // The aliases are per session: those the search covers.
+    let scope = if sessions.is_empty() {
+        sessions_repo::keys(conn)?
+    } else {
+        sessions.to_vec()
+    };
+    let ids: Vec<ChatId> = ids.into_iter().collect();
     Ok(SenderFilter {
-        ids: aliases::linked(conn, &ids)?,
-        name: text.to_owned(),
+        ids: aliases::linked(conn, &scope, &ids)?,
+        // Ingest indexes no sender names yet (#256): asking the index for
+        // them would merge its doclists for nothing.
+        name: String::new(),
         own_in,
     })
 }
@@ -440,7 +474,7 @@ pub(crate) fn snippet(body: &str, terms: &[Vec<String>], options: &NormalizeOpti
         let before: Vec<(usize, char)> = body[start..anchor].char_indices().collect();
         let back = before.len().saturating_sub(CHARS_BEFORE);
         start += before.get(back).map_or(anchor - start, |(at, _)| *at);
-        while let Some(c) = body[start..end].chars().next() {
+        for c in body[start..end].chars().take(MAX_JOINED) {
             if !joins_previous(c) || start >= anchor {
                 break;
             }
@@ -448,7 +482,7 @@ pub(crate) fn snippet(body: &str, terms: &[Vec<String>], options: &NormalizeOpti
         }
         let mut kept = body[start..end].char_indices().map(|(at, _)| start + at);
         let mut cut = kept.nth(SNIPPET_CHARS).unwrap_or(end);
-        while let Some(c) = body[cut..end].chars().next() {
+        for c in body[cut..end].chars().take(MAX_JOINED) {
             if !joins_previous(c) {
                 break;
             }
