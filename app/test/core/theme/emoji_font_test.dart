@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/core/theme/emoji_font.dart';
 import 'package:switchloft/core/theme/theme.dart';
-import 'package:switchloft/features/thread/ui/text_bubble.dart';
+import 'package:switchloft/features/thread/ui/bubbles/text_bubble.dart';
 
 void main() {
   const platforms = [

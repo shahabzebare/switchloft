@@ -17,9 +17,9 @@ import 'package:switchloft/core/theme/theme.dart';
 import 'package:switchloft/features/thread/state/message_window.dart';
 import 'package:switchloft/features/thread/state/thread_clock.dart';
 import 'package:switchloft/features/thread/state/thread_controller.dart';
+import 'package:switchloft/features/thread/ui/bubbles/text_bubble.dart';
 import 'package:switchloft/features/thread/ui/date_separator.dart';
 import 'package:switchloft/features/thread/ui/jump_to_date.dart';
-import 'package:switchloft/features/thread/ui/text_bubble.dart';
 import 'package:switchloft/features/thread/ui/thread_view.dart';
 
 const _chat = ChatRef(

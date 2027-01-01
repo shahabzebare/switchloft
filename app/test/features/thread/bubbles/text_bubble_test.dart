@@ -8,7 +8,7 @@ import 'package:switchloft/core/bridge/core_api.dart';
 import 'package:switchloft/core/bridge/fake_core_api.dart';
 import 'package:switchloft/core/l10n/l10n.dart';
 import 'package:switchloft/core/theme/theme.dart';
-import 'package:switchloft/features/thread/ui/text_bubble.dart';
+import 'package:switchloft/features/thread/ui/bubbles/text_bubble.dart';
 
 Widget _host(Widget child, {TextDirection direction = TextDirection.ltr}) =>
     MaterialApp(

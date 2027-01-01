@@ -13,9 +13,9 @@ import '../state/message_window.dart';
 import '../state/thread_clock.dart';
 import '../state/thread_controller.dart';
 import '../state/window_focus.dart';
+import 'bubbles/text_bubble.dart';
 import 'date_separator.dart';
 import 'scroll_to_bottom_button.dart';
-import 'text_bubble.dart';
 import 'thread_scroll_controller.dart';
 
 /// Pages load when less than this many screens of content are left beyond

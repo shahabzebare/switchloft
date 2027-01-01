@@ -16,7 +16,7 @@ import 'package:switchloft/core/bridge/fake_core_api.dart';
 import 'package:switchloft/core/bridge/fake_history.dart';
 import 'package:switchloft/features/inbox/state/inbox_controller.dart';
 import 'package:switchloft/features/thread/state/thread_controller.dart';
-import 'package:switchloft/features/thread/ui/text_bubble.dart';
+import 'package:switchloft/features/thread/ui/bubbles/text_bubble.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'spike_support.dart';

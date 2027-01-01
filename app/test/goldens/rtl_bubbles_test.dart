@@ -11,7 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
 import 'package:switchloft/core/theme/theme.dart';
 import 'package:switchloft/core/theme/tokens.dart';
-import 'package:switchloft/features/thread/ui/text_bubble.dart';
+import 'package:switchloft/features/thread/ui/bubbles/text_bubble.dart';
 
 // P0-13 (#14), R1 to R3: mixed Arabic and English bubbles in both app
 // directions, with the real fonts from assets/fonts/. Since M3-10 (#73) they

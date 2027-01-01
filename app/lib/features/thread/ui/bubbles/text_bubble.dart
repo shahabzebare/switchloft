@@ -5,14 +5,14 @@ import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../../core/bridge/core_api.dart';
-import '../../../core/l10n/l10n.dart';
-import '../../../core/text/format_spans.dart';
-import '../../../core/text/text_direction.dart';
-import '../../../core/text/whatsapp_format.dart';
-import '../../../core/theme/emoji_font.dart';
-import '../../../core/theme/theme.dart';
-import '../../../core/theme/tokens.dart';
+import '../../../../core/bridge/core_api.dart';
+import '../../../../core/l10n/l10n.dart';
+import '../../../../core/text/format_spans.dart';
+import '../../../../core/text/text_direction.dart';
+import '../../../../core/text/whatsapp_format.dart';
+import '../../../../core/theme/emoji_font.dart';
+import '../../../../core/theme/theme.dart';
+import '../../../../core/theme/tokens.dart';
 
 // The thread's simple text bubble (spec M3-10, design notes): the P0-10
 // spike's bubble, on a MessageDto, with colors from the theme's tokens.
