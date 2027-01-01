@@ -1090,7 +1090,7 @@ async fn read_state(store: &Store, session: &SessionKey, people: &[Person]) -> S
                     .map(|m| m.message.id.bare().to_owned());
                 let name = chat.chat_id.to_string();
                 let by_text = SearchQuery {
-                    session: Some(session.clone()),
+                    sessions: vec![session.clone()],
                     chat: Some(chat.chat_id.clone()),
                     ..SearchQuery::new("hello", 500)
                 };

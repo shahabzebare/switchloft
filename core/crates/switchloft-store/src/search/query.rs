@@ -6,6 +6,7 @@ use waha_types::{ChatId, ServerId, SessionKey};
 use crate::repo::accounts::of_a_current_account;
 use crate::repo::messages::{MessageCursor, MessagePk};
 use crate::repo::{Page, corrupt, fetch_limit, into_page, page_limit};
+use crate::search::NormalizeOptions;
 use crate::search::normalize::{has_letter_or_digit, normalize_for_search};
 use crate::{ReadConn, StoreError};
 
@@ -30,12 +31,12 @@ const FTS5_OPERATORS: [&str; 3] = ["AND", "OR", "NOT"];
 
 /// A search: the text, optional filters, and a page.
 ///
-/// Every filter that is set must hold. `server` and `session` overlap (a
+/// Every filter that is set must hold. `server` and `sessions` overlap (a
 /// session belongs to a server), so a pair that disagrees, such as server 2
 /// with a session on server 1, gives an empty page rather than an error.
 ///
-/// **Privacy:** the text is what the user typed. Never log it at `info` or
-/// above.
+/// **Privacy:** the text and the sender are what the user typed. Never log
+/// them at `info` or above.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
     /// What to find. Each word finds messages with a word that starts with
@@ -43,13 +44,25 @@ pub struct SearchQuery {
     /// `AND`, `OR` or `NOT` is FTS5 syntax and ignored, like `"`, `*` and
     /// `(`; any other spelling of them, and `NEAR`, is a word.
     pub text: String,
-    /// Only messages cached for this server. Needless with `session`, which
-    /// names its server.
+    /// Only messages cached for this server. Needless with `sessions`,
+    /// which name their servers.
     pub server: Option<ServerId>,
-    /// Only messages in this session (on its own server).
-    pub session: Option<SessionKey>,
-    /// Only messages in this chat (in any session, unless `session` is set).
+    /// Only messages in these sessions (each on its own server); every
+    /// session's when empty (spec M3-21, R1).
+    pub sessions: Vec<SessionKey>,
+    /// Only messages in this chat (in any session, unless `sessions` is
+    /// set).
     pub chat: Option<ChatId>,
+    /// Only messages from this sender (spec M3-21, R1): a message matches
+    /// when its `sender_id` is exactly this text, or when its indexed sender
+    /// name has a word starting with each word of it, normalized as the
+    /// index is, through the FTS5 index's `sender_norm` column. Text
+    /// without a letter or digit matches by `sender_id` only.
+    pub sender: Option<String>,
+    /// Only messages sent at or after this time, in Unix seconds.
+    pub from_ts: Option<i64>,
+    /// Only messages sent at or before this time, in Unix seconds.
+    pub to_ts: Option<i64>,
     /// The page size, capped at [`MAX_PAGE_LIMIT`](crate::repo::MAX_PAGE_LIMIT).
     /// 0 gives an empty page.
     pub limit: usize,
@@ -63,8 +76,11 @@ impl SearchQuery {
         Self {
             text: text.into(),
             server: None,
-            session: None,
+            sessions: Vec::new(),
             chat: None,
+            sender: None,
+            from_ts: None,
+            to_ts: None,
             limit,
             cursor: None,
         }
@@ -105,9 +121,37 @@ impl SearchHit {
     }
 }
 
-/// One search page. `?1` is the FTS5 expression; `?2` to `?5` the filters,
-/// NULL when unset; `?6` to `?8` the cursor; `?9` the fetch limit. Revoked
-/// messages are left out, and so is what is kept apart of an earlier account.
+/// The conditions a match must meet, shared by [`SEARCH`] and [`COUNT`].
+/// `?1` is the FTS5 expression; `?2` to `?8` the filters, NULL when unset:
+/// the server; the sessions, as a JSON array of `[server, name]` pairs; the
+/// chat; the sender as typed, for `sender_id`, and its FTS5 expression on
+/// the sender name, NULL without a term; the first and the last time.
+/// Revoked messages are left out, and so is what is kept apart of an
+/// earlier account.
+///
+/// The FTS5 rowid is the message's pk: each match reads its message by its
+/// primary key, and every filter is checked on that row. The sessions and
+/// the sender name are each read once, into an ephemeral index, as they
+/// don't depend on the row.
+macro_rules! search_conditions {
+    () => {
+        concat!(
+            "messages_fts MATCH ?1 AND m.revoked = 0 AND ",
+            of_a_current_account!("m.session"),
+            " AND (?2 IS NULL OR m.server_id = ?2) \
+             AND (?3 IS NULL OR (m.server_id, m.session) IN \
+             (SELECT s.value ->> 0, s.value ->> 1 FROM json_each(?3) AS s)) \
+             AND (?4 IS NULL OR m.chat_id = ?4) \
+             AND (?5 IS NULL OR m.sender_id = ?5 OR (?6 IS NOT NULL AND m.pk IN \
+             (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?6))) \
+             AND (?7 IS NULL OR m.ts >= ?7) \
+             AND (?8 IS NULL OR m.ts <= ?8)"
+        )
+    };
+}
+
+/// One search page: the [`search_conditions`], then `?9` to `?11` the
+/// cursor and `?12` the fetch limit.
 ///
 /// It runs in two steps, so only the page's rows pay for a snippet.
 /// `page` finds the page's rows, with no snippet: SQLite computes every
@@ -122,19 +166,25 @@ pub(crate) const SEARCH: &str = concat!(
     "WITH page AS MATERIALIZED (\
      SELECT m.pk, m.server_id, m.session, m.chat_id, m.ts, m.ord \
      FROM messages_fts JOIN messages AS m ON m.pk = messages_fts.rowid \
-     WHERE messages_fts MATCH ?1 \
-     AND m.revoked = 0 AND ",
-    of_a_current_account!("m.session"),
-    " AND (?2 IS NULL OR m.server_id = ?2) \
-     AND (?3 IS NULL OR (m.server_id = ?3 AND m.session = ?4)) \
-     AND (?5 IS NULL OR m.chat_id = ?5) \
-     AND (?6 IS NULL OR (m.ts, m.ord, m.pk) < (?6, ?7, ?8)) \
-     ORDER BY m.ts DESC, m.ord DESC, m.pk DESC LIMIT ?9) \
+     WHERE ",
+    search_conditions!(),
+    " AND (?9 IS NULL OR (m.ts, m.ord, m.pk) < (?9, ?10, ?11)) \
+     ORDER BY m.ts DESC, m.ord DESC, m.pk DESC LIMIT ?12) \
      SELECT page.pk, page.server_id, page.session, page.chat_id, page.ts, page.ord, \
      snippet(messages_fts, -1, char(2), char(3), '…', 12) \
      FROM messages_fts CROSS JOIN page ON page.pk = messages_fts.rowid \
      WHERE messages_fts MATCH ?1 \
      ORDER BY page.ts DESC, page.ord DESC, page.pk DESC"
+);
+
+/// How many messages match, up to `?9`: the [`search_conditions`], with no
+/// order, stopping at the cap.
+pub(crate) const COUNT: &str = concat!(
+    "SELECT count(*) FROM (SELECT 1 \
+     FROM messages_fts JOIN messages AS m ON m.pk = messages_fts.rowid \
+     WHERE ",
+    search_conditions!(),
+    " LIMIT ?9)"
 );
 
 /// The words of the query's first [`MAX_QUERY_CHARS`] characters, without
@@ -162,6 +212,18 @@ fn query_words(text: &str) -> String {
 /// words that start with it and FTS5's syntax (`AND`, `OR`, `NOT`, `NEAR(`,
 /// `*`, `^`, `:`, parentheses) is only ever text. FTS5 ANDs the terms.
 pub(crate) fn match_expression(normalized: &str) -> Option<String> {
+    expression(normalized, "")
+}
+
+/// The FTS5 expression for normalized sender text: each term as in
+/// [`match_expression`], in the `sender_norm` column only. `None` when no
+/// term is left.
+fn sender_expression(normalized: &str) -> Option<String> {
+    expression(normalized, "sender_norm : ")
+}
+
+/// The terms of normalized text, as [`match_expression`] keeps them.
+fn terms(normalized: &str) -> Vec<&str> {
     let mut terms: Vec<&str> = Vec::new();
     for term in normalized.split(|c: char| c.is_whitespace() || c.is_control()) {
         if terms.len() == MAX_QUERY_TERMS {
@@ -171,14 +233,32 @@ pub(crate) fn match_expression(normalized: &str) -> Option<String> {
             terms.push(term);
         }
     }
+    terms
+}
+
+/// Each term quoted, as a prefix, after `column`, ANDed.
+fn expression(normalized: &str, column: &str) -> Option<String> {
+    let terms = terms(normalized);
     if terms.is_empty() {
         return None;
     }
     let quoted: Vec<String> = terms
         .iter()
-        .map(|term| format!("\"{}\"*", term.replace('"', "\"\"")))
+        .map(|term| format!("{column}\"{}\"*", term.replace('"', "\"\"")))
         .collect();
     Some(quoted.join(" "))
+}
+
+/// The terms [`search`] looks for in `text`, normalized with `options`, in
+/// the order it has them: the words of its first [`MAX_QUERY_CHARS`]
+/// characters, without FTS5's operator words, repeats and words with no
+/// letter or digit, at most [`MAX_QUERY_TERMS`]. A message matches when it
+/// has a word that starts with each, in its body or its sender name (spec
+/// M3-21, D2: for the highlights of a hit). FTS5's tokenizer splits a term
+/// with punctuation inside into words it matches in a row.
+pub fn query_terms(text: &str, options: &NormalizeOptions) -> Vec<String> {
+    let normalized = normalize_for_search(&query_words(text), options);
+    terms(&normalized).into_iter().map(str::to_owned).collect()
 }
 
 /// Finds the messages with a word starting with each word of the query,
@@ -215,8 +295,7 @@ pub fn search(
     if limit == 0 {
         return Ok(empty());
     }
-    let normalized = normalize_for_search(&query_words(&query.text), &conn.search);
-    let Some(expression) = match_expression(&normalized) else {
+    let Some(filters) = Filters::of(conn, query) else {
         return Ok(empty());
     };
     let raw = conn
@@ -224,11 +303,14 @@ pub fn search(
         .prepare_cached(SEARCH)?
         .query_map(
             rusqlite::params![
-                expression,
-                query.server.map(|server| server.to_string()),
-                query.session.as_ref().map(|key| key.server.to_string()),
-                query.session.as_ref().map(|key| key.name.as_str()),
-                query.chat.as_ref().map(ToString::to_string),
+                filters.expression,
+                filters.server,
+                filters.sessions,
+                filters.chat,
+                filters.sender,
+                filters.sender_expression,
+                query.from_ts,
+                query.to_ts,
                 query.cursor.map(|cursor| cursor.ts),
                 query.cursor.map(|cursor| cursor.ord),
                 query.cursor.map(|cursor| cursor.pk.get()),
@@ -242,6 +324,77 @@ pub fn search(
         .map(RawHit::decode)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(into_page(hits, limit, SearchHit::cursor))
+}
+
+/// How many messages `query` finds, counting up to `cap`: `cap` means
+/// `cap` or more (spec M3-21, design notes: the in-chat counter). Its
+/// cursor and limit don't count.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn count(conn: &ReadConn<'_>, query: &SearchQuery, cap: usize) -> Result<usize, StoreError> {
+    if cap == 0 {
+        return Ok(0);
+    }
+    let Some(filters) = Filters::of(conn, query) else {
+        return Ok(0);
+    };
+    let counted: i64 = conn.inner.prepare_cached(COUNT)?.query_row(
+        rusqlite::params![
+            filters.expression,
+            filters.server,
+            filters.sessions,
+            filters.chat,
+            filters.sender,
+            filters.sender_expression,
+            query.from_ts,
+            query.to_ts,
+            i64::try_from(cap).unwrap_or(i64::MAX),
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(usize::try_from(counted).unwrap_or(0))
+}
+
+/// A query's parameters for [`search_conditions`], as SQLite takes them.
+struct Filters {
+    expression: String,
+    server: Option<String>,
+    /// The sessions as a JSON array of `[server, name]` pairs; `None` for
+    /// every session.
+    sessions: Option<String>,
+    chat: Option<String>,
+    sender: Option<String>,
+    sender_expression: Option<String>,
+}
+
+impl Filters {
+    /// The parameters of `query`, or `None` when its text has no term: it
+    /// finds nothing.
+    fn of(conn: &ReadConn<'_>, query: &SearchQuery) -> Option<Self> {
+        let normalized = normalize_for_search(&query_words(&query.text), &conn.search);
+        let expression = match_expression(&normalized)?;
+        let sessions = (!query.sessions.is_empty()).then(|| {
+            let pairs: Vec<[String; 2]> = query
+                .sessions
+                .iter()
+                .map(|key| [key.server.to_string(), key.name.clone()])
+                .collect();
+            serde_json::Value::from(pairs).to_string()
+        });
+        let sender_expression = query.sender.as_deref().and_then(|sender| {
+            sender_expression(&normalize_for_search(&query_words(sender), &conn.search))
+        });
+        Some(Self {
+            expression,
+            server: query.server.map(|server| server.to_string()),
+            sessions,
+            chat: query.chat.as_ref().map(ToString::to_string),
+            sender: query.sender.clone(),
+            sender_expression,
+        })
+    }
 }
 
 /// A hit as SQLite returns it, before decoding.
@@ -601,7 +754,7 @@ mod tests {
         let found = |server: Option<u8>, session: Option<&SessionKey>, chat: Option<&ChatId>| {
             let query = SearchQuery {
                 server: server.map(support::server_id),
-                session: session.cloned(),
+                sessions: session.cloned().into_iter().collect(),
                 chat: chat.cloned(),
                 ..SearchQuery::new("hello", 50)
             };
@@ -624,6 +777,201 @@ mod tests {
         assert_eq!(found(None, Some(&default), Some(&chat_b)), [in_b]);
         assert_eq!(found(Some(1), None, Some(&chat_a())), [in_work, in_a]);
         assert_eq!(found(Some(2), Some(&default), None), []);
+    }
+
+    /// Server 1's `default` and `work` sessions and server 2's `default`,
+    /// each with a "hello" in chat A at ts 1, 2 and 3. Returns the
+    /// sessions and the three row ids.
+    fn three_sessions(conn: &Connection) -> ([SessionKey; 3], [MessagePk; 3]) {
+        let default = support::seed_session(conn);
+        let work = support::session_key(support::server_id(1), "work");
+        let second = support::session_key(support::server_id(2), "default");
+        servers::insert(&WriteConn::new(conn), &support::server(2)).expect("inserts");
+        for key in [&work, &second] {
+            sessions::upsert(&WriteConn::new(conn), &support::session(key.clone()))
+                .expect("inserts");
+        }
+        let keys = [default, work, second];
+        let pks = [0, 1, 2].map(|n| {
+            let ts = i64::from(u8::try_from(n).expect("fits")) + 1;
+            let message =
+                support::message_with_body(&keys[n], &chat_a(), &format!("H{n}"), ts, "hello");
+            store(conn, &message, None)
+        });
+        (keys, pks)
+    }
+
+    fn found(conn: &Connection, query: SearchQuery) -> Vec<MessagePk> {
+        run(conn, &query)
+            .items
+            .into_iter()
+            .map(|hit| hit.pk)
+            .collect()
+    }
+
+    /// Spec M3-21, R1, AC3: `sessions` keeps the messages of any of the
+    /// sessions listed, each on its own server; empty keeps every session's.
+    #[test]
+    fn search_filters_by_several_sessions() {
+        let dir = TempDir::new("search-sessions");
+        let conn = support::migrated_conn(&dir);
+        let ([default, work, second], [in_default, in_work, in_second]) = three_sessions(&conn);
+        let with = |sessions: &[&SessionKey]| SearchQuery {
+            sessions: sessions.iter().map(|key| (*key).clone()).collect(),
+            ..SearchQuery::new("hello", 50)
+        };
+        assert_eq!(found(&conn, with(&[])), [in_second, in_work, in_default]);
+        assert_eq!(
+            found(&conn, with(&[&default, &second])),
+            [in_second, in_default]
+        );
+        assert_eq!(found(&conn, with(&[&work])), [in_work]);
+        assert_eq!(
+            found(&conn, with(&[&second, &work, &default])),
+            [in_second, in_work, in_default]
+        );
+        // Server 2's `default` is not server 1's.
+        let other = support::session_key(support::server_id(2), "work");
+        assert_eq!(found(&conn, with(&[&other])), []);
+        assert_eq!(
+            found(
+                &conn,
+                SearchQuery {
+                    server: Some(support::server_id(1)),
+                    ..with(&[&second])
+                }
+            ),
+            [],
+            "server and sessions both hold"
+        );
+    }
+
+    /// Spec M3-21, R1, AC3: `sender` keeps a message whose `sender_id` is
+    /// exactly the text, or whose indexed sender name has a word starting
+    /// with each of its words, normalized; a body that has the name doesn't
+    /// count.
+    #[test]
+    fn search_filters_by_sender_id_or_sender_name() {
+        let dir = TempDir::new("search-sender-filter");
+        let (conn, key) = seeded(&dir);
+        let layla_id = support::chat_id("15550001001");
+        let omar_id = support::chat_id("15550001002");
+        let from = |bare: &str, ts: i64, body: &str, sender: &ChatId| Message {
+            sender_id: Some(sender.clone()),
+            ..support::message_with_body(&key, &group(), bare, ts, body)
+        };
+        let layla = store(
+            &conn,
+            &from("A", 1, "lunch at one", &layla_id),
+            Some("Layla Hassan"),
+        );
+        let omar = store(
+            &conn,
+            &from("B", 2, "lunch with Layla", &omar_id),
+            Some("Omar"),
+        );
+        let unnamed = store(&conn, &from("C", 3, "lunch later", &layla_id), None);
+        let arabic = store(
+            &conn,
+            &from("D", 4, "lunch soon", &omar_id),
+            Some("أحمد عليّ"),
+        );
+        let by = |sender: &str| {
+            found(
+                &conn,
+                SearchQuery {
+                    sender: Some(sender.to_owned()),
+                    ..SearchQuery::new("lunch", 50)
+                },
+            )
+        };
+        assert_eq!(by(&layla_id.to_string()), [unnamed, layla], "by sender_id");
+        assert_eq!(by("layla"), [layla], "by name, not by the body");
+        assert_eq!(by("LAY HAS"), [layla], "every word, each a prefix");
+        assert_eq!(by("hassan omar"), []);
+        assert_eq!(by("احمد علي"), [arabic], "normalized as the index is");
+        assert_eq!(by("15550001001"), [], "a sender_id matches only whole");
+        assert_eq!(by("@@"), [], "no letter or digit, no error");
+        assert_eq!(
+            found(&conn, SearchQuery::new("lunch", 50)),
+            [arabic, unnamed, omar, layla]
+        );
+    }
+
+    /// Spec M3-21, R1, AC3: `from_ts` and `to_ts` are inclusive bounds on
+    /// the time a message was sent.
+    #[test]
+    fn search_filters_by_an_inclusive_date_range() {
+        let dir = TempDir::new("search-dates");
+        let (conn, key) = seeded(&dir);
+        let pks = store_bodies(
+            &conn,
+            &key,
+            &["plan a", "plan b", "plan c", "plan d", "plan e"],
+        );
+        let between = |from: Option<i64>, to: Option<i64>| {
+            found(
+                &conn,
+                SearchQuery {
+                    from_ts: from,
+                    to_ts: to,
+                    ..SearchQuery::new("plan", 50)
+                },
+            )
+        };
+        assert_eq!(
+            between(None, None),
+            [pks[4], pks[3], pks[2], pks[1], pks[0]]
+        );
+        assert_eq!(between(Some(2), Some(4)), [pks[3], pks[2], pks[1]]);
+        assert_eq!(between(Some(4), None), [pks[4], pks[3]]);
+        assert_eq!(between(None, Some(1)), [pks[0]]);
+        assert_eq!(between(Some(3), Some(3)), [pks[2]]);
+        assert_eq!(between(Some(4), Some(2)), []);
+    }
+
+    /// Spec M3-21, design notes: the count of a query's matches, with its
+    /// filters, up to a cap; its cursor and limit don't count.
+    #[test]
+    fn count_counts_matches_with_the_filters_up_to_the_cap() {
+        let dir = TempDir::new("search-count");
+        let conn = support::migrated_conn(&dir);
+        let ([default, _, second], _) = three_sessions(&conn);
+        conn.execute_batch("BEGIN").expect("begins");
+        store_bodies(&conn, &default, &["hello again"; 7]);
+        conn.execute_batch("COMMIT").expect("commits");
+        let count_of = |query: SearchQuery, cap: usize| {
+            count(&ReadConn::new(&conn), &query, cap).expect("counts")
+        };
+        assert_eq!(count_of(SearchQuery::new("hello", 1), 1_000), 10);
+        assert_eq!(count_of(SearchQuery::new("hello", 1), 10), 10);
+        assert_eq!(count_of(SearchQuery::new("hello", 1), 4), 4, "capped");
+        assert_eq!(count_of(SearchQuery::new("again", 0), 1_000), 7);
+        assert_eq!(
+            count_of(
+                SearchQuery {
+                    sessions: vec![second],
+                    ..SearchQuery::new("hello", 1)
+                },
+                1_000
+            ),
+            1
+        );
+        let page = run(&conn, &SearchQuery::new("hello", 3));
+        assert_eq!(
+            count_of(
+                SearchQuery {
+                    cursor: page.next,
+                    ..SearchQuery::new("hello", 3)
+                },
+                1_000
+            ),
+            10,
+            "the cursor doesn't count"
+        );
+        assert_eq!(count_of(SearchQuery::new("missing", 1), 1_000), 0);
+        assert_eq!(count_of(SearchQuery::new("\"*(", 1), 1_000), 0);
+        assert_eq!(count_of(SearchQuery::new("hello", 1), 0), 0);
     }
 
     /// Spec M3-06e, R2: a chat's hits come in its thread's order. In one
@@ -1038,6 +1386,9 @@ mod tests {
     ///    and cut to the page. No snippet is computed here: SQLite computes
     ///    every result column before a row goes into the sorter, and
     ///    `snippet()` reads and tokenizes the whole message again.
+    ///    The sessions filter and the sender name's MATCH (spec M3-21, R1)
+    ///    are list subqueries: each runs once, into a Bloom filter and an
+    ///    ephemeral index, not once per match.
     /// 2. The same MATCH, joined to `page` through a Bloom filter and an
     ///    index on its pk, so `snippet()` runs only for the page's rows.
     ///
@@ -1052,11 +1403,39 @@ mod tests {
             "MATERIALIZE page\n\
              SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
              SEARCH m USING INTEGER PRIMARY KEY (rowid=?)\n\
+             LIST SUBQUERY 1\n\
+             SCAN s VIRTUAL TABLE INDEX 1:\n\
+             CREATE BLOOM FILTER\n\
+             LIST SUBQUERY 2\n\
+             SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
+             CREATE BLOOM FILTER\n\
              USE TEMP B-TREE FOR ORDER BY\n\
              SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
              BLOOM FILTER ON page (pk=?)\n\
              SEARCH page USING AUTOMATIC COVERING INDEX (pk=?)\n\
              USE TEMP B-TREE FOR ORDER BY"
+        );
+    }
+
+    /// Spec M3-21, design notes: the count starts from the FTS5 index,
+    /// reads each match by its primary key with the same list subqueries as
+    /// [`SEARCH`], and sorts nothing.
+    #[test]
+    fn count_query_reads_matches_by_primary_key_and_sorts_nothing() {
+        let dir = TempDir::new("search-count-plan");
+        let conn = support::migrated_conn(&dir);
+        assert_eq!(
+            support::query_plan(&conn, COUNT),
+            "CO-ROUTINE (subquery-3)\n\
+             SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
+             SEARCH m USING INTEGER PRIMARY KEY (rowid=?)\n\
+             LIST SUBQUERY 1\n\
+             SCAN s VIRTUAL TABLE INDEX 1:\n\
+             CREATE BLOOM FILTER\n\
+             LIST SUBQUERY 2\n\
+             SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
+             CREATE BLOOM FILTER\n\
+             SCAN (subquery-3)"
         );
     }
 }

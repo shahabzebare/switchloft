@@ -10,6 +10,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `search::corpus`, the fixed-seed 10k search corpus, for tests and
+# benchmarks (spec M3-21). Other crates turn it on only in their
+# [dev-dependencies], so the app itself never has it.
+test-util = []
+
 [dependencies]
 waha-types.workspace = true
 rusqlite.workspace = true
