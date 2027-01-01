@@ -13,6 +13,7 @@
 use rusqlite::{OptionalExtension, Row};
 use waha_types::{ChatId, SessionKey, TempId};
 
+use crate::repo::accounts::of_a_current_account;
 use crate::repo::corrupt;
 use crate::{ReadConn, StoreError, WriteConn};
 
@@ -127,11 +128,22 @@ const OF_SESSION_IN_STATE: &str = concat!(
 );
 
 /// Every session's, in queue order: for a start of the app, when the table
-/// holds what is not done and the last run's confirmed sends.
+/// holds what is not done and the last run's sent ones. Not an earlier
+/// account's, kept apart.
 const IN_STATE: &str = concat!(
     "SELECT ",
     entry_columns!(),
-    " FROM outbox WHERE state = ?1 ORDER BY pk"
+    " FROM outbox WHERE state = ?1 AND ",
+    of_a_current_account!("session"),
+    " ORDER BY pk"
+);
+
+/// Every session's but an earlier account's.
+const ALL: &str = concat!(
+    "SELECT ",
+    entry_columns!(),
+    " FROM outbox WHERE ",
+    of_a_current_account!("session")
 );
 
 /// Through `outbox_by_session`, in queue order.
@@ -149,8 +161,10 @@ const UPDATE: &str = "UPDATE outbox SET payload_json = ?2, state = ?3, attempts 
 
 const DELETE: &str = "DELETE FROM outbox WHERE temp_id = ?1";
 
-const DELETE_CONFIRMED: &str =
-    "DELETE FROM outbox WHERE state = 'SENT' AND server_msg_id IS NOT NULL";
+const DELETE_SENT: &str = concat!(
+    "DELETE FROM outbox WHERE state = 'SENT' AND ",
+    of_a_current_account!("session")
+);
 
 /// Stores a new send.
 ///
@@ -193,12 +207,12 @@ pub fn get(conn: &ReadConn<'_>, temp_id: &TempId) -> Result<Option<StoredEntry>,
         .transpose()
 }
 
-/// The session's sends in `state`, in queue order.
+/// The session's sends in `state`, in queue order. A send that doesn't
+/// decode is left out.
 ///
 /// # Errors
 ///
-/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
-/// error.
+/// Any SQLite error.
 pub fn of_session_in_state(
     conn: &ReadConn<'_>,
     session: &SessionKey,
@@ -212,22 +226,23 @@ pub fn of_session_in_state(
 }
 
 /// Every session's sends in `state`, in queue order: for a start of the app.
+/// The sends of an earlier account of a session, kept apart, and a send that
+/// doesn't decode are left out.
 ///
 /// # Errors
 ///
-/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
-/// error.
+/// Any SQLite error.
 pub fn in_state(conn: &ReadConn<'_>, state: OutboxState) -> Result<Vec<StoredEntry>, StoreError> {
     query(conn, IN_STATE, [state.as_str()])
 }
 
 /// The chat's sends whose message WAHA hasn't named yet (no
-/// `server_msg_id`), in queue order, whatever their state.
+/// `server_msg_id`), in queue order, whatever their state. A send that
+/// doesn't decode is left out.
 ///
 /// # Errors
 ///
-/// [`StoreError::Corrupt`] when a stored value doesn't decode, or any SQLite
-/// error.
+/// Any SQLite error.
 pub fn unconfirmed_in_chat(
     conn: &ReadConn<'_>,
     session: &SessionKey,
@@ -283,27 +298,55 @@ pub fn delete(conn: &WriteConn<'_>, temp_id: &TempId) -> Result<bool, StoreError
     Ok(deleted > 0)
 }
 
-/// Deletes every send that went out and whose message WAHA named: nothing
-/// reads them once the run that sent them is over. Returns how many went.
+/// Deletes every send that went out (`SENT`), whether WAHA named its
+/// message or not: nothing reads them once the run that sent them is over,
+/// and one that is left would be matched by its text for ever (review 2,
+/// L4). Sends of an earlier account of a session, kept apart, stay. Returns
+/// how many went.
 ///
 /// # Errors
 ///
 /// Any SQLite error.
-pub fn delete_confirmed(conn: &WriteConn<'_>) -> Result<usize, StoreError> {
-    Ok(conn.inner.prepare_cached(DELETE_CONFIRMED)?.execute([])?)
+pub fn delete_sent(conn: &WriteConn<'_>) -> Result<usize, StoreError> {
+    Ok(conn.inner.prepare_cached(DELETE_SENT)?.execute([])?)
 }
 
+/// How many sends this build can't read, which every list leaves out: for a
+/// start of the app to say so.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn undecodable(conn: &ReadConn<'_>) -> Result<usize, StoreError> {
+    let raw = rows(conn, ALL, [])?;
+    Ok(raw.into_iter().filter_map(|raw| raw.decode().err()).count())
+}
+
+/// The rows `sql` finds, as [`rows`] reads them, that decode. One that
+/// doesn't, such as a send a newer build stored, is left out, so it never
+/// stops the others (review 2, L2): see [`undecodable`].
 fn query(
     conn: &ReadConn<'_>,
     sql: &str,
     params: impl rusqlite::Params,
 ) -> Result<Vec<StoredEntry>, StoreError> {
-    let raw = conn
+    let raw = rows(conn, sql, params)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|raw| raw.decode().ok())
+        .collect())
+}
+
+fn rows(
+    conn: &ReadConn<'_>,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<RawEntry>, StoreError> {
+    Ok(conn
         .inner
         .prepare_cached(sql)?
         .query_map(params, RawEntry::from_row)?
-        .collect::<Result<Vec<_>, _>>()?;
-    raw.into_iter().map(RawEntry::decode).collect()
+        .collect::<Result<Vec<_>, _>>()?)
 }
 
 /// An outbox row as SQLite returns it, before decoding.
@@ -495,10 +538,10 @@ mod tests {
         assert_eq!(found, [failed, sending]);
     }
 
-    /// A delete takes the one send; a start of the app deletes the confirmed
-    /// ones only.
+    /// A delete takes the one send; a start of the app deletes every sent
+    /// one, named by WAHA or not (review 2, L4).
     #[test]
-    fn deletes_take_one_send_or_the_confirmed_ones() {
+    fn deletes_take_one_send_or_the_sent_ones() {
         let dir = TempDir::new("outbox-delete");
         let conn = support::migrated_conn(&dir);
         let key = support::seed_session(&conn);
@@ -517,13 +560,78 @@ mod tests {
             stored(&conn, entry);
         }
         let write = WriteConn::new(&conn);
-        assert_eq!(delete_confirmed(&write).expect("deletes"), 1);
+        assert_eq!(delete_sent(&write).expect("deletes"), 2);
         assert!(delete(&write, &queued.temp_id).expect("deletes"));
         assert!(!delete(&write, &queued.temp_id).expect("deletes"), "gone");
         let left: i64 = conn
             .query_row("SELECT count(*) FROM outbox", [], |row| row.get(0))
             .expect("counts");
-        assert_eq!(left, 1, "the sent one WAHA hasn't named stays");
+        assert_eq!(left, 0);
+    }
+
+    /// Review 2, L3: what reads or deletes across sessions leaves the sends
+    /// of an earlier account, kept apart under another name, alone.
+    #[test]
+    fn what_spans_sessions_leaves_earlier_accounts_alone() {
+        let dir = TempDir::new("outbox-accounts");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let apart = support::session_key(key.server, "\u{1}7");
+        let chat = support::chat_id("15550001111");
+        let current = entry(&key, &chat, "a");
+        let earlier = entry(&apart, &chat, "b");
+        let earlier_sent = OutboxEntry {
+            state: OutboxState::Sent,
+            ..entry(&apart, &chat, "c")
+        };
+        for entry in [&current, &earlier, &earlier_sent] {
+            stored(&conn, entry);
+        }
+        let read = ReadConn::new(&conn);
+        let queued = in_state(&read, OutboxState::Queued).expect("lists");
+        let queued: Vec<_> = queued.into_iter().map(|stored| stored.entry).collect();
+        assert_eq!(queued, [current]);
+        assert_eq!(delete_sent(&WriteConn::new(&conn)).expect("deletes"), 0);
+        assert!(get(&read, &earlier_sent.temp_id).expect("reads").is_some());
+    }
+
+    /// Review 2, L2: a send this build can't read is left out of a list, so
+    /// one bad row never stops the others; read on its own, it is corrupt.
+    #[test]
+    fn a_list_leaves_out_a_send_that_does_not_decode() {
+        let dir = TempDir::new("outbox-skip");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("15550001111");
+        let bad = entry(&key, &chat, "a");
+        let good = entry(&key, &chat, "b");
+        stored(&conn, &bad);
+        stored(&conn, &good);
+        conn.execute(
+            "UPDATE outbox SET state = 'LATER' WHERE temp_id = ?1",
+            [bad.temp_id.to_string()],
+        )
+        .expect("a newer build's state");
+        let read = ReadConn::new(&conn);
+        let queued = of_session_in_state(&read, &key, OutboxState::Queued).expect("lists");
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].entry, good);
+        conn.execute("UPDATE outbox SET state = 'LATER'", [])
+            .expect("both");
+        assert_eq!(
+            of_session_in_state(&read, &key, OutboxState::Queued)
+                .expect("lists")
+                .len(),
+            0
+        );
+        assert_eq!(
+            unconfirmed_in_chat(&read, &key, &chat)
+                .expect("lists")
+                .len(),
+            0,
+            "a send of another state is not one to match"
+        );
+        assert_eq!(undecodable(&read).expect("counts"), 2);
     }
 
     /// A state this build doesn't know is corrupt, and the error doesn't
