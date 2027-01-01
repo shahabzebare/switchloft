@@ -4,11 +4,14 @@
 //! nothing to do now: each step reads the session and its sends again, so a
 //! send that was cancelled, retried or confirmed meanwhile is seen as it is.
 //! A step does nothing while the session isn't `WORKING` or its server's
-//! socket is closed (R9). Otherwise it checks a send that the last run left
-//! on its way (R11), else sends the first queued send of a chat whose turn
+//! socket is closed (R9). Otherwise it checks a send on its way: one the
+//! last run left so (R11), or one whose try may have reached WhatsApp
+//! (review 2, H1). Else it sends the first queued send of a chat whose turn
 //! it is: each chat's sends go in queue order, and a send that waits for its
-//! next try holds up its own chat only. The worker's only timer is the pause
-//! of such a send.
+//! next try, or is in doubt, holds up its own chat only. The worker's only
+//! timers are the pause of such a send, the grace of a send in doubt for
+//! its echo, and the pause after a database error. A worker whose session is
+//! gone ends.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,6 +43,9 @@ pub(super) enum Step {
     Idle,
     /// Waits for a wake-up, or until a send's next try.
     Until(Instant),
+    /// Ends: the session is gone (review 2, L1). A send for it starts a new
+    /// worker.
+    Gone,
 }
 
 /// A send that waits for its next try.
@@ -61,16 +67,23 @@ pub(super) async fn run(
     settled: watch::Sender<u64>,
 ) {
     let mut waits: HashMap<TempId, Wait> = HashMap::new();
+    let mut failures = 0;
     loop {
         let seen = wanted.load(Ordering::Acquire);
         let step = {
             let Some(shared) = shared.upgrade() else {
                 return;
             };
-            shared.step(&session, &mut waits).await
+            shared.step(&session, &mut waits, &mut failures).await
         };
         match step {
             Step::Again => {}
+            Step::Gone => {
+                if let Some(shared) = shared.upgrade() {
+                    shared.forget_worker(&session, tokio::task::id());
+                }
+                return;
+            }
             Step::Idle => {
                 settled.send_replace(seen);
                 wake.notified().await;
@@ -96,20 +109,36 @@ struct Facts {
     queued: Vec<OutboxEntry>,
 }
 
+/// What the store says of a session for one step.
+enum Read {
+    /// The session or its server is gone.
+    Gone,
+    /// The session can't send now: it isn't `WORKING`.
+    NotNow,
+    /// It can.
+    Ready(Facts),
+}
+
 impl Shared {
     /// One step of the session's worker. A database that fails leaves the
-    /// sends as they are, until the next wake-up.
+    /// sends as they are, and the step is tried again after a pause that
+    /// grows with each failure in a row (review 2, L2).
     pub(super) async fn step(
         &self,
         session: &SessionKey,
         waits: &mut HashMap<TempId, Wait>,
+        failures: &mut u32,
     ) -> Step {
         match self.try_step(session, waits).await {
-            Ok(step) => step,
+            Ok(step) => {
+                *failures = 0;
+                step
+            }
             Err(error) => {
+                *failures = failures.saturating_add(1);
                 let server = session.server;
                 tracing::warn!(%server, %error, "the outbox couldn't go on");
-                Step::Idle
+                Step::Until(Instant::now() + self.backoff(*failures))
             }
         }
     }
@@ -119,8 +148,10 @@ impl Shared {
         session: &SessionKey,
         waits: &mut HashMap<TempId, Wait>,
     ) -> Result<Step, StoreError> {
-        let Some(facts) = self.facts(session).await? else {
-            return Ok(Step::Idle);
+        let facts = match self.facts(session).await? {
+            Read::Gone => return Ok(Step::Gone),
+            Read::NotNow => return Ok(Step::Idle),
+            Read::Ready(facts) => facts,
         };
         let Facts {
             server,
@@ -140,8 +171,8 @@ impl Shared {
         let checked = sending
             .iter()
             .find(|entry| is_due(waits, &entry.temp_id, now, &mut next_try));
+        let lookup = can_look_up(&self.caps, &server, &session_facts);
         if let Some(entry) = checked {
-            let lookup = can_look_up(&self.caps, &server, &session_facts);
             self.check(session, entry.clone(), lookup, waits).await?;
             return Ok(Step::Again);
         }
@@ -157,28 +188,29 @@ impl Shared {
             {
                 continue;
             }
-            self.send_one(session, &server, &session_facts, entry, waits)
-                .await?;
+            let on = On {
+                server: &server,
+                session: &session_facts,
+                lookup,
+            };
+            self.send_one(session, on, entry, waits).await?;
             return Ok(Step::Again);
         }
         Ok(next_try.map_or(Step::Idle, Step::Until))
     }
 
-    /// The session's facts and sends, or `None` when it can't send now: it
-    /// isn't stored, isn't `WORKING`, or its server's socket is closed (R9).
-    async fn facts(&self, session: &SessionKey) -> Result<Option<Facts>, StoreError> {
-        if !self.transport.connected(session.server) {
-            return Ok(None);
-        }
+    /// The session's facts and sends: whether it is gone, or can't send
+    /// now, as it isn't `WORKING` or its server's socket is closed (R9).
+    async fn facts(&self, session: &SessionKey) -> Result<Read, StoreError> {
         let key = session.clone();
         let read = self.changes.store.read(move |conn| {
             let row = sessions::get(conn, &key)?;
             let server = servers::get(conn, key.server)?;
             let (Some(row), Some(server)) = (row, server) else {
-                return Ok(None);
+                return Ok(Read::Gone);
             };
             if row.status != SessionStatus::Working {
-                return Ok(None);
+                return Ok(Read::NotNow);
             }
             let entries = |state| {
                 outbox::of_session_in_state(conn, &key, state).map(|stored| {
@@ -188,14 +220,18 @@ impl Shared {
                         .collect::<Vec<_>>()
                 })
             };
-            Ok(Some(Facts {
+            Ok(Read::Ready(Facts {
                 server: ServerFacts::of(&server),
                 session: SessionFacts::from_config_json(row.config_json.as_deref()),
                 sending: entries(OutboxState::Sending)?,
                 queued: entries(OutboxState::Queued)?,
             }))
         });
-        read.await
+        let read = read.await?;
+        if matches!(read, Read::Ready(_)) && !self.transport.connected(session.server) {
+            return Ok(Read::NotNow);
+        }
+        Ok(read)
     }
 
     /// Sends one queued send: first its pre-generated id when it needs one
@@ -203,11 +239,15 @@ impl Shared {
     async fn send_one(
         &self,
         session: &SessionKey,
-        server: &ServerFacts,
-        session_facts: &SessionFacts,
+        on: On<'_>,
         entry: OutboxEntry,
         waits: &mut HashMap<TempId, Wait>,
     ) -> Result<(), StoreError> {
+        let On {
+            server,
+            session: session_facts,
+            ..
+        } = on;
         let temp = entry.temp_id;
         let Some(payload) = Payload::parse(&entry.payload_json) else {
             self.changes
@@ -224,18 +264,23 @@ impl Shared {
         if wants_id {
             match self.transport.new_message_id(session).await {
                 Ok(id) => minted = Some(id),
-                Err(error) => match Failure::of(&error) {
-                    // The server has none; this send goes without (design notes).
-                    Failure::Unsupported => self.learn_no_ids(session, server).await,
-                    // R5: the server can't be reached; the send waits.
-                    Failure::Network => {
-                        return self
-                            .failed(session, server, temp, &error, false, waits)
-                            .await;
+                // R5: the server can't be reached. A `GET` changes nothing:
+                // the send didn't go, and waits.
+                Err(error) if state::is_network(&error) => {
+                    let tried = Tried {
+                        failure: Failure::NotSent,
+                        with_id: false,
+                    };
+                    return self.failed(session, on, temp, &error, tried, waits).await;
+                }
+                Err(error) => {
+                    // The server has none; this send goes without (design
+                    // notes). Anything else: the id is optional, the send
+                    // goes without.
+                    if Failure::of(&error) == Failure::Unsupported {
+                        self.learn_no_ids(session, server).await;
                     }
-                    // Anything else: the id is optional, the send goes without.
-                    _ => {}
-                },
+                }
             }
         }
         let claimed = self
@@ -257,25 +302,33 @@ impl Shared {
                 Ok(())
             }
             Err(error) => {
-                self.failed(session, server, temp, &error, with_id, waits)
-                    .await
+                let tried = Tried {
+                    failure: Failure::of(&error),
+                    with_id,
+                };
+                self.failed(session, on, temp, &error, tried, waits).await
             }
         }
     }
 
     /// Stores what a failed try means (R5 to R8, R12), and when the send
-    /// goes again. A 404 or 501 to a send with a pre-generated id teaches
-    /// the registry that the server has none (R8).
+    /// goes again, or is looked up. A 501 to a send with a pre-generated id
+    /// teaches the registry that the server has none (R8).
+    ///
+    /// A try that may have reached WhatsApp never goes again blindly
+    /// (review 2, H1): the send stays `SENDING`. With a pre-generated id on a
+    /// server that can look it up, it is looked up after the pause; else it
+    /// waits the grace for its echo, then fails as "may have been sent".
     async fn failed(
         &self,
         session: &SessionKey,
-        server: &ServerFacts,
+        on: On<'_>,
         temp: TempId,
         error: &RemoteError,
-        with_id: bool,
+        tried: Tried,
         waits: &mut HashMap<TempId, Wait>,
     ) -> Result<(), StoreError> {
-        let failure = Failure::of(error);
+        let Tried { failure, with_id } = tried;
         let text = state::last_error(error);
         // The kind and status only: never the server's words or the text.
         tracing::debug!(error = %text, "a send failed");
@@ -287,7 +340,7 @@ impl Shared {
             .await?;
         match next {
             Some(Next::Retry { tries }) => {
-                let network_tries = if failure == Failure::Network {
+                let network_tries = if failure == Failure::NotSent {
                     tries
                 } else {
                     0
@@ -301,6 +354,18 @@ impl Shared {
                     },
                 );
             }
+            Some(Next::Doubt { tries }) => {
+                let pause = if with_id && on.lookup {
+                    self.backoff(tries)
+                } else {
+                    self.grace()
+                };
+                let wait = Wait {
+                    until: Instant::now() + pause,
+                    network_tries: 0,
+                };
+                waits.insert(temp, wait);
+            }
             Some(Next::Fail | Next::Sent) | None => {
                 waits.remove(&temp);
             }
@@ -309,14 +374,17 @@ impl Shared {
         // (R8). A 404 names no missing route here, as every WAHA has
         // `sendText`: it is about the session, the chat or the quote.
         if with_id && refuses_ids(error) {
-            self.learn_no_ids(session, server).await;
+            self.learn_no_ids(session, on.server).await;
         }
         Ok(())
     }
 
-    /// R11: asks whether a send the last run left on its way went out, by
-    /// its pre-generated id. Found, it is `SENT`; not there (404), it goes
-    /// back in the queue and out again with the same id. A server that
+    /// R11, review 2 H1: asks whether a send on its way, which the last run
+    /// left so or whose try may have reached WhatsApp, went out, by its
+    /// pre-generated id: in its chat, then in every chat, as WAHA may file it
+    /// under the person's other id (review 2, L6). Found, it is `SENT`; not
+    /// there, it goes back in the queue and out again with the same id while
+    /// that is at most its third retry, else it fails (R6). A server that
     /// can't be asked now is asked again after a pause. Without an id, on a
     /// server that can't look it up (`lookup` is false), or when the lookup
     /// fails otherwise, it fails: it may have gone out. A 404 from a server
@@ -338,7 +406,11 @@ impl Shared {
                 .await?;
             return Ok(());
         };
-        match self.transport.message(session, &entry.chat_id, &id).await {
+        let mut found = self.transport.message(session, &entry.chat_id, &id).await;
+        if is_not_found(&found) {
+            found = self.transport.message_anywhere(session, &id).await;
+        }
+        match found {
             Ok(message) => {
                 waits.remove(&temp);
                 self.changes
@@ -348,9 +420,11 @@ impl Shared {
             Err(error) => match (&error, Failure::of(&error)) {
                 (RemoteError::Api(waha_api::ApiError::NotFound { .. }), _) => {
                     waits.remove(&temp);
-                    self.changes.write(move |conn| requeue(conn, temp)).await?;
+                    self.changes
+                        .write(move |conn| not_there(conn, temp))
+                        .await?;
                 }
-                (_, Failure::Network | Failure::Retryable) => {
+                (_, Failure::NotSent | Failure::MaybeSent | Failure::RateLimited) => {
                     let tries = waits
                         .get(&temp)
                         .map_or(0, |wait| wait.network_tries)
@@ -428,6 +502,31 @@ fn is_due(
         }
         _ => true,
     }
+}
+
+/// Where a send goes: what its server and session are known to do, and
+/// whether a send of theirs can be looked up by its id.
+#[derive(Clone, Copy)]
+struct On<'a> {
+    server: &'a ServerFacts,
+    session: &'a SessionFacts,
+    lookup: bool,
+}
+
+/// A try that failed: what it means, and whether it carried a pre-generated
+/// id.
+#[derive(Clone, Copy)]
+struct Tried {
+    failure: Failure,
+    with_id: bool,
+}
+
+/// Whether a lookup said "no such message".
+fn is_not_found<T>(found: &Result<T, RemoteError>) -> bool {
+    matches!(
+        found,
+        Err(RemoteError::Api(waha_api::ApiError::NotFound { .. }))
+    )
 }
 
 /// Whether an answer to a send with a pre-generated id says that the server
@@ -555,7 +654,8 @@ fn claim(
 /// message is stored already under that id as a row of its own, that row
 /// stays and the send's goes: it is never there twice. With no message, as
 /// for an answer whose body didn't fit, the send is `SENT`, and its echo
-/// names the message (R4).
+/// names the message (R4). A send that is `SENT` under a name already keeps
+/// its row as it is, but for the ack (review 2, M1).
 pub(super) fn confirm(
     conn: &WriteConn<'_>,
     temp: TempId,
@@ -579,8 +679,14 @@ pub(super) fn confirm(
         return Ok(((), events));
     };
     let mut pk = row.pk;
-    if let Some(named) = &named {
-        if row.message.id != *named {
+    // A send WAHA named already keeps its row and its name; so does a row
+    // that has WAHA's id for it, in another form. Only the app's own id,
+    // or the pre-generated one, gives way to WAHA's (review 2, M1): a second
+    // delivery never renames or deletes the first.
+    let named_before = entry.state == OutboxState::Sent && entry.server_msg_id.is_some();
+    let ours = is_temp_id(&row.message.id) || payload.id.as_deref() == Some(row.message.id.bare());
+    if let Some(named) = named.as_ref().filter(|_| !named_before) {
+        if ours && row.message.id.bare() != named.bare() {
             match messages::get(conn, &entry.session, named)? {
                 Some(other) => {
                     let text = temp.to_string();
@@ -646,6 +752,12 @@ fn fail(
         }
         Next::Retry { .. } => {
             entry.state = OutboxState::Queued;
+            entry.last_error = Some(text);
+            outbox::update(conn, &entry)?;
+        }
+        // It may have gone out: it stays on its way, to be looked up or to
+        // wait for its echo (review 2, H1).
+        Next::Doubt { .. } => {
             entry.last_error = Some(text);
             outbox::update(conn, &entry)?;
         }
@@ -717,18 +829,26 @@ pub(super) fn interrupted(
     Ok(((), events))
 }
 
-/// R11: a send that was on its way and didn't go out goes back in the queue.
-fn requeue(conn: &WriteConn<'_>, temp: TempId) -> Result<((), Vec<UiEvent>), StoreError> {
-    if let Some(stored) = outbox::get(conn, &temp)?
-        && stored.entry.state == OutboxState::Sending
-    {
-        let entry = OutboxEntry {
-            state: OutboxState::Queued,
-            ..stored.entry
-        };
-        outbox::update(conn, &entry)?;
+/// R11, review 2 H1: a send on its way that a lookup didn't find didn't go
+/// out. It goes back in the queue while it may go again (R6); else it fails,
+/// with the error of its last try.
+fn not_there(conn: &WriteConn<'_>, temp: TempId) -> Result<((), Vec<UiEvent>), StoreError> {
+    let Some(stored) = outbox::get(conn, &temp)? else {
+        return Ok(((), Vec::new()));
+    };
+    let mut entry = stored.entry;
+    if entry.state != OutboxState::Sending {
+        return Ok(((), Vec::new()));
     }
-    Ok(((), Vec::new()))
+    if state::may_go_again(entry.attempts) {
+        entry.state = OutboxState::Queued;
+        outbox::update(conn, &entry)?;
+        return Ok(((), Vec::new()));
+    }
+    entry.state = OutboxState::Failed;
+    outbox::update(conn, &entry)?;
+    let events = mark_failed(conn, &entry)?.into_iter().collect();
+    Ok(((), events))
 }
 
 /// A send whose payload this build can't read fails.

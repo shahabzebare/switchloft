@@ -1,6 +1,7 @@
 //! The outbox: optimistic sends (spec M4-01; Plan §4.9 `outbox`, §6.5).
 //!
-//! [`Outbox::send`] stores the send and its message at once, in one write:
+//! A send ([`App::send`](crate::app::App::send)) stores the send and its
+//! message at once, in one write:
 //! an `outbox` row (`QUEUED`) and a `messages` row with the send's
 //! [`TempId`], `from_me`, ack `PENDING` and `source = 'api'`. The UI hears
 //! [`UiEvent::MessagesUpsert`] before anything goes over the network (R1).
@@ -18,8 +19,16 @@
 //! names the message, raises its ack to `SERVER` and marks the send `SENT`
 //! (R3). What a failed try means is in `state` (R5 to R8, R12).
 //!
+//! **A try that may have reached WhatsApp** (a timeout, a connection that
+//! broke after the request, a server error) never goes again blindly:
+//! `sendText` isn't idempotent (review 2, H1). The send stays `SENDING`.
+//! With a pre-generated id, on a server that can look a message up by it
+//! (GOWS, NOWEB with its store), it is looked up after the pause, and goes
+//! again only when WAHA doesn't have it. Else it waits a minute for its
+//! echo, then fails as "may have been sent", and the user decides.
+//!
 //! **Reconciliation** (`reconcile`, R4): ingest hands each of the account's
-//! own messages from the API to [`adopt`] before it stores it. The send's
+//! own messages from the API to `adopt` before it stores it. The send's
 //! message takes the echo's id in place, so it keeps its row id and is
 //! never there twice, whether the echo comes before WAHA's answer or after.
 //!
@@ -62,6 +71,11 @@ use crate::caps::Caps;
 use crate::events::{Changes, ChatRef, UiEvent};
 use crate::sleep::{Clock, unix_ms};
 use crate::sync::kinds::MessageKind;
+
+/// What `last_error` says of a send that may have gone out (R11; review 2,
+/// H1), for the tests of the running app.
+#[cfg(test)]
+pub(crate) use state::MAY_HAVE_BEEN_SENT;
 
 /// Where a send is, as the outbox stores it.
 pub use switchloft_store::repo::outbox::OutboxState;
@@ -116,7 +130,11 @@ pub enum OutboxError {
     /// A mention is neither `all` nor a user's id.
     #[error("a mention is not `all` or a user's id")]
     InvalidMention,
-    /// The chat's id can't name a message.
+    /// The text is empty, or only blanks.
+    #[error("there is no text to send")]
+    EmptyText,
+    /// The chat is a status or a channel, which sends of their own reach,
+    /// or its id can't name a message.
     #[error("the chat can't be sent to")]
     UnusableChat,
     /// The database failed.
@@ -137,7 +155,7 @@ fn state_name(state: OutboxState) -> &'static str {
 /// The outbox. Clones share it. Once the last one is dropped, every
 /// session's worker stops.
 #[derive(Clone)]
-pub struct Outbox {
+pub(crate) struct Outbox {
     shared: Arc<Shared>,
 }
 
@@ -153,6 +171,10 @@ pub(crate) struct Shared {
     /// [`state::backoff`].
     #[cfg(test)]
     backoff: Mutex<Option<Duration>>,
+    /// How long a send in doubt waits for its echo, in tests: `None` is
+    /// [`state::GRACE`].
+    #[cfg(test)]
+    grace: Mutex<Option<Duration>>,
 }
 
 /// One session's worker.
@@ -200,6 +222,8 @@ impl Outbox {
                 stopped: AtomicBool::new(false),
                 #[cfg(test)]
                 backoff: Mutex::default(),
+                #[cfg(test)]
+                grace: Mutex::default(),
             }),
         }
     }
@@ -210,16 +234,28 @@ impl Outbox {
     ///
     /// # Errors
     ///
-    /// [`OutboxError`]: the session isn't stored, a mention isn't one, the
-    /// chat's id can't name a message, or the database failed. Nothing is
-    /// stored then.
-    pub async fn send(&self, chat: ChatRef, draft: OutgoingDraft) -> Result<TempId, OutboxError> {
+    /// [`OutboxError`]: the session isn't stored, the text is empty, the chat
+    /// is a status or a channel or its id can't name a message, a mention
+    /// isn't one, or the database failed. Nothing is stored then.
+    pub(crate) async fn send(
+        &self,
+        chat: ChatRef,
+        draft: OutgoingDraft,
+    ) -> Result<TempId, OutboxError> {
         let OutgoingDraft::Text {
             body,
             reply_to,
             mentions,
             link_preview,
         } = draft;
+        // Refused here, before anything is stored (review 2, L9). No length
+        // is checked: WAHA documents none (research sending §8).
+        if body.trim().is_empty() {
+            return Err(OutboxError::EmptyText);
+        }
+        if matches!(chat.chat_id, ChatId::Status | ChatId::Newsletter(_)) {
+            return Err(OutboxError::UnusableChat);
+        }
         let mentions = mentions
             .iter()
             .map(|mention| parse_mention(mention).map(|mention| mention_text(&mention)))
@@ -250,7 +286,7 @@ impl Outbox {
     ///
     /// [`OutboxError::UnknownSend`], or [`OutboxError::WrongState`] when it
     /// isn't `FAILED`. Nothing changed then.
-    pub async fn retry(&self, temp: TempId) -> Result<(), OutboxError> {
+    pub(crate) async fn retry(&self, temp: TempId) -> Result<(), OutboxError> {
         let session = self
             .shared
             .changes
@@ -267,7 +303,7 @@ impl Outbox {
     ///
     /// [`OutboxError::UnknownSend`], or [`OutboxError::WrongState`] when it
     /// is being sent or went out. Nothing changed then.
-    pub async fn cancel(&self, temp: TempId) -> Result<(), OutboxError> {
+    pub(crate) async fn cancel(&self, temp: TempId) -> Result<(), OutboxError> {
         self.shared
             .changes
             .write(move |conn| cancel(conn, temp))
@@ -278,8 +314,8 @@ impl Outbox {
     /// the last run that was on its way without a pre-generated id fails,
     /// as it may have gone out. One with such an id is checked once its
     /// session can send. The workers of the sessions with sends to do start,
-    /// and wait until their session can send. The confirmed sends of the
-    /// last run are forgotten.
+    /// and wait until their session can send. The sent sends of the last
+    /// run are forgotten, named by WAHA or not (review 2, L4).
     ///
     /// # Errors
     ///
@@ -375,9 +411,52 @@ impl Outbox {
     pub(crate) fn set_backoff(&self, pause: Duration) {
         *lock(&self.shared.backoff) = Some(pause);
     }
+
+    /// Makes a send in doubt wait `grace` for its echo instead of
+    /// [`state::GRACE`].
+    #[cfg(test)]
+    pub(crate) fn set_grace(&self, grace: Duration) {
+        *lock(&self.shared.grace) = Some(grace);
+    }
+
+    /// Whether the session has a worker.
+    #[cfg(test)]
+    pub(crate) fn has_worker(&self, session: &SessionKey) -> bool {
+        lock(&self.shared.workers).contains_key(session)
+    }
+
+    /// Stops the session's worker, as a panic would.
+    #[cfg(test)]
+    pub(crate) fn abort_worker(&self, session: &SessionKey) {
+        if let Some(handle) = lock(&self.shared.workers).get(session) {
+            handle.task.abort();
+        }
+    }
 }
 
 impl Shared {
+    /// Forgets the session's worker, the task `task`, which is ending: its
+    /// session is gone. A worker started since stays.
+    fn forget_worker(&self, session: &SessionKey, task: tokio::task::Id) {
+        let mut workers = lock(&self.workers);
+        if workers
+            .get(session)
+            .is_some_and(|handle| handle.task.id() == task)
+        {
+            workers.remove(session);
+        }
+    }
+
+    /// How long a send in doubt that can't be looked up waits for its echo
+    /// (review 2, H1).
+    fn grace(&self) -> std::time::Duration {
+        #[cfg(test)]
+        if let Some(grace) = *lock(&self.grace) {
+            return grace;
+        }
+        state::GRACE
+    }
+
     /// Wakes the session's worker, if it has one.
     fn wake_running(this: &Arc<Self>, session: &SessionKey) {
         if let Some(handle) = lock(&this.workers).get(session) {
@@ -391,6 +470,14 @@ impl Shared {
         let mut workers = lock(&this.workers);
         if this.stopped.load(Ordering::Acquire) {
             return;
+        }
+        // A worker that ended (a panic, or its session went meanwhile)
+        // starts again (review 2, L1).
+        if workers
+            .get(session)
+            .is_some_and(|handle| handle.task.is_finished())
+        {
+            workers.remove(session);
         }
         let handle = workers.entry(session.clone()).or_insert_with(|| {
             let wake = Arc::new(Notify::new());
@@ -673,11 +760,15 @@ fn cancel(
 
 /// The write of [`Outbox::recover`]: returns the sessions with sends to do.
 fn recover(conn: &WriteConn<'_>) -> Result<(Vec<SessionKey>, Vec<UiEvent>), StoreError> {
-    let forgotten = outbox::delete_confirmed(conn)?;
-    tracing::debug!(
-        forgotten,
-        "the confirmed sends of the last run are forgotten"
-    );
+    let forgotten = outbox::delete_sent(conn)?;
+    tracing::debug!(forgotten, "the sent sends of the last run are forgotten");
+    let unreadable = outbox::undecodable(conn)?;
+    if unreadable > 0 {
+        tracing::warn!(
+            unreadable,
+            "sends this build can't read are left as they are"
+        );
+    }
     let mut events = Vec::new();
     for stored in outbox::in_state(conn, OutboxState::Sending)? {
         let entry = stored.entry;

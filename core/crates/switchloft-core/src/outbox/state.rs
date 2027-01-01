@@ -5,7 +5,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::time::Duration;
 
-use waha_api::ApiError;
+use waha_api::{ApiError, NetworkKind};
 
 use super::Restriction;
 use crate::sync::RemoteError;
@@ -20,23 +20,35 @@ pub(crate) const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 /// The longest pause before a send goes again (R5).
 pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
-/// What a failed try means.
+/// How long a send that may have gone out, and that can't be looked up,
+/// waits for its echo before it fails as "may have been sent" (review 2,
+/// H1). The echo of a delivered message comes within seconds; a minute
+/// leaves room for a slow socket.
+pub(crate) const GRACE: Duration = Duration::from_secs(60);
+
+/// What a failed try means. `sendText` is no idempotent request: a try that
+/// may have reached WhatsApp never goes again blindly (review 2, H1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Failure {
-    /// No whole answer came, or the server isn't connected: the send waits
+    /// Nothing reached WAHA: the server isn't connected, or the connection
+    /// failed before the request went (connect, DNS, TLS). The send waits
     /// and goes again, and the try doesn't count (R5).
-    Network,
-    /// A server error or 429: it counts, and the send goes again up to
-    /// [`MAX_RETRIES`] times (R6).
-    Retryable,
+    NotSent,
+    /// 429: WAHA refused it for now. It counts, and the send goes again up
+    /// to [`MAX_RETRIES`] times (R6).
+    RateLimited,
+    /// It may have reached WhatsApp: the request timed out, the connection
+    /// broke after it went, or a server error (5xx but 501). It counts. A
+    /// send with a pre-generated id is looked up before it goes again (R6);
+    /// one without waits for its echo, then fails as "may have been sent".
+    MaybeSent,
     /// WhatsApp's timelock (463) or message capping (475): the send fails at
     /// once, and nothing sends it again by itself (R7). Comes before the
     /// server error rule: a timelock that comes as a 500 is never retried
     /// (design notes, 463 and 475; `waha-api` reads the status and the body's
     /// text).
     Restricted(Restriction),
-    /// 404 or 501: the send fails at once, and the capability it used is
-    /// downgraded (R8).
+    /// 404 or 501: the send fails at once (R8).
     Unsupported,
     /// Any other refusal: the send fails at once (R8).
     Rejected,
@@ -49,14 +61,20 @@ impl Failure {
     /// What `error` means for a send.
     pub(crate) fn of(error: &RemoteError) -> Self {
         let RemoteError::Api(error) = error else {
-            // Not connected, or the app is shutting down.
-            return Failure::Network;
+            // Not connected, or the app is shutting down: nothing went.
+            return Failure::NotSent;
         };
         match error {
-            ApiError::Network { .. } => Failure::Network,
+            ApiError::Network { kind, .. } => match kind {
+                // The request never left this computer.
+                NetworkKind::Connect | NetworkKind::Dns | NetworkKind::Tls => Failure::NotSent,
+                // It went, and no whole answer came.
+                NetworkKind::Timeout | NetworkKind::Other => Failure::MaybeSent,
+            },
             ApiError::ReachoutTimelock { .. } => Failure::Restricted(Restriction::ReachoutTimelock),
             ApiError::MessageCapped { .. } => Failure::Restricted(Restriction::MessageCapping),
-            ApiError::Server { .. } | ApiError::RateLimited { .. } => Failure::Retryable,
+            ApiError::RateLimited { .. } => Failure::RateLimited,
+            ApiError::Server { .. } => Failure::MaybeSent,
             ApiError::NotFound { .. } | ApiError::Unsupported { .. } => Failure::Unsupported,
             ApiError::Decode { .. } => Failure::Accepted,
             ApiError::Unauthorized { .. }
@@ -67,6 +85,16 @@ impl Failure {
     }
 }
 
+/// Whether a request failed on the network, or didn't go for want of a
+/// connection: for `new-message-id`, a `GET` without side effects, whatever
+/// the network kind.
+pub(crate) fn is_network(error: &RemoteError) -> bool {
+    matches!(
+        error,
+        RemoteError::NotConnected | RemoteError::Api(ApiError::Network { .. })
+    )
+}
+
 /// What happens to a send after a failed try.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Next {
@@ -74,6 +102,12 @@ pub(crate) enum Next {
     /// worked out from.
     Retry {
         /// How many tries in a row failed this way.
+        tries: u32,
+    },
+    /// It may have gone out: it stays `SENDING`, and is looked up after the
+    /// pause of `tries`, or waits for its echo.
+    Doubt {
+        /// The attempts that count now.
         tries: u32,
     },
     /// It failed for good.
@@ -87,13 +121,13 @@ pub(crate) enum Next {
 /// `network_tries` how many network errors in a row came before this one.
 pub(crate) fn after(failure: Failure, attempts: u32, network_tries: u32) -> (u32, Next) {
     match failure {
-        Failure::Network => (
+        Failure::NotSent => (
             attempts,
             Next::Retry {
                 tries: network_tries.saturating_add(1),
             },
         ),
-        Failure::Retryable => {
+        Failure::RateLimited => {
             let attempts = attempts.saturating_add(1);
             if attempts > MAX_RETRIES {
                 (attempts, Next::Fail)
@@ -101,11 +135,21 @@ pub(crate) fn after(failure: Failure, attempts: u32, network_tries: u32) -> (u32
                 (attempts, Next::Retry { tries: attempts })
             }
         }
+        Failure::MaybeSent => {
+            let attempts = attempts.saturating_add(1);
+            (attempts, Next::Doubt { tries: attempts })
+        }
         Failure::Restricted(_) | Failure::Unsupported | Failure::Rejected => {
             (attempts.saturating_add(1), Next::Fail)
         }
         Failure::Accepted => (attempts, Next::Sent),
     }
+}
+
+/// Whether a send that a lookup didn't find may go again: its attempts,
+/// each a try that may have gone out, are at most [`MAX_RETRIES`] (R6).
+pub(crate) fn may_go_again(attempts: u32) -> bool {
+    attempts <= MAX_RETRIES
 }
 
 /// The pause before try `tries + 1` (R5): 1 s, doubling with each try, up
@@ -167,10 +211,11 @@ pub(crate) fn last_error(error: &RemoteError) -> String {
 }
 
 /// Whether a send's `last_error` says that WAHA refused it for good, so it
-/// never went out: a 4xx, a 501 or a restriction. After a server error, a
+/// never went out: a 4xx (429 too), a 501 or a restriction. After a server error, a
 /// network error or an interrupted run it may have.
 pub(crate) fn refused(last_error: Option<&str>) -> bool {
-    const REFUSALS: [&str; 8] = [
+    const REFUSALS: [&str; 9] = [
+        "rate_limited",
         "unauthorized",
         "forbidden",
         "not_found",
@@ -210,13 +255,10 @@ mod tests {
 
     /// R5 to R8: each answer to a send means one thing. A timelock or
     /// capping is a restriction whatever its status: `waha-api` reads it
-    /// from a 500's text too (design notes).
+    /// from a 500's text too (design notes). What may have reached WhatsApp
+    /// is told from what can't have (review 2, H1).
     #[test]
     fn each_error_means_one_thing_for_a_send() {
-        let network = ApiError::Network {
-            kind: NetworkKind::Timeout,
-            trace_id: None,
-        };
         let timelock_in_500 = ApiError::ReachoutTimelock {
             status: 500,
             message: None,
@@ -227,9 +269,19 @@ mod tests {
             message: None,
             trace_id: None,
         };
+        let network = |kind| {
+            api(ApiError::Network {
+                kind,
+                trace_id: None,
+            })
+        };
         let cases = [
-            (RemoteError::NotConnected, Failure::Network),
-            (api(network), Failure::Network),
+            (RemoteError::NotConnected, Failure::NotSent),
+            (network(NetworkKind::Connect), Failure::NotSent),
+            (network(NetworkKind::Dns), Failure::NotSent),
+            (network(NetworkKind::Tls), Failure::NotSent),
+            (network(NetworkKind::Timeout), Failure::MaybeSent),
+            (network(NetworkKind::Other), Failure::MaybeSent),
             (
                 api(timelock_in_500),
                 Failure::Restricted(Restriction::ReachoutTimelock),
@@ -238,14 +290,14 @@ mod tests {
                 api(capped),
                 Failure::Restricted(Restriction::MessageCapping),
             ),
-            (api(server(500)), Failure::Retryable),
-            (api(server(503)), Failure::Retryable),
+            (api(server(500)), Failure::MaybeSent),
+            (api(server(504)), Failure::MaybeSent),
             (
                 api(ApiError::RateLimited {
                     message: None,
                     trace_id: None,
                 }),
-                Failure::Retryable,
+                Failure::RateLimited,
             ),
             (
                 api(ApiError::NotFound {
@@ -290,14 +342,17 @@ mod tests {
         }
     }
 
-    /// R6: 500 four times is three retries, then Failed with four attempts.
-    /// R5: a network error never counts. R7, R8: the rest fail at once.
+    /// R6: 429 four times is three retries, then Failed with four attempts.
+    /// A try that may have gone out counts, and is in doubt, not retried
+    /// (review 2, H1); it may go again after a lookup while it is at most
+    /// the third retry. R5: nothing that didn't go counts. R7, R8: the rest
+    /// fail at once.
     #[test]
-    fn retries_stop_after_three_and_network_errors_never_count() {
+    fn retries_stop_after_three_and_a_try_that_may_have_gone_is_in_doubt() {
         let mut attempts = 0;
         let mut seen = Vec::new();
         for _ in 0..4 {
-            let (counted, next) = after(Failure::Retryable, attempts, 0);
+            let (counted, next) = after(Failure::RateLimited, attempts, 0);
             attempts = counted;
             seen.push(next);
         }
@@ -312,7 +367,17 @@ mod tests {
         );
         assert_eq!(attempts, 4);
         assert_eq!(
-            after(Failure::Network, 2, 40),
+            after(Failure::MaybeSent, 0, 0),
+            (1, Next::Doubt { tries: 1 })
+        );
+        assert_eq!(
+            after(Failure::MaybeSent, 3, 0),
+            (4, Next::Doubt { tries: 4 })
+        );
+        assert!(may_go_again(3));
+        assert!(!may_go_again(4));
+        assert_eq!(
+            after(Failure::NotSent, 2, 40),
             (2, Next::Retry { tries: 41 })
         );
         for failure in [
@@ -324,6 +389,13 @@ mod tests {
             assert_eq!(after(failure, 0, 0), (1, Next::Fail), "{failure:?}");
         }
         assert_eq!(after(Failure::Accepted, 1, 0), (1, Next::Sent));
+        assert!(is_network(&RemoteError::NotConnected));
+        let timeout = RemoteError::Api(ApiError::Network {
+            kind: NetworkKind::Timeout,
+            trace_id: None,
+        });
+        assert!(is_network(&timeout));
+        assert!(!is_network(&RemoteError::Api(server(500))));
     }
 
     /// R5: 1 s to 30 s, doubling, with jitter that never leaves that range.
@@ -367,9 +439,9 @@ mod tests {
         ] {
             assert!(refused(Some(text)), "{text}");
         }
+        assert!(refused(Some("kind=rate_limited status=429")));
         for text in [
             "kind=server status=500",
-            "kind=rate_limited status=429",
             "kind=network network=Timeout",
             "kind=decode status=201",
             MAY_HAVE_BEEN_SENT,

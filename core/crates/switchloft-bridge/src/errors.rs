@@ -236,6 +236,7 @@ impl From<OutboxError> for BridgeError {
             OutboxError::UnknownSend
             | OutboxError::WrongState(_)
             | OutboxError::InvalidMention
+            | OutboxError::EmptyText
             | OutboxError::UnusableChat => ErrorCode::InvalidInput,
             OutboxError::Store(error) => return store_error(&error),
             // `OutboxError` can get more cases.

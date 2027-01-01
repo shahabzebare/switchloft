@@ -118,6 +118,13 @@ fn network_error() -> Answer {
     })
 }
 
+fn timed_out() -> Answer {
+    fails(|| ApiError::Network {
+        kind: NetworkKind::Timeout,
+        trace_id: None,
+    })
+}
+
 fn not_found() -> Answer {
     fails(|| ApiError::NotFound {
         message: None,
@@ -147,7 +154,8 @@ struct Fake {
     /// How many ids were asked for.
     ids_asked: AtomicUsize,
     /// Every lookup: chat and bare id.
-    looked_up: Mutex<Vec<(ChatId, String)>>,
+    /// Every lookup: the chat (`None` for every chat) and the bare id.
+    looked_up: Mutex<Vec<(Option<ChatId>, String)>>,
     sends: Mutex<VecDeque<Answer>>,
     ids: Mutex<VecDeque<Answer>>,
     lookups: Mutex<VecDeque<Answer>>,
@@ -270,9 +278,22 @@ impl Transport for Fake {
     }
 
     fn message(&self, _session: &SessionKey, chat: &ChatId, bare: &str) -> Call<WaMessage> {
-        lock(&self.looked_up).push((chat.clone(), bare.to_owned()));
-        let answer = lock(&self.lookups).pop_front().unwrap_or(Answer::Ok);
+        lock(&self.looked_up).push((Some(chat.clone()), bare.to_owned()));
         self.called(format!("lookup:{bare}"));
+        self.found(chat, bare)
+    }
+
+    fn message_anywhere(&self, _session: &SessionKey, bare: &str) -> Call<WaMessage> {
+        lock(&self.looked_up).push((None, bare.to_owned()));
+        self.called(format!("lookup-all:{bare}"));
+        self.found(&chat_id(CHAT), bare)
+    }
+}
+
+impl Fake {
+    /// The next lookup's answer.
+    fn found(&self, chat: &ChatId, bare: &str) -> Call<WaMessage> {
+        let answer = lock(&self.lookups).pop_front().unwrap_or(Answer::Ok);
         let request = SendTextRequest::new(chat.clone(), "found");
         let result = match answer {
             Answer::Ok => Ok(answered(&request, bare)),
@@ -419,6 +440,7 @@ impl Harness {
             Arc::new(Fixed),
         );
         outbox.set_backoff(Duration::ZERO);
+        outbox.set_grace(Duration::ZERO);
         let normalizer = Normalizer::with_changes(changes.clone());
         let ingest = Ingest::start(changes.clone(), normalizer, Vec::new());
         Self {
@@ -556,17 +578,9 @@ impl Harness {
         self.live(Event::MessageAny(Box::new(message))).await;
     }
 
-    /// Stores the session's status, and tells the outbox as the socket would.
-    async fn set_status(&self, status: SessionStatus) {
-        let (key, stored) = (self.session.clone(), status.clone());
-        self.store
-            .write(move |conn| {
-                let mut row = sessions_repo::get(conn, &key)?.expect("the session");
-                row.status = stored;
-                sessions_repo::upsert(conn, &row)
-            })
-            .await
-            .expect("stores");
+    /// Tells the outbox that the session has `status`, as the socket would,
+    /// and stores nothing.
+    fn set_status_event(&self, status: SessionStatus) {
         let body = SessionStatusBody {
             name: Some(self.session.name.clone()),
             status,
@@ -574,7 +588,7 @@ impl Harness {
             data: StatusData::None,
         };
         let envelope = Envelope {
-            id: "evt_01kdvdpqwrhfh8nqntnn13rf99".to_owned(),
+            id: "evt_01kdvdpqwrhfh8nqntnn13rf98".to_owned(),
             timestamp: NOW * 1000,
             event: "session.status".to_owned(),
             session: self.session.name.clone(),
@@ -586,6 +600,20 @@ impl Harness {
         };
         self.outbox
             .on_output(self.session.server, &WsOutput::Event(Box::new(envelope)));
+    }
+
+    /// Stores the session's status, and tells the outbox as the socket would.
+    async fn set_status(&self, status: SessionStatus) {
+        let (key, stored) = (self.session.clone(), status.clone());
+        self.store
+            .write(move |conn| {
+                let mut row = sessions_repo::get(conn, &key)?.expect("the session");
+                row.status = stored;
+                sessions_repo::upsert(conn, &row)
+            })
+            .await
+            .expect("stores");
+        self.set_status_event(status);
     }
 
     async fn facts(&self) -> ServerFacts {
@@ -716,6 +744,8 @@ async fn a_send_that_cannot_be_queued_stores_nothing() {
 async fn a_pregenerated_id_is_kept_and_sent_again_on_each_try() {
     let h = Harness::new().await;
     h.fake.answer_sends([server_error(500)]);
+    // Looked up before it goes again (review 2, H1): not there.
+    h.fake.answer_lookups([not_found(), not_found()]);
     let quoted = format!("false_{CHAT}_3EB0QUOTED");
     let draft = OutgoingDraft::Text {
         body: "Hi @15550003333".to_owned(),
@@ -959,9 +989,17 @@ async fn a_send_that_waits_for_its_next_try_stays_queued() {
 async fn server_errors_are_retried_three_times_then_the_send_fails() {
     let mut h = Harness::new().await;
     h.fake.answer_sends([500, 502, 503, 500].map(server_error));
+    // Each try is looked up before the next (review 2, H1): not there.
+    h.fake
+        .answer_lookups(std::iter::repeat_with(not_found).take(8));
     let temp = h.send("Hi").await;
     h.settled().await;
     assert_eq!(h.fake.sent().len(), 4);
+    assert_eq!(
+        lock(&h.fake.looked_up).len(),
+        8,
+        "in the chat, then in every chat"
+    );
     let entry = h.entry(temp).await;
     assert_eq!(entry.state, OutboxState::Failed);
     assert_eq!(entry.attempts, 4);
@@ -981,11 +1019,14 @@ async fn server_errors_are_retried_three_times_then_the_send_fails() {
     });
     h.fake
         .answer_sends([server_error(500), rate_limited, server_error(503)]);
+    h.fake
+        .answer_lookups(std::iter::repeat_with(not_found).take(4));
     let temp = h.send("Hi").await;
     h.settled().await;
     let entry = h.entry(temp).await;
     assert_eq!(entry.state, OutboxState::Sent, "the fourth try went");
     assert_eq!(entry.attempts, 3);
+    assert_eq!(h.fake.sent().len(), 4);
 }
 
 // ---- R7, R8: refusals -----------------------------------------------------------
@@ -1314,7 +1355,8 @@ async fn a_restart_checks_the_sends_that_were_on_their_way() {
     interrupt(&h, unnamed, None).await;
 
     let mut h = h.restart();
-    h.fake.answer_lookups([Answer::Ok, not_found()]);
+    h.fake
+        .answer_lookups([Answer::Ok, not_found(), not_found()]);
     within("the recovery", h.outbox.recover())
         .await
         .expect("recovers");
@@ -1331,8 +1373,9 @@ async fn a_restart_checks_the_sends_that_were_on_their_way() {
     assert_eq!(
         looked_up,
         [
-            (chat_id(CHAT), "3EB0FOUND".to_owned()),
-            (chat_id(CHAT), "3EB0GONE".to_owned())
+            (Some(chat_id(CHAT)), "3EB0FOUND".to_owned()),
+            (Some(chat_id(CHAT)), "3EB0GONE".to_owned()),
+            (None, "3EB0GONE".to_owned()),
         ]
     );
     let entry = h.entry(found).await;
@@ -1541,6 +1584,8 @@ async fn an_echo_of_a_failed_send_clears_its_error() {
     let mut h = Harness::new().await;
     h.fake
         .answer_sends([refused(), refused(), refused(), refused()]);
+    h.fake
+        .answer_lookups(std::iter::repeat_with(not_found).take(8));
     let temp = h.send("Hi").await;
     h.settled().await;
     assert_eq!(h.entry(temp).await.state, OutboxState::Failed);
@@ -1572,10 +1617,12 @@ async fn an_echo_of_a_failed_send_clears_its_error() {
         )
         .await
         .expect("learns");
-    h.fake
-        .answer_sends([refused(), refused(), refused(), refused()]);
+    h.fake.answer_sends([refused()]);
     let temp = h.send("Hi").await;
     h.settled().await;
+    // Without an id it isn't sent again: it failed as "may have been sent".
+    assert_eq!(h.fake.sent().len(), 1);
+    assert_eq!(h.entry(temp).await.state, OutboxState::Failed);
     let pk = h.message(temp).await.pk;
     h.echo(CHAT, "3EB0ECHO", "Hi", "api", 0).await;
     assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
@@ -1633,4 +1680,332 @@ async fn an_echo_is_not_taken_for_a_send_waha_refused() {
     assert_eq!(h.entry(sending).await.state, OutboxState::Sent);
     assert_eq!(h.entry(refused).await.state, OutboxState::Failed);
     assert_eq!(h.thread(CHAT).await.len(), 2);
+}
+
+// ---- Review 2 -----------------------------------------------------------------
+
+/// Learns that the harness's server has no pre-generated ids.
+async fn without_ids(h: &Harness) {
+    let facts = h.facts().await;
+    h.caps
+        .learn(
+            &SettingsLearnedStore::new(h.store.clone()),
+            &facts,
+            Action::PregeneratedMessageId,
+            Learned::Unsupported,
+        )
+        .await
+        .expect("learns");
+}
+
+/// H1: a send without an id that timed out may have reached WhatsApp. It
+/// isn't sent again: after the grace for its echo it fails as "may have
+/// been sent", and the user decides.
+#[tokio::test]
+async fn a_timeout_without_an_id_is_not_sent_again() {
+    let h = Harness::new().await;
+    without_ids(&h).await;
+    h.fake.answer_sends([timed_out()]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    assert_eq!(h.fake.sent().len(), 1, "one POST");
+    let entry = h.entry(temp).await;
+    assert_eq!(entry.state, OutboxState::Failed);
+    assert_eq!(entry.last_error.as_deref(), Some(state::MAY_HAVE_BEEN_SENT));
+    assert_eq!(h.message(temp).await.message.ack, Some(Ack::Error));
+    assert!(lock(&h.fake.looked_up).is_empty());
+}
+
+/// H1: within the grace, the send stays on its way, and its echo makes it
+/// SENT.
+#[tokio::test]
+async fn a_send_in_doubt_waits_for_its_echo() {
+    let h = Harness::new().await;
+    without_ids(&h).await;
+    h.outbox.set_grace(Duration::from_secs(3600));
+    h.fake.answer_sends([server_error(502)]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    let entry = h.entry(temp).await;
+    assert_eq!(entry.state, OutboxState::Sending, "in doubt");
+    assert_eq!(entry.attempts, 1);
+    h.echo(CHAT, "3EB0ECHO", "Hi", "api", 1).await;
+    h.settled().await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+    assert_eq!(h.fake.sent().len(), 1);
+    assert_eq!(h.thread(CHAT).await.len(), 1);
+}
+
+/// H1: a send with a pre-generated id that got a 502 is looked up before it
+/// goes again: found, it is SENT; not there (in its chat or any), it goes
+/// again with the same id.
+#[tokio::test]
+async fn a_502_with_an_id_is_looked_up_before_it_goes_again() {
+    let h = Harness::new().await;
+    h.fake.answer_sends([server_error(502)]);
+    h.fake.answer_lookups([not_found(), not_found()]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    let calls: Vec<String> = h
+        .log()
+        .into_iter()
+        .filter(|call| !call.starts_with("event:"))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "new-message-id",
+            "send:Hi",
+            "lookup:3EB0PRE1",
+            "lookup-all:3EB0PRE1",
+            "send:Hi"
+        ]
+    );
+    let sent = h.fake.sent();
+    assert!(
+        sent.iter()
+            .all(|request| request.id.as_deref() == Some("3EB0PRE1"))
+    );
+    let entry = h.entry(temp).await;
+    assert_eq!(entry.state, OutboxState::Sent);
+    assert_eq!(entry.attempts, 1);
+
+    let h = Harness::new().await;
+    h.fake.answer_sends([server_error(502)]);
+    h.fake.answer_lookups([Answer::Ok]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    assert_eq!(h.fake.sent().len(), 1, "it went the first time");
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+    assert_eq!(h.message(temp).await.message.ack, Some(Ack::Server));
+}
+
+/// H1, review 2 L6: a lookup that misses the send's chat asks every chat
+/// (WAHA can file it under the person's other id) before it says "not
+/// there".
+#[tokio::test]
+async fn a_lookup_that_misses_the_chat_asks_every_chat() {
+    let h = Harness::new().await;
+    h.fake.answer_sends([timed_out()]);
+    h.fake.answer_lookups([not_found(), Answer::Ok]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    assert_eq!(h.fake.sent().len(), 1, "never sent twice");
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+    assert_eq!(
+        lock(&h.fake.looked_up).clone(),
+        [
+            (Some(chat_id(CHAT)), "3EB0PRE1".to_owned()),
+            (None, "3EB0PRE1".to_owned())
+        ]
+    );
+}
+
+/// H1: where a send can't be looked up (WEBJS), one that may have gone out
+/// isn't sent again, id or not.
+#[tokio::test]
+async fn a_timeout_where_no_lookup_is_possible_is_not_sent_again() {
+    let h = Harness::with(Engine::Webjs, None, None).await;
+    h.fake.answer_sends([timed_out()]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    assert_eq!(h.fake.sent().len(), 1);
+    assert!(lock(&h.fake.looked_up).is_empty());
+    let entry = h.entry(temp).await;
+    assert_eq!(entry.state, OutboxState::Failed);
+    assert_eq!(entry.last_error.as_deref(), Some(state::MAY_HAVE_BEEN_SENT));
+}
+
+/// H1, R5: a connection that failed before the request went is sent again,
+/// and doesn't count.
+#[tokio::test]
+async fn a_connect_error_is_sent_again() {
+    let h = Harness::new().await;
+    without_ids(&h).await;
+    h.fake.answer_sends([network_error()]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    assert_eq!(h.fake.sent().len(), 2);
+    let entry = h.entry(temp).await;
+    assert_eq!(entry.state, OutboxState::Sent);
+    assert_eq!(entry.attempts, 0);
+}
+
+/// M1: a send SENT under one id (its echo, matched by text) keeps that row
+/// when WAHA's answer names another: the row is neither renamed nor
+/// deleted, whether the other id is stored already or not.
+#[tokio::test]
+async fn a_second_delivery_never_removes_the_first_row() {
+    for second_echo_first in [false, true] {
+        let h = Harness::new().await;
+        without_ids(&h).await;
+        h.fake.answer_sends([Answer::Id("3EB0TWO")]);
+        let (held, release) = h.fake.hold_next_send();
+        let temp = h.send("Hi").await;
+        within("the send", held).await.expect("held");
+        let pk = h.message(temp).await.pk;
+        h.echo(CHAT, "3EB0ONE", "Hi", "api", 1).await;
+        assert_eq!(h.message(temp).await.message.id.bare(), "3EB0ONE");
+        if second_echo_first {
+            h.echo(CHAT, "3EB0TWO", "Hi", "api", 1).await;
+        }
+        drop(release);
+        h.settled().await;
+        let thread = h.thread(CHAT).await;
+        let one = thread
+            .iter()
+            .find(|row| row.message.id.bare() == "3EB0ONE")
+            .expect("the first delivery's row stays");
+        assert_eq!(one.pk, pk, "{second_echo_first}");
+        let entry = h.entry(temp).await;
+        assert_eq!(entry.state, OutboxState::Sent);
+        assert_eq!(
+            entry.server_msg_id,
+            Some(format!("true_{CHAT}_3EB0ONE")),
+            "{second_echo_first}"
+        );
+        assert_eq!(
+            thread.len(),
+            if second_echo_first { 2 } else { 1 },
+            "{second_echo_first}: {thread:?}"
+        );
+    }
+}
+
+/// M2: a send whose `new-message-id` failed on the network never went: an
+/// echo of the same text (another client of the session) isn't taken for
+/// it.
+#[tokio::test]
+async fn an_echo_is_not_taken_for_a_send_whose_id_request_failed() {
+    let h = Harness::new().await;
+    h.outbox.set_backoff(Duration::from_secs(3600));
+    h.fake.answer_ids([timed_out()]);
+    let temp = h.send("ok").await;
+    h.settled().await;
+    let entry = h.entry(temp).await;
+    assert_eq!(entry.state, OutboxState::Queued);
+    assert!(entry.last_error.is_some());
+    assert!(h.fake.sent().is_empty());
+    h.echo(CHAT, "3EB0OTHER", "ok", "api", 1).await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Queued);
+    assert!(
+        h.message(temp)
+            .await
+            .message
+            .id
+            .bare()
+            .starts_with("sl-out-")
+    );
+    assert_eq!(h.thread(CHAT).await.len(), 2);
+}
+
+/// L1: a worker that stopped (a panic, an abort) starts again on the next
+/// wake-up.
+#[tokio::test]
+async fn a_worker_that_stopped_starts_again() {
+    let h = Harness::new().await;
+    h.send("one").await;
+    h.settled().await;
+    h.outbox.abort_worker(&h.session);
+    let temp = h.send("two").await;
+    h.settled().await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+    assert_eq!(h.fake.sent().len(), 2);
+}
+
+/// L1: the worker of a session that is gone ends, and is forgotten.
+#[tokio::test]
+async fn the_worker_of_a_session_that_is_gone_ends() {
+    let h = Harness::new().await;
+    h.fake.connected.store(false, Ordering::SeqCst);
+    h.send("Hi").await;
+    h.settled().await;
+    assert!(h.outbox.has_worker(&h.session));
+    let path = h._dir.0.join(switchloft_store::STORE_FILE_NAME);
+    let conn = rusqlite::Connection::open(path).expect("opens");
+    conn.execute("DELETE FROM sessions", [])
+        .expect("the session is gone");
+    h.set_status_event(SessionStatus::Working);
+    h.settled().await;
+    assert!(!h.outbox.has_worker(&h.session));
+}
+
+/// L2: a queued send this build can't read (here its chat id) holds up
+/// nothing: the other sends go, and it stays as it is.
+#[tokio::test]
+async fn a_send_that_does_not_decode_holds_up_nothing() {
+    let h = Harness::new().await;
+    h.fake.connected.store(false, Ordering::SeqCst);
+    let stuck = h.send("stuck").await;
+    h.settled().await;
+    let path = h._dir.0.join(switchloft_store::STORE_FILE_NAME);
+    let conn = rusqlite::Connection::open(path).expect("opens");
+    conn.execute(
+        "UPDATE outbox SET chat_id = 'broken' WHERE temp_id = ?1",
+        [stuck.to_string()],
+    )
+    .expect("plants a chat id that doesn't decode");
+    h.fake.connected.store(true, Ordering::SeqCst);
+    let temp = h.send_to(OTHER_CHAT, "next").await;
+    h.settled().await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+    let state: String = conn
+        .query_row(
+            "SELECT state FROM outbox WHERE temp_id = ?1",
+            [stuck.to_string()],
+            |row| row.get(0),
+        )
+        .expect("reads");
+    assert_eq!(state, "QUEUED", "untouched");
+}
+
+/// L4: every SENT send of the last run is forgotten at a start, also one
+/// whose answer didn't name its message.
+#[tokio::test]
+async fn a_restart_forgets_a_sent_send_without_a_name() {
+    let h = Harness::new().await;
+    h.fake.answer_sends([fails(|| ApiError::Decode {
+        status: 201,
+        message: None,
+        trace_id: None,
+    })]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    let entry = h.entry(temp).await;
+    assert_eq!(entry.state, OutboxState::Sent);
+    assert_eq!(entry.server_msg_id, None);
+    let h = h.restart();
+    h.outbox.recover().await.expect("recovers");
+    assert!(!h.has_entry(temp).await);
+}
+
+/// L9: no text, or a status or channel chat, is refused before anything is
+/// stored.
+#[tokio::test]
+async fn a_send_without_text_or_to_a_status_or_channel_is_refused() {
+    let h = Harness::new().await;
+    for body in ["", "  \n\t "] {
+        let error = h
+            .outbox
+            .send(h.chat(CHAT), Harness::text(body))
+            .await
+            .expect_err("no text");
+        assert!(
+            matches!(error, OutboxError::EmptyText),
+            "{body:?}: {error:?}"
+        );
+    }
+    for chat in ["status@broadcast", "120363000000000003@newsletter"] {
+        let error = h
+            .outbox
+            .send(h.chat(chat), Harness::text("Hi"))
+            .await
+            .expect_err("not a chat to send to");
+        assert!(
+            matches!(error, OutboxError::UnusableChat),
+            "{chat}: {error:?}"
+        );
+    }
+    assert!(h.fake.sent().is_empty());
+    assert!(h.thread(CHAT).await.is_empty());
 }

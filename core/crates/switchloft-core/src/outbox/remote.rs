@@ -28,6 +28,11 @@ pub(crate) trait Transport: Send + Sync {
     /// `GET /api/{session}/chats/{chat}/messages/{bare}`, without media
     /// (R11).
     fn message(&self, session: &SessionKey, chat: &ChatId, bare: &str) -> Call<WaMessage>;
+
+    /// `GET /api/{session}/chats/all/messages/{bare}`: the message in
+    /// whatever chat it is, as when WAHA files it under the chat's other id
+    /// (`@lid` or `@c.us`). NOWEB and GOWS only.
+    fn message_anywhere(&self, session: &SessionKey, bare: &str) -> Call<WaMessage>;
 }
 
 /// [`Transport`] over the servers' sockets. It holds the servers only while
@@ -91,6 +96,15 @@ impl Transport for ServersTransport {
             Ok(client
                 .message_in_chat_by_bare_id(&name, &chat, &bare)
                 .await?)
+        })
+    }
+
+    fn message_anywhere(&self, session: &SessionKey, bare: &str) -> Call<WaMessage> {
+        let client = self.client(session.server);
+        let (name, bare) = (session.name.clone(), bare.to_owned());
+        Box::pin(async move {
+            let client = client.await?;
+            Ok(client.message_by_bare_id(&name, &bare).await?)
         })
     }
 }

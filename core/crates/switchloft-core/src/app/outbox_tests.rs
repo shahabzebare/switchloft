@@ -74,6 +74,11 @@ fn text(body: &str) -> OutgoingDraft {
 
 impl Live {
     async fn start() -> Self {
+        Self::start_with(MockConfig::default()).await
+    }
+
+    /// [`Live::start`] with a mock of this config.
+    async fn start_with(config: MockConfig) -> Self {
         let dir = TempDir::new();
         let (app, mut core_events) = within(
             "the core starts",
@@ -87,9 +92,8 @@ impl Live {
         .await
         .expect("opens the store");
         app.outbox().set_backoff(Duration::ZERO);
-        let mock = MockServer::start(MockConfig::default())
-            .await
-            .expect("the mock starts");
+        app.outbox().set_grace(Duration::ZERO);
+        let mock = MockServer::start(config).await.expect("the mock starts");
         let add = AddServer::new(
             "req-1".to_owned(),
             None,
@@ -172,6 +176,17 @@ impl Live {
             .into_iter()
             .filter(|request| request.method == "POST" && request.path == "/api/sendText")
             .filter_map(|request| request.body)
+            .collect()
+    }
+
+    /// The lookups of a message by its bare id so far: in a chat, or in
+    /// every chat.
+    fn lookups(&self) -> Vec<String> {
+        self.mock
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "GET" && request.path.contains("/messages/3EB0"))
+            .map(|request| request.path)
             .collect()
     }
 
@@ -424,7 +439,8 @@ async fn failures_end_as_the_spec_says() {
         "message": "Failed to send: server returned error 463",
     }));
     // (fault, attempts, requests, restriction). 501 goes last: it changes
-    // what the next sends ask.
+    // what the next sends ask. 500 four times: with a pre-generated id each
+    // try is looked up before the next (review 2, H1).
     let cases = [
         (Fault::status(500).times(4), 4, 4, None),
         (
@@ -443,6 +459,7 @@ async fn failures_end_as_the_spec_says() {
             .fault("/api/sendText", fault.method("POST"))
             .expect("a valid fault");
         let before = h.sends().len();
+        let looked_before = h.lookups().len();
         h.events();
         let temp = h.send_to(ENGLISH_CHAT, &format!("case {index}")).await;
         h.settled().await;
@@ -450,6 +467,9 @@ async fn failures_end_as_the_spec_says() {
         assert_eq!(entry.state, OutboxState::Failed, "case {index}");
         assert_eq!(entry.attempts, attempts, "case {index}");
         assert_eq!(h.sends().len() - before, requests, "case {index}: no retry");
+        // In its chat, then in every chat, after each of the four 500s.
+        let lookups = if index == 0 { 8 } else { 0 };
+        assert_eq!(h.lookups().len() - looked_before, lookups, "case {index}");
         let events = h.events();
         assert_eq!(
             restricted(&events),
@@ -461,6 +481,48 @@ async fn failures_end_as_the_spec_says() {
     assert_eq!(
         h.app.caps.can(&facts, None, Action::PregeneratedMessageId),
         Capability::No(Reason::LearnedUnsupported)
+    );
+
+    // Without an id now: a 500 may have gone out, and can't be looked up.
+    // One POST, then FAILED as "may have been sent" once the grace is over.
+    h.mock
+        .fault("/api/sendText", Fault::status(500).method("POST"))
+        .expect("a valid fault");
+    let before = h.sends().len();
+    let temp = h.send_to(ENGLISH_CHAT, "without an id").await;
+    h.settled().await;
+    let entry = h.entry(temp).await;
+    assert_eq!(h.sends().len() - before, 1, "one POST");
+    assert_eq!(h.sends().last().and_then(|body| body.get("id")), None);
+    assert_eq!(entry.state, OutboxState::Failed);
+    assert_eq!(
+        entry.last_error.as_deref(),
+        Some(crate::outbox::MAY_HAVE_BEEN_SENT)
+    );
+}
+
+/// Review 2, H1: on WEBJS a send can't be looked up by its id. A 500 may
+/// have reached WhatsApp, so the request log has exactly one POST, and the
+/// send fails as "may have been sent" once the grace for its echo is over.
+#[tokio::test]
+async fn a_server_error_on_webjs_is_sent_once_and_fails_after_the_grace() {
+    let h = Live::start_with(MockConfig {
+        engine: waha_mock::Engine::Webjs,
+        ..MockConfig::default()
+    })
+    .await;
+    h.mock
+        .fault("/api/sendText", Fault::status(500).method("POST"))
+        .expect("a valid fault");
+    let temp = h.send_to(ENGLISH_CHAT, "once").await;
+    h.settled().await;
+    assert_eq!(h.sends().len(), 1, "exactly one POST");
+    assert!(h.lookups().is_empty(), "no lookup on WEBJS");
+    let entry = h.entry(temp).await;
+    assert_eq!(entry.state, OutboxState::Failed);
+    assert_eq!(
+        entry.last_error.as_deref(),
+        Some(crate::outbox::MAY_HAVE_BEEN_SENT)
     );
 }
 
@@ -594,7 +656,15 @@ async fn a_restart_checks_the_sends_on_their_way_with_the_server() {
         .filter(|request| request.path.contains("/messages/3EB0"))
         .map(|request| request.path)
         .collect();
-    assert_eq!(looked_up.len(), 2, "{looked_up:?}");
+    // FOUND in its chat; GONE in its chat, then in every chat (review 2, L6).
+    assert_eq!(
+        looked_up,
+        [
+            format!("/api/{SESSION}/chats/22222222222%40c.us/messages/3EB0FOUND"),
+            format!("/api/{SESSION}/chats/22222222222%40c.us/messages/3EB0GONE"),
+            format!("/api/{SESSION}/chats/all/messages/3EB0GONE"),
+        ]
+    );
     let read = app
         .store()
         .read(move |conn| messages::find_by_short_id(conn, &session, "3EB0FOUND"));

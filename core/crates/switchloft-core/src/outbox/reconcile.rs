@@ -112,11 +112,10 @@ fn by_id(conn: &WriteConn<'_>, new: &Message) -> Result<Option<StoredMessage>, S
     })
 }
 
-/// The message of the oldest send of `new`'s chat that went out, that WAHA
-/// hasn't named, and that has `new`'s kind and text. A send on its way
-/// comes first, then one that waits for its next try, then one that went
-/// without a name, and a failed one last: that is the likeliest order of
-/// what an echo is. A send WAHA refused for good never went out, and is
+/// The message of the oldest send of `new`'s chat that may have gone out,
+/// that WAHA hasn't named, and that has `new`'s kind and text. A send on
+/// its way comes first, then one that went without a name, and a failed
+/// one last: that is the likeliest order of what an echo is. A send WAHA refused for good never went out, and is
 /// never taken (review M6).
 fn by_text(conn: &WriteConn<'_>, new: &Message) -> Result<Option<StoredMessage>, StoreError> {
     let mut sends: Vec<OutboxEntry> =
@@ -149,15 +148,17 @@ fn by_text(conn: &WriteConn<'_>, new: &Message) -> Result<Option<StoredMessage>,
     Ok(None)
 }
 
-/// Whether a send was handed to WAHA at least once, and may have gone out:
-/// only such a send can have an echo. A queued one that never went is never
-/// taken for another message with the same text, nor is one that WAHA
-/// refused for good.
+/// Whether a send may have reached WhatsApp: only such a send can have an
+/// echo. One on its way (a try that may have gone out keeps it so), one
+/// that went, or one that failed after it may have. A queued one never went
+/// as far as WhatsApp, whatever it failed with before (review 2, M2): a try
+/// that may have gone out never puts a send back in the queue unless a
+/// lookup didn't find it. One that WAHA refused for good never went either.
 fn went_out(entry: &OutboxEntry) -> bool {
     match entry.state {
         OutboxState::Sending | OutboxState::Sent => true,
         OutboxState::Failed => !state::refused(entry.last_error.as_deref()),
-        OutboxState::Queued => entry.last_error.is_some(),
+        OutboxState::Queued => false,
     }
 }
 

@@ -398,6 +398,7 @@ fn outbox_errors_have_their_codes() {
             ErrorCode::InvalidInput,
         ),
         (OutboxError::InvalidMention, ErrorCode::InvalidInput),
+        (OutboxError::EmptyText, ErrorCode::InvalidInput),
         (OutboxError::UnusableChat, ErrorCode::InvalidInput),
         (OutboxError::Store(StoreError::WriterGone), ErrorCode::Store),
     ] {
