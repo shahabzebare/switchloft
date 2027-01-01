@@ -53,6 +53,8 @@ void main() {
     await core.init(config);
     await core.uiEvents().toList();
     await core.setWindowState(visible: false, focusedChat: chat);
+    await core.setWindowFocus(false);
+    await core.noteUserInput();
     await core.addServer(input);
     await core.updateServer('a', patch);
     await core.removeServer('a');
@@ -66,6 +68,8 @@ void main() {
       #crateApiLifecycleInit,
       #crateApiLifecycleUiEvents,
       #crateApiLifecycleSetWindowState,
+      #crateApiWindowSetWindowFocus,
+      #crateApiWindowNoteUserInput,
       #crateApiServersAddServer,
       #crateApiServersUpdateServer,
       #crateApiServersRemoveServer,
@@ -79,6 +83,8 @@ void main() {
       {#cfg: config},
       isEmpty,
       {#visible: false, #focusedChat: chat},
+      {#focused: false},
+      isEmpty,
       {#input: input},
       {#id: 'a', #patch: patch},
       {#id: 'a'},

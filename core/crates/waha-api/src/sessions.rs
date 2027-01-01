@@ -33,10 +33,13 @@ endpoints! {
         .request::<LogoutBody>()
         .response::<SessionDto>();
     ME = EndpointSpec::new(Method::GET, "/api/sessions/{session}/me").response::<MeInfo>();
+    // Each asks WhatsApp (research sessions §10, item 3; spec M3-19, R3).
     TIMELOCK = EndpointSpec::new(Method::GET, "/api/sessions/{session}/timelock")
-        .response::<ReachoutTimelock>();
+        .response::<ReachoutTimelock>()
+        .reaches_whatsapp();
     CAPPING = EndpointSpec::new(Method::GET, "/api/sessions/{session}/capping")
-        .response::<MessageCapping>();
+        .response::<MessageCapping>()
+        .reaches_whatsapp();
 }
 
 /// The body of a logout that also deletes what the session's apps stored.

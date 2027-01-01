@@ -252,6 +252,7 @@ impl App {
             normalizer.clone(),
             clock,
             backoff,
+            None,
         );
         Self {
             servers,

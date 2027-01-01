@@ -18,28 +18,41 @@ use crate::{ApiError, EndpointSpec, WahaClient};
 const MESSAGE: &str = "/api/{session}/chats/{chatId}/messages/{messageId}";
 
 // WAHA's document gives only the text send a typed answer (research sending
-// §11, item 11).
+// §11, item 11). Every request but `new-message-id` makes WAHA talk to
+// WhatsApp (spec M3-19, R3).
 endpoints! {
     TEXT = EndpointSpec::new(Method::POST, "/api/sendText")
         .request::<InSession<'_, SendTextRequest>>()
-        .response::<WaMessage>();
+        .response::<WaMessage>()
+        .reaches_whatsapp();
     IMAGE = EndpointSpec::new(Method::POST, "/api/sendImage")
-        .request::<InSession<'_, SendFileRequest>>();
+        .request::<InSession<'_, SendFileRequest>>()
+        .reaches_whatsapp();
     FILE = EndpointSpec::new(Method::POST, "/api/sendFile")
-        .request::<InSession<'_, SendFileRequest>>();
+        .request::<InSession<'_, SendFileRequest>>()
+        .reaches_whatsapp();
     VIDEO = EndpointSpec::new(Method::POST, "/api/sendVideo")
-        .request::<InSession<'_, SendVideoRequest>>();
+        .request::<InSession<'_, SendVideoRequest>>()
+        .reaches_whatsapp();
     VOICE = EndpointSpec::new(Method::POST, "/api/sendVoice")
-        .request::<InSession<'_, SendVoiceRequest>>();
+        .request::<InSession<'_, SendVoiceRequest>>()
+        .reaches_whatsapp();
     REACTION = EndpointSpec::new(Method::PUT, "/api/reaction")
-        .request::<InSession<'_, ReactionBody<'_>>>();
-    EDIT = EndpointSpec::new(Method::PUT, MESSAGE).request::<EditMessageRequest>();
-    DELETE = EndpointSpec::new(Method::DELETE, MESSAGE);
-    SEEN = EndpointSpec::new(Method::POST, "/api/sendSeen").request::<InSession<'_, SeenBody>>();
+        .request::<InSession<'_, ReactionBody<'_>>>()
+        .reaches_whatsapp();
+    EDIT = EndpointSpec::new(Method::PUT, MESSAGE)
+        .request::<EditMessageRequest>()
+        .reaches_whatsapp();
+    DELETE = EndpointSpec::new(Method::DELETE, MESSAGE).reaches_whatsapp();
+    SEEN = EndpointSpec::new(Method::POST, "/api/sendSeen")
+        .request::<InSession<'_, SeenBody>>()
+        .reaches_whatsapp();
     START_TYPING = EndpointSpec::new(Method::POST, "/api/startTyping")
-        .request::<InSession<'_, TypingBody>>();
+        .request::<InSession<'_, TypingBody>>()
+        .reaches_whatsapp();
     STOP_TYPING = EndpointSpec::new(Method::POST, "/api/stopTyping")
-        .request::<InSession<'_, TypingBody>>();
+        .request::<InSession<'_, TypingBody>>()
+        .reaches_whatsapp();
     NEW_MESSAGE_ID = EndpointSpec::new(Method::GET, "/api/{session}/new-message-id")
         .response::<NewMessageId>();
 }

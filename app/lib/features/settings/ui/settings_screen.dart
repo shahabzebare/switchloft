@@ -6,6 +6,7 @@ import '../../../core/theme/theme.dart';
 import '../../../core/widgets/empty_state.dart';
 import 'about_section.dart';
 import 'choice_sections.dart';
+import 'privacy_section.dart';
 import 'settings_section.dart';
 import 'storage_section.dart';
 
@@ -194,11 +195,10 @@ class _SectionContent extends StatelessWidget {
     final body = switch (section) {
       SettingsSection.appearance => const AppearanceSection(),
       SettingsSection.language => const LanguageSection(),
+      SettingsSection.privacy => const PrivacySection(),
       SettingsSection.storage => const StorageSection(),
       SettingsSection.about => const AboutSection(),
-      SettingsSection.notifications ||
-      SettingsSection.privacy ||
-      SettingsSection.shortcuts => null,
+      SettingsSection.notifications || SettingsSection.shortcuts => null,
     };
     if (body == null) {
       return Padding(

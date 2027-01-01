@@ -23,6 +23,9 @@ endpoints! {
     OVERVIEW = EndpointSpec::new(Method::GET, "/api/{session}/chats/overview")
         .query(&["limit", "offset", "ids", "merge"])
         .response::<Vec<ChatSummary>>();
+    // With `downloadMedia=true`, WAHA downloads each file from WhatsApp
+    // before it answers (research receiving §5.6, `WAHA_API_DOWNLOAD_MEDIA`),
+    // so those calls reach WhatsApp (M3-19, R3).
     MESSAGES = EndpointSpec::new(Method::GET, "/api/{session}/chats/{chatId}/messages")
         .query(&[
             "limit",
@@ -34,13 +37,19 @@ endpoints! {
             "downloadMedia",
             "merge",
         ])
-        .response::<Vec<WaMessage>>();
+        .response::<Vec<WaMessage>>()
+        .reaches_whatsapp_with("downloadMedia", "true");
     MESSAGE = EndpointSpec::new(Method::GET, "/api/{session}/chats/{chatId}/messages/{messageId}")
         .query(&["downloadMedia", "merge"])
-        .response::<WaMessage>();
+        .response::<WaMessage>()
+        .reaches_whatsapp_with("downloadMedia", "true");
+    // Marking a chat read reaches WhatsApp (spec M3-19, R3). The reads
+    // without media are answered from what WAHA has stored (M3-19, open
+    // question).
     READ = EndpointSpec::new(Method::POST, "/api/{session}/chats/{chatId}/messages/read")
         .query(&["messages", "days"])
-        .response::<ReadMessages>();
+        .response::<ReadMessages>()
+        .reaches_whatsapp();
 }
 
 /// The chat id that stands for every chat of the session.
@@ -80,6 +89,11 @@ impl WahaClient {
 
     /// Messages of one chat: `GET /api/{session}/chats/{chat}/messages`.
     ///
+    /// With [`MessagesQuery::download_media`], the server downloads each
+    /// message's media from WhatsApp before it answers. That call reaches
+    /// WhatsApp, which marks the account online for 90 s, and the client's
+    /// [`WhatsAppTap`](crate::WhatsAppTap) hears it (spec M3-19, R3).
+    ///
     /// # Errors
     ///
     /// Any [`ApiError`].
@@ -99,6 +113,9 @@ impl WahaClient {
     /// it answers. That is also how to get a new link once the old one has
     /// expired. Such a call is sent once, never retried, and may take
     /// [`MEDIA_MESSAGE_TIMEOUT`] instead of the client's request timeout.
+    /// It reaches WhatsApp, which marks the account online for 90 s, and the
+    /// client's [`WhatsAppTap`](crate::WhatsAppTap) hears it once it ends
+    /// (spec M3-19, R3).
     ///
     /// # Errors
     ///

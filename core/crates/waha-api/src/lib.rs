@@ -14,6 +14,11 @@
 //! all, and the contract test compares the list with WAHA's OpenAPI document.
 //! Every dynamic path segment is escaped, so that `@` becomes `%40`.
 //!
+//! Each entry says whether its requests make WAHA talk to WhatsApp
+//! ([`ReachesWhatsApp`]), which shows the account online for 90 s. A
+//! [`WhatsAppTap`] hears each such request, so the core's presence policy can
+//! act on it without the callers knowing (spec M3-19).
+//!
 //! Media files come through [`WahaClient::get_file`] (spec M3-12): the key
 //! goes only to the server's own origin, also across redirects, which it
 //! follows by hand.
@@ -38,8 +43,8 @@ mod server;
 mod sessions;
 
 pub use chats::{MEDIA_MESSAGE_TIMEOUT, merge_param};
-pub use client::endpoint::{ENDPOINTS, EndpointSpec};
-pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient};
+pub use client::endpoint::{ENDPOINTS, EndpointSpec, ReachesWhatsApp};
+pub use client::{ApiKey, ClientConfig, Scope, Timeouts, WahaClient, WhatsAppTap};
 pub use error::{ApiError, ConfigError, NetworkKind};
 pub use files::{
     FILE_BACKSTOP_TIMEOUT, FILE_HEADERS_TIMEOUT, FILE_IDLE_TIMEOUT, FileBody, MAX_REDIRECTS,

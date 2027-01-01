@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tracing_subscriber::fmt::MakeWriter;
-use waha_api::{ApiKey, ClientConfig, RateLimit, RetryPolicy, Url, WahaClient};
+use waha_api::{ApiKey, ClientConfig, RateLimit, RetryPolicy, Url, WahaClient, WhatsAppTap};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -26,6 +26,45 @@ pub const ODD_NAME_ENCODED: &str = "team%20a%2Fb%401";
 /// A client for `server`: retries without delay, and no rate limiting in
 /// practice.
 pub fn client(server: &MockServer) -> WahaClient {
+    WahaClient::new(test_config(server)).expect("client builds")
+}
+
+/// [`client`] with a tap that keeps what it hears: each session's name with
+/// the endpoint's `METHOD /path/template`, in order.
+pub fn tapped_client(server: &MockServer) -> (WahaClient, Heard) {
+    let heard = Heard::default();
+    let mut config = test_config(server);
+    let keep = heard.clone();
+    config.whatsapp_tap = Some(WhatsAppTap::new(move |session, endpoint| {
+        let name = format!("{} {}", endpoint.method, endpoint.path_template);
+        keep.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((session.to_owned(), name));
+    }));
+    (WahaClient::new(config).expect("client builds"), heard)
+}
+
+/// What a tap heard: the session's name and the endpoint, in order.
+#[derive(Clone, Default)]
+pub struct Heard(Arc<Mutex<Vec<(String, String)>>>);
+
+impl Heard {
+    /// Everything so far.
+    pub fn all(&self) -> Vec<(String, String)> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Takes everything so far.
+    pub fn take(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+fn test_config(server: &MockServer) -> ClientConfig {
     let lots = NonZeroU32::new(10_000).expect("non-zero");
     let mut config = ClientConfig::new(Url::parse(&server.uri()).expect("server URL parses"));
     config.api_key = Some(ApiKey::new(KEY));
@@ -35,7 +74,7 @@ pub fn client(server: &MockServer) -> WahaClient {
     };
     config.session_rate = RateLimit::new(lots, lots);
     config.server_rate = RateLimit::new(lots, lots);
-    WahaClient::new(config).expect("client builds")
+    config
 }
 
 /// A server that answers every request with `response`.

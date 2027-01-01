@@ -7,11 +7,11 @@ mod session_support;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use session_support::{client, received, reply, server_with, source_files};
+use session_support::{client, received, reply, server_with, source_files, tapped_client};
 use waha_api::{
     CodeMethod, ContactsSortBy, ENDPOINTS, EditMessageRequest, EndpointSpec, FileInput, FileSource,
-    Mention, MessagesQuery, MessagesSortBy, Presence, SeenMessages, SendFileRequest,
-    SendTextRequest, SendVideoRequest, SendVoiceRequest, SessionCreateRequest,
+    Mention, MessagesQuery, MessagesSortBy, Presence, ReachesWhatsApp, SeenMessages,
+    SendFileRequest, SendTextRequest, SendVideoRequest, SendVoiceRequest, SessionCreateRequest,
     SessionUpdateRequest, SortOrder, VideoFile, WahaClient,
 };
 use waha_types::{ChatId, MessageId, Model, Shape, WahaVersion};
@@ -129,7 +129,11 @@ async fn call_chats(client: &WahaClient) {
         timestamp_gte: Some(1),
         ..MessagesQuery::new(10)
     };
-    for query in [&query, &MessagesQuery::new(10)] {
+    let with_media = MessagesQuery {
+        download_media: true,
+        ..MessagesQuery::new(10)
+    };
+    for query in [&query, &MessagesQuery::new(10), &with_media] {
         let _ = client.chat_messages(SESSION, &chat, query).await;
     }
     let _ = client.all_messages(SESSION, 1, 10, 0).await;
@@ -405,6 +409,66 @@ async fn every_endpoint_lists_exactly_what_its_functions_send() {
         problems.extend(unsent.map(|field| format!("{name} never sends {field}")));
     }
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// The endpoints whose requests make WAHA talk to WhatsApp (spec M3-19, R3):
+/// sending and acting on messages, reading a chat, typing, presence,
+/// pictures (which may be fetched from WhatsApp), messages whose media WAHA
+/// downloads (spec M3-12), and the requests that research says ask WhatsApp
+/// each time. Reads that WAHA always answers from what it has stored are not
+/// here (spec M3-19, open question).
+const REACH_WHATSAPP: [&str; 22] = [
+    "DELETE /api/{session}/chats/{chatId}/messages/{messageId}",
+    "GET /api/contacts/check-exists",
+    "GET /api/contacts/profile-picture",
+    "GET /api/sessions/{session}/capping",
+    "GET /api/sessions/{session}/timelock",
+    "GET /api/{session}/chats/{chatId}/messages",
+    "GET /api/{session}/chats/{chatId}/messages/{messageId}",
+    "GET /api/{session}/chats/{chatId}/picture",
+    "GET /api/{session}/groups/{id}/picture",
+    "POST /api/sendFile",
+    "POST /api/sendImage",
+    "POST /api/sendSeen",
+    "POST /api/sendText",
+    "POST /api/sendVideo",
+    "POST /api/sendVoice",
+    "POST /api/startTyping",
+    "POST /api/stopTyping",
+    "POST /api/{session}/chats/{chatId}/messages/read",
+    "POST /api/{session}/presence",
+    "POST /api/{session}/presence/{chatId}/subscribe",
+    "PUT /api/reaction",
+    "PUT /api/{session}/chats/{chatId}/messages/{messageId}",
+];
+
+/// The list marks exactly [`REACH_WHATSAPP`], and the tap hears exactly the
+/// requests to them, with their session, whatever WAHA answers. Which of an
+/// endpoint's requests count, when only some do, is in `whatsapp_tap.rs`.
+#[tokio::test]
+async fn the_tap_hears_exactly_the_requests_that_reach_whatsapp() {
+    let expected: BTreeSet<String> = REACH_WHATSAPP.map(str::to_owned).into();
+    let marked: BTreeSet<String> = ENDPOINTS
+        .iter()
+        .filter(|spec| spec.reaches_whatsapp != ReachesWhatsApp::Never)
+        .map(|spec| name(spec))
+        .collect();
+    assert_eq!(marked, expected, "the marks in ENDPOINTS");
+
+    let server = server_with(reply(404, &json!({ "message": "no such route" }))).await;
+    let (client, heard) = tapped_client(&server);
+    client.set_server_version(Some(WahaVersion::V2026_10_1));
+    call_server_and_sessions(&client).await;
+    call_pairing(&client).await;
+    call_chats(&client).await;
+    call_send(&client).await;
+    call_people_and_presence(&client).await;
+
+    let heard = heard.all();
+    let sessions: BTreeSet<&str> = heard.iter().map(|(session, _)| session.as_str()).collect();
+    assert_eq!(sessions, BTreeSet::from([SESSION]));
+    let endpoints: BTreeSet<String> = heard.into_iter().map(|(_, endpoint)| endpoint).collect();
+    assert_eq!(endpoints, expected, "what the tap heard");
 }
 
 #[test]

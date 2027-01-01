@@ -15,6 +15,7 @@ pub mod sessions;
 pub mod settings;
 pub mod storage;
 pub mod thread;
+pub mod window;
 
 use std::sync::LazyLock;
 

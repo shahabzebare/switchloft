@@ -1,7 +1,7 @@
 //! Self-tests of the checker on small hand-written documents (AC2, AC3).
 
 use serde_json::{Value, json};
-use waha_api::{EndpointSpec, Method};
+use waha_api::{EndpointSpec, Method, ReachesWhatsApp};
 use waha_types::{Field, Model, Shape, WireType};
 use waha_ws::EventModel;
 
@@ -94,6 +94,7 @@ fn put_thing() -> EndpointSpec {
             let thing = fields_of(vec![("name", Shape::Leaf), ("owner?", object(&["id"]))]);
             Shape::List(Box::new(thing))
         }),
+        reaches_whatsapp: ReachesWhatsApp::Never,
     }
 }
 
@@ -260,6 +261,7 @@ fn a_response_without_a_schema_fails_a_typed_model() {
         query: &[],
         request: None,
         response,
+        reaches_whatsapp: ReachesWhatsApp::Never,
     };
     assert_eq!(check_endpoint(&document, &spec(None)), []);
     let finding = Finding {
@@ -303,6 +305,7 @@ fn an_answer_with_fields_in_the_document_needs_a_model() {
                 query: &[],
                 request: None,
                 response,
+                reaches_whatsapp: ReachesWhatsApp::Never,
             };
             let finding = Finding {
                 subject: Subject::Endpoint("GET /thing".to_owned()),

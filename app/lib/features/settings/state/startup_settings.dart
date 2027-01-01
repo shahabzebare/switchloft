@@ -6,25 +6,36 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../../../core/bridge/core_api.dart';
 import '../data/settings_repository.dart';
 import 'locale.dart';
+import 'privacy.dart';
 import 'theme_mode.dart';
 
 part 'startup_settings.g.dart';
 
-/// The theme and the language that the app starts with (spec M1-19, R4).
+/// The theme and the language that the app starts with (spec M1-19, R4),
+/// and the privacy switches as they are stored (spec M3-19, R7).
 @immutable
 final class StartupSettings {
-  /// Both as the system is, unless given.
+  /// Theme and language as the system is, and the privacy defaults, unless
+  /// given.
   const StartupSettings({
     this.theme = ThemeMode.system,
     this.language = AppLanguage.system,
+    this.privacy = const PrivacySettings(),
   });
 
-  /// Reads them from the stored settings, JSON text by key. A value that is
-  /// missing or unknown, or isn't JSON, is system.
+  /// Reads them from the stored settings, JSON text by key. A theme or
+  /// language that is missing or unknown, or isn't JSON, is system; a
+  /// privacy switch is its default.
   factory StartupSettings.fromStored(Map<String, String> stored) =>
       StartupSettings(
         theme: themeModeFromStored(_decode(stored[SettingKeys.theme])),
         language: AppLanguage.fromStored(_decode(stored[SettingKeys.language])),
+        privacy: PrivacySettings.fromStored(
+          keepPhoneNotifications: _decode(
+            stored[SettingKeys.keepPhoneNotifications],
+          ),
+          onlineOnFocus: _decode(stored[SettingKeys.onlineOnFocus]),
+        ),
       );
 
   /// The theme.
@@ -33,17 +44,21 @@ final class StartupSettings {
   /// The language.
   final AppLanguage language;
 
+  /// The privacy switches.
+  final PrivacySettings privacy;
+
   @override
   bool operator ==(Object other) =>
       other is StartupSettings &&
       other.theme == theme &&
-      other.language == language;
+      other.language == language &&
+      other.privacy == privacy;
 
   @override
-  int get hashCode => Object.hash(theme, language);
+  int get hashCode => Object.hash(theme, language, privacy);
 
   @override
-  String toString() => 'StartupSettings($theme, $language)';
+  String toString() => 'StartupSettings($theme, $language, $privacy)';
 }
 
 /// The value of [json], or null when there is none or it isn't JSON.

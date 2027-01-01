@@ -14,10 +14,18 @@ use crate::sessions::session_scope;
 use crate::{ApiError, EndpointSpec, SortOrder, WahaClient};
 
 // WAHA's document gives contacts, groups and contact pictures no schema.
+// Whether a number is on WhatsApp is asked of WhatsApp: it reaches it (spec
+// M3-19, R3). So does a picture the user refreshes. Without a refresh, WAHA
+// answers from its 24 h cache (research contacts §7, item 3); a picture that
+// isn't in it, a new contact's for one, is assumed to be fetched from
+// WhatsApp (M3-19, open question). Which pictures WAHA has cached can't be
+// told from here, so every picture request counts as reaching WhatsApp. The
+// rest is answered from what WAHA has stored (M3-19, open question).
 endpoints! {
     CHECK_EXISTS = EndpointSpec::new(Method::GET, "/api/contacts/check-exists")
         .query(&["phone", "session"])
-        .response::<NumberStatus>();
+        .response::<NumberStatus>()
+        .reaches_whatsapp();
     CONTACTS = EndpointSpec::new(Method::GET, "/api/contacts/all")
         .query(&["session", "limit", "offset", "sortBy", "sortOrder"])
         .response::<Vec<Value>>();
@@ -36,13 +44,16 @@ endpoints! {
         .response::<Vec<GroupParticipant>>();
     CHAT_PICTURE = EndpointSpec::new(Method::GET, "/api/{session}/chats/{chatId}/picture")
         .query(&["refresh"])
-        .response::<Picture>();
+        .response::<Picture>()
+        .reaches_whatsapp();
     CONTACT_PICTURE = EndpointSpec::new(Method::GET, "/api/contacts/profile-picture")
         .query(&["contactId", "session", "refresh"])
-        .response::<ContactPicture>();
+        .response::<ContactPicture>()
+        .reaches_whatsapp();
     GROUP_PICTURE = EndpointSpec::new(Method::GET, "/api/{session}/groups/{id}/picture")
         .query(&["refresh"])
-        .response::<Picture>();
+        .response::<Picture>()
+        .reaches_whatsapp();
 }
 
 /// The query of one page.
@@ -208,7 +219,9 @@ impl WahaClient {
     /// **`refresh = true` skips the server's 24 h cache and can trigger
     /// WhatsApp's `rate-overlimit`.** Pass it only when the user asks for a
     /// new picture, never automatically. With it, the request is sent once
-    /// and never retried.
+    /// and never retried. Either way, the client's
+    /// [`WhatsAppTap`](crate::WhatsAppTap) hears it: a picture that isn't
+    /// cached may be fetched from WhatsApp.
     ///
     /// # Errors
     ///
@@ -234,7 +247,9 @@ impl WahaClient {
     /// **`refresh = true` skips the server's 24 h cache and can trigger
     /// WhatsApp's `rate-overlimit`.** Pass it only when the user asks for a
     /// new picture, never automatically. With it, the request is sent once
-    /// and never retried.
+    /// and never retried. Either way, the client's
+    /// [`WhatsAppTap`](crate::WhatsAppTap) hears it: a picture that isn't
+    /// cached may be fetched from WhatsApp.
     ///
     /// # Errors
     ///
@@ -264,7 +279,9 @@ impl WahaClient {
     /// **`refresh = true` skips the server's 24 h cache and can trigger
     /// WhatsApp's `rate-overlimit`.** Pass it only when the user asks for a
     /// new picture, never automatically. With it, the request is sent once
-    /// and never retried.
+    /// and never retried. Either way, the client's
+    /// [`WhatsAppTap`](crate::WhatsAppTap) hears it: a picture that isn't
+    /// cached may be fetched from WhatsApp.
     ///
     /// # Errors
     ///

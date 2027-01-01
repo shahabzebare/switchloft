@@ -47,7 +47,7 @@ use switchloft_sys::secrets::{KeyRef, KeychainErrorKind, Secret, SecretError, Se
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::Instrument;
-use waha_api::{ClientConfig, ConfigError, SessionInfo, WahaClient};
+use waha_api::{ClientConfig, ConfigError, SessionInfo, WahaClient, WhatsAppTap};
 use waha_types::{Engine, ServerId, SessionKey, Tier, WahaEnvironment};
 use waha_ws::{ApiKey, Backoff, Scope, WsClient, WsConfig, WsError, WsHandle, WsOutput};
 
@@ -328,6 +328,10 @@ impl From<ServersError> for UpdateServerError {
     }
 }
 
+/// The tap for each server's REST client: it hears the requests that reach
+/// WhatsApp (spec M3-19, R3).
+pub(crate) type Taps = Arc<dyn Fn(ServerId) -> WhatsAppTap + Send + Sync>;
+
 /// The servers the user added, with their keys and sockets.
 ///
 /// Clones share everything. When the last one is dropped, every socket
@@ -379,6 +383,8 @@ struct Inner {
     updates: Arc<tokio::sync::Mutex<()>>,
     /// The last action started on each session (spec M2-02, R9).
     started: ActionLog,
+    /// The tap of each client, if any.
+    taps: Option<Taps>,
     /// The REST clients' rate limit, for tests that send many requests:
     /// `None` keeps the client's default.
     #[cfg(test)]
@@ -466,17 +472,19 @@ impl Servers {
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
         let changes = Changes::new(store, events);
         let backoff = Backoff::default();
-        Self::build(changes, secrets, caps, normalizer, clock, backoff)
+        Self::build(changes, secrets, caps, normalizer, clock, backoff, None)
     }
 
     /// [`Servers::new`] that writes and tells through `changes`, so the events
     /// of its sessions keep their place among those of the other writers that
-    /// share it (see [`Changes`]).
+    /// share it (see [`Changes`]). Each server's REST client gets its tap from
+    /// `taps`.
     pub(crate) fn sharing(
         changes: Changes,
         secrets: Arc<dyn SecretStore>,
         caps: Arc<Caps>,
         normalizer: Normalizer,
+        taps: Taps,
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
         let clock = Arc::new(SystemClock);
         Self::build(
@@ -486,6 +494,7 @@ impl Servers {
             normalizer,
             clock,
             Backoff::default(),
+            Some(taps),
         )
     }
 
@@ -498,6 +507,7 @@ impl Servers {
         normalizer: Normalizer,
         clock: Arc<dyn Clock>,
         backoff: Backoff,
+        taps: Option<Taps>,
     ) -> (Self, mpsc::Receiver<ServerOutput>) {
         let (outputs, receiver) = mpsc::channel(waha_ws::OUTPUT_CAPACITY);
         let (resyncs, _) = broadcast::channel(RESYNCS);
@@ -516,6 +526,7 @@ impl Servers {
             links: Arc::default(),
             updates: Arc::default(),
             started: ActionLog::default(),
+            taps,
             #[cfg(test)]
             rest_rate: std::sync::Mutex::default(),
         });
@@ -1260,6 +1271,7 @@ impl Inner {
             .map_err(|reason| ServersError::HttpClient(ConfigError::BaseUrl(reason)))?;
         let mut rest = ClientConfig::new(base.url().clone());
         rest.api_key = Some(waha_api::ApiKey::new(key.expose()));
+        rest.whatsapp_tap = self.taps.as_ref().map(|taps| taps(id));
         #[cfg(test)]
         if let Some(rate) = *self
             .rest_rate

@@ -296,6 +296,30 @@ abstract class AppLocalizations {
   /// **'Switchloft is an independent open-source project. It is not affiliated with, endorsed by or sponsored by WhatsApp, Meta or devlike.pro. WhatsApp is a trademark of Meta Platforms, Inc.'**
   String get settingsAboutDisclaimer;
 
+  /// Privacy section: switch, on by default. While Switchloft is open but not used for a minute, it tells WhatsApp that the account is offline, so that the user's phone keeps getting notifications.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep phone notifications'**
+  String get settingsPrivacyKeepPhoneNotifications;
+
+  /// Privacy section: switch, off by default. When the user comes back to the Switchloft window, the app tells WhatsApp that the account is online.
+  ///
+  /// In en, this message translates to:
+  /// **'Show me online while Switchloft is focused'**
+  String get settingsPrivacyOnlineOnFocus;
+
+  /// Privacy section: one line under the two switches. It explains why they exist: anything the app asks WhatsApp makes the account look online for 90 seconds, and WhatsApp doesn't notify the phone meanwhile.
+  ///
+  /// In en, this message translates to:
+  /// **'Any request to WhatsApp can show your account online for 90 seconds, and your phone gets no notifications while it\'s online.'**
+  String get settingsPrivacyOnlineNote;
+
+  /// Message at the bottom of the window when a privacy switch could not be stored. The switch goes back to what it was, because the app goes by the stored value.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save this setting. Try again.'**
+  String get settingsPrivacySaveFailed;
+
   /// Debug builds only: the button on the Inbox screen that opens the Phase 0 experiment pages (spikes). Removed with them by #73.
   ///
   /// In en, this message translates to:
