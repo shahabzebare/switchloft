@@ -1919,11 +1919,12 @@ async fn a_worker_that_stopped_starts_again() {
     assert_eq!(h.fake.sent().len(), 2);
 }
 
-/// L1: the worker of a session that is gone ends, and is forgotten.
+/// L1: the worker of a session that is gone, with no sends left, ends, and
+/// is forgotten.
 #[tokio::test]
 async fn the_worker_of_a_session_that_is_gone_ends() {
+    // Its sends went: nothing holds it (review 4, M-B).
     let h = Harness::new().await;
-    h.fake.connected.store(false, Ordering::SeqCst);
     h.send("Hi").await;
     h.settled().await;
     assert!(h.outbox.has_worker(&h.session));
@@ -2178,7 +2179,7 @@ async fn a_working_status_starts_a_worker_that_ended() {
 
 /// L-7: a 5xx or 429 from `new-message-id` doesn't make the send go
 /// without an id, which could never be sent again safely: it waits, and
-/// asks again.
+/// asks again. Each counts, as a 429 of the send would (review 4, L-B).
 #[tokio::test]
 async fn a_transient_error_of_the_id_request_asks_again() {
     let h = Harness::new().await;
@@ -2197,5 +2198,261 @@ async fn a_transient_error_of_the_id_request_asks_again() {
     assert_eq!(sent[0].id.as_deref(), Some("3EB0PRE3"));
     let entry = h.entry(temp).await;
     assert_eq!(entry.state, OutboxState::Sent);
-    assert_eq!(entry.attempts, 0);
+    assert_eq!(entry.attempts, 2);
+}
+
+// ---- Review 4 ----------------------------------------------------------------
+
+/// The last run left this send on its way with the id `id`, and this is a
+/// new run over the same store, with the outbox's sends recovered.
+async fn restarted_with(h: Harness, temp: TempId, id: &str) -> Harness {
+    interrupt(&h, temp, Some(id)).await;
+    let h = h.restart();
+    h.outbox.set_grace(state::GRACE);
+    h.outbox.recover().await.expect("recovers");
+    h
+}
+
+/// M-A: a send the last run left on its way isn't looked up at once: WAHA
+/// may not have it yet. It waits the grace first, like any doubt.
+#[tokio::test(start_paused = true)]
+async fn a_restarted_doubt_is_not_looked_up_before_the_grace() {
+    let h = Harness::new().await;
+    h.fake.connected.store(false, Ordering::SeqCst);
+    let temp = h
+        .outbox
+        .send(h.chat(CHAT), Harness::text("Hi"))
+        .await
+        .expect("queues");
+    h.outbox.settled(&h.session).await;
+    let h = restarted_with(h, temp, "3EB0SENDING").await;
+    let started = tokio::time::Instant::now();
+    h.fake.answer_lookups([Answer::Ok]);
+    let sent = until_paused(&h, Duration::from_secs(600), async || {
+        h.entry(temp).await.state == OutboxState::Sent
+    })
+    .await;
+    assert!(sent.is_some(), "found at last");
+    let looked_up_at = lock(&h.fake.looked_up_at)[0];
+    assert!(
+        looked_up_at.duration_since(started) >= state::GRACE,
+        "{:?}",
+        looked_up_at.duration_since(started)
+    );
+    assert!(h.fake.sent().is_empty(), "never sent again");
+}
+
+/// L-G: a restarted doubt whose lookups keep failing ends at its deadline:
+/// the grace, then the lookups' time.
+#[tokio::test(start_paused = true)]
+async fn a_restarted_doubt_whose_lookups_fail_ends_at_its_deadline() {
+    let h = Harness::new().await;
+    h.fake.connected.store(false, Ordering::SeqCst);
+    let temp = h
+        .outbox
+        .send(h.chat(CHAT), Harness::text("Hi"))
+        .await
+        .expect("queues");
+    h.outbox.settled(&h.session).await;
+    let h = restarted_with(h, temp, "3EB0SENDING").await;
+    h.outbox.set_backoff(Duration::from_secs(5));
+    h.fake
+        .answer_lookups(std::iter::repeat_with(|| server_error(500)).take(1000));
+    let failed = until_paused(&h, Duration::from_secs(900), async || {
+        h.entry(temp).await.state == OutboxState::Failed
+    })
+    .await
+    .expect("the doubt ends");
+    assert!(
+        failed <= state::GRACE + state::LOOKUPS + Duration::from_secs(5),
+        "{failed:?}"
+    );
+    assert!(failed >= state::GRACE, "{failed:?}");
+    assert_eq!(
+        h.entry(temp).await.last_error.as_deref(),
+        Some(state::MAY_HAVE_BEEN_SENT)
+    );
+    assert!(h.fake.sent().is_empty());
+}
+
+/// M-B: a session whose row went (a resync that didn't list it) keeps its
+/// worker while it has sends to do; listed again and WORKING, they go.
+#[tokio::test]
+async fn a_send_of_a_session_listed_again_goes_out() {
+    let h = Harness::new().await;
+    h.fake.connected.store(false, Ordering::SeqCst);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    let path = h._dir.0.join(switchloft_store::STORE_FILE_NAME);
+    let conn = rusqlite::Connection::open(path).expect("opens");
+    conn.execute("DELETE FROM sessions", [])
+        .expect("a resync didn't list it");
+    h.set_status_event(SessionStatus::Working);
+    h.settled().await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Queued);
+
+    let row = session_row(h.session.clone(), None);
+    h.store
+        .write(move |conn| sessions_repo::upsert(conn, &row))
+        .await
+        .expect("listed again");
+    h.fake.connected.store(true, Ordering::SeqCst);
+    h.set_status_event(SessionStatus::Working);
+    h.settled().await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+}
+
+/// L-G, L-1 through the worker's loop: a worker that read its session gone
+/// but was woken before it ended goes on, and sends what the wake-up was
+/// for.
+#[tokio::test]
+async fn a_worker_woken_as_its_session_went_goes_on_and_sends() {
+    let h = Harness::new().await;
+    h.send("first").await;
+    h.settled().await;
+    let path = h._dir.0.join(switchloft_store::STORE_FILE_NAME);
+    let conn = rusqlite::Connection::open(path).expect("opens");
+    conn.execute("DELETE FROM sessions", [])
+        .expect("the session went");
+    let (held, release) = h.outbox.hold_when_gone();
+    h.set_status_event(SessionStatus::Working);
+    within("the worker reads it gone", held)
+        .await
+        .expect("held");
+    let row = session_row(h.session.clone(), None);
+    h.store
+        .write(move |conn| sessions_repo::upsert(conn, &row))
+        .await
+        .expect("it came back");
+    let temp = h.send("second").await;
+    drop(release);
+    h.settled().await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+    assert!(h.outbox.has_worker(&h.session));
+}
+
+/// L-A: while the session can't send, the worker waits for the deadline of
+/// a send in doubt only: a wait of another send never makes it spin.
+#[test]
+fn only_a_send_in_doubt_sets_the_deadline_of_a_session_that_cannot_send() {
+    let now = tokio::time::Instant::now();
+    let (doubt, other) = (TempId::new(), TempId::new());
+    let entry = |temp| OutboxEntry {
+        temp_id: temp,
+        session: SessionKey {
+            server: ServerId::new(),
+            name: "default".to_owned(),
+        },
+        chat_id: chat_id(CHAT),
+        kind: "text".to_owned(),
+        payload_json: String::new(),
+        file_path: None,
+        state: OutboxState::Sending,
+        attempts: 0,
+        last_error: None,
+        server_msg_id: None,
+        created_at: NOW,
+    };
+    let waits = HashMap::from([
+        (
+            doubt,
+            worker::Wait::doubt(
+                now + Duration::from_secs(60),
+                now + Duration::from_secs(180),
+            ),
+        ),
+        (other, worker::Wait::doubt(now, now)),
+    ]);
+    assert_eq!(
+        worker::doubt_deadline(&[entry(doubt)], &waits),
+        Some(now + Duration::from_secs(180))
+    );
+    assert_eq!(worker::doubt_deadline(&[], &waits), None);
+}
+
+/// L-B: an id request WAHA refuses (a 4xx, a restriction) fails the send,
+/// which never went: no POST, and no echo is taken for it.
+#[tokio::test]
+async fn an_id_request_refused_fails_the_send() {
+    let forbidden = || {
+        fails(|| ApiError::Forbidden {
+            message: None,
+            trace_id: None,
+        })
+    };
+    let timelock = || {
+        fails(|| ApiError::ReachoutTimelock {
+            status: 463,
+            message: None,
+            trace_id: None,
+        })
+    };
+    for (answer, restricted_too) in [(forbidden(), false), (timelock(), true)] {
+        let mut h = Harness::new().await;
+        h.fake.answer_ids([answer]);
+        let temp = h.send("ok").await;
+        h.settled().await;
+        assert!(h.fake.sent().is_empty(), "no POST");
+        let entry = h.entry(temp).await;
+        assert_eq!(entry.state, OutboxState::Failed);
+        let error = entry.last_error.expect("an error");
+        assert!(error.ends_with(" stage=id"), "{error}");
+        let events = h.events();
+        assert_eq!(restricted(&events).len(), usize::from(restricted_too));
+        h.echo(CHAT, "3EB0OTHER", "ok", "api", 1).await;
+        assert_eq!(h.entry(temp).await.state, OutboxState::Failed, "not taken");
+    }
+}
+
+/// L-B: an id request that keeps failing with a server error fails the
+/// send after three retries, as a send would; one whose answer doesn't
+/// decode is asked again.
+#[tokio::test]
+async fn an_id_request_that_keeps_failing_fails_the_send() {
+    let h = Harness::new().await;
+    h.fake
+        .answer_ids(std::iter::repeat_with(|| server_error(500)).take(4));
+    let temp = h.send("ok").await;
+    h.settled().await;
+    assert_eq!(h.fake.ids_asked.load(Ordering::SeqCst), 4);
+    assert!(h.fake.sent().is_empty());
+    let entry = h.entry(temp).await;
+    assert_eq!(entry.state, OutboxState::Failed);
+    assert_eq!(entry.attempts, 4);
+    assert_eq!(
+        entry.last_error.as_deref(),
+        Some("kind=server status=500 stage=id")
+    );
+    h.echo(CHAT, "3EB0OTHER", "ok", "api", 1).await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Failed, "not taken");
+
+    let h = Harness::new().await;
+    h.fake.answer_ids([fails(|| ApiError::Decode {
+        status: 200,
+        message: None,
+        trace_id: None,
+    })]);
+    let temp = h.send("ok").await;
+    h.settled().await;
+    let sent = h.fake.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].id.as_deref(), Some("3EB0PRE2"));
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+}
+
+/// L-E: a lookup whose answer doesn't decode says WAHA has the message: the
+/// send is SENT, not failed.
+#[tokio::test]
+async fn a_lookup_whose_answer_does_not_decode_finds_the_send() {
+    let h = Harness::new().await;
+    h.fake.answer_sends([server_error(502)]);
+    h.fake.answer_lookups([fails(|| ApiError::Decode {
+        status: 200,
+        message: None,
+        trace_id: None,
+    })]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+    assert_eq!(h.fake.sent().len(), 1);
 }

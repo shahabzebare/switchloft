@@ -11,9 +11,11 @@
 //! **One worker per session** (`worker`) sends the queued rows, in queue
 //! order per chat, while the session is `WORKING` and its server's socket is
 //! open (R9). It waits on a wake-up: a send, a retry, a session that becomes
-//! `WORKING`, a server whose sessions were resynced after a connect. A timer
-//! runs only while a send waits for its next try (Plan §2, principle 7). For a
-//! text, while the capability registry says yes to
+//! `WORKING`, a server whose sessions were resynced after a connect. Timers
+//! run only while a send waits for its next try or is in doubt, and for a
+//! few pauses after a database error (Plan §2, principle 7). A worker lives
+//! while its session has sends to do, also while the session's row is gone
+//! (review 4, M-B). For a text, while the capability registry says yes to
 //! [`Action::PregeneratedMessageId`](crate::caps::Action), it first asks
 //! WAHA for an id and keeps it for every later try (R2). WAHA's answer
 //! names the message, raises its ack to `SERVER` and marks the send `SENT`
@@ -178,6 +180,15 @@ pub(crate) struct Shared {
     /// [`state::GRACE`].
     #[cfg(test)]
     grace: Mutex<Option<Duration>>,
+    /// Holds a worker that read its session gone, before it asks to end, in
+    /// tests: told when it holds, and let go.
+    #[cfg(test)]
+    gone_hold: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
 }
 
 /// One session's worker.
@@ -227,6 +238,8 @@ impl Outbox {
                 backoff: Mutex::default(),
                 #[cfg(test)]
                 grace: Mutex::default(),
+                #[cfg(test)]
+                gone_hold: Mutex::default(),
             }),
         }
     }
@@ -331,9 +344,11 @@ impl Outbox {
         Ok(())
     }
 
-    /// Wakes the worker of a session that became `WORKING` (R9). A session
-    /// without one has nothing to send: every session with sends to do has
-    /// one, since its first send or the app's start.
+    /// Wakes the worker of a session that became `WORKING` (R9), and starts
+    /// it again if it ended. A session without one has nothing to send: a
+    /// worker starts with its session's first send or the app's start, and
+    /// ends only once its server is gone, or its session's row is gone and
+    /// it has no sends left (review 4, M-B).
     pub(crate) fn on_output(&self, server: ServerId, output: &WsOutput) {
         if let WsOutput::Event(envelope) = output
             && let Event::SessionStatus(body) = &envelope.payload
@@ -436,6 +451,22 @@ impl Outbox {
             .is_some_and(|handle| !handle.task.is_finished())
     }
 
+    /// Holds the next worker that reads its session gone, before it asks to
+    /// end, until the second value is sent or dropped. The first says that
+    /// it holds.
+    #[cfg(test)]
+    pub(crate) fn hold_when_gone(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (held, is_held) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        *lock(&self.shared.gone_hold) = Some((held, released));
+        (is_held, release)
+    }
+
     /// Stops the session's worker, as a panic would.
     #[cfg(test)]
     pub(crate) fn abort_worker(&self, session: &SessionKey) {
@@ -467,8 +498,19 @@ impl Shared {
         true
     }
 
-    /// How long a send in doubt that can't be looked up waits for its echo
-    /// (review 2, H1).
+    /// Waits while a test holds a worker that read its session gone.
+    #[cfg(test)]
+    async fn held_when_gone(&self) {
+        let hold = lock(&self.gone_hold).take();
+        if let Some((held, release)) = hold {
+            let _ = held.send(());
+            let _ = release.await;
+        }
+    }
+
+    /// How long a send in doubt waits for its echo before it is looked up,
+    /// or fails as "may have been sent" where it can't be (review 2, H1;
+    /// review 3, M-2).
     fn grace(&self) -> std::time::Duration {
         #[cfg(test)]
         if let Some(grace) = *lock(&self.grace) {

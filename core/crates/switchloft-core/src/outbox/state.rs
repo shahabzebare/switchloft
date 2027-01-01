@@ -20,10 +20,11 @@ pub(crate) const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 /// The longest pause before a send goes again (R5).
 pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
-/// How long a send that may have gone out, and that can't be looked up,
-/// waits for its echo before it fails as "may have been sent" (review 2,
-/// H1). The echo of a delivered message comes within seconds; a minute
-/// leaves room for a slow socket.
+/// How long a send in doubt waits for its echo before anything else
+/// (review 2, H1; review 3, M-2): then it is looked up, where it can be,
+/// or fails as "may have been sent". The echo of a delivered message comes
+/// within seconds, and WAHA has the message only once it went, which can
+/// be after the client gave up; a minute leaves room for both.
 pub(crate) const GRACE: Duration = Duration::from_secs(60);
 
 /// How long, after the grace, a send in doubt that can be looked up is
@@ -92,15 +93,54 @@ impl Failure {
     }
 }
 
-/// Whether a request failed on the network, or didn't go for want of a
-/// connection: for `new-message-id`, a `GET` without side effects, whatever
-/// the network kind.
-pub(crate) fn is_network(error: &RemoteError) -> bool {
-    match error {
-        RemoteError::NotConnected => true,
-        RemoteError::Api(error) => matches!(error, ApiError::Network { .. }),
+/// What a failed `new-message-id` means for the send that asked (review 4,
+/// L-B). The send goes without an id only when the server has none: a
+/// send without one could never go again safely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdAnswer {
+    /// No answer came (the network, or no connection): the send waits, and
+    /// asks again (R5). It doesn't count: a `GET` changes nothing.
+    NotNow,
+    /// A server error, 429, or an answer that doesn't decode: the send waits
+    /// and asks again, and it counts, up to [`MAX_RETRIES`] retries (R6).
+    Trouble,
+    /// 404 or 501: the server has no pre-generated ids. The send goes
+    /// without one.
+    Without,
+    /// Any other refusal (a 4xx, a restriction): the send fails, never sent.
+    Refused(Failure),
+}
+
+impl IdAnswer {
+    /// What `error` from `new-message-id` means.
+    pub(crate) fn of(error: &RemoteError) -> Self {
+        let error = match error {
+            RemoteError::NotConnected => return IdAnswer::NotNow,
+            RemoteError::Api(error) => error,
+        };
+        match error {
+            ApiError::Network { .. } => IdAnswer::NotNow,
+            ApiError::Server { .. } | ApiError::RateLimited { .. } | ApiError::Decode { .. } => {
+                IdAnswer::Trouble
+            }
+            ApiError::NotFound { .. } | ApiError::Unsupported { .. } => IdAnswer::Without,
+            ApiError::ReachoutTimelock { .. } => {
+                IdAnswer::Refused(Failure::Restricted(Restriction::ReachoutTimelock))
+            }
+            ApiError::MessageCapped { .. } => {
+                IdAnswer::Refused(Failure::Restricted(Restriction::MessageCapping))
+            }
+            ApiError::Unauthorized { .. }
+            | ApiError::Forbidden { .. }
+            | ApiError::Rejected { .. }
+            | ApiError::InvalidRequest { .. } => IdAnswer::Refused(Failure::Rejected),
+        }
     }
 }
+
+/// What `last_error` adds for a failure of `new-message-id`: the send was
+/// never POSTed, so no echo is taken for it ([`refused`]).
+pub(crate) const AT_ID: &str = " stage=id";
 
 /// What happens to a send after a failed try.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,12 +151,9 @@ pub(crate) enum Next {
         /// How many tries in a row failed this way.
         tries: u32,
     },
-    /// It may have gone out: it stays `SENDING`, and is looked up after the
-    /// pause of `tries`, or waits for its echo.
-    Doubt {
-        /// The attempts that count now.
-        tries: u32,
-    },
+    /// It may have gone out: it stays `SENDING`, waits the grace for its
+    /// echo, then is looked up or fails as "may have been sent".
+    Doubt,
     /// It failed for good.
     Fail,
     /// WAHA took it after all.
@@ -142,10 +179,7 @@ pub(crate) fn after(failure: Failure, attempts: u32, network_tries: u32) -> (u32
                 (attempts, Next::Retry { tries: attempts })
             }
         }
-        Failure::MaybeSent => {
-            let attempts = attempts.saturating_add(1);
-            (attempts, Next::Doubt { tries: attempts })
-        }
+        Failure::MaybeSent => (attempts.saturating_add(1), Next::Doubt),
         Failure::Restricted(_) | Failure::Unsupported | Failure::Rejected => {
             (attempts.saturating_add(1), Next::Fail)
         }
@@ -229,9 +263,13 @@ pub(crate) fn last_error(error: &RemoteError) -> String {
 }
 
 /// Whether a send's `last_error` says that WAHA refused it for good, so it
-/// never went out: a 4xx (429 too), a 501 or a restriction. After a server error, a
+/// never went out: a 4xx (429 too), a 501 or a restriction, or any failure
+/// of its `new-message-id` (review 4, L-B). After a server error, a
 /// network error or an interrupted run it may have.
 pub(crate) fn refused(last_error: Option<&str>) -> bool {
+    if last_error.is_some_and(|text| text.ends_with(AT_ID)) {
+        return true;
+    }
     const REFUSALS: [&str; 9] = [
         "rate_limited",
         "unauthorized",
@@ -384,14 +422,8 @@ mod tests {
             ]
         );
         assert_eq!(attempts, 4);
-        assert_eq!(
-            after(Failure::MaybeSent, 0, 0),
-            (1, Next::Doubt { tries: 1 })
-        );
-        assert_eq!(
-            after(Failure::MaybeSent, 3, 0),
-            (4, Next::Doubt { tries: 4 })
-        );
+        assert_eq!(after(Failure::MaybeSent, 0, 0), (1, Next::Doubt));
+        assert_eq!(after(Failure::MaybeSent, 3, 0), (4, Next::Doubt));
         assert!(may_go_again(3));
         assert!(!may_go_again(4));
         assert_eq!(
@@ -407,13 +439,70 @@ mod tests {
             assert_eq!(after(failure, 0, 0), (1, Next::Fail), "{failure:?}");
         }
         assert_eq!(after(Failure::Accepted, 1, 0), (1, Next::Sent));
-        assert!(is_network(&RemoteError::NotConnected));
-        let timeout = RemoteError::Api(ApiError::Network {
-            kind: NetworkKind::Timeout,
-            trace_id: None,
-        });
-        assert!(is_network(&timeout));
-        assert!(!is_network(&RemoteError::Api(server(500))));
+    }
+
+    /// Review 4, L-B: only a server without ids makes a send go without one;
+    /// trouble is asked again, and a refusal fails the send.
+    #[test]
+    fn a_failed_id_request_means_one_thing_for_the_send() {
+        let cases = [
+            (RemoteError::NotConnected, IdAnswer::NotNow),
+            (
+                api(ApiError::Network {
+                    kind: NetworkKind::Timeout,
+                    trace_id: None,
+                }),
+                IdAnswer::NotNow,
+            ),
+            (api(server(500)), IdAnswer::Trouble),
+            (
+                api(ApiError::RateLimited {
+                    message: None,
+                    trace_id: None,
+                }),
+                IdAnswer::Trouble,
+            ),
+            (
+                api(ApiError::Decode {
+                    status: 200,
+                    message: None,
+                    trace_id: None,
+                }),
+                IdAnswer::Trouble,
+            ),
+            (
+                api(ApiError::NotFound {
+                    message: None,
+                    trace_id: None,
+                }),
+                IdAnswer::Without,
+            ),
+            (
+                api(ApiError::Unsupported {
+                    message: None,
+                    trace_id: None,
+                }),
+                IdAnswer::Without,
+            ),
+            (
+                api(ApiError::Forbidden {
+                    message: None,
+                    trace_id: None,
+                }),
+                IdAnswer::Refused(Failure::Rejected),
+            ),
+            (
+                api(ApiError::MessageCapped {
+                    status: 475,
+                    message: None,
+                    trace_id: None,
+                }),
+                IdAnswer::Refused(Failure::Restricted(Restriction::MessageCapping)),
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(IdAnswer::of(&error), expected, "{error:?}");
+        }
     }
 
     /// Review 3, L-3: a worker tries a failed step again by itself a few
@@ -467,6 +556,8 @@ mod tests {
             assert!(refused(Some(text)), "{text}");
         }
         assert!(refused(Some("kind=rate_limited status=429")));
+        assert!(refused(Some("kind=server status=500 stage=id")));
+        assert!(refused(Some("kind=network network=Timeout stage=id")));
         for text in [
             "kind=server status=500",
             "kind=network network=Timeout",

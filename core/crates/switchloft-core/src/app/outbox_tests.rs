@@ -629,6 +629,7 @@ async fn a_restart_checks_the_sends_on_their_way_with_the_server() {
     .await
     .expect("starts again");
     app.outbox().set_backoff(Duration::ZERO);
+    app.outbox().set_grace(Duration::ZERO);
     app.servers().connect_all().await.expect("connects");
     let sent = async |temp| {
         let read = app.store().read(move |conn| outbox::get(conn, &temp));
