@@ -429,6 +429,32 @@ void main() {
       expect(core.searchCalls.last.fromTs, isNull);
       expect(core.searchCalls.last.toTs, isNull);
     });
+
+    // A day the clocks change is 23 or 25 hours long where they do (Europe:
+    // 29 March and 25 October 2026): the range still runs to the end of its
+    // last day, not 24 hours after its start. Only a time zone with daylight
+    // saving tells the two apart (`TZ=Europe/Berlin flutter test …`).
+    for (final last in [DateTime(2026, 3, 29), DateTime(2026, 10, 25)]) {
+      testWidgets('a range ending ${last.month}/${last.day}, a day the clocks '
+          'may change, runs to the end of that day', (tester) async {
+        final core = _core();
+        await _pump(
+          tester,
+          core,
+          pickRange: (_, _) async =>
+              DateTimeRange(start: DateTime(2026, 3, 1), end: last),
+        );
+        await _open(tester);
+        await _search(tester, 'lunch');
+        await tester.tap(find.byKey(const ValueKey('search-dates')));
+        await tester.pump(kSearchDebounce);
+        await tester.pumpAndSettle();
+        expect(
+          core.searchCalls.last.toTs,
+          _ts(DateTime(last.year, last.month, last.day + 1)) - 1,
+        );
+      });
+    }
   });
 
   group('opening a hit (R5)', () {
