@@ -1252,19 +1252,22 @@ pub struct SystemDto {
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
 pub struct SearchQueryDto {
     /// The words to find: each finds the messages with a word that starts
-    /// with it, in their text or their sender's name, whatever its case,
-    /// accents, harakat and Arabic letter forms. Text with no letter or
-    /// digit finds nothing.
+    /// with it in their text, whatever its case, accents, harakat and
+    /// Arabic letter forms. Senders' names aren't searched (#256). Text
+    /// without a word finds nothing. Status updates and channels are never
+    /// searched, as the inbox never lists them.
     pub text: String,
     /// Only these sessions' messages; every session's when empty.
     pub sessions: Vec<SessionRef>,
     /// Only this chat's messages: the search in a thread. With `sessions`
     /// set, its session must be one of them, or nothing is found.
     pub chat: Option<ChatRef>,
-    /// Only messages from this sender: a person's WhatsApp id or phone
-    /// number, or words that start the words of their name as the app shows
-    /// it (the account's own name finds its own messages). Each person is
-    /// found by all their ids, `@lid` and `@c.us`. Empty is no filter.
+    /// Only messages from this sender: a person's WhatsApp id, or the
+    /// number the app shows for them without a name (`+digits`, or bare
+    /// digits for a `@lid`), or words that start the words of their name as
+    /// the app shows it (the account's own name finds its own messages).
+    /// Each person is found by all their ids, `@lid` and `@c.us`. Blank is
+    /// no filter, and white space around it doesn't count.
     pub sender: Option<String>,
     /// Only messages sent at or after this time.
     pub from_ts: Option<i64>,

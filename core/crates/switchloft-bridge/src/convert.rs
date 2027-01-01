@@ -265,6 +265,13 @@ pub(crate) fn search_query(
         .map(session_key)
         .collect::<Result<_, _>>()?;
     let chat = chat.map(chat_ref).transpose()?;
+    // White space around the sender isn't part of it, and a blank one is
+    // none: the same query, whose cursors are the same (review 2, L6).
+    let sender = sender
+        .as_deref()
+        .map(str::trim)
+        .filter(|sender| !sender.is_empty())
+        .map(str::to_owned);
     let scope = search_scope(
         &text,
         &sessions,

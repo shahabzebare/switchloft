@@ -7,9 +7,10 @@ use crate::dto::{BridgeError, SearchPageDto, SearchQueryDto};
 /// One page of the stored messages that `q` finds, newest first, each with
 /// a snippet of its text and the matched words highlighted. The server has
 /// no search: only what this computer stores is searched, and nothing is
-/// asked of a server. The first page (no cursor) also counts the hits, up
-/// to 1,000. Ask for the next page with [`SearchPageDto::next`], in the
-/// same query.
+/// asked of a server. Status updates and channels are never searched, as
+/// the inbox never lists them. The first page (no cursor) also counts the
+/// hits, up to 1,000. Ask for the next page with [`SearchPageDto::next`],
+/// in the same query.
 ///
 /// # Errors
 /// `InvalidInput` for a session, chat or cursor that isn't one, or a

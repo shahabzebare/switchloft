@@ -1774,7 +1774,9 @@ fn a_search_page_goes_to_dart_field_by_field() {
 
 /// D3: a search cursor is for its query only. With another text, sessions,
 /// chat, sender or dates it is `InvalidInput`, and so is a thread's cursor
-/// or text that isn't one; the same query with another limit takes it.
+/// or text that isn't one; the same query with another limit takes it, and
+/// so does a sender of only white space, which is no sender (review 2, L6),
+/// or the same sender with white space around it.
 #[test]
 fn a_search_cursor_of_another_query_is_invalid_input() {
     let (_, scope) = search_query(search_dto("hello")).expect("a query");
@@ -1796,6 +1798,31 @@ fn a_search_cursor_of_another_query_is_invalid_input() {
         .map(|(query, _)| query.cursor),
         Ok(Some(at))
     );
+    for blank in ["", "  "] {
+        let same = search_query(with(SearchQueryDto {
+            sender: Some(blank.to_owned()),
+            ..search_dto("hello")
+        }));
+        assert_eq!(
+            same.map(|(query, _)| (query.cursor, query.sender)),
+            Ok((Some(at), None)),
+            "{blank:?} is no sender"
+        );
+    }
+    let (_, layla) = search_query(SearchQueryDto {
+        sender: Some("layla".to_owned()),
+        ..search_dto("hello")
+    })
+    .expect("a query");
+    let padded = SearchQueryDto {
+        sender: Some(" layla ".to_owned()),
+        cursor: Some(search_cursor_dto(at, &layla)),
+        ..search_dto("hello")
+    };
+    assert_eq!(
+        search_query(padded).map(|(query, _)| query.sender),
+        Ok(Some("layla".to_owned()))
+    );
     let others = [
         search_dto("hello world"),
         search_dto("Hello"),
@@ -1813,10 +1840,6 @@ fn a_search_cursor_of_another_query_is_invalid_input() {
         },
         SearchQueryDto {
             sender: Some("layla".to_owned()),
-            ..search_dto("hello")
-        },
-        SearchQueryDto {
-            sender: Some(String::new()),
             ..search_dto("hello")
         },
         SearchQueryDto {
