@@ -1,6 +1,8 @@
 //! The running core against `waha-mock`, a real `store.db` and keys in memory
 //! (spec M1-16). Nothing here touches the OS keychain, and nothing sleeps.
 
+mod diagnostics;
+
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;

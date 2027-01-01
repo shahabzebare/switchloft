@@ -5,8 +5,19 @@
 //! clients and the sockets, in memory only. An entry names the endpoint by
 //! its definition's path template, never by the path that was sent, and
 //! holds no body, no URL and no chat or message id.
+//!
+//! [`render`] writes the report from a [`ReportInput`], which
+//! [`crate::app::App::diagnostics`] reads. Servers and sessions are
+//! `server-1`, `session-1` and so on, unless the user wants their names in
+//! it. It never holds a key, a URL or host, a chat or message id, a phone
+//! number, message text, a caption, a file name or the account's ids, with
+//! names or without (R5).
 
 mod error_ring;
+mod report;
+#[cfg(test)]
+mod tests;
 
 pub use error_ring::{ERROR_RING_CAPACITY, ErrorEntry, ErrorRing, ErrorSource};
 pub(crate) use error_ring::{RestErrors, SocketErrors};
+pub use report::{ReportEnv, ReportInput, ReportServer, ReportSession, render};

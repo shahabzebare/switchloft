@@ -24,6 +24,7 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
 use serde_json::Value;
 use switchloft_store::repo::media as media_repo;
@@ -38,6 +39,7 @@ use waha_ws::WsOutput;
 
 use crate::avatars::{AvatarError, Avatars};
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
+use crate::diagnostics::{ReportEnv, ReportInput, ReportServer, ReportSession, render};
 use crate::events::{Changes, ChatRef, SessionView, UiEvent};
 use crate::inbox::{ChatPage, Direction, Inbox, InboxError, InboxQuery, MessagePage, MessageRef};
 use crate::media::{
@@ -48,7 +50,7 @@ use crate::servers::{ServerOutput, Servers};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
 };
-use crate::sleep::{Clock, SystemClock};
+use crate::sleep::{Clock, SystemClock, unix_ms};
 use crate::storage::{self, Cleared, StorageUsage};
 use crate::sync::engine::{LastEventTs, SyncEngine, forget_removed};
 use crate::sync::ingest::{Ingest, TxHook};
@@ -404,6 +406,68 @@ impl App {
                 .map(|action| (action, self.caps.can(&server, Some(&session), action)))
                 .to_vec()
         }))
+    }
+
+    /// What the diagnostics report is made of (spec M5-05, R1–R3): every
+    /// server with its connection, every session with what it can do, and
+    /// the recent errors, read now, with `facts` from the bridge and the UI.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub async fn diagnostics(&self, facts: ReportEnv) -> Result<ReportInput, StoreError> {
+        let servers = self.servers.list().await?;
+        let views = self.sessions(None).await?;
+        let mut sessions = Vec::with_capacity(views.len());
+        for view in views {
+            // `None` for a session removed in between: it has no answers.
+            let capabilities = self.capabilities(view.key.clone()).await?;
+            sessions.push(ReportSession {
+                me_ids: [view.me_id, view.me_lid]
+                    .into_iter()
+                    .flatten()
+                    .map(|id| id.to_string())
+                    .collect(),
+                key: view.key,
+                status: view.status,
+                capabilities: capabilities.unwrap_or_default(),
+            });
+        }
+        let servers = servers
+            .into_iter()
+            .map(|view| ReportServer {
+                id: view.server.id,
+                name: view.server.name,
+                base_url: view.server.base_url,
+                engine: view.server.engine,
+                version: view.server.version,
+                tier: view.server.tier,
+                state: view.state,
+                last_seen_at: view.server.last_seen_at,
+            })
+            .collect();
+        Ok(ReportInput {
+            env: facts,
+            at_ms: unix_ms(SystemTime::now()),
+            servers,
+            sessions,
+            errors: self.servers.errors().entries(),
+        })
+    }
+
+    /// The diagnostics report, as [`crate::diagnostics::render`] writes it
+    /// (spec M5-05, R4): with the servers' and sessions' names only when
+    /// `include_names` is set.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub async fn diagnostics_report(
+        &self,
+        facts: ReportEnv,
+        include_names: bool,
+    ) -> Result<String, StoreError> {
+        Ok(render(&self.diagnostics(facts).await?, include_names))
     }
 
     /// Starts, stops, restarts, logs out or deletes a session (spec M2-02),
