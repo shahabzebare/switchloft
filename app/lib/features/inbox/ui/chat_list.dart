@@ -152,6 +152,7 @@ class _ChatListState extends ConsumerState<ChatList> {
       controller: _scroll,
       itemExtent: SwitchloftSizes.chatRow,
       itemCount: entries.length,
+      rows: entries,
       onVisible: (start, end) => _ensureAvatars(entries, start, end),
       child: ListView.builder(
         key: const ValueKey('inbox-list-view'),

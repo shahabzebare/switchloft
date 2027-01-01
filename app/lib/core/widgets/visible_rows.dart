@@ -8,8 +8,9 @@ const Duration visibleRowsSettle = Duration(milliseconds: 200);
 
 /// Says which rows of a list of rows [itemExtent] high show, once its
 /// scrolling has stopped for [settle] (spec M3-17, R2): after it is first
-/// laid out, after each scroll, and when [itemCount] changes. A list that
-/// keeps scrolling says nothing until it stops. The inbox, the contacts
+/// laid out, after each scroll, when its [rows] change (as when a chat moves
+/// up into view) and when it gets taller or shorter. A list that keeps
+/// scrolling says nothing until it stops. The inbox, the contacts
 /// directory and a group's members ask for their rows' avatars with it.
 class VisibleRows extends StatefulWidget {
   /// Reports the rows of [child], a list that [controller] scrolls.
@@ -18,6 +19,7 @@ class VisibleRows extends StatefulWidget {
     required this.controller,
     required this.itemExtent,
     required this.itemCount,
+    required this.rows,
     required this.onVisible,
     required this.child,
     this.settle = visibleRowsSettle,
@@ -31,6 +33,10 @@ class VisibleRows extends StatefulWidget {
 
   /// How many rows the list has.
   final int itemCount;
+
+  /// What the list shows, such as its list of chats: a new one, even of the
+  /// same length, reports again.
+  final Object? rows;
 
   /// Gets the first row that shows and the row after the last one.
   final void Function(int start, int end) onVisible;
@@ -48,6 +54,9 @@ class VisibleRows extends StatefulWidget {
 class _VisibleRowsState extends State<VisibleRows> {
   Timer? _timer;
 
+  /// The height the list was last laid out in.
+  double? _height;
+
   @override
   void initState() {
     super.initState();
@@ -57,7 +66,10 @@ class _VisibleRowsState extends State<VisibleRows> {
   @override
   void didUpdateWidget(VisibleRows old) {
     super.didUpdateWidget(old);
-    if (old.itemCount != widget.itemCount) _soon();
+    if (old.itemCount != widget.itemCount ||
+        !identical(old.rows, widget.rows)) {
+      _soon();
+    }
   }
 
   @override
@@ -90,8 +102,12 @@ class _VisibleRowsState extends State<VisibleRows> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      NotificationListener<ScrollNotification>(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      // A taller or shorter window shows other rows, without a scroll.
+      if (_height != null && _height != constraints.maxHeight) _soon();
+      _height = constraints.maxHeight;
+      return NotificationListener<ScrollNotification>(
         onNotification: (notification) {
           // Only the list's own scrolling, not a nested one's.
           if (notification.depth == 0) _soon();
@@ -99,4 +115,6 @@ class _VisibleRowsState extends State<VisibleRows> {
         },
         child: widget.child,
       );
+    },
+  );
 }

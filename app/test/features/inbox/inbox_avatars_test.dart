@@ -124,6 +124,45 @@ void main() {
     expect(core.ensureAvatarsCalls.single, _shown(tester));
   });
 
+  testWidgets('a chat that moves into view without a scroll asks for its '
+      'avatar (PR #251 review)', (tester) async {
+    final core = FakeCoreApi(chats: _chats(120));
+    await _pump(tester, core);
+    core.ensureAvatarsCalls.clear();
+    final far = core.chats.firstWhere((row) => row.pk == 80);
+    final moved = fakeChat(pk: 80, lastTs: _now.millisecondsSinceEpoch ~/ 1000);
+    core.chats[core.chats.indexOf(far)] = moved;
+
+    core.push([
+      UiEvent.chatChanged(chat: moved.chat, lastTs: moved.lastTs, pk: 80),
+    ]);
+    await tester.pumpAndSettle();
+    await tester.pump(visibleRowsSettle);
+
+    expect(core.ensureAvatarsCalls, hasLength(1));
+    expect(core.ensureAvatarsCalls.single.first, moved.chat);
+    expect(core.ensureAvatarsCalls.single, _shown(tester));
+  });
+
+  testWidgets('a taller window asks for the rows it shows now (PR #251 '
+      'review)', (tester) async {
+    final core = FakeCoreApi(chats: _chats(120));
+    await _pump(tester, core);
+    final before = core.ensureAvatarsCalls.single.length;
+    core.ensureAvatarsCalls.clear();
+
+    tester.view.physicalSize = Size(
+      kDefaultWindowSize.width,
+      kDefaultWindowSize.height + 400,
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(visibleRowsSettle);
+
+    expect(core.ensureAvatarsCalls, hasLength(1));
+    expect(core.ensureAvatarsCalls.single.length, greaterThan(before));
+    expect(core.ensureAvatarsCalls.single, _shown(tester));
+  });
+
   testWidgets('R4: a row with a picture shows it', (tester) async {
     final chats = [
       fakeChat(pk: 1, displayName: 'Lina Haddad', avatarPath: '/tmp/a.jpg'),
