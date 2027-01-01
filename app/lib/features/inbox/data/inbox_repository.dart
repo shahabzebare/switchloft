@@ -32,10 +32,6 @@ class InboxRepository {
 
   /// Every session of every server, for the session chips.
   Future<List<SessionDto>> sessions() => _core.listSessions();
-
-  /// Fetches the avatars of [chats], the rows that show, in the background
-  /// (spec M3-17, R2).
-  Future<void> ensureAvatars(List<ChatRef> chats) => _core.ensureAvatars(chats);
 }
 
 /// The app's [InboxRepository], on the core it talks to.

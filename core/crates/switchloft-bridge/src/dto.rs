@@ -921,6 +921,9 @@ pub struct ChatRowDto {
     pub archived: bool,
     /// Muted now.
     pub muted: bool,
+    /// A group the account is no longer a member of (spec M3-22, R8): its
+    /// thread says so. Always false for other chats.
+    pub left_group: bool,
 }
 
 /// A chat's last message, as its inbox row shows it.
@@ -1256,6 +1259,113 @@ pub struct SettingDto {
     pub value_json: String,
 }
 
+// ---- Groups (spec M3-22) ---------------------------------------------------------
+
+/// What a group's drawer shows, as it is stored on this computer (R2, R5,
+/// R8, R9). Nothing is known before the first refresh: then `loading` is
+/// true, or `unavailable` says why there is nothing.
+///
+/// **Privacy:** user content and, in `owner`, a phone number.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct GroupInfoDto {
+    /// The group.
+    pub chat: ChatRef,
+    /// Its name.
+    pub subject: Option<String>,
+    /// Its description, as WhatsApp formats it, with links.
+    pub description: Option<String>,
+    /// Who created it, as WAHA names them.
+    pub owner: Option<String>,
+    /// Its invite link: shown only when it is known.
+    pub invite: Option<String>,
+    /// `false` means only admins send messages.
+    pub members_can_send_messages: Option<bool>,
+    /// `false` means only admins add members.
+    pub members_can_add_new_member: Option<bool>,
+    /// `true` means admins approve new members.
+    pub new_members_approval_required: Option<bool>,
+    /// How many members are stored.
+    pub member_count: u32,
+    /// Whether the account is still a member.
+    pub is_member: bool,
+    /// Whether the account is one of its admins.
+    pub me_is_admin: bool,
+    /// Whether a refresh from the server runs now. When it ends, the group's
+    /// chat comes as `ChatChanged`: read this again then.
+    pub loading: bool,
+    /// Why there are no details: nothing is stored, and the last refresh
+    /// failed. `None` while something is stored.
+    pub unavailable: Option<GroupUnavailableDto>,
+}
+
+/// Why a group's details couldn't be fetched (R9).
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum GroupUnavailableDto {
+    /// The server or its engine doesn't have them.
+    NotSupported,
+    /// The server isn't connected, or didn't answer.
+    Network,
+    /// The server failed.
+    Server {
+        /// The HTTP status, when there was one.
+        status: Option<u16>,
+    },
+}
+
+/// A member's role, as the drawer badges it (R6).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum GroupRoleDto {
+    /// The group's creator: "Owner".
+    SuperAdmin,
+    /// "Group admin".
+    Admin,
+    /// No badge.
+    Participant,
+}
+
+/// One member of a group (R6, R7). The drawer shows the saved `name`, else
+/// `~pushname`, else the phone number from `pn`, else the LID's last digits.
+///
+/// **Privacy:** names and phone numbers.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct ParticipantDto {
+    /// Their id as WhatsApp sent it, `…@lid` or `…@c.us`.
+    pub id: String,
+    /// Their phone id, `…@c.us`, when known.
+    pub pn: Option<String>,
+    /// The name the account saved them under.
+    pub name: Option<String>,
+    /// The name they gave themselves.
+    pub pushname: Option<String>,
+    /// Their role.
+    pub role: GroupRoleDto,
+    /// Whether it is the account itself: "You".
+    pub is_me: bool,
+    /// Their direct chat in the same session, when there is one: a click
+    /// opens it (R7).
+    pub direct_chat: Option<ChatRef>,
+    /// Their avatar's file on this computer. None until one is fetched.
+    pub avatar_path: Option<String>,
+}
+
+/// One page of a group's members (R6).
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct ParticipantPageDto {
+    /// The members: admins first, then by name.
+    pub items: Vec<ParticipantDto>,
+    /// Where the next page of the same query starts: none after the last.
+    pub next: Option<Cursor>,
+    /// How many members the group has, as stored.
+    pub total: u32,
+    /// How many of them the query matches.
+    pub total_matching: u32,
+}
+
 // ---- Events ------------------------------------------------------------------------------
 
 /// What changed since the last batch.
@@ -1380,6 +1490,16 @@ pub enum UiEvent {
         /// The chat of the same person that its messages are in now. A view
         /// that shows the old one switches to it.
         merged_into: Option<ChatRef>,
+    },
+    /// These people, who have no chat in this session, have a new avatar
+    /// (spec M3-22): a group's drawer that lists one of them, by `id` or
+    /// `pn`, reads its members again. A batch has one of these per session,
+    /// with each id once.
+    ContactAvatars {
+        /// The session.
+        session: SessionRef,
+        /// Their ids.
+        ids: Vec<String>,
     },
     /// Something went wrong in the background, or `init` hasn't finished yet.
     Error(BridgeError),

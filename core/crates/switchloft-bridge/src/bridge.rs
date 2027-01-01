@@ -17,10 +17,10 @@ use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
     AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, ChatRowDto, ClearResultDto,
-    Cursor, Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessageDto,
-    MessagePage, MsgRef, ServerDto, ServerPatchInput, SessionActionDto, SessionDetailDto,
-    SessionDto, SessionFilter, SessionRef, SettingDto, StorageUsageDto, UiEvent, UiEventBatch,
-    UnreadSummaryDto,
+    Cursor, Direction, ErrorCode, GroupInfoDto, InboxQuery, InitConfig, MediaFileDto, MediaVariant,
+    MessageDto, MessagePage, MsgRef, ParticipantPageDto, ServerDto, ServerPatchInput,
+    SessionActionDto, SessionDetailDto, SessionDto, SessionFilter, SessionRef, SettingDto,
+    StorageUsageDto, UiEvent, UiEventBatch, UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -343,6 +343,29 @@ impl Core {
     pub(crate) async fn refresh_avatar(&self, chat: ChatRef) -> Result<(), BridgeError> {
         let chat = convert::chat_ref(chat)?;
         Ok(self.app.refresh_avatar(chat).await?)
+    }
+
+    pub(crate) async fn group_info(&self, chat: ChatRef) -> Result<GroupInfoDto, BridgeError> {
+        let chat = convert::chat_ref(chat)?;
+        let view = self.app.group_info(chat.clone()).await?;
+        Ok(convert::group_info(view, chat))
+    }
+
+    pub(crate) async fn group_participants(
+        &self,
+        chat: ChatRef,
+        query: String,
+        cursor: Option<Cursor>,
+        limit: u32,
+    ) -> Result<ParticipantPageDto, BridgeError> {
+        let chat = convert::chat_ref(chat)?;
+        let cursor = cursor
+            .map(|cursor| convert::participant_cursor(cursor, &chat))
+            .transpose()?;
+        let page = self
+            .app
+            .group_participants(chat.clone(), query, cursor, limit);
+        Ok(convert::participant_page(page.await?, &chat))
     }
 
     pub(crate) async fn storage_usage(&self) -> Result<StorageUsageDto, BridgeError> {

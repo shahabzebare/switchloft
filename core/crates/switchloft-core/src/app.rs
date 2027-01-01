@@ -12,8 +12,9 @@
 //! media service downloads what ingest stores into the cache, and hands out
 //! local files (spec M3-12); Settings › Storage counts and clears it (spec
 //! M3-13). The avatars fetch the profile pictures the UI shows into the same
-//! cache (spec M3-17). It returns the one channel that says what changed
-//! ([`UiEvent`]).
+//! cache (spec M3-17). The groups keep a group's details and members for
+//! its drawer (spec M3-22). It returns the one channel that says what
+//! changed ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
 //! gives one back. A session's stored config, which can hold a proxy password,
@@ -44,6 +45,7 @@ use crate::media::{
     CACHE_MAX_BYTES, Media, MediaError, MediaFile, MediaLookup, MediaVariant, cache_max,
 };
 use crate::normalize::Normalizer;
+use crate::people::groups::{GroupInfoView, Groups, GroupsError, MemberPage};
 use crate::servers::{ServerOutput, Servers};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
@@ -207,6 +209,7 @@ pub struct App {
     inbox: Inbox,
     media: Media,
     avatars: Avatars,
+    groups: Groups,
 }
 
 impl Drop for App {
@@ -323,7 +326,13 @@ impl App {
             ingest.subscribe(),
         )
         .await;
-        let avatars = Avatars::new(changes.clone(), media.pictures(), clock);
+        let avatars = Avatars::new(changes.clone(), media.pictures(), Arc::clone(&clock));
+        let groups = Groups::new(
+            changes.clone(),
+            servers.downgrade(),
+            media_lookup.clone(),
+            clock,
+        );
         let remote: Arc<dyn Remote> = Arc::new(ServersRemote::new(servers.downgrade()));
         let sync = SyncEngine::start(
             changes.clone(),
@@ -356,6 +365,7 @@ impl App {
             inbox,
             media,
             avatars,
+            groups,
         };
         Ok((app, events))
     }
@@ -723,6 +733,38 @@ impl App {
         self.avatars.refresh(chat).await
     }
 
+    /// A group's details as they are stored, for its drawer, at once (spec
+    /// M3-22, R2, R5, R8, R9). When they were never fetched, or more than an
+    /// hour ago, they are fetched in the background, once at a time: the UI
+    /// hears the group's chat as [`UiEvent::ChatsUpsert`] when that ends,
+    /// and reads them again.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupsError::NotAGroup`] for a chat that isn't a group, or
+    /// [`GroupsError::Store`].
+    pub async fn group_info(&self, chat: ChatRef) -> Result<GroupInfoView, GroupsError> {
+        self.groups.info(chat).await
+    }
+
+    /// One page of a group's stored members, admins first, those `query`
+    /// matches, from `cursor` on (spec M3-22, R6, R7). Nothing is asked of
+    /// the server: [`Self::group_info`] refreshes them.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupsError::NotAGroup`] for a chat that isn't a group, or
+    /// [`GroupsError::Store`].
+    pub async fn group_participants(
+        &self,
+        chat: ChatRef,
+        query: String,
+        cursor: Option<u32>,
+        limit: u32,
+    ) -> Result<MemberPage, GroupsError> {
+        self.groups.participants(chat, query, cursor, limit).await
+    }
+
     /// Says what the window shows now.
     pub fn set_window(&self, state: WindowState) {
         self.window.send_replace(state);
@@ -749,6 +791,12 @@ impl App {
     #[cfg(test)]
     pub(crate) fn avatars(&self) -> &Avatars {
         &self.avatars
+    }
+
+    /// The groups.
+    #[cfg(test)]
+    pub(crate) fn groups(&self) -> &Groups {
+        &self.groups
     }
 
     /// The store.

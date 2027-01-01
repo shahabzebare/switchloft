@@ -134,6 +134,118 @@ void main() {
     });
   });
 
+  group("a group's details drawer (spec M3-22)", () {
+    final team = fakeChat(
+      pk: 3,
+      kind: ChatKindDto.group,
+      displayName: 'Switchloft Team',
+      lastTs: _ts(_now) - 60,
+    );
+    final alex = fakeChat(pk: 2, displayName: 'Alex Rivera');
+    FakeCoreApi core({bool left = false}) => FakeCoreApi(
+      chats: [
+        if (left)
+          fakeChat(
+            pk: 3,
+            kind: ChatKindDto.group,
+            displayName: 'Switchloft Team',
+            lastTs: _ts(_now) - 60,
+            leftGroup: true,
+          )
+        else
+          team,
+        alex,
+      ],
+      groups: {
+        team.chat: fakeGroupInfo(
+          chat: team.chat,
+          memberCount: 2,
+          isMember: !left,
+        ),
+      },
+      members: {
+        team.chat: [
+          fakeMember(
+            id: '100000000000022@lid',
+            pn: alex.chat.chatId,
+            name: 'Alex Rivera',
+            directChat: alex.chat,
+          ),
+          fakeMember(id: '100000000000001@lid', pushname: 'Me', isMe: true),
+        ],
+      },
+    );
+
+    testWidgets("a group's drawer shows the group (R5); Ctrl+I opens and "
+        'closes it', (tester) async {
+      await _pump(tester, core());
+      await tester.tap(_row(team));
+      await tester.pumpAndSettle();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      final drawer = find.byKey(const ValueKey('details-drawer'));
+      expect(drawer, findsOneWidget);
+      expect(
+        find.descendant(
+          of: drawer,
+          matching: find.byKey(const ValueKey('group-drawer')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: drawer, matching: find.text('Switchloft Team')),
+        findsOneWidget,
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(drawer, findsNothing);
+    });
+
+    testWidgets('clicking a member opens their chat through the inbox (R7, '
+        'AC5)', (tester) async {
+      await _pump(tester, core());
+      await tester.tap(_row(team));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('details-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('member-100000000000022@lid')),
+      );
+      await tester.pumpAndSettle();
+      expect(_state(tester).open, alex.chat);
+      expect(_threadTitle(tester), 'Alex Rivera');
+      expect(
+        find.byKey(const ValueKey('group-drawer')),
+        findsNothing,
+        reason: 'not a group',
+      );
+    });
+
+    testWidgets('a group the account left says so under its thread (R8)', (
+      tester,
+    ) async {
+      await _pump(tester, core(left: true));
+      await tester.tap(_row(team));
+      await tester.pumpAndSettle();
+      final banner = find.byKey(const ValueKey('left-group-banner'));
+      expect(banner, findsOneWidget);
+      expect(
+        find.descendant(
+          of: banner,
+          matching: find.text(_en.groupNoLongerMember),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(_row(alex));
+      await tester.pumpAndSettle();
+      expect(banner, findsNothing);
+    });
+  });
+
   group('a row (R3, R4, R9)', () {
     testWidgets('has the name, the preview, the time, both badges, the '
         "session's chip and the muted icon, at the fixed height", (

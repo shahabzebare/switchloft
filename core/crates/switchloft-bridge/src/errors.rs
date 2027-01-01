@@ -15,6 +15,7 @@ use switchloft_core::avatars::AvatarError;
 use switchloft_core::caps::Reason;
 use switchloft_core::inbox::InboxError;
 use switchloft_core::media::MediaError;
+use switchloft_core::people::groups::GroupsError;
 use switchloft_core::servers::{
     AddServerError, ApiError, NetworkKind, ProbeStep, ServersError, UpdateServerError,
 };
@@ -185,6 +186,17 @@ impl From<AvatarError> for BridgeError {
             AvatarError::NoAvatar => Self::new(ErrorCode::InvalidInput, error),
             AvatarError::Media(error) => error.into(),
             // `AvatarError` can get more cases.
+            error => Self::new(ErrorCode::Internal, error),
+        }
+    }
+}
+
+impl From<GroupsError> for BridgeError {
+    fn from(error: GroupsError) -> Self {
+        match error {
+            GroupsError::NotAGroup => Self::new(ErrorCode::InvalidInput, error),
+            GroupsError::Store(error) => error.into(),
+            // `GroupsError` can get more cases.
             error => Self::new(ErrorCode::Internal, error),
         }
     }

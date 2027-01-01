@@ -33,6 +33,16 @@
 //! `group.v2.update` renames it, and `group.v2.participants` writes one
 //! [`MessageKind::System`] row with the action and the members' ids. An exact
 //! repeat (WAHA can send one's own join or leave twice) is the same row.
+//! Each also keeps the group's cache for its drawer current (spec M3-22,
+//! R4), idempotently: a join stores the whole `GroupInfo` and its members,
+//! replacing what it doesn't carry; an update stores only the fields it
+//! carries; a member change applies to the stored members; and
+//! `group.v2.leave`, or a `leave` of the account's own id, says since when
+//! the account is no longer a member (R8) and drops its own rows from the
+//! members. A join of its own as a member clears that; one that comes as
+//! `left` records it, unless a leave is stored, and drops its rows too. The
+//! members' pairs of ids are learned like senders'. The UI hears the
+//! group's chat for each.
 //!
 //! **Batches.** One task writes everything, in order. It takes what comes in
 //! the [`WINDOW`] after a batch's first item, up to [`MAX_MESSAGES`], and
@@ -89,6 +99,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use switchloft_store::repo::aliases;
 use switchloft_store::repo::chats::{self, Chat, StoredChat};
+use switchloft_store::repo::groups::{
+    self as groups_repo, GroupFields, GroupSettings, InfoWrite, ParticipantChange,
+};
 use switchloft_store::repo::messages::{self, Message, MessageCursor, MessagePk, Place};
 use switchloft_store::repo::reactions;
 use switchloft_store::repo::sessions;
@@ -102,13 +115,14 @@ use waha_types::{
     Ack, ChatId, Engine, GroupParticipant, MeInfo, MessageId, ServerId, SessionKey, WaMessage,
     WahaEnvironment,
 };
-use waha_ws::{Envelope, Event, GroupParticipantsEvent, ParticipantsChange};
+use waha_ws::{Envelope, Event, GroupInfo, GroupParticipantsEvent, ParticipantsChange};
 
 use super::kinds::{self, MessageKind};
 use super::patches::{self, Fetch, Outcome, Patch, Route};
 use super::pending::Pending;
 use crate::events::{Changes, ChatRef, StoredMessage, UiEvent};
 use crate::normalize::{AliasSource, Normalizer, sender_lid_pair, without_device};
+use crate::people::groups as people;
 use crate::sessions::is_current_account;
 use crate::sleep::Clock;
 #[cfg(test)]
@@ -349,29 +363,57 @@ impl Ingest {
                 }
             }
             Event::GroupJoin(join) => {
-                let Some(group) = group(&join.group.id, join.group.subject) else {
+                let members = join.group.participants.clone();
+                let change = GroupChange::Join {
+                    fields: fields_of(&join.group),
+                    members,
+                };
+                let Some(group) = group(&join.group.id, change) else {
+                    return;
+                };
+                group
+            }
+            Event::GroupLeave(leave) => {
+                let at = leave.timestamp.unwrap_or(timestamp.div_euclid(1000));
+                let Some(group) = group(&leave.group.id, GroupChange::Leave { at }) else {
                     return;
                 };
                 group
             }
             Event::GroupUpdate(update) => {
-                // Only a new subject changes what the chat shows.
-                let Some(subject) = update.group.subject else {
-                    return;
+                let change = GroupChange::Update {
+                    fields: fields_of(&update.group),
                 };
-                let Some(group) = group(&update.group.id, Some(subject)) else {
+                let Some(group) = group(&update.group.id, change) else {
                     return;
                 };
                 group
             }
             Event::GroupParticipants(change) => {
-                let Some(row) = system(change, timestamp.div_euclid(1000)) else {
+                let members = change.participants.clone();
+                let sent_at = timestamp.div_euclid(1000);
+                let at = change.timestamp.unwrap_or(sent_at);
+                let id = change.group.id.clone();
+                let kind = match change.change {
+                    ParticipantsChange::Join => ParticipantChange::Join,
+                    ParticipantsChange::Leave => ParticipantChange::Leave,
+                    ParticipantsChange::Promote => ParticipantChange::Promote,
+                    ParticipantsChange::Demote => ParticipantChange::Demote,
+                    ParticipantsChange::Unknown(_) => return,
+                };
+                let Some(row) = system(change, sent_at) else {
                     return;
                 };
-                What::Messages {
-                    messages: vec![row],
-                    place: Place::Above,
-                }
+                let change = GroupChange::Members {
+                    change: kind,
+                    members,
+                    at,
+                    row: Box::new(row),
+                };
+                let Some(group) = group(&id, change) else {
+                    return;
+                };
+                group
             }
             Event::MessageAck(ack) | Event::MessageAckGroup(ack) => {
                 let Some(patch) = Patch::ack(ack, timestamp) else {
@@ -431,7 +473,7 @@ impl Ingest {
         let ran = Arc::new(AtomicBool::new(false));
         let work = Work {
             session,
-            // Never read outside `What::Messages`.
+            // A write never reads it.
             origin: Origin::Initial,
             account: None,
             what: What::Write {
@@ -568,8 +610,8 @@ enum What {
         messages: Vec<Prepared>,
         place: Place,
     },
-    /// A group's chat, with its name when the event has one.
-    Group { id: ChatId, subject: Option<String> },
+    /// A change of a group (R6; spec M3-22, R4).
+    Group { id: ChatId, change: GroupChange },
     /// A change to a stored message, from a server of `engine`.
     Patch { patch: Patch, engine: Engine },
     /// A caller's write ([`Ingest::write_in_order`]), and where to say that
@@ -578,6 +620,44 @@ enum What {
         write: OrderedWrite,
         ran: Arc<AtomicBool>,
     },
+}
+
+/// What a group event says (spec M3-22, R4).
+enum GroupChange {
+    /// `group.v2.join`: the account is in the group, which is as this says:
+    /// the whole group when it has a subject, else only what it carries.
+    Join {
+        fields: GroupFields,
+        /// The members, when sent.
+        members: Option<Vec<GroupParticipant>>,
+    },
+    /// `group.v2.leave`: the account left, or was removed, at `at` (Unix
+    /// seconds).
+    Leave { at: i64 },
+    /// `group.v2.update`: the fields that changed.
+    Update { fields: GroupFields },
+    /// `group.v2.participants`: members changed at `at`, which its system
+    /// row tells (R6).
+    Members {
+        change: ParticipantChange,
+        members: Vec<GroupParticipant>,
+        at: i64,
+        row: Box<Prepared>,
+    },
+}
+
+impl GroupChange {
+    /// The members it names, with their pairs of ids.
+    fn members(&self) -> &[GroupParticipant] {
+        match self {
+            Self::Join {
+                members: Some(members),
+                ..
+            }
+            | Self::Members { members, .. } => members,
+            _ => &[],
+        }
+    }
 }
 
 /// A caller's write that runs in order with the queue. `Sync`, as a batch
@@ -721,10 +801,25 @@ pub(super) fn sorted_json(mut value: serde_json::Value) -> String {
     value.to_string()
 }
 
-/// A group's chat, by the event's group id.
-fn group(id: &str, subject: Option<String>) -> Option<What> {
+/// A change of the group the event names by `id`.
+fn group(id: &str, change: GroupChange) -> Option<What> {
     let id = ChatId::parse(id).ok()?;
-    Some(What::Group { id, subject })
+    Some(What::Group { id, change })
+}
+
+/// What a `GroupInfo` says, as the cache keeps it: each field it carries.
+fn fields_of(group: &GroupInfo) -> GroupFields {
+    GroupFields {
+        subject: group.subject.clone(),
+        description: group.description.clone(),
+        owner: None,
+        invite: group.invite.clone(),
+        settings: GroupSettings {
+            members_can_send_messages: group.members_can_send_messages,
+            members_can_add_new_member: group.members_can_add_new_member,
+            new_members_approval_required: group.new_members_approval_required,
+        },
+    }
 }
 
 /// The system row for a change of a group's members (R6), or `None` for a
@@ -991,16 +1086,21 @@ impl Worker {
     async fn learn_pairs(&self, works: &[Work]) {
         let mut sessions: Vec<(&SessionKey, Vec<(ChatId, ChatId)>)> = Vec::new();
         for work in works {
-            let What::Messages { messages, .. } = &work.what else {
-                continue;
+            let pairs: Vec<_> = match &work.what {
+                What::Messages { messages, .. } => messages
+                    .iter()
+                    .filter_map(|message| message.pair.clone())
+                    .collect(),
+                // A group's members carry theirs (spec M3-22, R3).
+                What::Group { change, .. } => people::pairs(change.members()),
+                What::Patch { .. } | What::Write { .. } => continue,
             };
-            let pairs = messages.iter().filter_map(|message| message.pair.clone());
             match sessions
                 .iter_mut()
                 .find(|(session, _)| *session == &work.session)
             {
                 Some((_, known)) => known.extend(pairs),
-                None => sessions.push((&work.session, pairs.collect())),
+                None => sessions.push((&work.session, pairs)),
             }
         }
         for (session, pairs) in sessions {
@@ -1168,9 +1268,17 @@ impl Batch {
                 }
                 Ok(signals)
             }
-            What::Group { id, subject } => {
-                store_group(conn, &session, &id, subject, touched)?;
-                Ok(Vec::new())
+            What::Group { id, change } => {
+                let at = Arrival {
+                    origin,
+                    place: Place::Above,
+                };
+                let context = Context {
+                    pending,
+                    hooks,
+                    touched,
+                };
+                store_group_change(conn, &session, &id, change, at, context)
             }
             What::Patch { patch, engine } => {
                 store_patch(conn, session, patch, engine, pending, touched)?;
@@ -1469,6 +1577,103 @@ fn store_patch(
         }
     }
     Ok(())
+}
+
+/// What storing a message needs besides the row.
+struct Context<'a> {
+    pending: &'a Pending,
+    hooks: &'a [Arc<dyn TxHook>],
+    touched: &'a mut Touched,
+}
+
+/// Stores a group event (R6; spec M3-22, R4, R8): the chat and its name, the
+/// system row of a member change, and the group's cache, then tells the
+/// group's chat. Returns the system row's signal.
+fn store_group_change(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    id: &ChatId,
+    change: GroupChange,
+    at: Arrival,
+    context: Context<'_>,
+) -> Result<Vec<Ingested>, StoreError> {
+    let Context {
+        pending,
+        hooks,
+        touched,
+    } = context;
+    let mut signals = Vec::new();
+    match change {
+        GroupChange::Join { fields, members } => {
+            store_group(conn, session, id, fields.subject.clone(), touched)?;
+            // The whole group: what it no longer has goes (fix round 2, M2).
+            // GroupInfo always has a subject; a join without one isn't
+            // whole, and keeps what it doesn't carry (review of fix round 2,
+            // Low 2).
+            let how = if fields.subject.is_some() {
+                InfoWrite::Replace
+            } else {
+                InfoWrite::Patch
+            };
+            groups_repo::upsert_info(conn, session, id, &fields, how, None)?;
+            if let Some(members) = members.filter(|members| !members.is_empty()) {
+                let members: Vec<_> = members.iter().map(people::participant).collect();
+                groups_repo::replace_participants(conn, session, id, &members)?;
+            }
+            groups_repo::set_left(conn, session, id, None)?;
+        }
+        GroupChange::Leave { at } => {
+            groups_repo::set_left(conn, session, id, Some(at))?;
+            // As an own leave in `group.v2.participants` does (fix round 2,
+            // L4).
+            people::drop_own_members(conn, session, id)?;
+        }
+        GroupChange::Update { fields } => {
+            // Only a new subject changes the chat's name.
+            if fields.subject.is_some() {
+                store_group(conn, session, id, fields.subject.clone(), touched)?;
+            }
+            groups_repo::upsert_info(conn, session, id, &fields, InfoWrite::Patch, None)?;
+        }
+        GroupChange::Members {
+            change,
+            members,
+            at: when,
+            row,
+        } => {
+            let row = new_row(conn, session, *row)?;
+            signals.extend(store_message(conn, row, at, pending, hooks, touched)?);
+            let stored: Vec<_> = members.iter().map(people::participant).collect();
+            groups_repo::apply_participants(conn, session, id, change, &stored)?;
+            // WAHA can repeat them (research contacts gotcha 13): each write
+            // is the same again.
+            let own = people::own_in(conn, session, &members)?;
+            match (change, own) {
+                (_, people::Own::Absent) => {}
+                // Each out also drops the account's rows by its own ids, which
+                // the event may name another way (review of fix round 3, L-4).
+                (ParticipantChange::Leave, _) => {
+                    groups_repo::set_left(conn, session, id, Some(when))?;
+                    people::drop_own_members(conn, session, id)?;
+                }
+                (ParticipantChange::Join, people::Own::Member) => {
+                    groups_repo::set_left(conn, session, id, None)?;
+                }
+                // A join that comes as `left` is out: it records a leave
+                // unless one is stored (fix round 3, M1).
+                (ParticipantChange::Join, people::Own::Left) => {
+                    groups_repo::mark_left(conn, session, id, when)?;
+                    people::drop_own_members(conn, session, id)?;
+                }
+                (ParticipantChange::Promote | ParticipantChange::Demote, _) => {}
+            }
+        }
+    }
+    touched.chats.push(ChatRef {
+        session: session.clone(),
+        chat_id: aliases::canonical(conn, session, id)?,
+    });
+    Ok(signals)
 }
 
 /// Adds a group's chat, or gives it a new name (R6).

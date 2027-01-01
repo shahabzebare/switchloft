@@ -664,6 +664,40 @@ async fn an_inbox_row_has_what_the_list_shows() {
     assert_eq!(layla.avatar_path, None);
 }
 
+/// Spec M3-22, R8: a group the account left says so in its row, so the
+/// thread can; a group it is in, and any other chat, doesn't.
+#[tokio::test]
+async fn a_group_the_account_left_says_so_in_its_row() {
+    let mut h = Harness::start(Seed::Builtin).await;
+    h.first_sync().await;
+    let (group, english) = (h.chat(GROUP_CHAT), h.chat(ENGLISH_CHAT));
+    let query = InboxQuery {
+        limit: 50,
+        ..InboxQuery::default()
+    };
+    let left = async |h: &Harness| -> Vec<bool> {
+        let rows = h
+            .inbox
+            .chat_rows(query.clone(), vec![group.clone(), english.clone()])
+            .await
+            .expect("rows");
+        let of = |chat: &ChatRef| {
+            rows.iter()
+                .find(|row| row.chat == *chat)
+                .expect("listed")
+                .left_group
+        };
+        vec![of(&group), of(&english)]
+    };
+    assert_eq!(left(&h).await, [false, false]);
+    let (key, id) = (h.session.clone(), group.chat_id.clone());
+    h.store
+        .write(move |conn| switchloft_store::repo::groups::set_left(conn, &key, &id, Some(START_S)))
+        .await
+        .expect("leaves");
+    assert_eq!(left(&h).await, [true, false]);
+}
+
 /// R2: an inbox page has at most 200 chats, however many are asked for,
 /// and a cursor to the rest.
 #[tokio::test]

@@ -420,4 +420,90 @@ class AppLocalizationsEn extends AppLocalizations {
   String byteSizeGigabytes(String size) {
     return '$size GB';
   }
+
+  @override
+  String get groupDrawerLabel => 'Group details';
+
+  @override
+  String groupMembersCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count members',
+      one: '$count member',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get groupInviteLink => 'Invite link';
+
+  @override
+  String get groupOnlyAdminsSend => 'Only admins can send messages';
+
+  @override
+  String get groupOnlyAdminsAdd => 'Only admins can add members';
+
+  @override
+  String get groupAdminsApprove => 'Admins approve new members';
+
+  @override
+  String get groupRoleOwner => 'Owner';
+
+  @override
+  String get groupRoleAdmin => 'Group admin';
+
+  @override
+  String get groupMemberYou => 'You';
+
+  @override
+  String groupMemberPushname(String name) {
+    return '~$name';
+  }
+
+  @override
+  String groupMemberShortLid(String digits) {
+    return '…$digits';
+  }
+
+  @override
+  String get groupMemberNoChat => 'No chat with them yet';
+
+  @override
+  String get groupMembersLabel => 'Members';
+
+  @override
+  String get groupMembersSearch => 'Search members';
+
+  @override
+  String get groupMembersNoMatch => 'No members match';
+
+  @override
+  String get groupMembersLoadFailed => 'The members couldn\'t be loaded.';
+
+  @override
+  String get groupLoading => 'Loading group details';
+
+  @override
+  String get groupNoLongerMember => 'You\'re no longer a member';
+
+  @override
+  String get groupUnavailable => 'Group details unavailable';
+
+  @override
+  String get groupUnavailableNotSupported =>
+      'This server or its WhatsApp engine doesn\'t provide them.';
+
+  @override
+  String get groupUnavailableNetwork =>
+      'The server can\'t be reached right now.';
+
+  @override
+  String groupUnavailableServer(String status) {
+    return 'The server answered with an error ($status).';
+  }
+
+  @override
+  String get groupUnavailableServerNoStatus =>
+      'The server answered with an error.';
 }

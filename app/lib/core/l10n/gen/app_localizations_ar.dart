@@ -440,4 +440,92 @@ class AppLocalizationsAr extends AppLocalizations {
   String byteSizeGigabytes(String size) {
     return '$size غيغابايت';
   }
+
+  @override
+  String get groupDrawerLabel => 'تفاصيل المجموعة';
+
+  @override
+  String groupMembersCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count عضو',
+      many: '$count عضوًا',
+      few: '$count أعضاء',
+      two: 'عضوان',
+      one: 'عضو واحد',
+      zero: 'لا أعضاء',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get groupInviteLink => 'رابط الدعوة';
+
+  @override
+  String get groupOnlyAdminsSend => 'المشرفون فقط يمكنهم إرسال الرسائل';
+
+  @override
+  String get groupOnlyAdminsAdd => 'المشرفون فقط يمكنهم إضافة أعضاء';
+
+  @override
+  String get groupAdminsApprove => 'المشرفون يوافقون على الأعضاء الجدد';
+
+  @override
+  String get groupRoleOwner => 'المالك';
+
+  @override
+  String get groupRoleAdmin => 'مشرف المجموعة';
+
+  @override
+  String get groupMemberYou => 'أنت';
+
+  @override
+  String groupMemberPushname(String name) {
+    return '~$name';
+  }
+
+  @override
+  String groupMemberShortLid(String digits) {
+    return '…$digits';
+  }
+
+  @override
+  String get groupMemberNoChat => 'لا توجد محادثة معه بعد';
+
+  @override
+  String get groupMembersLabel => 'الأعضاء';
+
+  @override
+  String get groupMembersSearch => 'البحث في الأعضاء';
+
+  @override
+  String get groupMembersNoMatch => 'لا يوجد أعضاء مطابقون';
+
+  @override
+  String get groupMembersLoadFailed => 'تعذّر تحميل الأعضاء.';
+
+  @override
+  String get groupLoading => 'جارٍ تحميل تفاصيل المجموعة';
+
+  @override
+  String get groupNoLongerMember => 'لم تعد عضوًا في هذه المجموعة';
+
+  @override
+  String get groupUnavailable => 'تفاصيل المجموعة غير متاحة';
+
+  @override
+  String get groupUnavailableNotSupported =>
+      'هذا الخادم أو محرّك واتساب الذي يستخدمه لا يوفّرها.';
+
+  @override
+  String get groupUnavailableNetwork => 'لا يمكن الوصول إلى الخادم الآن.';
+
+  @override
+  String groupUnavailableServer(String status) {
+    return 'ردّ الخادم بخطأ ($status).';
+  }
+
+  @override
+  String get groupUnavailableServerNoStatus => 'ردّ الخادم بخطأ.';
 }

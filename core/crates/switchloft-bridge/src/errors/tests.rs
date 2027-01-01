@@ -382,3 +382,18 @@ fn every_media_error_has_its_code() {
         assert!(!error.message.contains("hunter2"), "{error:?}");
     }
 }
+
+/// Spec M3-22: a chat that isn't a group is the caller's mistake; the
+/// database's failure is `Store`.
+#[test]
+fn every_groups_error_has_its_code() {
+    use switchloft_core::people::groups::GroupsError;
+    assert_eq!(
+        BridgeError::from(GroupsError::NotAGroup).code,
+        ErrorCode::InvalidInput
+    );
+    assert_eq!(
+        BridgeError::from(GroupsError::Store(StoreError::NotFound)).code,
+        ErrorCode::Store
+    );
+}

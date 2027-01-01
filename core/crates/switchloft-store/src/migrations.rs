@@ -20,6 +20,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/012_media_eviction.sql")),
     M::up(include_str!("migrations/013_messages_by_media.sql")),
     M::up(include_str!("migrations/014_chat_avatar_fetched_at.sql")),
+    M::up(include_str!("migrations/015_group_membership.sql")),
 ];
 
 /// The migration set.
@@ -27,7 +28,7 @@ pub(crate) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRAT
 
 /// The schema version of every open store: `user_version` after every
 /// migration.
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 #[cfg(test)]
 mod tests {
@@ -268,8 +269,8 @@ mod tests {
     /// (spec M1-15b), v6's status history (spec M2-03), v7's marks of
     /// deleted sessions (spec M2-03b) and v10's uncounted messages (spec
     /// M3-07b). v8, v9 and v11 add columns only (spec M3-06, M3-06b,
-    /// M3-06e), v12 and v13 an index each (spec M3-12, M3-13), and v14 a
-    /// column (spec M3-17).
+    /// M3-06e), v12 and v13 an index each (spec M3-12, M3-13), v14 a
+    /// column (spec M3-17), and v15 two (spec M3-22).
     #[test]
     fn empty_file_migrates_to_the_latest_version() {
         let dir = TempDir::new("empty-file");
@@ -281,7 +282,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("reads user_version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(MIGRATION_LIST.len(), 14);
+        assert_eq!(MIGRATION_LIST.len(), 15);
         let tables: BTreeSet<String> = strings(
             &conn,
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -1547,6 +1548,56 @@ mod tests {
         let dir = TempDir::new("snapshot-v14");
         let conn = migrated(&dir, 14);
         insta::assert_snapshot!("schema_v14", schema_text(&conn));
+    }
+
+    /// Spec M3-22, R2, R8: schema v15 gives groups their invite link and
+    /// when the account stopped being a member, NULL for the groups that
+    /// were there: their members and rows stay as they were.
+    #[test]
+    fn migration_15_gives_groups_an_invite_and_when_the_account_left() {
+        let dir = TempDir::new("v15-groups");
+        let mut conn = migrated(&dir, 14);
+        insert_message(&conn, "A");
+        conn.execute(
+            "INSERT INTO groups (server_id, session, id, subject, fetched_at) \
+             VALUES (?1, 'default', '1@g.us', 'Team', 100)",
+            [support::server_id(1).to_string()],
+        )
+        .expect("inserts a group");
+        conn.execute(
+            "INSERT INTO group_participants (group_pk, participant_id, role) \
+             SELECT pk, '2@lid', 'admin' FROM groups",
+            [],
+        )
+        .expect("inserts a member");
+        MIGRATIONS.to_version(&mut conn, 15).expect("migrates");
+        let groups = columns(&conn, "groups");
+        assert!(groups.ends_with(&["invite".to_owned(), "left_at".to_owned()]));
+        let sql = table_sql(&conn, "groups");
+        assert!(sql.contains("invite TEXT"), "{sql}");
+        assert!(sql.contains("left_at INTEGER"), "{sql}");
+        let kept: (String, Option<i64>, Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT subject, fetched_at, invite, left_at FROM groups",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("reads");
+        assert_eq!(kept, ("Team".to_owned(), Some(100), None, None));
+        let members: i64 = conn
+            .query_row("SELECT count(*) FROM group_participants", [], |row| {
+                row.get(0)
+            })
+            .expect("counts");
+        assert_eq!(members, 1);
+    }
+
+    /// Schema v15 is frozen in a snapshot, like the ones before it.
+    #[test]
+    fn schema_v15_matches_snapshot() {
+        let dir = TempDir::new("snapshot-v15");
+        let conn = migrated(&dir, 15);
+        insta::assert_snapshot!("schema_v15", schema_text(&conn));
     }
 
     /// One server, session and message, as raw rows. Returns the message pk.

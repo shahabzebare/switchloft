@@ -1865,6 +1865,305 @@ as String,
 }
 
 /// @nodoc
+mixin _$GroupUnavailableDto {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is GroupUnavailableDto);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'GroupUnavailableDto()';
+}
+
+
+}
+
+/// @nodoc
+class $GroupUnavailableDtoCopyWith<$Res>  {
+$GroupUnavailableDtoCopyWith(GroupUnavailableDto _, $Res Function(GroupUnavailableDto) __);
+}
+
+
+/// Adds pattern-matching-related methods to [GroupUnavailableDto].
+extension GroupUnavailableDtoPatterns on GroupUnavailableDto {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( GroupUnavailableDto_NotSupported value)?  notSupported,TResult Function( GroupUnavailableDto_Network value)?  network,TResult Function( GroupUnavailableDto_Server value)?  server,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case GroupUnavailableDto_NotSupported() when notSupported != null:
+return notSupported(_that);case GroupUnavailableDto_Network() when network != null:
+return network(_that);case GroupUnavailableDto_Server() when server != null:
+return server(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( GroupUnavailableDto_NotSupported value)  notSupported,required TResult Function( GroupUnavailableDto_Network value)  network,required TResult Function( GroupUnavailableDto_Server value)  server,}){
+final _that = this;
+switch (_that) {
+case GroupUnavailableDto_NotSupported():
+return notSupported(_that);case GroupUnavailableDto_Network():
+return network(_that);case GroupUnavailableDto_Server():
+return server(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( GroupUnavailableDto_NotSupported value)?  notSupported,TResult? Function( GroupUnavailableDto_Network value)?  network,TResult? Function( GroupUnavailableDto_Server value)?  server,}){
+final _that = this;
+switch (_that) {
+case GroupUnavailableDto_NotSupported() when notSupported != null:
+return notSupported(_that);case GroupUnavailableDto_Network() when network != null:
+return network(_that);case GroupUnavailableDto_Server() when server != null:
+return server(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  notSupported,TResult Function()?  network,TResult Function( int? status)?  server,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case GroupUnavailableDto_NotSupported() when notSupported != null:
+return notSupported();case GroupUnavailableDto_Network() when network != null:
+return network();case GroupUnavailableDto_Server() when server != null:
+return server(_that.status);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  notSupported,required TResult Function()  network,required TResult Function( int? status)  server,}) {final _that = this;
+switch (_that) {
+case GroupUnavailableDto_NotSupported():
+return notSupported();case GroupUnavailableDto_Network():
+return network();case GroupUnavailableDto_Server():
+return server(_that.status);}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  notSupported,TResult? Function()?  network,TResult? Function( int? status)?  server,}) {final _that = this;
+switch (_that) {
+case GroupUnavailableDto_NotSupported() when notSupported != null:
+return notSupported();case GroupUnavailableDto_Network() when network != null:
+return network();case GroupUnavailableDto_Server() when server != null:
+return server(_that.status);case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class GroupUnavailableDto_NotSupported extends GroupUnavailableDto {
+  const GroupUnavailableDto_NotSupported(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is GroupUnavailableDto_NotSupported);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'GroupUnavailableDto.notSupported()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class GroupUnavailableDto_Network extends GroupUnavailableDto {
+  const GroupUnavailableDto_Network(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is GroupUnavailableDto_Network);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'GroupUnavailableDto.network()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class GroupUnavailableDto_Server extends GroupUnavailableDto {
+  const GroupUnavailableDto_Server({this.status}): super._();
+  
+
+/// The HTTP status, when there was one.
+ final  int? status;
+
+/// Create a copy of GroupUnavailableDto
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$GroupUnavailableDto_ServerCopyWith<GroupUnavailableDto_Server> get copyWith => _$GroupUnavailableDto_ServerCopyWithImpl<GroupUnavailableDto_Server>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is GroupUnavailableDto_Server&&(identical(other.status, status) || other.status == status));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,status);
+}
+
+@override
+String toString() {
+    return 'GroupUnavailableDto.server(status: $status)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $GroupUnavailableDto_ServerCopyWith<$Res> implements $GroupUnavailableDtoCopyWith<$Res> {
+  factory $GroupUnavailableDto_ServerCopyWith(GroupUnavailableDto_Server value, $Res Function(GroupUnavailableDto_Server) _then) = _$GroupUnavailableDto_ServerCopyWithImpl;
+@useResult
+$Res call({
+ int? status
+});
+
+
+
+
+}
+/// @nodoc
+class _$GroupUnavailableDto_ServerCopyWithImpl<$Res>
+    implements $GroupUnavailableDto_ServerCopyWith<$Res> {
+  _$GroupUnavailableDto_ServerCopyWithImpl(this._self, this._then);
+
+  final GroupUnavailableDto_Server _self;
+  final $Res Function(GroupUnavailableDto_Server) _then;
+
+/// Create a copy of GroupUnavailableDto
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? status = freezed,}) {
+  return _then(GroupUnavailableDto_Server(
+status: freezed == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
+as int?,
+  ));
+}
+
+
+}
+
+/// @nodoc
 mixin _$KeyScopeDto {
 
 
@@ -3755,7 +4054,7 @@ extension UiEventPatterns on UiEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( UiEvent_ServerChanged value)?  serverChanged,TResult Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult Function( UiEvent_SessionStatus value)?  sessionStatus,TResult Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult Function( UiEvent_ProbeProgress value)?  probeProgress,TResult Function( UiEvent_MediaReady value)?  mediaReady,TResult Function( UiEvent_ChatChanged value)?  chatChanged,TResult Function( UiEvent_MessagesChanged value)?  messagesChanged,TResult Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult Function( UiEvent_Error value)?  error,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( UiEvent_ServerChanged value)?  serverChanged,TResult Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult Function( UiEvent_SessionStatus value)?  sessionStatus,TResult Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult Function( UiEvent_ProbeProgress value)?  probeProgress,TResult Function( UiEvent_MediaReady value)?  mediaReady,TResult Function( UiEvent_ChatChanged value)?  chatChanged,TResult Function( UiEvent_MessagesChanged value)?  messagesChanged,TResult Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult Function( UiEvent_ContactAvatars value)?  contactAvatars,TResult Function( UiEvent_Error value)?  error,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
@@ -3767,7 +4066,8 @@ return probeProgress(_that);case UiEvent_MediaReady() when mediaReady != null:
 return mediaReady(_that);case UiEvent_ChatChanged() when chatChanged != null:
 return chatChanged(_that);case UiEvent_MessagesChanged() when messagesChanged != null:
 return messagesChanged(_that);case UiEvent_ChatRemoved() when chatRemoved != null:
-return chatRemoved(_that);case UiEvent_Error() when error != null:
+return chatRemoved(_that);case UiEvent_ContactAvatars() when contactAvatars != null:
+return contactAvatars(_that);case UiEvent_Error() when error != null:
 return error(_that);case _:
   return orElse();
 
@@ -3786,7 +4086,7 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( UiEvent_ServerChanged value)  serverChanged,required TResult Function( UiEvent_SessionUpsert value)  sessionUpsert,required TResult Function( UiEvent_SessionStatus value)  sessionStatus,required TResult Function( UiEvent_SessionRemoved value)  sessionRemoved,required TResult Function( UiEvent_ProbeProgress value)  probeProgress,required TResult Function( UiEvent_MediaReady value)  mediaReady,required TResult Function( UiEvent_ChatChanged value)  chatChanged,required TResult Function( UiEvent_MessagesChanged value)  messagesChanged,required TResult Function( UiEvent_ChatRemoved value)  chatRemoved,required TResult Function( UiEvent_Error value)  error,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( UiEvent_ServerChanged value)  serverChanged,required TResult Function( UiEvent_SessionUpsert value)  sessionUpsert,required TResult Function( UiEvent_SessionStatus value)  sessionStatus,required TResult Function( UiEvent_SessionRemoved value)  sessionRemoved,required TResult Function( UiEvent_ProbeProgress value)  probeProgress,required TResult Function( UiEvent_MediaReady value)  mediaReady,required TResult Function( UiEvent_ChatChanged value)  chatChanged,required TResult Function( UiEvent_MessagesChanged value)  messagesChanged,required TResult Function( UiEvent_ChatRemoved value)  chatRemoved,required TResult Function( UiEvent_ContactAvatars value)  contactAvatars,required TResult Function( UiEvent_Error value)  error,}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged():
@@ -3798,7 +4098,8 @@ return probeProgress(_that);case UiEvent_MediaReady():
 return mediaReady(_that);case UiEvent_ChatChanged():
 return chatChanged(_that);case UiEvent_MessagesChanged():
 return messagesChanged(_that);case UiEvent_ChatRemoved():
-return chatRemoved(_that);case UiEvent_Error():
+return chatRemoved(_that);case UiEvent_ContactAvatars():
+return contactAvatars(_that);case UiEvent_Error():
 return error(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
@@ -3813,7 +4114,7 @@ return error(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( UiEvent_ServerChanged value)?  serverChanged,TResult? Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult? Function( UiEvent_SessionStatus value)?  sessionStatus,TResult? Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult? Function( UiEvent_ProbeProgress value)?  probeProgress,TResult? Function( UiEvent_MediaReady value)?  mediaReady,TResult? Function( UiEvent_ChatChanged value)?  chatChanged,TResult? Function( UiEvent_MessagesChanged value)?  messagesChanged,TResult? Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult? Function( UiEvent_Error value)?  error,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( UiEvent_ServerChanged value)?  serverChanged,TResult? Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult? Function( UiEvent_SessionStatus value)?  sessionStatus,TResult? Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult? Function( UiEvent_ProbeProgress value)?  probeProgress,TResult? Function( UiEvent_MediaReady value)?  mediaReady,TResult? Function( UiEvent_ChatChanged value)?  chatChanged,TResult? Function( UiEvent_MessagesChanged value)?  messagesChanged,TResult? Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult? Function( UiEvent_ContactAvatars value)?  contactAvatars,TResult? Function( UiEvent_Error value)?  error,}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
@@ -3825,7 +4126,8 @@ return probeProgress(_that);case UiEvent_MediaReady() when mediaReady != null:
 return mediaReady(_that);case UiEvent_ChatChanged() when chatChanged != null:
 return chatChanged(_that);case UiEvent_MessagesChanged() when messagesChanged != null:
 return messagesChanged(_that);case UiEvent_ChatRemoved() when chatRemoved != null:
-return chatRemoved(_that);case UiEvent_Error() when error != null:
+return chatRemoved(_that);case UiEvent_ContactAvatars() when contactAvatars != null:
+return contactAvatars(_that);case UiEvent_Error() when error != null:
 return error(_that);case _:
   return null;
 
@@ -3843,7 +4145,7 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ServerDto field0)?  serverChanged,TResult Function( SessionDto field0)?  sessionUpsert,TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult Function( SessionRef field0)?  sessionRemoved,TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult Function( ChatRef chat,  Int64List pks)?  messagesChanged,TResult Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult Function( BridgeError field0)?  error,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ServerDto field0)?  serverChanged,TResult Function( SessionDto field0)?  sessionUpsert,TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult Function( SessionRef field0)?  sessionRemoved,TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult Function( ChatRef chat,  Int64List pks)?  messagesChanged,TResult Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult Function( SessionRef session,  List<String> ids)?  contactAvatars,TResult Function( BridgeError field0)?  error,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
 return serverChanged(_that.field0);case UiEvent_SessionUpsert() when sessionUpsert != null:
@@ -3854,7 +4156,8 @@ return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaR
 return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_ChatChanged() when chatChanged != null:
 return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_MessagesChanged() when messagesChanged != null:
 return messagesChanged(_that.chat,_that.pks);case UiEvent_ChatRemoved() when chatRemoved != null:
-return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_Error() when error != null:
+return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_ContactAvatars() when contactAvatars != null:
+return contactAvatars(_that.session,_that.ids);case UiEvent_Error() when error != null:
 return error(_that.field0);case _:
   return orElse();
 
@@ -3873,7 +4176,7 @@ return error(_that.field0);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ServerDto field0)  serverChanged,required TResult Function( SessionDto field0)  sessionUpsert,required TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)  sessionStatus,required TResult Function( SessionRef field0)  sessionRemoved,required TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)  probeProgress,required TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)  mediaReady,required TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)  chatChanged,required TResult Function( ChatRef chat,  Int64List pks)  messagesChanged,required TResult Function( ChatRef chat,  ChatRef? mergedInto)  chatRemoved,required TResult Function( BridgeError field0)  error,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ServerDto field0)  serverChanged,required TResult Function( SessionDto field0)  sessionUpsert,required TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)  sessionStatus,required TResult Function( SessionRef field0)  sessionRemoved,required TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)  probeProgress,required TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)  mediaReady,required TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)  chatChanged,required TResult Function( ChatRef chat,  Int64List pks)  messagesChanged,required TResult Function( ChatRef chat,  ChatRef? mergedInto)  chatRemoved,required TResult Function( SessionRef session,  List<String> ids)  contactAvatars,required TResult Function( BridgeError field0)  error,}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged():
 return serverChanged(_that.field0);case UiEvent_SessionUpsert():
@@ -3884,7 +4187,8 @@ return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaR
 return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_ChatChanged():
 return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_MessagesChanged():
 return messagesChanged(_that.chat,_that.pks);case UiEvent_ChatRemoved():
-return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_Error():
+return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_ContactAvatars():
+return contactAvatars(_that.session,_that.ids);case UiEvent_Error():
 return error(_that.field0);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -3899,7 +4203,7 @@ return error(_that.field0);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ServerDto field0)?  serverChanged,TResult? Function( SessionDto field0)?  sessionUpsert,TResult? Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult? Function( SessionRef field0)?  sessionRemoved,TResult? Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult? Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult? Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult? Function( ChatRef chat,  Int64List pks)?  messagesChanged,TResult? Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult? Function( BridgeError field0)?  error,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ServerDto field0)?  serverChanged,TResult? Function( SessionDto field0)?  sessionUpsert,TResult? Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult? Function( SessionRef field0)?  sessionRemoved,TResult? Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult? Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult? Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult? Function( ChatRef chat,  Int64List pks)?  messagesChanged,TResult? Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult? Function( SessionRef session,  List<String> ids)?  contactAvatars,TResult? Function( BridgeError field0)?  error,}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
 return serverChanged(_that.field0);case UiEvent_SessionUpsert() when sessionUpsert != null:
@@ -3910,7 +4214,8 @@ return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaR
 return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_ChatChanged() when chatChanged != null:
 return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_MessagesChanged() when messagesChanged != null:
 return messagesChanged(_that.chat,_that.pks);case UiEvent_ChatRemoved() when chatRemoved != null:
-return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_Error() when error != null:
+return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_ContactAvatars() when contactAvatars != null:
+return contactAvatars(_that.session,_that.ids);case UiEvent_Error() when error != null:
 return error(_that.field0);case _:
   return null;
 
@@ -4590,6 +4895,85 @@ class _$UiEvent_ChatRemovedCopyWithImpl<$Res>
 chat: null == chat ? _self.chat : chat // ignore: cast_nullable_to_non_nullable
 as ChatRef,mergedInto: freezed == mergedInto ? _self.mergedInto : mergedInto // ignore: cast_nullable_to_non_nullable
 as ChatRef?,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class UiEvent_ContactAvatars extends UiEvent {
+  const UiEvent_ContactAvatars({required this.session, required  List<String> ids}): _ids = ids,super._();
+  
+
+/// The session.
+ final  SessionRef session;
+/// Their ids.
+ final  List<String> _ids;
+/// Their ids.
+ List<String> get ids {
+  if (_ids is EqualUnmodifiableListView) return _ids;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_ids);
+}
+
+
+/// Create a copy of UiEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$UiEvent_ContactAvatarsCopyWith<UiEvent_ContactAvatars> get copyWith => _$UiEvent_ContactAvatarsCopyWithImpl<UiEvent_ContactAvatars>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is UiEvent_ContactAvatars&&(identical(other.session, session) || other.session == session)&&const DeepCollectionEquality().equals(other.ids, _ids));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,session,const DeepCollectionEquality().hash(_ids));
+}
+
+@override
+String toString() {
+    return 'UiEvent.contactAvatars(session: $session, ids: $ids)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $UiEvent_ContactAvatarsCopyWith<$Res> implements $UiEventCopyWith<$Res> {
+  factory $UiEvent_ContactAvatarsCopyWith(UiEvent_ContactAvatars value, $Res Function(UiEvent_ContactAvatars) _then) = _$UiEvent_ContactAvatarsCopyWithImpl;
+@useResult
+$Res call({
+ SessionRef session, List<String> ids
+});
+
+
+
+
+}
+/// @nodoc
+class _$UiEvent_ContactAvatarsCopyWithImpl<$Res>
+    implements $UiEvent_ContactAvatarsCopyWith<$Res> {
+  _$UiEvent_ContactAvatarsCopyWithImpl(this._self, this._then);
+
+  final UiEvent_ContactAvatars _self;
+  final $Res Function(UiEvent_ContactAvatars) _then;
+
+/// Create a copy of UiEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? session = null,Object? ids = null,}) {
+  return _then(UiEvent_ContactAvatars(
+session: null == session ? _self.session : session // ignore: cast_nullable_to_non_nullable
+as SessionRef,ids: null == ids ? _self._ids : ids // ignore: cast_nullable_to_non_nullable
+as List<String>,
   ));
 }
 

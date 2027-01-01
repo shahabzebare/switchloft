@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'dto.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`
 
 /// A message's ticks.
 enum AckDto {
@@ -489,6 +489,10 @@ class ChatRowDto {
   /// Muted now.
   final bool muted;
 
+  /// A group the account is no longer a member of (spec M3-22, R8): its
+  /// thread says so. Always false for other chats.
+  final bool leftGroup;
+
   const ChatRowDto({
     required this.chat,
     required this.pk,
@@ -503,6 +507,7 @@ class ChatRowDto {
     required this.unreadMentions,
     required this.archived,
     required this.muted,
+    required this.leftGroup,
   });
 
   @override
@@ -519,7 +524,8 @@ class ChatRowDto {
       unread.hashCode ^
       unreadMentions.hashCode ^
       archived.hashCode ^
-      muted.hashCode;
+      muted.hashCode ^
+      leftGroup.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -538,7 +544,8 @@ class ChatRowDto {
           unread == other.unread &&
           unreadMentions == other.unreadMentions &&
           archived == other.archived &&
-          muted == other.muted;
+          muted == other.muted &&
+          leftGroup == other.leftGroup;
 }
 
 /// What clearing the media cache did (spec M3-13, R6, R7).
@@ -889,6 +896,135 @@ class FailureDto {
           reasonCode == other.reasonCode &&
           expireNs == other.expireNs &&
           rawJson == other.rawJson;
+}
+
+/// What a group's drawer shows, as it is stored on this computer (R2, R5,
+/// R8, R9). Nothing is known before the first refresh: then `loading` is
+/// true, or `unavailable` says why there is nothing.
+///
+/// **Privacy:** user content and, in `owner`, a phone number.
+class GroupInfoDto {
+  /// The group.
+  final ChatRef chat;
+
+  /// Its name.
+  final String? subject;
+
+  /// Its description, as WhatsApp formats it, with links.
+  final String? description;
+
+  /// Who created it, as WAHA names them.
+  final String? owner;
+
+  /// Its invite link: shown only when it is known.
+  final String? invite;
+
+  /// `false` means only admins send messages.
+  final bool? membersCanSendMessages;
+
+  /// `false` means only admins add members.
+  final bool? membersCanAddNewMember;
+
+  /// `true` means admins approve new members.
+  final bool? newMembersApprovalRequired;
+
+  /// How many members are stored.
+  final int memberCount;
+
+  /// Whether the account is still a member.
+  final bool isMember;
+
+  /// Whether the account is one of its admins.
+  final bool meIsAdmin;
+
+  /// Whether a refresh from the server runs now. When it ends, the group's
+  /// chat comes as `ChatChanged`: read this again then.
+  final bool loading;
+
+  /// Why there are no details: nothing is stored, and the last refresh
+  /// failed. `None` while something is stored.
+  final GroupUnavailableDto? unavailable;
+
+  const GroupInfoDto({
+    required this.chat,
+    this.subject,
+    this.description,
+    this.owner,
+    this.invite,
+    this.membersCanSendMessages,
+    this.membersCanAddNewMember,
+    this.newMembersApprovalRequired,
+    required this.memberCount,
+    required this.isMember,
+    required this.meIsAdmin,
+    required this.loading,
+    this.unavailable,
+  });
+
+  @override
+  int get hashCode =>
+      chat.hashCode ^
+      subject.hashCode ^
+      description.hashCode ^
+      owner.hashCode ^
+      invite.hashCode ^
+      membersCanSendMessages.hashCode ^
+      membersCanAddNewMember.hashCode ^
+      newMembersApprovalRequired.hashCode ^
+      memberCount.hashCode ^
+      isMember.hashCode ^
+      meIsAdmin.hashCode ^
+      loading.hashCode ^
+      unavailable.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GroupInfoDto &&
+          runtimeType == other.runtimeType &&
+          chat == other.chat &&
+          subject == other.subject &&
+          description == other.description &&
+          owner == other.owner &&
+          invite == other.invite &&
+          membersCanSendMessages == other.membersCanSendMessages &&
+          membersCanAddNewMember == other.membersCanAddNewMember &&
+          newMembersApprovalRequired == other.newMembersApprovalRequired &&
+          memberCount == other.memberCount &&
+          isMember == other.isMember &&
+          meIsAdmin == other.meIsAdmin &&
+          loading == other.loading &&
+          unavailable == other.unavailable;
+}
+
+/// A member's role, as the drawer badges it (R6).
+enum GroupRoleDto {
+  /// The group's creator: "Owner".
+  superAdmin,
+
+  /// "Group admin".
+  admin,
+
+  /// No badge.
+  participant,
+}
+
+@freezed
+sealed class GroupUnavailableDto with _$GroupUnavailableDto {
+  const GroupUnavailableDto._();
+
+  /// The server or its engine doesn't have them.
+  const factory GroupUnavailableDto.notSupported() =
+      GroupUnavailableDto_NotSupported;
+
+  /// The server isn't connected, or didn't answer.
+  const factory GroupUnavailableDto.network() = GroupUnavailableDto_Network;
+
+  /// The server failed.
+  const factory GroupUnavailableDto.server({
+    /// The HTTP status, when there was one.
+    int? status,
+  }) = GroupUnavailableDto_Server;
 }
 
 /// Which chats an `inbox` page lists, and from where. Status updates and
@@ -1517,6 +1653,109 @@ class MsgRef {
           serverId == other.serverId &&
           session == other.session &&
           msgId == other.msgId;
+}
+
+/// One member of a group (R6, R7). The drawer shows the saved `name`, else
+/// `~pushname`, else the phone number from `pn`, else the LID's last digits.
+///
+/// **Privacy:** names and phone numbers.
+class ParticipantDto {
+  /// Their id as WhatsApp sent it, `…@lid` or `…@c.us`.
+  final String id;
+
+  /// Their phone id, `…@c.us`, when known.
+  final String? pn;
+
+  /// The name the account saved them under.
+  final String? name;
+
+  /// The name they gave themselves.
+  final String? pushname;
+
+  /// Their role.
+  final GroupRoleDto role;
+
+  /// Whether it is the account itself: "You".
+  final bool isMe;
+
+  /// Their direct chat in the same session, when there is one: a click
+  /// opens it (R7).
+  final ChatRef? directChat;
+
+  /// Their avatar's file on this computer. None until one is fetched.
+  final String? avatarPath;
+
+  const ParticipantDto({
+    required this.id,
+    this.pn,
+    this.name,
+    this.pushname,
+    required this.role,
+    required this.isMe,
+    this.directChat,
+    this.avatarPath,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      pn.hashCode ^
+      name.hashCode ^
+      pushname.hashCode ^
+      role.hashCode ^
+      isMe.hashCode ^
+      directChat.hashCode ^
+      avatarPath.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ParticipantDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          pn == other.pn &&
+          name == other.name &&
+          pushname == other.pushname &&
+          role == other.role &&
+          isMe == other.isMe &&
+          directChat == other.directChat &&
+          avatarPath == other.avatarPath;
+}
+
+/// One page of a group's members (R6).
+class ParticipantPageDto {
+  /// The members: admins first, then by name.
+  final List<ParticipantDto> items;
+
+  /// Where the next page of the same query starts: none after the last.
+  final Cursor? next;
+
+  /// How many members the group has, as stored.
+  final int total;
+
+  /// How many of them the query matches.
+  final int totalMatching;
+
+  const ParticipantPageDto({
+    required this.items,
+    this.next,
+    required this.total,
+    required this.totalMatching,
+  });
+
+  @override
+  int get hashCode =>
+      items.hashCode ^ next.hashCode ^ total.hashCode ^ totalMatching.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ParticipantPageDto &&
+          runtimeType == other.runtimeType &&
+          items == other.items &&
+          next == other.next &&
+          total == other.total &&
+          totalMatching == other.totalMatching;
 }
 
 /// A person, with the name to show.
@@ -2527,6 +2766,18 @@ sealed class UiEvent with _$UiEvent {
     /// that shows the old one switches to it.
     ChatRef? mergedInto,
   }) = UiEvent_ChatRemoved;
+
+  /// These people, who have no chat in this session, have a new avatar
+  /// (spec M3-22): a group's drawer that lists one of them, by `id` or
+  /// `pn`, reads its members again. A batch has one of these per session,
+  /// with each id once.
+  const factory UiEvent.contactAvatars({
+    /// The session.
+    required SessionRef session,
+
+    /// Their ids.
+    required List<String> ids,
+  }) = UiEvent_ContactAvatars;
 
   /// Something went wrong in the background, or `init` hasn't finished yet.
   const factory UiEvent.error(BridgeError field0) = UiEvent_Error;

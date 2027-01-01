@@ -16,9 +16,9 @@ use waha_mock::{
 
 use super::*;
 use crate::dto::{
-    ActionDto, CapabilityDto, CappingDto, ConnectionDto, EngineDto, KeyProblemDto, ProbeStateDto,
-    ProbeStepDto, SessionStatusDto, SessionUnreadDto, StatusDataDto, SupportDto, TierDto,
-    TimelockDto,
+    ActionDto, CapabilityDto, CappingDto, ConnectionDto, EngineDto, GroupInfoDto, KeyProblemDto,
+    ProbeStateDto, ProbeStepDto, SessionStatusDto, SessionUnreadDto, StatusDataDto, SupportDto,
+    TierDto, TimelockDto,
 };
 
 /// Upper bound for one wait, so a bug fails the test instead of hanging it.
@@ -219,7 +219,7 @@ async fn init_twice_gives_the_same_info_and_starts_the_log() {
         AppInfo {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             core_version: switchloft_core::VERSION.to_owned(),
-            schema_version: 14,
+            schema_version: 15,
         }
     );
 
@@ -1776,4 +1776,156 @@ async fn media_reaches_dart_as_local_files() {
         .await
         .expect_err("not an id");
     assert_eq!(error.code, ErrorCode::InvalidInput);
+}
+
+// ---- Groups (spec M3-22) -----------------------------------------------------------
+
+/// The group's details once its refresh has ended: it reads them again each
+/// time the group's chat comes, until nothing runs.
+async fn refreshed_group(core: &Core, stream: &mut Stream, group: &ChatRef) -> GroupInfoDto {
+    within("the refresh", async {
+        loop {
+            let info = core.group_info(group.clone()).await.expect("details");
+            if !info.loading {
+                return info;
+            }
+            stream
+                .first(
+                    "the group's chat",
+                    |event| matches!(event, UiEvent::ChatChanged { chat, .. } if chat == group),
+                )
+                .await;
+        }
+    })
+    .await
+}
+
+/// AC1 (R1, R2, R3): on every engine the mock runs, through the bridge
+/// functions: the group opens with nothing and a refresh under way; then
+/// its details are what the engine's adapter read (a snapshot each), its
+/// members are stored, and the `pn` of a member known by `@lid` is learned
+/// as the same person.
+#[tokio::test]
+async fn group_details_come_through_the_bridge_on_every_engine() {
+    use waha_mock::Engine;
+    use waha_mock::seed::{ENGLISH_CHAT, GROUP_CHAT, MEMBER, MEMBER_LID};
+
+    for engine in [Engine::Webjs, Engine::Wpp, Engine::Noweb, Engine::Gows] {
+        let config = MockConfig {
+            engine,
+            ..MockConfig::default()
+        };
+        let mock = MockServer::start(config).await.expect("the mock starts");
+        let dir = TempDir::new();
+        let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+        let core = bridge.core().expect("runs");
+        let group = ChatRef {
+            server_id: session.server_id.clone(),
+            session: session.name.clone(),
+            chat_id: GROUP_CHAT.to_owned(),
+        };
+        // The drawer opens from the group's thread, so its chat is stored:
+        // a message in it stores it on every engine, also on NOWEB, whose
+        // chats the core can't list without its store.
+        let said = json!({
+            "id": format!("false_{GROUP_CHAT}_3EB0GROUPHELLO01_{MEMBER}"),
+            "timestamp": mock.now_ms() / 1000,
+            "from": GROUP_CHAT, "fromMe": false, "to": ME, "participant": MEMBER,
+            "body": "hello", "hasMedia": false, "_data": {},
+        });
+        mock.emit(SESSION, "message.any", said).expect("emits");
+        stream
+            .first(
+                "the group's chat",
+                |event| matches!(event, UiEvent::ChatChanged { chat, .. } if *chat == group),
+            )
+            .await;
+
+        let first = core.group_info(group.clone()).await.expect("details");
+        assert!(first.loading, "{engine}: nothing is cached yet");
+        assert_eq!(first.subject, None, "{engine}");
+        let info = refreshed_group(core, &mut stream, &group).await;
+        // The admin's direct chat is the English one, which the first sync
+        // stores: on every engine but NOWEB, whose chats the core can't list
+        // without its store.
+        if engine != Engine::Noweb {
+            let english = ChatRef {
+                chat_id: ENGLISH_CHAT.to_owned(),
+                ..group.clone()
+            };
+            let query = InboxQuery {
+                sessions: Vec::new(),
+                unread_only: false,
+                groups_only: false,
+                label_id: None,
+                archived: false,
+                cursor: None,
+                limit: 50,
+            };
+            within("the English chat", async {
+                loop {
+                    let rows = core.chat_rows(query.clone(), vec![english.clone()]).await;
+                    if !rows.expect("rows").is_empty() {
+                        return;
+                    }
+                    stream
+                        .first("a chat", |event| {
+                            matches!(event, UiEvent::ChatChanged { .. })
+                        })
+                        .await;
+                }
+            })
+            .await;
+        }
+        let page = core
+            .group_participants(group.clone(), String::new(), None, 50)
+            .await
+            .expect("members");
+        assert_eq!(page.total, 4, "{engine}: the members are stored");
+        let shown = json!({ "info": json_of(&info), "members": json_of(&page) });
+        let text = serde_json::to_string_pretty(&shown)
+            .expect("serializes")
+            .replace(&session.server_id, "<server>");
+        insta::assert_snapshot!(format!("group_details_{}", engine.as_str()), text);
+
+        let db = rusqlite::Connection::open(dir.0.join("data").join("store.db")).expect("opens");
+        let learned: String = db
+            .query_row(
+                "SELECT chat_id FROM chat_aliases WHERE alias_id = ?1",
+                [MEMBER_LID],
+                |row| row.get(0),
+            )
+            .expect("the pair is learned");
+        assert_eq!(learned, MEMBER, "{engine}");
+    }
+}
+
+/// R1: only a group has details, and a members cursor is for its own
+/// chat.
+#[tokio::test]
+async fn group_calls_refuse_what_is_not_theirs() {
+    use waha_mock::seed::{ENGLISH_CHAT, GROUP_CHAT};
+
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, _stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let chat = |id: &str| ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: id.to_owned(),
+    };
+    let direct = core
+        .group_info(chat(ENGLISH_CHAT))
+        .await
+        .expect_err("not a group");
+    assert_eq!(direct.code, ErrorCode::InvalidInput);
+    let stranger = Cursor {
+        value: "p1:0:someone else".to_owned(),
+    };
+    let wrong = core
+        .group_participants(chat(GROUP_CHAT), String::new(), Some(stranger), 10)
+        .await
+        .expect_err("another chat's cursor");
+    assert_eq!(wrong.code, ErrorCode::InvalidInput);
 }

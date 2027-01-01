@@ -757,6 +757,144 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{size} GB'**
   String byteSizeGigabytes(String size);
+
+  /// Screen-reader label of the group details drawer, the panel at the end of the Inbox screen that shows a group's subject, description, settings and members.
+  ///
+  /// In en, this message translates to:
+  /// **'Group details'**
+  String get groupDrawerLabel;
+
+  /// How many members a group has, under its name in the group details drawer.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{{count} member} other{{count} members}}'**
+  String groupMembersCount(int count);
+
+  /// Label of the row in the group details drawer that shows the group's invite link (a https://chat.whatsapp.com/… address).
+  ///
+  /// In en, this message translates to:
+  /// **'Invite link'**
+  String get groupInviteLink;
+
+  /// A read-only fact in the group details drawer, shown when the group's settings let only its admins send messages.
+  ///
+  /// In en, this message translates to:
+  /// **'Only admins can send messages'**
+  String get groupOnlyAdminsSend;
+
+  /// A read-only fact in the group details drawer, shown when the group's settings let only its admins add members.
+  ///
+  /// In en, this message translates to:
+  /// **'Only admins can add members'**
+  String get groupOnlyAdminsAdd;
+
+  /// A read-only fact in the group details drawer, shown when the group's admins must approve each new member.
+  ///
+  /// In en, this message translates to:
+  /// **'Admins approve new members'**
+  String get groupAdminsApprove;
+
+  /// Badge next to the member who created the group, in the group details drawer's member list.
+  ///
+  /// In en, this message translates to:
+  /// **'Owner'**
+  String get groupRoleOwner;
+
+  /// Badge next to each admin of the group, in the group details drawer's member list.
+  ///
+  /// In en, this message translates to:
+  /// **'Group admin'**
+  String get groupRoleAdmin;
+
+  /// Marker next to the member who is this WhatsApp account itself, in the group details drawer's member list.
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get groupMemberYou;
+
+  /// A member without a saved name, shown by the name they gave themselves, WhatsApp style, in the group details drawer's member list.
+  ///
+  /// In en, this message translates to:
+  /// **'~{name}'**
+  String groupMemberPushname(String name);
+
+  /// A member whose name and phone number aren't known, shown by the last digits of their hidden WhatsApp id (LID), in the group details drawer's member list.
+  ///
+  /// In en, this message translates to:
+  /// **'…{digits}'**
+  String groupMemberShortLid(String digits);
+
+  /// Tooltip of a member in the group details drawer who has no direct chat in this session: clicking them opens nothing.
+  ///
+  /// In en, this message translates to:
+  /// **'No chat with them yet'**
+  String get groupMemberNoChat;
+
+  /// Screen-reader label of the member list in the group details drawer.
+  ///
+  /// In en, this message translates to:
+  /// **'Members'**
+  String get groupMembersLabel;
+
+  /// Hint in the search field above the member list of the group details drawer: it filters by name or phone number.
+  ///
+  /// In en, this message translates to:
+  /// **'Search members'**
+  String get groupMembersSearch;
+
+  /// Shown in the group details drawer's member list when the search matches nobody.
+  ///
+  /// In en, this message translates to:
+  /// **'No members match'**
+  String get groupMembersNoMatch;
+
+  /// Shown in the group details drawer's member list when reading them from the local database failed.
+  ///
+  /// In en, this message translates to:
+  /// **'The members couldn\'t be loaded.'**
+  String get groupMembersLoadFailed;
+
+  /// Screen-reader label of the spinner in the group details drawer while the group's details are fetched from the server for the first time.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading group details'**
+  String get groupLoading;
+
+  /// Shown in the group details drawer and at the bottom of the group's thread after this WhatsApp account left the group or was removed from it.
+  ///
+  /// In en, this message translates to:
+  /// **'You\'re no longer a member'**
+  String get groupNoLongerMember;
+
+  /// Heading in the group details drawer when the server gave no details of the group and nothing is stored on this computer.
+  ///
+  /// In en, this message translates to:
+  /// **'Group details unavailable'**
+  String get groupUnavailable;
+
+  /// The reason under 'Group details unavailable' when the WAHA server answered that it doesn't support reading the group (for example an engine with its group storage turned off).
+  ///
+  /// In en, this message translates to:
+  /// **'This server or its WhatsApp engine doesn\'t provide them.'**
+  String get groupUnavailableNotSupported;
+
+  /// The reason under 'Group details unavailable' when the WAHA server isn't connected or didn't answer.
+  ///
+  /// In en, this message translates to:
+  /// **'The server can\'t be reached right now.'**
+  String get groupUnavailableNetwork;
+
+  /// The reason under 'Group details unavailable' when the WAHA server failed; status is the HTTP status code.
+  ///
+  /// In en, this message translates to:
+  /// **'The server answered with an error ({status}).'**
+  String groupUnavailableServer(String status);
+
+  /// The reason under 'Group details unavailable' when the WAHA server failed without an HTTP status.
+  ///
+  /// In en, this message translates to:
+  /// **'The server answered with an error.'**
+  String get groupUnavailableServerNoStatus;
 }
 
 class _AppLocalizationsDelegate

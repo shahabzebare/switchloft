@@ -569,5 +569,121 @@
         "example": "1.2"
       }
     }
+  },
+  "groupDrawerLabel": "Group details",
+  "@groupDrawerLabel": {
+    "description": "Screen-reader label of the group details drawer, the panel at the end of the Inbox screen that shows a group's subject, description, settings and members."
+  },
+  "groupMembersCount": "{count, plural, one{{count} member} other{{count} members}}",
+  "@groupMembersCount": {
+    "description": "How many members a group has, under its name in the group details drawer.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "12"
+      }
+    }
+  },
+  "groupInviteLink": "Invite link",
+  "@groupInviteLink": {
+    "description": "Label of the row in the group details drawer that shows the group's invite link (a https://chat.whatsapp.com/… address)."
+  },
+  "groupOnlyAdminsSend": "Only admins can send messages",
+  "@groupOnlyAdminsSend": {
+    "description": "A read-only fact in the group details drawer, shown when the group's settings let only its admins send messages."
+  },
+  "groupOnlyAdminsAdd": "Only admins can add members",
+  "@groupOnlyAdminsAdd": {
+    "description": "A read-only fact in the group details drawer, shown when the group's settings let only its admins add members."
+  },
+  "groupAdminsApprove": "Admins approve new members",
+  "@groupAdminsApprove": {
+    "description": "A read-only fact in the group details drawer, shown when the group's admins must approve each new member."
+  },
+  "groupRoleOwner": "Owner",
+  "@groupRoleOwner": {
+    "description": "Badge next to the member who created the group, in the group details drawer's member list."
+  },
+  "groupRoleAdmin": "Group admin",
+  "@groupRoleAdmin": {
+    "description": "Badge next to each admin of the group, in the group details drawer's member list."
+  },
+  "groupMemberYou": "You",
+  "@groupMemberYou": {
+    "description": "Marker next to the member who is this WhatsApp account itself, in the group details drawer's member list."
+  },
+  "groupMemberPushname": "~{name}",
+  "@groupMemberPushname": {
+    "description": "A member without a saved name, shown by the name they gave themselves, WhatsApp style, in the group details drawer's member list.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Sara"
+      }
+    }
+  },
+  "groupMemberShortLid": "…{digits}",
+  "@groupMemberShortLid": {
+    "description": "A member whose name and phone number aren't known, shown by the last digits of their hidden WhatsApp id (LID), in the group details drawer's member list.",
+    "placeholders": {
+      "digits": {
+        "type": "String",
+        "example": "4521"
+      }
+    }
+  },
+  "groupMemberNoChat": "No chat with them yet",
+  "@groupMemberNoChat": {
+    "description": "Tooltip of a member in the group details drawer who has no direct chat in this session: clicking them opens nothing."
+  },
+  "groupMembersLabel": "Members",
+  "@groupMembersLabel": {
+    "description": "Screen-reader label of the member list in the group details drawer."
+  },
+  "groupMembersSearch": "Search members",
+  "@groupMembersSearch": {
+    "description": "Hint in the search field above the member list of the group details drawer: it filters by name or phone number."
+  },
+  "groupMembersNoMatch": "No members match",
+  "@groupMembersNoMatch": {
+    "description": "Shown in the group details drawer's member list when the search matches nobody."
+  },
+  "groupMembersLoadFailed": "The members couldn't be loaded.",
+  "@groupMembersLoadFailed": {
+    "description": "Shown in the group details drawer's member list when reading them from the local database failed."
+  },
+  "groupLoading": "Loading group details",
+  "@groupLoading": {
+    "description": "Screen-reader label of the spinner in the group details drawer while the group's details are fetched from the server for the first time."
+  },
+  "groupNoLongerMember": "You're no longer a member",
+  "@groupNoLongerMember": {
+    "description": "Shown in the group details drawer and at the bottom of the group's thread after this WhatsApp account left the group or was removed from it."
+  },
+  "groupUnavailable": "Group details unavailable",
+  "@groupUnavailable": {
+    "description": "Heading in the group details drawer when the server gave no details of the group and nothing is stored on this computer."
+  },
+  "groupUnavailableNotSupported": "This server or its WhatsApp engine doesn't provide them.",
+  "@groupUnavailableNotSupported": {
+    "description": "The reason under 'Group details unavailable' when the WAHA server answered that it doesn't support reading the group (for example an engine with its group storage turned off)."
+  },
+  "groupUnavailableNetwork": "The server can't be reached right now.",
+  "@groupUnavailableNetwork": {
+    "description": "The reason under 'Group details unavailable' when the WAHA server isn't connected or didn't answer."
+  },
+  "groupUnavailableServer": "The server answered with an error ({status}).",
+  "@groupUnavailableServer": {
+    "description": "The reason under 'Group details unavailable' when the WAHA server failed; status is the HTTP status code.",
+    "placeholders": {
+      "status": {
+        "type": "String",
+        "example": "500"
+      }
+    }
+  },
+  "groupUnavailableServerNoStatus": "The server answered with an error.",
+  "@groupUnavailableServerNoStatus": {
+    "description": "The reason under 'Group details unavailable' when the WAHA server failed without an HTTP status."
   }
 }
