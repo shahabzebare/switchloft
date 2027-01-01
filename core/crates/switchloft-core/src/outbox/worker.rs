@@ -13,8 +13,9 @@
 //! in doubt (which ends at its deadline also while the session can't send),
 //! and the pause after a database error, a few times in a row at most. A
 //! worker ends once its server is gone, or its session's row is gone and it
-//! has no sends left; a send on its way with no wait starts a doubt, as after
-//! a restart (review 4, M-A, M-B).
+//! has no sends left. A send on its way that isn't in doubt starts a doubt
+//! (review 4, M-A; review 5, M-1); one the last run left so starts it only
+//! once its session can send (R11; review 5, M-2).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -58,6 +59,10 @@ pub(super) struct Wait {
     until: Instant,
     /// How many network errors in a row it had (R5).
     network_tries: u32,
+    /// How many times its `new-message-id` failed with a server error, a 429
+    /// or an answer that doesn't decode. Not its attempts, which R6 keeps
+    /// for its POSTs: it was never POSTed (review 5, L-1).
+    id_troubles: u32,
     /// For a send in doubt: when it fails as "may have been sent", if
     /// nothing settled it by then (review 3, M-1). Set once, when the doubt
     /// starts; lookups that fail never move it.
@@ -71,7 +76,19 @@ impl Wait {
         Self {
             until,
             network_tries: 0,
+            id_troubles: 0,
             doubt_until: Some(doubt_until),
+        }
+    }
+
+    /// A send that waits for its next try at `until`, not in doubt.
+    #[cfg(test)]
+    pub(super) fn retry(until: Instant) -> Self {
+        Self {
+            until,
+            network_tries: 0,
+            id_troubles: 0,
+            doubt_until: None,
         }
     }
 }
@@ -143,7 +160,8 @@ struct Facts {
 
 /// What the store says of a session for one step.
 enum Read {
-    /// The session or its server is gone.
+    /// The server is gone, or the session's row is and it has no sends left
+    /// (review 4, M-B).
     Gone,
     /// Its sends, and whether it can send now: it is `WORKING`, and its
     /// server's socket is open (R9).
@@ -203,15 +221,22 @@ impl Shared {
         });
         let now = Instant::now();
         let lookup = can_look_up(&self.caps, &server, &session_facts);
-        // A send on its way without a wait starts a doubt: the last run left
-        // it so, or a write after its try failed. WAHA may not have it yet,
-        // so it waits the grace too (review 4, M-A).
+        let left = self.left_by_the_last_run(session, &sending, ready);
+        // A send on its way that isn't in doubt starts a doubt: a write
+        // after its try failed, whatever wait it had before (review 4, M-A;
+        // review 5, M-1), or the last run left it so, once its session can
+        // send (R11; review 5, M-2). WAHA may not have it yet, so it waits
+        // the grace too.
         for entry in &sending {
-            waits.entry(entry.temp_id).or_insert_with(|| {
-                let with_id =
-                    Payload::parse(&entry.payload_json).is_some_and(|payload| payload.id.is_some());
-                self.doubt(now, with_id && lookup)
-            });
+            let in_doubt = waits
+                .get(&entry.temp_id)
+                .is_some_and(|wait| wait.doubt_until.is_some());
+            if in_doubt || left.contains(&entry.temp_id) {
+                continue;
+            }
+            let with_id =
+                Payload::parse(&entry.payload_json).is_some_and(|payload| payload.id.is_some());
+            waits.insert(entry.temp_id, self.doubt(now, with_id && lookup));
         }
         // A doubt past its deadline ends, also while the session can't send:
         // that is a write to the store (review 3, M-1).
@@ -355,7 +380,8 @@ impl Shared {
                     let failure = match IdAnswer::of(&error) {
                         IdAnswer::Without => None,
                         IdAnswer::NotNow => Some(Failure::NotSent),
-                        // Counted as a 429 is: at most three retries.
+                        // Counted as a 429 is, at most three retries, but
+                        // in its wait (review 5, L-1).
                         IdAnswer::Trouble => Some(Failure::RateLimited),
                         IdAnswer::Refused(failure) => Some(failure),
                     };
@@ -363,12 +389,7 @@ impl Shared {
                         self.learn_no_ids(session, server).await;
                         return self.send_claimed(session, on, temp, None, waits).await;
                     };
-                    let tried = Tried {
-                        failure,
-                        with_id: false,
-                        at_id: true,
-                    };
-                    return self.failed(session, on, temp, &error, tried, waits).await;
+                    return self.id_failed(temp, &error, failure, waits).await;
                 }
             }
         }
@@ -407,7 +428,6 @@ impl Shared {
                 let tried = Tried {
                     failure: Failure::of(&error),
                     with_id,
-                    at_id: false,
                 };
                 self.failed(session, on, temp, &error, tried, waits).await
             }
@@ -422,8 +442,7 @@ impl Shared {
     /// (review 2, H1): the send stays `SENDING`, in doubt, and waits the
     /// grace for its echo. Then, with a pre-generated id on a server that can
     /// look it up, it is looked up until its deadline; else it fails as "may
-    /// have been sent". A failure of its `new-message-id` (`at_id`) says so
-    /// in `last_error`, so no echo is taken for a send never POSTed.
+    /// have been sent".
     async fn failed(
         &self,
         session: &SessionKey,
@@ -433,15 +452,8 @@ impl Shared {
         tried: Tried,
         waits: &mut HashMap<TempId, Wait>,
     ) -> Result<(), StoreError> {
-        let Tried {
-            failure,
-            with_id,
-            at_id,
-        } = tried;
-        let mut text = state::last_error(error);
-        if at_id {
-            text.push_str(state::AT_ID);
-        }
+        let Tried { failure, with_id } = tried;
+        let text = state::last_error(error);
         // The kind and status only: never the server's words or the text.
         tracing::debug!(error = %text, "a send failed");
         let network_tries = waits.get(&temp).map_or(0, |wait| wait.network_tries);
@@ -463,6 +475,7 @@ impl Shared {
                     Wait {
                         until,
                         network_tries,
+                        id_troubles: 0,
                         doubt_until: None,
                     },
                 );
@@ -487,16 +500,70 @@ impl Shared {
         Ok(())
     }
 
+    /// Stores what a failed `new-message-id` means for a queued send, which
+    /// was never POSTed (review 4, L-B; review 5, L-1). Nothing counts in its
+    /// attempts, which R6 keeps for its POSTs: the troubles of its id
+    /// requests count in its wait, with the same cap as a 429's. So it asks
+    /// again after a pause, or fails. `last_error` says that its id request
+    /// failed, so no echo is ever taken for it.
+    async fn id_failed(
+        &self,
+        temp: TempId,
+        error: &RemoteError,
+        failure: Failure,
+        waits: &mut HashMap<TempId, Wait>,
+    ) -> Result<(), StoreError> {
+        let mut text = state::last_error(error);
+        text.push_str(state::AT_ID);
+        // The kind and status only: never the server's words or the text.
+        tracing::debug!(error = %text, "a send's id request failed");
+        let before = waits.get(&temp).copied();
+        let network_tries = before.map_or(0, |wait| wait.network_tries);
+        let troubles = before.map_or(0, |wait| wait.id_troubles);
+        let (troubles, next) = state::after(failure, troubles, network_tries);
+        let fails = !matches!(next, Next::Retry { .. });
+        let queued = self
+            .changes
+            .write(move |conn| id_failed(conn, temp, failure, text, fails))
+            .await?;
+        match next {
+            Next::Retry { tries } if queued => {
+                let network_tries = if failure == Failure::NotSent {
+                    tries
+                } else {
+                    0
+                };
+                waits.insert(
+                    temp,
+                    Wait {
+                        until: Instant::now() + self.backoff(tries),
+                        network_tries,
+                        id_troubles: troubles,
+                        doubt_until: None,
+                    },
+                );
+            }
+            // Failed, or cancelled meanwhile.
+            Next::Retry { .. } | Next::Doubt | Next::Fail | Next::Sent => {
+                waits.remove(&temp);
+            }
+        }
+        Ok(())
+    }
+
     /// R11, review 2 H1: asks whether a send on its way, which the last run
     /// left so or whose try may have reached WhatsApp, went out, by its
     /// pre-generated id: in its chat, then in every chat, as WAHA may file it
     /// under the person's other id (review 2, L6). Found, it is `SENT`; not
-    /// there, it goes back in the queue and out again with the same id while
-    /// that is at most its third retry, else it fails (R6). A server that
-    /// can't be asked now is asked again after a pause. Without an id, on a
-    /// server that can't look it up (`lookup` is false), or when the lookup
-    /// fails otherwise, it fails: it may have gone out. A 404 from a server
-    /// that can't look it up would send it twice.
+    /// there (a 404), it goes back in the queue and out again with the same
+    /// id while that is at most its third retry, else it fails (R6). A
+    /// server that can't be asked now, or whose 2xx answer doesn't decode,
+    /// is asked again after a pause, until the doubt's deadline: `waha-api`
+    /// reads an empty body as `null`, so such an answer may be an empty one
+    /// for a message the server doesn't have (review 5, L-2). Without an id,
+    /// on a server that can't look it up (`lookup` is false), or when the
+    /// lookup fails otherwise, it fails: it may have gone out. A 404 from a
+    /// server that can't look it up would send it twice.
     async fn check(
         &self,
         session: &SessionKey,
@@ -527,24 +594,22 @@ impl Shared {
                     .await?;
             }
             Err(error) => match (&error, Failure::of(&error)) {
-                // WAHA has it, in an answer this build can't read (review 4,
-                // L-E).
-                (_, Failure::Accepted) => {
-                    waits.remove(&temp);
-                    self.changes
-                        .write(move |conn| confirm(conn, temp, None))
-                        .await?;
-                }
                 (RemoteError::Api(waha_api::ApiError::NotFound { .. }), _) => {
                     waits.remove(&temp);
                     self.changes
                         .write(move |conn| not_there(conn, temp))
                         .await?;
                 }
-                // Asked again after a pause, until the doubt's deadline:
-                // one the last run left has its deadline from its first
-                // lookup (review 3, M-1).
-                (_, Failure::NotSent | Failure::MaybeSent | Failure::RateLimited) => {
+                // Asked again after a pause, until the doubt's deadline
+                // (review 3, M-1). A 2xx that doesn't decode may be an empty
+                // answer: never taken as found (review 5, L-2).
+                (
+                    _,
+                    Failure::NotSent
+                    | Failure::MaybeSent
+                    | Failure::RateLimited
+                    | Failure::Accepted,
+                ) => {
                     let now = Instant::now();
                     let before = waits.get(&temp).copied();
                     let tries = before
@@ -559,6 +624,7 @@ impl Shared {
                         Wait {
                             until,
                             network_tries: tries,
+                            id_troubles: 0,
                             doubt_until: Some(deadline),
                         },
                     );
@@ -603,6 +669,30 @@ impl Shared {
             Duration::ZERO
         };
         Wait::doubt(now + grace, now + grace + lookups)
+    }
+
+    /// The sends of `session` that the last run left on its way, and that
+    /// wait for the session to be able to send: their doubt, its grace and
+    /// its deadline start only then, so while the session can't send they
+    /// stay on their way with no timer (R11; review 5, M-2). Once it is
+    /// `ready`, or once they aren't on their way any more, they are
+    /// forgotten here.
+    fn left_by_the_last_run(
+        &self,
+        session: &SessionKey,
+        sending: &[OutboxEntry],
+        ready: bool,
+    ) -> HashSet<TempId> {
+        let mut recovered = super::lock(&self.recovered);
+        let Some(left) = recovered.get_mut(session) else {
+            return HashSet::new();
+        };
+        left.retain(|temp| sending.iter().any(|entry| entry.temp_id == *temp));
+        if ready || left.is_empty() {
+            recovered.remove(session);
+            return HashSet::new();
+        }
+        left.clone()
     }
 
     /// The pause before try `tries + 1` (R5).
@@ -662,14 +752,12 @@ struct On<'a> {
     lookup: bool,
 }
 
-/// A try that failed: what it means, and whether it carried a pre-generated
-/// id.
+/// A POST that failed: what it means, and whether it carried a
+/// pre-generated id.
 #[derive(Clone, Copy)]
 struct Tried {
     failure: Failure,
     with_id: bool,
-    /// Whether `new-message-id` failed, before any POST.
-    at_id: bool,
 }
 
 /// Whether a lookup said "no such message".
@@ -912,22 +1000,59 @@ fn fail(
             entry.last_error = Some(text);
             outbox::update(conn, &entry)?;
         }
-        Next::Fail => {
-            entry.state = OutboxState::Failed;
-            entry.last_error = Some(text);
-            outbox::update(conn, &entry)?;
-            events.extend(mark_failed(conn, &entry)?);
-            if let Failure::Restricted(restriction) = failure {
-                let resets_at = resets_at(conn, &entry.session, restriction)?;
-                events.push(UiEvent::SendRestricted {
-                    session: entry.session.clone(),
-                    restriction,
-                    resets_at,
-                });
-            }
-        }
+        Next::Fail => events.extend(fail_for_good(conn, &mut entry, failure, text)?),
     }
     Ok((Some(next), events))
+}
+
+/// Stores what a failed `new-message-id` means for a queued send: it stays
+/// queued with `text` as its `last_error`, or, with `fails`, fails. Its
+/// attempts stay as they are (review 5, L-1). `false` when it isn't queued
+/// any more: it was cancelled meanwhile.
+fn id_failed(
+    conn: &WriteConn<'_>,
+    temp: TempId,
+    failure: Failure,
+    text: String,
+    fails: bool,
+) -> Result<(bool, Vec<UiEvent>), StoreError> {
+    let Some(stored) = outbox::get(conn, &temp)? else {
+        return Ok((false, Vec::new()));
+    };
+    let mut entry = stored.entry;
+    if entry.state != OutboxState::Queued {
+        return Ok((false, Vec::new()));
+    }
+    if fails {
+        let events = fail_for_good(conn, &mut entry, failure, text)?;
+        return Ok((true, events));
+    }
+    entry.last_error = Some(text);
+    outbox::update(conn, &entry)?;
+    Ok((true, Vec::new()))
+}
+
+/// The send fails with `text`, and its message goes to `ERROR` (R6). A
+/// restriction tells the UI when it ends (R7).
+fn fail_for_good(
+    conn: &WriteConn<'_>,
+    entry: &mut OutboxEntry,
+    failure: Failure,
+    text: String,
+) -> Result<Vec<UiEvent>, StoreError> {
+    entry.state = OutboxState::Failed;
+    entry.last_error = Some(text);
+    outbox::update(conn, entry)?;
+    let mut events: Vec<UiEvent> = mark_failed(conn, entry)?.into_iter().collect();
+    if let Failure::Restricted(restriction) = failure {
+        let resets_at = resets_at(conn, &entry.session, restriction)?;
+        events.push(UiEvent::SendRestricted {
+            session: entry.session.clone(),
+            restriction,
+            resets_at,
+        });
+    }
+    Ok(events)
 }
 
 /// A failed send's message goes to `ERROR` (R6).

@@ -29,7 +29,9 @@
 //! it is then looked up, and goes again only when WAHA doesn't have it; a
 //! lookup that fails is tried again for two more minutes at most (review 3,
 //! M-1, M-2). When nothing settled it by its deadline, it fails as "may have
-//! been sent", also while the socket is down, and the user decides.
+//! been sent", also while the socket is down, and the user decides. A send
+//! the last run left on its way starts its doubt only once its session can
+//! send (R11; review 5, M-2).
 //!
 //! **Reconciliation** (`reconcile`, R4): ingest hands each of the account's
 //! own messages from the API to `adopt` before it stores it. The send's
@@ -50,7 +52,7 @@ mod state;
 mod tests;
 mod worker;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 #[cfg(test)]
@@ -170,6 +172,9 @@ pub(crate) struct Shared {
     transport: Arc<dyn Transport>,
     clock: Arc<dyn Clock>,
     workers: Mutex<HashMap<SessionKey, Handle>>,
+    /// The sends with a pre-generated id that the last run left on their
+    /// way, by session, until their session can send (R11; review 5, M-2).
+    recovered: Mutex<HashMap<SessionKey, HashSet<TempId>>>,
     /// Set by [`Outbox::stop`]: no worker starts after it.
     stopped: AtomicBool,
     /// The pause before a send goes again, in tests: `None` is
@@ -233,6 +238,7 @@ impl Outbox {
                 transport,
                 clock,
                 workers: Mutex::default(),
+                recovered: Mutex::default(),
                 stopped: AtomicBool::new(false),
                 #[cfg(test)]
                 backoff: Mutex::default(),
@@ -313,31 +319,45 @@ impl Outbox {
     }
 
     /// Drops a send that waits or failed (R10), with its message. The UI
-    /// hears [`UiEvent::MessageRemoved`].
+    /// hears [`UiEvent::MessageRemoved`]. The session's worker is woken: it
+    /// ends when that was the last send of a session whose row is gone
+    /// (review 5, L-4).
     ///
     /// # Errors
     ///
     /// [`OutboxError::UnknownSend`], or [`OutboxError::WrongState`] when it
     /// is being sent or went out. Nothing changed then.
     pub(crate) async fn cancel(&self, temp: TempId) -> Result<(), OutboxError> {
-        self.shared
+        let session = self
+            .shared
             .changes
             .write(move |conn| cancel(conn, temp))
-            .await?
+            .await??;
+        Shared::wake_running(&self.shared, &session);
+        Ok(())
     }
 
     /// For a start of the app (R11), before any socket connects: a send of
     /// the last run that was on its way without a pre-generated id fails,
-    /// as it may have gone out. One with such an id is checked once its
-    /// session can send. The workers of the sessions with sends to do start,
-    /// and wait until their session can send. The sent sends of the last
-    /// run are forgotten, named by WAHA or not (review 2, L4).
+    /// as it may have gone out. One with such an id stays on its way, with
+    /// no timer, until its session can first send. Then it is in doubt: it
+    /// waits the grace, and is looked up by its id where the server can, or
+    /// fails as "may have been sent" where it can't (review 5, M-2). The
+    /// workers of the sessions with sends to do start, and wait until their
+    /// session can send. The sent sends of the last run are forgotten, named
+    /// by WAHA or not (review 2, L4).
     ///
     /// # Errors
     ///
     /// [`StoreError`] when the database fails.
     pub(crate) async fn recover(&self) -> Result<(), StoreError> {
-        let sessions = self.shared.changes.write(recover).await?;
+        let (sessions, on_their_way) = self.shared.changes.write(recover).await?;
+        {
+            let mut recovered = lock(&self.shared.recovered);
+            for (session, temp) in on_their_way {
+                recovered.entry(session).or_default().insert(temp);
+            }
+        }
         for session in sessions {
             self.wake(&session);
         }
@@ -791,11 +811,11 @@ fn retry(
     Ok((Ok(entry.session), events))
 }
 
-/// The write of [`Outbox::cancel`].
+/// The write of [`Outbox::cancel`]: returns the send's session.
 fn cancel(
     conn: &WriteConn<'_>,
     temp: TempId,
-) -> Result<(Result<(), OutboxError>, Vec<UiEvent>), StoreError> {
+) -> Result<(Result<SessionKey, OutboxError>, Vec<UiEvent>), StoreError> {
     let Some(stored) = outbox::get(conn, &temp)? else {
         return Ok((Err(OutboxError::UnknownSend), Vec::new()));
     };
@@ -812,17 +832,21 @@ fn cancel(
     {
         messages::delete(conn, row.pk)?;
         let chat = ChatRef {
-            session: entry.session,
+            session: entry.session.clone(),
             chat_id: row.message.chat_id,
         };
         events.extend(forget_last(conn, &chat, row.pk)?);
         events.push(UiEvent::MessageRemoved { chat, pk: row.pk });
     }
-    Ok((Ok(()), events))
+    Ok((Ok(entry.session), events))
 }
 
-/// The write of [`Outbox::recover`]: returns the sessions with sends to do.
-fn recover(conn: &WriteConn<'_>) -> Result<(Vec<SessionKey>, Vec<UiEvent>), StoreError> {
+/// The sessions with sends to do, and the sends with a pre-generated id
+/// that the last run left on their way.
+type Recovered = (Vec<SessionKey>, Vec<(SessionKey, TempId)>);
+
+/// The write of [`Outbox::recover`].
+fn recover(conn: &WriteConn<'_>) -> Result<(Recovered, Vec<UiEvent>), StoreError> {
     let forgotten = outbox::delete_sent(conn)?;
     tracing::debug!(forgotten, "the sent sends of the last run are forgotten");
     let unreadable = outbox::undecodable(conn)?;
@@ -833,11 +857,14 @@ fn recover(conn: &WriteConn<'_>) -> Result<(Vec<SessionKey>, Vec<UiEvent>), Stor
         );
     }
     let mut events = Vec::new();
+    let mut on_their_way = Vec::new();
     for stored in outbox::in_state(conn, OutboxState::Sending)? {
         let entry = stored.entry;
         let has_id =
             Payload::parse(&entry.payload_json).is_some_and(|payload| payload.id.is_some());
-        if !has_id {
+        if has_id {
+            on_their_way.push((entry.session, entry.temp_id));
+        } else {
             let ((), told) = worker::interrupted(conn, entry.temp_id)?;
             events.extend(told);
         }
@@ -850,7 +877,7 @@ fn recover(conn: &WriteConn<'_>) -> Result<(Vec<SessionKey>, Vec<UiEvent>), Stor
             }
         }
     }
-    Ok((sessions, events))
+    Ok(((sessions, on_their_way), events))
 }
 
 /// Makes another message the chat's last one when `gone`, its last, was

@@ -59,7 +59,8 @@ pub(crate) enum Failure {
     /// Any other refusal: the send fails at once (R8).
     Rejected,
     /// A 2xx whose body doesn't fit: WAHA took the send, without an id that
-    /// this build can read.
+    /// this build can read. To a lookup it says nothing: it may be an empty
+    /// answer (review 5, L-2).
     Accepted,
 }
 
@@ -95,19 +96,23 @@ impl Failure {
 
 /// What a failed `new-message-id` means for the send that asked (review 4,
 /// L-B). The send goes without an id only when the server has none: a
-/// send without one could never go again safely.
+/// send without one could never go again safely. Nothing here counts in the
+/// send's attempts: it was never POSTed (review 5, L-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IdAnswer {
     /// No answer came (the network, or no connection): the send waits, and
     /// asks again (R5). It doesn't count: a `GET` changes nothing.
     NotNow,
     /// A server error, 429, or an answer that doesn't decode: the send waits
-    /// and asks again, and it counts, up to [`MAX_RETRIES`] retries (R6).
+    /// and asks again, up to [`MAX_RETRIES`] retries, as after a 429 (R6).
     Trouble,
-    /// 404 or 501: the server has no pre-generated ids. The send goes
-    /// without one.
+    /// The server has no pre-generated ids: 404, 501, or another 4xx than
+    /// 401, 403, 429, 463 and 475. No status is documented for an engine
+    /// without them (`NotImplementedByEngineError`, "presumably a 501/4xx";
+    /// spec, open questions; review 5, L-2). The send goes without one.
     Without,
-    /// Any other refusal (a 4xx, a restriction): the send fails, never sent.
+    /// 401, 403, a restriction, or a request that couldn't be built or
+    /// followed: the send fails, never sent.
     Refused(Failure),
 }
 
@@ -124,6 +129,7 @@ impl IdAnswer {
                 IdAnswer::Trouble
             }
             ApiError::NotFound { .. } | ApiError::Unsupported { .. } => IdAnswer::Without,
+            ApiError::Rejected { status, .. } if (400..500).contains(status) => IdAnswer::Without,
             ApiError::ReachoutTimelock { .. } => {
                 IdAnswer::Refused(Failure::Restricted(Restriction::ReachoutTimelock))
             }
@@ -160,9 +166,11 @@ pub(crate) enum Next {
     Sent,
 }
 
-/// What happens after a try that failed with `failure`: the attempts that
-/// count now, and what comes next. `attempts` is what counted before,
-/// `network_tries` how many network errors in a row came before this one.
+/// What happens after a try that failed with `failure`: what counts now,
+/// and what comes next. `attempts` is what counted before: the send's
+/// attempts for a POST, the troubles of its id requests for a
+/// `new-message-id` (review 5, L-1). `network_tries` is how many network
+/// errors in a row came before this one.
 pub(crate) fn after(failure: Failure, attempts: u32, network_tries: u32) -> (u32, Next) {
     match failure {
         Failure::NotSent => (
@@ -197,8 +205,9 @@ pub(crate) fn retries_store_error(failures: u32) -> bool {
     failures <= MAX_STORE_FAILURES
 }
 
-/// Whether a send that a lookup didn't find may go again: its attempts,
-/// each a try that may have gone out, are at most [`MAX_RETRIES`] (R6).
+/// Whether a send that a lookup didn't find may go again: its attempts are
+/// at most [`MAX_RETRIES`] (R6). They count its POSTs that may have gone
+/// out and its 429s, never a failed `new-message-id` (review 5, L-1).
 pub(crate) fn may_go_again(attempts: u32) -> bool {
     attempts <= MAX_RETRIES
 }
@@ -442,10 +451,30 @@ mod tests {
     }
 
     /// Review 4, L-B: only a server without ids makes a send go without one;
-    /// trouble is asked again, and a refusal fails the send.
+    /// trouble is asked again, and a refusal fails the send. Review 5, L-2:
+    /// a 4xx that isn't 401, 403, 429, 463 or 475 says that the server has
+    /// none, as no status is documented for that.
     #[test]
     fn a_failed_id_request_means_one_thing_for_the_send() {
+        let rejected = |status| {
+            api(ApiError::Rejected {
+                status,
+                message: None,
+                trace_id: None,
+            })
+        };
         let cases = [
+            (rejected(400), IdAnswer::Without),
+            (rejected(405), IdAnswer::Without),
+            (rejected(422), IdAnswer::Without),
+            (rejected(302), IdAnswer::Refused(Failure::Rejected)),
+            (
+                api(ApiError::Unauthorized {
+                    message: None,
+                    trace_id: None,
+                }),
+                IdAnswer::Refused(Failure::Rejected),
+            ),
             (RemoteError::NotConnected, IdAnswer::NotNow),
             (
                 api(ApiError::Network {
