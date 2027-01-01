@@ -53,7 +53,7 @@ final class GlobalSearchProvider
   }
 }
 
-String _$globalSearchHash() => r'4761222f7e518c0ef929ced2c6ba8358ea794197';
+String _$globalSearchHash() => r'31d7a4a1f15a15191905d9c5d0b925665aecf169';
 
 /// The global search (spec M3-21, R5, R7, R8): what was typed and the
 /// filters, searched 250 ms after the last change, a page at a time. A

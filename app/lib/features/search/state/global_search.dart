@@ -237,9 +237,11 @@ class GlobalSearch extends _$GlobalSearch {
       sessions: [...sessions],
       sender: trimmed.isEmpty ? null : trimmed,
       fromTs: from == null ? null : _seconds(_startOfDay(from)),
+      // The start of the next day, not 24 hours on: a day the clocks
+      // change is 23 or 25 hours long.
       toTs: to == null
           ? null
-          : _seconds(_startOfDay(to).add(const Duration(days: 1))) - 1,
+          : _seconds(DateTime(to.year, to.month, to.day + 1)) - 1,
       cursor: cursor,
       limit: ref.read(searchPageSizeProvider),
     );
