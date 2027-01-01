@@ -94,6 +94,7 @@ enum Asked {
     Chat { chat: String, query: MessagesQuery },
     All,
     Read { chat: String },
+    Seen { chat: String },
 }
 
 impl Asked {
@@ -224,6 +225,20 @@ impl Remote for Probe {
         Box::pin(async move {
             wait_for(held).await;
             client.read_chat(&name, &chat, None, None).await?;
+            Ok(())
+        })
+    }
+
+    fn send_seen(&self, session: &SessionKey, chat: &ChatId) -> Call<()> {
+        let held = self.record(Asked::Seen {
+            chat: chat.to_string(),
+        });
+        let (client, name, chat) = (self.client.clone(), session.name.clone(), chat.clone());
+        Box::pin(async move {
+            wait_for(held).await;
+            client
+                .send_seen(&name, &chat, waha_api::SeenMessages::AllUnread, None)
+                .await?;
             Ok(())
         })
     }
@@ -2161,13 +2176,13 @@ async fn message_rows_reads_at_most_200_messages() {
 /// AC4 (R8): marking a chat read resets its counts every time. With the
 /// setting on, or not set, it also sends `POST …/messages/read` with the
 /// server's own counts; with it off, or with the session not `WORKING`,
-/// nothing goes to WAHA.
+/// nothing goes to WAHA. Each case marks a chat of its own: a chat is read
+/// at most once in 5 s (spec M3-18, R3).
 #[tokio::test]
 async fn mark_read_resets_and_sends_receipts_only_when_the_setting_is_on() {
     let mut h = Harness::start(Seed::Builtin).await;
     h.first_sync().await;
-    let chat = h.chat(ENGLISH_CHAT);
-    let unread = async |h: &Harness| {
+    let unread = async |h: &Harness, chat: &ChatRef| {
         let (key, id) = (h.session.clone(), chat.chat_id.clone());
         h.store
             .write(move |conn| chats::set_unread(conn, &key, &id, 4, 2))
@@ -2192,19 +2207,21 @@ async fn mark_read_resets_and_sends_receipts_only_when_the_setting_is_on() {
             .collect::<Vec<_>>()
     };
 
-    for (setting, sends) in [
-        (None, true),
-        (Some(json!(true)), true),
-        (Some(json!(false)), false),
+    for (setting, chat, sends) in [
+        (None, ENGLISH_CHAT, true),
+        (Some(json!(true)), ARABIC_CHAT, true),
+        (Some(json!(false)), GROUP_CHAT, false),
     ] {
-        unread(&h).await;
+        let chat = h.chat(chat);
+        unread(&h, &chat).await;
         set(&h, setting.clone()).await;
         let before = receipts(&h).len();
         h.inbox.mark_read(chat.clone()).await.expect("marks");
         assert_eq!(h.unread(&chat).await, (0, 0), "{setting:?}");
         let sent = receipts(&h).split_off(before);
         if sends {
-            let path = format!("/api/{SESSION}/chats/22222222222%40c.us/messages/read");
+            let id = chat.chat_id.to_string().replace('@', "%40");
+            let path = format!("/api/{SESSION}/chats/{id}/messages/read");
             assert_eq!(sent, [(path, Vec::new())], "{setting:?}");
         } else {
             assert_eq!(sent, [], "{setting:?}");
@@ -2221,7 +2238,8 @@ async fn mark_read_resets_and_sends_receipts_only_when_the_setting_is_on() {
         })
         .await
         .expect("stops");
-    unread(&h).await;
+    let chat = h.chat(GROUP_CHAT);
+    unread(&h, &chat).await;
     let before = receipts(&h).len();
     h.inbox.mark_read(chat.clone()).await.expect("marks");
     assert_eq!(h.unread(&chat).await, (0, 0));
@@ -2230,21 +2248,21 @@ async fn mark_read_resets_and_sends_receipts_only_when_the_setting_is_on() {
 
 /// R8 and the capability registry (plan §7): a NOWEB session without its
 /// store can't serve chats, `messages/read` among them (research receiving
-/// §5.1). Marking a chat read there resets its counts and sends nothing,
-/// with the setting on; with the store on, it sends the receipts.
+/// §5.1). Marking a chat read there resets its counts and sends `sendSeen`
+/// instead (spec M3-18, R5), with the setting on; with the store on, it
+/// sends `messages/read`.
 #[tokio::test]
-async fn mark_read_on_noweb_without_its_store_resets_and_sends_nothing() {
+async fn mark_read_on_noweb_without_its_store_sends_seen_instead() {
     let mut h = Harness::start(Seed::Builtin).await;
     h.first_sync().await;
-    let chat = h.chat(ENGLISH_CHAT);
-    let receipts = |h: &Harness| {
+    let posts = |h: &Harness, path: &str| {
         h.mock
             .requests()
             .into_iter()
-            .filter(|request| request.method == "POST" && request.path.ends_with("/messages/read"))
+            .filter(|request| request.method == "POST" && request.path.ends_with(path))
             .count()
     };
-    let noweb = async |h: &Harness, store: bool| {
+    let noweb = async |h: &Harness, chat: &ChatRef, store: bool| {
         let (key, id) = (h.session.clone(), chat.chat_id.clone());
         h.store
             .write(move |conn| {
@@ -2261,14 +2279,23 @@ async fn mark_read_on_noweb_without_its_store_resets_and_sends_nothing() {
             .expect("a NOWEB session with unread messages");
     };
 
-    noweb(&h, false).await;
-    let before = receipts(&h);
-    h.inbox.mark_read(chat.clone()).await.expect("marks");
-    assert_eq!(h.unread(&chat).await, (0, 0), "the counts reset");
-    assert_eq!(receipts(&h), before, "no store, no receipts");
+    let english = h.chat(ENGLISH_CHAT);
+    noweb(&h, &english, false).await;
+    h.inbox.mark_read(english.clone()).await.expect("marks");
+    assert_eq!(h.unread(&english).await, (0, 0), "the counts reset");
+    assert_eq!(posts(&h, "/messages/read"), 0, "no store, no messages/read");
+    assert_eq!(posts(&h, "/api/sendSeen"), 1, "sendSeen instead");
+    assert_eq!(
+        h.probe.asked().last(),
+        Some(&Asked::Seen {
+            chat: ENGLISH_CHAT.to_owned()
+        })
+    );
 
-    noweb(&h, true).await;
-    h.inbox.mark_read(chat.clone()).await.expect("marks");
-    assert_eq!(h.unread(&chat).await, (0, 0));
-    assert_eq!(receipts(&h), before + 1, "with its store it sends them");
+    let arabic = h.chat(ARABIC_CHAT);
+    noweb(&h, &arabic, true).await;
+    h.inbox.mark_read(arabic.clone()).await.expect("marks");
+    assert_eq!(h.unread(&arabic).await, (0, 0));
+    assert_eq!(posts(&h, "/messages/read"), 1, "with its store it reads");
+    assert_eq!(posts(&h, "/api/sendSeen"), 1);
 }

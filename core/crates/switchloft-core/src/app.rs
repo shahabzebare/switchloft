@@ -687,14 +687,31 @@ impl App {
     }
 
     /// Marks a chat read (spec M3-08, R8): its counts go to 0, and read
-    /// receipts go to WhatsApp when the user lets them and the session is
-    /// `WORKING`.
+    /// receipts go to WhatsApp when the user lets them, the session is
+    /// `WORKING` and the chat isn't a status or a channel, at most once in
+    /// 5 s per chat (spec M3-18, R3, R7). The app calls it while the chat
+    /// shows in a focused window (R2, R3). A read that fails is logged, and
+    /// the next call tries again (R6).
     ///
     /// # Errors
     ///
-    /// [`InboxError`]. The counts were reset unless the database failed.
+    /// [`InboxError`] when the database failed. The counts were reset
+    /// unless the reset failed.
     pub async fn mark_read(&self, chat: ChatRef) -> Result<(), InboxError> {
         self.inbox.mark_read(chat).await
+    }
+
+    /// The user's "Mark as read on phone" (spec M3-18, R4): read receipts go
+    /// to WhatsApp now, whatever the user's setting says, unless the session
+    /// isn't `WORKING` or the chat is a status or a channel (R7). Returns
+    /// whether they went.
+    ///
+    /// # Errors
+    ///
+    /// [`InboxError`]: `Remote` when WAHA failed, `Store` when the database
+    /// did.
+    pub async fn mark_read_on_phone(&self, chat: ChatRef) -> Result<bool, InboxError> {
+        self.inbox.mark_read_on_phone(chat).await
     }
 
     /// The message's media file, or its thumbnail or preview, on this
@@ -765,6 +782,12 @@ impl App {
     #[cfg(test)]
     pub(crate) fn presence(&self) -> &PresencePolicy {
         &self.presence
+    }
+
+    /// What WAHA hears when a chat is marked read.
+    #[cfg(test)]
+    pub(crate) fn receipts(&self) -> &crate::read_receipts::ReadReceipts {
+        self.inbox.receipts()
     }
 
     /// The sync engine.

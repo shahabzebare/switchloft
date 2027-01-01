@@ -33,12 +33,26 @@ Future<List<ChatRowDto>> chatRows({
   required List<ChatRef> chats,
 }) => RustLib.instance.api.crateApiInboxChatRows(q: q, chats: chats);
 
-/// Marks a chat read: its unread counts go to 0. When the
-/// `privacy.send_read_receipts` setting is on, as it is when it was never
-/// set, and the session is working, the server sends read receipts too.
+/// Marks a chat read: its unread counts go to 0. Call it while the chat
+/// shows in a focused window, when it has unread messages and again as new
+/// ones come (spec M3-18, R2, R3). When the `privacy.send_read_receipts`
+/// setting is on, as it is when it was never set, and the session is
+/// working, the server sends read receipts too, at most once in 5 s per
+/// chat. Receipts that fail are logged, and the next call tries again.
+///
+/// # Errors
+/// `InvalidInput` for a chat that isn't one, and `Store` when the database
+/// failed.
+Future<void> markRead({required ChatRef chat}) =>
+    RustLib.instance.api.crateApiInboxMarkRead(chat: chat);
+
+/// "Mark as read on phone" (spec M3-18, R4): the server sends read receipts
+/// for the chat now, whatever the `privacy.send_read_receipts` setting says.
+/// Returns `false` when none can go: the session isn't working, or the chat
+/// is a status or a channel.
 ///
 /// # Errors
 /// `InvalidInput` for a chat that isn't one, `Store`, or what the server
-/// answered to the receipts. The counts were reset unless it is `Store`.
-Future<void> markRead({required ChatRef chat}) =>
-    RustLib.instance.api.crateApiInboxMarkRead(chat: chat);
+/// answered.
+Future<bool> markReadOnPhone({required ChatRef chat}) =>
+    RustLib.instance.api.crateApiInboxMarkReadOnPhone(chat: chat);

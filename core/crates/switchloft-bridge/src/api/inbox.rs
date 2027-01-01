@@ -28,13 +28,28 @@ pub async fn chat_rows(q: InboxQuery, chats: Vec<ChatRef>) -> Result<Vec<ChatRow
     BRIDGE.core()?.chat_rows(q, chats).await
 }
 
-/// Marks a chat read: its unread counts go to 0. When the
-/// `privacy.send_read_receipts` setting is on, as it is when it was never
-/// set, and the session is working, the server sends read receipts too.
+/// Marks a chat read: its unread counts go to 0. Call it while the chat
+/// shows in a focused window, when it has unread messages and again as new
+/// ones come (spec M3-18, R2, R3). When the `privacy.send_read_receipts`
+/// setting is on, as it is when it was never set, and the session is
+/// working, the server sends read receipts too, at most once in 5 s per
+/// chat. Receipts that fail are logged, and the next call tries again.
+///
+/// # Errors
+/// `InvalidInput` for a chat that isn't one, and `Store` when the database
+/// failed.
+pub async fn mark_read(chat: ChatRef) -> Result<(), BridgeError> {
+    BRIDGE.core()?.mark_read(chat).await
+}
+
+/// "Mark as read on phone" (spec M3-18, R4): the server sends read receipts
+/// for the chat now, whatever the `privacy.send_read_receipts` setting says.
+/// Returns `false` when none can go: the session isn't working, or the chat
+/// is a status or a channel.
 ///
 /// # Errors
 /// `InvalidInput` for a chat that isn't one, `Store`, or what the server
-/// answered to the receipts. The counts were reset unless it is `Store`.
-pub async fn mark_read(chat: ChatRef) -> Result<(), BridgeError> {
-    BRIDGE.core()?.mark_read(chat).await
+/// answered.
+pub async fn mark_read_on_phone(chat: ChatRef) -> Result<bool, BridgeError> {
+    BRIDGE.core()?.mark_read_on_phone(chat).await
 }

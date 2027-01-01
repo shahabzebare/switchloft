@@ -266,6 +266,17 @@ impl Remote for Probe {
             Ok(())
         })
     }
+
+    /// Nor does it send seen (spec M3-18).
+    fn send_seen(&self, session: &SessionKey, chat: &ChatId) -> Call<()> {
+        let (client, name, chat) = (self.client.clone(), session.name.clone(), chat.clone());
+        Box::pin(async move {
+            client
+                .send_seen(&name, &chat, waha_api::SeenMessages::AllUnread, None)
+                .await?;
+            Ok(())
+        })
+    }
 }
 
 // ---- The harness -------------------------------------------------------------

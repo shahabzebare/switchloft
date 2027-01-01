@@ -283,12 +283,18 @@ pub enum Action {
     /// may lack media (research apps §0 item 6, §6.1), so their media is
     /// `Unavailable`.
     DownloadMedia,
+    /// Mark a chat's unread messages read, which sends read receipts:
+    /// `POST /api/{session}/chats/{chat}/messages/read` (spec M3-18, R5).
+    /// From 2025.4.2; NOWEB needs `config.noweb.store.enabled` (research
+    /// receiving §5.1, apps §8.3). Where it is `No`, the core sends `POST
+    /// /api/sendSeen` instead, which every engine has.
+    ReadMessages,
 }
 
 impl Action {
     /// Every action, in Plan §7 row order, then the session lifecycle, then
-    /// what came after (media downloads).
-    pub const ALL: [Action; 36] = [
+    /// what came after (media downloads, read receipts).
+    pub const ALL: [Action; 37] = [
         Action::ChatsApi,
         Action::Merge,
         Action::GapFillAllMessages,
@@ -325,6 +331,7 @@ impl Action {
         Action::DeleteSession,
         Action::LifecycleRoutes,
         Action::DownloadMedia,
+        Action::ReadMessages,
     ];
 
     /// The action's stable name, as stored with learned answers: for
@@ -367,6 +374,7 @@ impl Action {
             Action::DeleteSession => "delete_session",
             Action::LifecycleRoutes => "lifecycle_routes",
             Action::DownloadMedia => "download_media",
+            Action::ReadMessages => "read_messages",
         }
     }
 

@@ -26,7 +26,8 @@
 //! jump in the same chat cancels the older one.
 //!
 //! **Mark read** (R8) resets the chat's counts, and sends read receipts
-//! when the user's [`SEND_READ_RECEIPTS`] setting and the session allow it.
+//! when the user's [`SEND_READ_RECEIPTS`] setting and the session allow it,
+//! at most once in 5 s per chat (spec M3-18): see `read_receipts`.
 //!
 //! **Names** (R6, R7) are a chat's stored name, then the phone number, then
 //! the LID's number: see [`display_name`].
@@ -51,20 +52,20 @@ use switchloft_media::cache::{ContentHash, Variant};
 use switchloft_store::repo::chats::{self, Chat, HeadCursor, InboxFilter, StoredChat};
 use switchloft_store::repo::media as media_repo;
 use switchloft_store::repo::messages::{self, Message, StoredMessage};
-use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases, reactions, servers, sessions, settings};
+use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases, reactions, servers, sessions};
 use switchloft_store::{ReadConn, StoreError};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tracing::Instrument;
 use waha_types::{
-    Ack, ChatId, Engine, MessageId, ServerId, SessionKey, SessionStatus, WaMedia, WaMessage,
-    WaReplyTo,
+    Ack, ChatId, Engine, MessageId, ServerId, SessionKey, WaMedia, WaMessage, WaReplyTo,
 };
 
-use crate::caps::{Action, Capability, Caps, ServerFacts, SessionFacts};
+use crate::caps::{Caps, ServerFacts};
 use crate::events::{Changes, ChatRef};
 use crate::media::MediaLookup;
 use crate::normalize::without_device;
+use crate::read_receipts::{ReadError, ReadReceipts};
 use crate::sleep::{Clock, unix_ms};
 use crate::sync::SyncError;
 use crate::sync::engine::SyncEngine;
@@ -96,7 +97,7 @@ pub const JUMP_PAGE: u32 = 100;
 pub const MAX_MESSAGE_ROWS: usize = 200;
 
 /// The setting that says whether marking a chat read sends read receipts
-/// (R8): a JSON bool, `true` when it isn't set.
+/// (R8; spec M3-18, R1): a JSON bool, `true` when it isn't set.
 pub const SEND_READ_RECEIPTS: &str = "privacy.send_read_receipts";
 
 /// Which chats an inbox page lists, and from where (R2).
@@ -354,7 +355,8 @@ pub enum InboxError {
     /// Paging the history failed, or the session isn't stored.
     #[error(transparent)]
     Sync(#[from] SyncError),
-    /// The read receipts weren't sent (R8). The counts were reset.
+    /// The read receipts weren't sent: "Mark as read on phone" failed (spec
+    /// M3-18, R4).
     #[error(transparent)]
     Remote(#[from] RemoteError),
     /// More chats were asked for than [`Inbox::chat_rows`] reads at once
@@ -429,12 +431,6 @@ fn chat_kind(id: &ChatId) -> ChatKind {
     }
 }
 
-/// Whether marking a chat read sends receipts, by the stored setting (R8):
-/// yes when it isn't set. Anything but `true` keeps them back.
-fn sends_receipts(setting: Option<&Value>) -> bool {
-    setting.is_none_or(|value| *value == Value::Bool(true))
-}
-
 /// Whether a page has messages on both sides of the hole that a head
 /// refresh going on at `head` left under the newest pages (the note on #71
 /// from M3-06b): it would cross the hole without a sign. `from` is the time
@@ -465,10 +461,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct Inbox {
     changes: Changes,
     sync: SyncEngine,
-    caps: Arc<Caps>,
     /// What a message's media state is read from (spec M3-12).
     media: MediaLookup,
-    remote: Arc<dyn Remote>,
+    /// What WAHA hears when a chat is marked read (spec M3-18).
+    receipts: ReadReceipts,
     clock: Arc<dyn Clock>,
     /// The head refresh that runs for each chat.
     heads: Arc<Mutex<Heads>>,
@@ -589,9 +585,9 @@ impl Drop for Inbox {
 
 impl Inbox {
     /// Reads through `changes`, pages history through `sync`, asks `caps`
-    /// whether a session can mark a chat read and `remote` to do it, tells
-    /// by `clock` whether a chat is muted, and reads each message's media
-    /// state through `media`.
+    /// how a session marks a chat read and `remote` to do it, tells by
+    /// `clock` whether a chat is muted, and reads each message's media state
+    /// through `media`.
     pub(crate) fn new(
         changes: Changes,
         sync: SyncEngine,
@@ -600,12 +596,12 @@ impl Inbox {
         clock: Arc<dyn Clock>,
         media: MediaLookup,
     ) -> Self {
+        let receipts = ReadReceipts::new(changes.store.clone(), caps, remote);
         Self {
             changes,
             sync,
-            caps,
             media,
-            remote,
+            receipts,
             clock,
             heads: Arc::default(),
             jumps: Arc::default(),
@@ -855,39 +851,33 @@ impl Inbox {
         found
     }
 
-    /// Marks a chat read (R8): its counts go to 0, always. When the user's
-    /// setting allows it, the session is `WORKING` and its server can serve
-    /// chats, `POST /api/{session}/chats/{chat}/messages/read` goes to WAHA
-    /// with the server's own `messages` and `days`, which sends read
-    /// receipts.
+    /// Marks a chat read (R8): its counts go to 0, always. WAHA hears of it
+    /// when the user's setting allows it, the session is `WORKING` and the
+    /// chat isn't a status or a channel, at most once in 5 s per chat (spec
+    /// M3-18, R3, R7): see [`ReadReceipts::mark`]. A read that fails is
+    /// logged, not returned (R6).
     pub(crate) async fn mark_read(&self, chat: ChatRef) -> Result<(), InboxError> {
         unread::reset(&self.changes, chat.clone()).await?;
-        let session = chat.session.clone();
-        let read = self.changes.store.read(move |conn| {
-            let chat_id = aliases::canonical(conn, &chat.session, &chat.chat_id)?;
-            let wanted = sends_receipts(settings::get(conn, SEND_READ_RECEIPTS)?.as_ref());
-            let row = sessions::get(conn, &chat.session)?;
-            let server = servers::get(conn, chat.session.server)?;
-            let facts = match (wanted, row, server) {
-                (true, Some(row), Some(server)) if row.status == SessionStatus::Working => Some((
-                    ServerFacts::of(&server),
-                    SessionFacts::from_config_json(row.config_json.as_deref()),
-                )),
-                _ => None,
-            };
-            Ok((chat_id, facts))
-        });
-        let (chat_id, facts) = read.await?;
-        let Some((server, facts)) = facts else {
-            return Ok(());
-        };
-        // NOWEB needs its store for it (research receiving §5.1): the
-        // chats API's capability says so.
-        if let Capability::No(_) = self.caps.can(&server, Some(&facts), Action::ChatsApi) {
-            return Ok(());
-        }
-        self.remote.read_chat(&session, &chat_id).await?;
+        self.receipts.mark(chat).await?;
         Ok(())
+    }
+
+    /// Tells WAHA that the chat was read, whatever the user's setting says
+    /// (spec M3-18, R4): see [`ReadReceipts::mark_on_phone`]. Returns whether
+    /// a read went: none goes for a session that isn't `WORKING`, or a status
+    /// or a channel (R7).
+    pub(crate) async fn mark_read_on_phone(&self, chat: ChatRef) -> Result<bool, InboxError> {
+        match self.receipts.mark_on_phone(chat).await {
+            Ok(went) => Ok(went),
+            Err(ReadError::Store(error)) => Err(error.into()),
+            Err(ReadError::Remote(error)) => Err(error.into()),
+        }
+    }
+
+    /// What WAHA hears when a chat is marked read.
+    #[cfg(test)]
+    pub(crate) fn receipts(&self) -> &ReadReceipts {
+        &self.receipts
     }
 
     /// Makes the next older page wait for `pause` after its check for a

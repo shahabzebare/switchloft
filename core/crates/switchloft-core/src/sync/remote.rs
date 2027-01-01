@@ -1,7 +1,7 @@
 //! What sync asks WAHA (spec M3-06): the chat list, a chat's messages and
 //! every chat's messages, through the REST client of the session's server's
 //! socket (Plan §2: the UI never calls WAHA itself). The inbox marks a chat
-//! read the same way (spec M3-08, R8).
+//! read the same way (spec M3-08, R8; spec M3-18).
 //!
 //! Like ingest's fetches (spec M3-05, R9), a call holds the servers only
 //! while it looks up the client, never while it waits for the answer, and a
@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use waha_api::{ApiError, ChatSummary, MessagesQuery, WahaClient};
+use waha_api::{ApiError, ChatSummary, MessagesQuery, SeenMessages, WahaClient};
 use waha_types::{ChatId, ServerId, SessionKey, WaMessage};
 
 use crate::servers::WeakServers;
@@ -60,6 +60,11 @@ pub(crate) trait Remote: Send + Sync {
     /// `POST /api/{session}/chats/{chat}/messages/read`, with the server's
     /// own `messages` and `days` (spec M3-08, R8). It sends read receipts.
     fn read_chat(&self, session: &SessionKey, chat: &ChatId) -> Call<()>;
+
+    /// `POST /api/sendSeen` with the session and chat, and no message ids:
+    /// every unread message of the chat (spec M3-18, R5). It sends read
+    /// receipts where `read_chat` can't.
+    fn send_seen(&self, session: &SessionKey, chat: &ChatId) -> Call<()>;
 }
 
 /// [`Remote`] over the servers' sockets.
@@ -154,6 +159,18 @@ impl Remote for ServersRemote {
         Box::pin(async move {
             let (client, _turn) = connect.await?;
             client.read_chat(&name, &chat, None, None).await?;
+            Ok(())
+        })
+    }
+
+    fn send_seen(&self, session: &SessionKey, chat: &ChatId) -> Call<()> {
+        let connect = self.connect(session);
+        let (name, chat) = (session.name.clone(), chat.clone());
+        Box::pin(async move {
+            let (client, _turn) = connect.await?;
+            client
+                .send_seen(&name, &chat, SeenMessages::AllUnread, None)
+                .await?;
             Ok(())
         })
     }
