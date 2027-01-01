@@ -213,6 +213,9 @@ pub struct App {
     inbox: Inbox,
     media: Media,
     avatars: Avatars,
+    /// Ingest, for tests that move a paused clock past its window.
+    #[cfg(test)]
+    ingest: Ingest,
 }
 
 impl Drop for App {
@@ -335,6 +338,8 @@ impl App {
             Some(fetch),
             Arc::new(SystemClock),
         );
+        #[cfg(test)]
+        let ingest_for_tests = ingest.clone();
         // Subscribed before anything is fed to ingest, so no message is
         // missed (spec M3-12, R3).
         let media_lookup = MediaLookup::new(
@@ -388,6 +393,8 @@ impl App {
             inbox,
             media,
             avatars,
+            #[cfg(test)]
+            ingest: ingest_for_tests,
         };
         Ok((app, events))
     }
@@ -814,6 +821,12 @@ impl App {
     #[cfg(test)]
     pub(crate) fn presence(&self) -> &PresencePolicy {
         &self.presence
+    }
+
+    /// Ingest.
+    #[cfg(test)]
+    pub(crate) fn ingest(&self) -> &Ingest {
+        &self.ingest
     }
 
     /// What WAHA hears when a chat is marked read.

@@ -2,10 +2,17 @@
 //! core (spec M3-18, AC2 to AC5), and the turns of a chat's reads on their
 //! own (R3).
 //!
-//! The clock is tokio's, paused from the start: only `advance` moves it.
-//! Whenever a test waits, it keeps the runtime busy ([`spin`]), so the paused
-//! clock never jumps to the next timer by itself while a request is on its
-//! way, as in the presence policy's tests. Nothing sleeps.
+//! The clock is tokio's. It runs while the core starts, connects and makes
+//! its first sync, then [`Harness::new`] pauses it: from then on only
+//! `advance` moves it, by amounts that don't depend on the computer's
+//! speed. A message that comes moves it past ingest's batch window, once
+//! ingest has the message ([`Harness::ingested`]). Whenever a test waits, it
+//! keeps the runtime busy ([`spin`]), so the paused clock never jumps to
+//! the next timer by itself while a request is on its way, as in the
+//! presence policy's tests. Nothing sleeps.
+//!
+//! The clock is paused at no particular point of tokio's 1 ms timer tick, so
+//! a timer fires up to 1 ms after its deadline ([`TICK`]).
 
 use std::future::{Future, poll_fn};
 use std::path::PathBuf;
@@ -31,6 +38,7 @@ use crate::caps::Reason;
 use crate::events::UiEvent;
 use crate::inbox::InboxError;
 use crate::servers::{AddServer, ServerState};
+use crate::sync::ingest::WINDOW;
 
 /// Upper bound, in real time, for one wait, so a bug fails the test instead
 /// of hanging it.
@@ -89,37 +97,12 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     .await;
 }
 
-/// The most virtual time [`Harness::new`] may move the clock for the first
-/// sync.
-const FIRST_SYNC_BUDGET: Duration = Duration::from_secs(1);
+/// Tokio's timer tick: a timer fires on the first tick at or after its
+/// deadline, and the paused clock is at no particular point of a tick.
+const TICK: Duration = Duration::from_millis(1);
 
-/// The most virtual time [`Harness::message_comes`] may move the clock for
-/// one message.
-const MESSAGE_BUDGET: Duration = Duration::from_millis(250);
-
-/// [`spin`] until `done` holds, moving the paused clock 1 ms after every 32
-/// turns of the runtime while it doesn't: ingest gathers what comes for
-/// 16 ms before it stores it. How far the clock moves depends on how fast
-/// the computer is, so more than `budget` fails at once: the clock must
-/// never get near the socket's heartbeat (10 s and 20 s), the REST timeout
-/// (30 s) or the presence policy's minute.
-async fn step_until(what: &str, budget: Duration, mut done: impl AsyncFnMut() -> bool) {
-    let started = Instant::now();
-    spin(what, async {
-        while !done().await {
-            for _ in 0..32 {
-                tokio::task::yield_now().await;
-            }
-            let stepped = Instant::now() - started;
-            assert!(
-                stepped < budget,
-                "{what}: the clock moved {stepped:?}, more than {budget:?}"
-            );
-            tokio::time::advance(Duration::from_millis(1)).await;
-        }
-    })
-    .await;
-}
+/// The most batch windows one message may take in ingest.
+const MAX_WINDOWS: usize = 4;
 
 /// The UI's side of the events: read, so the channel never fills.
 /// Notes the id of each message the UI hears of, as the core sends them
@@ -212,22 +195,56 @@ impl Harness {
             heard,
             _dir: dir,
         };
-        // The first sync is over: its row is there, so messages from the
-        // socket count (spec M3-07b), and it stored the English chat.
+        // The first sync is over, on the running clock: its row is there,
+        // so messages from the socket count (spec M3-07b), and it stored the
+        // English chat.
         let english = harness.english();
         let key = harness.key(SESSION);
-        step_until("the first sync", FIRST_SYNC_BUDGET, async || {
-            let key = key.clone();
-            let synced = harness
-                .app
-                .store()
-                .read(move |conn| sync_state::get(conn, &key))
-                .await
-                .expect("reads");
-            synced.is_some() && harness.unread(&english).await.is_some()
+        spin("the first sync", async {
+            loop {
+                let key = key.clone();
+                let synced = harness
+                    .app
+                    .store()
+                    .read(move |conn| sync_state::get(conn, &key))
+                    .await
+                    .expect("reads");
+                if synced.is_some() && harness.unread(&english).await.is_some() {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
         })
         .await;
+        tokio::time::pause();
         harness
+    }
+
+    /// [`spin`] until `done` holds. Each time ingest took one more item from
+    /// its queue since `seen`, the paused clock moves past that item's batch
+    /// window: [`WINDOW`] and a [`TICK`]. Ingest starts the window as it
+    /// takes the item, before anything else runs on this runtime, so the
+    /// move always ends it. A message moves the clock by one window, at most
+    /// [`MAX_WINDOWS`], whatever the computer's speed.
+    async fn ingested(&self, what: &str, mut seen: usize, mut done: impl AsyncFnMut() -> bool) {
+        let ingest = self.app.ingest();
+        let mut windows = 0;
+        spin(what, async {
+            while !done().await {
+                let received = ingest.received();
+                if received > seen {
+                    seen = received;
+                    windows += 1;
+                    assert!(
+                        windows <= MAX_WINDOWS,
+                        "{what}: more than {MAX_WINDOWS} batch windows"
+                    );
+                    tokio::time::advance(WINDOW + TICK).await;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 
     fn key(&self, name: &str) -> SessionKey {
@@ -416,13 +433,13 @@ impl Harness {
     }
 
     /// A message from the other person in the English chat, as the socket
-    /// brings it, and once the core stored it ([`step_until`]).
+    /// brings it, and once the core stored it ([`Harness::ingested`]).
     async fn message_comes(&self, n: u32) {
         self.message_in(ENGLISH_CHAT, n).await;
     }
 
     /// A message from the other person in the chat `chat`, as the socket
-    /// brings it, and once the core stored it ([`step_until`]).
+    /// brings it, and once the core stored it ([`Harness::ingested`]).
     async fn message_in(&self, chat: &str, n: u32) {
         let ts = self.mock.now_ms() / 1000 + i64::from(n);
         self.message_at(chat, n, ts).await;
@@ -441,8 +458,10 @@ impl Harness {
     }
 
     /// A message in `chat` sent at `ts`, by the account when `from_me`,
-    /// else by the other side, once the core stored it ([`step_until`]).
+    /// else by the other side, once the core stored it
+    /// ([`Harness::ingested`]).
     async fn emit_message(&self, chat: &str, n: u32, ts: i64, from_me: bool) {
+        let seen = self.app.ingest().received();
         let bare = format!("3EB0READ{n:04}");
         let (from, to) = if from_me { (ME, chat) } else { (chat, ME) };
         let payload = json!({
@@ -459,7 +478,7 @@ impl Harness {
         // Stored, and told to the UI, as the app hears of it: the core's
         // own watchers heard of it before that.
         let id = id.canonical_string();
-        step_until("the message is stored", MESSAGE_BUDGET, async || {
+        self.ingested("the message is stored", seen, async || {
             lock(&self.heard).contains(&id) && {
                 let (key, id) = (key.clone(), MessageId::parse(&id).expect("an id"));
                 let stored = self
@@ -554,7 +573,7 @@ fn a_read_asked_while_the_last_one_covers_the_chat_is_covered() {
 /// the app marks it read as each comes. The count never goes up, and the
 /// mock gets two reads: the first at once, the other nine as one when the
 /// 5 s after the first end.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn ten_messages_in_four_seconds_into_a_shown_chat_make_two_reads() {
     let h = Harness::new().await;
     let english = h.english();
@@ -578,10 +597,10 @@ async fn ten_messages_in_four_seconds_into_a_shown_chat_make_two_reads() {
     let first = first.expect("the first mark");
     assert!(Instant::now() - start < Duration::from_secs(4), "over 4 s");
     let gap_end = first + GAP;
-    h.advance(gap_end - Instant::now() - Duration::from_millis(1))
-        .await;
+    h.advance(gap_end - Instant::now() - TICK).await;
     assert_eq!(reads(&h.mock).len(), 1, "not before the 5 s end");
-    h.advance(Duration::from_millis(1)).await;
+    // At the end, within tokio's timer tick.
+    h.advance(TICK * 2).await;
     let path = read_path(SESSION);
     assert_eq!(
         reads(&h.mock),
@@ -594,7 +613,7 @@ async fn ten_messages_in_four_seconds_into_a_shown_chat_make_two_reads() {
 
 /// R3: a read that waits for its turn goes only if the setting is still on
 /// when the turn comes.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_waiting_read_goes_only_if_the_setting_is_still_on() {
     let h = Harness::new().await;
     let english = h.english();
@@ -612,7 +631,7 @@ async fn a_waiting_read_goes_only_if_the_setting_is_still_on() {
 
 /// R3, R7: a read that waits for its turn goes only if the session is still
 /// WORKING when the turn comes.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_waiting_read_is_dropped_when_the_session_stops_meanwhile() {
     let h = Harness::new().await;
     let english = h.english();
@@ -665,17 +684,17 @@ async fn a_waiting_read_is_dropped_when(leave: Leave) {
     assert_eq!(h.unread(&english).await, Some(counted), "{leave:?}");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_waiting_read_is_dropped_when_another_chat_shows_meanwhile() {
     a_waiting_read_is_dropped_when(Leave::AnotherChat).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_waiting_read_is_dropped_when_the_window_is_hidden_meanwhile() {
     a_waiting_read_is_dropped_when(Leave::Hidden).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_waiting_read_is_dropped_when_the_window_is_blurred_meanwhile() {
     a_waiting_read_is_dropped_when(Leave::Blurred).await;
 }
@@ -721,24 +740,24 @@ async fn a_dropped_read_goes_once_the_chat_is_back_in_view(leave: Leave) {
     assert_eq!(reads(&h.mock).len(), 2, "{leave:?}: once");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_read_dropped_for_another_chat_goes_once_the_chat_shows_again() {
     a_dropped_read_goes_once_the_chat_is_back_in_view(Leave::AnotherChat).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_read_dropped_for_a_hidden_window_goes_once_it_shows_again() {
     a_dropped_read_goes_once_the_chat_is_back_in_view(Leave::Hidden).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_read_dropped_for_a_blurred_window_goes_once_it_has_the_focus_again() {
     a_dropped_read_goes_once_the_chat_is_back_in_view(Leave::Blurred).await;
 }
 
 /// R1, review 4 (L4): owed reads are forgotten when the user turns read
 /// receipts off; back in view, nothing goes, also once they are on again.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn turning_read_receipts_off_forgets_the_owed_reads() {
     let h = Harness::new().await;
     h.owe_english().await;
@@ -753,7 +772,7 @@ async fn turning_read_receipts_off_forgets_the_owed_reads() {
 
 /// Review 4 (L4): the owed reads of a session the UI hears was removed are
 /// forgotten; another session's stay.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_removed_sessions_owed_reads_are_forgotten() {
     let h = Harness::new().await;
     h.owe_english().await;
@@ -773,7 +792,7 @@ async fn a_removed_sessions_owed_reads_are_forgotten() {
 /// Review 4 (critical): the bridge tells the window's focus synchronously,
 /// on the Dart thread, outside the core's runtime. Told there, nothing
 /// panics, and the owed read goes: the core's own task watches the window.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_focus_told_off_the_runtime_sends_the_owed_read_without_a_panic() {
     let h = Harness::new().await;
     let off_the_runtime = |focused: bool| {
@@ -805,7 +824,7 @@ async fn a_focus_told_off_the_runtime_sends_the_owed_read_without_a_panic() {
 /// Review 4 (medium): coming back to a chat whose read is owed, after new
 /// messages came, the owed read and the app's mark make one read, not a
 /// second 5 s later: the app's mark finds nothing new since the owed read.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn coming_back_to_a_chat_with_new_messages_makes_one_read() {
     let h = Harness::new().await;
     h.owe_english().await;
@@ -822,7 +841,7 @@ async fn coming_back_to_a_chat_with_new_messages_makes_one_read() {
 /// Review 4 (L3): an owed read is kept under the chat's id as the store
 /// keeps it when the read is dropped, so an alias learned during the gap
 /// doesn't strand it.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn an_owed_read_survives_an_alias_learned_in_the_gap() {
     let h = Harness::new().await;
     // A LID the mock can't pair: the core files it under itself.
@@ -845,7 +864,7 @@ async fn an_owed_read_survives_an_alias_learned_in_the_gap() {
 /// its read that waited looks at the store, after it found it out of view
 /// and before it is owed. Nothing else changes the window after that, and
 /// the read still goes.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_chat_back_in_view_while_its_dropped_read_looked_gets_it() {
     let h = Harness::new().await;
     let english = h.english();
@@ -862,7 +881,7 @@ async fn a_chat_back_in_view_while_its_dropped_read_looked_gets_it() {
 
 /// Review 4 (L7): a read that woke before the app went, and looks at the
 /// store while it goes, sends nothing after it, and starts nothing.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn nothing_goes_after_the_app_is_gone() {
     let h = Harness::new().await;
     h.read_then_wait(&h.english()).await;
@@ -883,7 +902,7 @@ async fn nothing_goes_after_the_app_is_gone() {
 
 /// R3: a person's `@lid` chat and phone chat are one chat once the alias is
 /// known: they share one turn, and the read goes to the phone chat.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_persons_lid_and_phone_chats_share_one_turn() {
     let h = Harness::new().await;
     h.alias(LID_CHAT, ENGLISH_CHAT).await;
@@ -909,7 +928,7 @@ async fn a_persons_lid_and_phone_chats_share_one_turn() {
 
 /// AC3: with the setting off, marking the chat read clears its count and
 /// sends nothing; "Mark as read on phone" sends exactly one read.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn with_the_setting_off_the_count_clears_and_only_mark_on_phone_reads() {
     let h = Harness::new().await;
     let english = h.english();
@@ -933,7 +952,7 @@ async fn with_the_setting_off_the_count_clears_and_only_mark_on_phone_reads() {
 /// AC4: the mock answers `messages/read` with 501. The core sends `sendSeen`
 /// with the session and chat, the registry learns it, and the later reads,
 /// the app's and the user's, go straight to `sendSeen`.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn after_a_501_for_messages_read_the_reads_go_to_send_seen() {
     let h = Harness::new().await;
     let english = h.english();
@@ -963,7 +982,7 @@ async fn after_a_501_for_messages_read_the_reads_go_to_send_seen() {
 /// R5: on a server whose version isn't known, a 404 from `messages/read`
 /// falls back to `sendSeen` too, and once `sendSeen` answered, the registry
 /// learns it: the route is missing (research apps §8.2, item 3).
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn after_a_404_for_messages_read_the_reads_go_to_send_seen() {
     let h = Harness::with(MockConfig {
         version: "latest".to_owned(),
@@ -1015,12 +1034,12 @@ async fn a_404_teaches_nothing_with(engine: Engine, config: Option<&str>) {
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_404_teaches_nothing_where_only_the_engine_is_unknown() {
     a_404_teaches_nothing_with(Engine::Unknown, Some("{}")).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_404_teaches_nothing_for_a_noweb_session_whose_config_isnt_stored() {
     a_404_teaches_nothing_with(Engine::Noweb, None).await;
 }
@@ -1029,7 +1048,7 @@ async fn a_404_teaches_nothing_for_a_noweb_session_whose_config_isnt_stored() {
 /// have `messages/read` (2025.4.2 and later), a 404 is about the chat, not
 /// the route. That read falls back to `sendSeen`, and nothing is learned:
 /// the next read asks `messages/read` again.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn on_a_server_known_to_have_messages_read_a_404_teaches_nothing() {
     let h = Harness::new().await;
     assert_eq!(h.can_read_messages().await, Some(Capability::Yes));
@@ -1057,7 +1076,7 @@ async fn on_a_server_known_to_have_messages_read_a_404_teaches_nothing() {
 /// R5: a 404 from `messages/read` and from `sendSeen` too says nothing about
 /// the route: the session may be gone. Nothing is learned, and the next
 /// read asks `messages/read` again.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_404_from_both_calls_teaches_nothing() {
     let h = Harness::new().await;
     let english = h.english();
@@ -1084,7 +1103,7 @@ async fn a_404_from_both_calls_teaches_nothing() {
 
 /// AC5 (R7): no read goes for a session that isn't WORKING, for status
 /// updates or for a channel, neither the app's nor the user's.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn no_read_goes_for_a_stopped_session_a_status_or_a_channel() {
     let h = Harness::new().await;
     let stopped = h.chat(STOPPED_SESSION, ENGLISH_CHAT);
@@ -1105,7 +1124,7 @@ async fn no_read_goes_for_a_stopped_session_a_status_or_a_channel() {
 
 /// AC5 (R6): a read that fails leaves the count at 0, and isn't tried again
 /// by itself; the next mark tries again.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_failed_read_leaves_the_count_at_0_and_the_next_mark_tries_again() {
     let h = Harness::new().await;
     let english = h.english();
@@ -1132,7 +1151,7 @@ async fn a_failed_read_leaves_the_count_at_0_and_the_next_mark_tries_again() {
 }
 
 /// R4 and R6: "Mark as read on phone" returns what failed.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn mark_on_phone_returns_its_failure() {
     let h = Harness::new().await;
     h.mock
@@ -1155,7 +1174,7 @@ async fn mark_on_phone_returns_its_failure() {
 
 /// R6 (review 5, H1): a read that failed covered nothing: a mark in its gap,
 /// with no new message, waits for the gap's end and tries again.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_failed_read_is_tried_again_by_a_mark_in_its_gap() {
     let h = Harness::new().await;
     let english = h.english();
@@ -1180,7 +1199,7 @@ async fn a_failed_read_is_tried_again_by_a_mark_in_its_gap() {
 /// R3 (review 5, H1): a message stored after the read went is read, also
 /// when it sorts before the chat's last message (it was sent earlier, and
 /// came late), so the chat's last message doesn't change.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_message_sorting_before_the_last_still_gets_its_read() {
     let h = Harness::new().await;
     let english = h.english();
@@ -1199,7 +1218,7 @@ async fn a_message_sorting_before_the_last_still_gets_its_read() {
 /// Review 5 (L1): the chat flickers out of view while the look at its owed
 /// read checks the view, and is back in view before the watch looks again:
 /// the read still goes, with no other change of the window.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_chat_that_flickers_out_of_view_during_a_look_still_gets_its_read() {
     let h = Harness::new().await;
     h.owe_english().await;
@@ -1218,7 +1237,7 @@ async fn a_chat_that_flickers_out_of_view_during_a_look_still_gets_its_read() {
 
 /// Review 5 (L2): the read is owed under a LID chat, and the LID is filed
 /// under the phone chat after that: the read still goes once the chat shows.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn an_alias_learned_after_a_read_is_owed_does_not_strand_it() {
     let h = Harness::new().await;
     let lid = h.chat(SESSION, UNKNOWN_LID);
@@ -1239,7 +1258,7 @@ async fn an_alias_learned_after_a_read_is_owed_does_not_strand_it() {
 /// Review 5 (L3): the read that waited goes for the phone chat, once the
 /// LID it was asked for is filed under it: the turn is the phone chat's, so
 /// a mark of it in the gap waits.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_read_that_went_after_an_alias_was_learned_holds_the_phone_chats_turn() {
     let h = Harness::new().await;
     let lid = h.chat(SESSION, UNKNOWN_LID);
@@ -1265,7 +1284,7 @@ async fn a_read_that_went_after_an_alias_was_learned_holds_the_phone_chats_turn(
 
 /// Review 5 (L4): a session deleted on the server is removed at the next
 /// connect, and the running core forgets what it owed the session.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_session_deleted_on_the_server_forgets_its_owed_reads() {
     let h = Harness::new().await;
     h.owe_english().await;
@@ -1273,10 +1292,11 @@ async fn a_session_deleted_on_the_server_forgets_its_owed_reads() {
     let reconnected = spin("the reconnect", h.app.servers().connect_all()).await;
     reconnected.expect("reconnects");
     let receipts = h.app.receipts();
-    step_until("the session is removed", FIRST_SYNC_BUDGET, async || {
-        receipts.owed() == 0
-    })
-    .await;
+    // The new socket's connect and first calls take real time: the clock
+    // runs meanwhile, as while the harness started.
+    tokio::time::resume();
+    until("the session is removed", || receipts.owed() == 0).await;
+    tokio::time::pause();
 }
 
 // ---- Review 6 ---------------------------------------------------------------------
@@ -1310,7 +1330,7 @@ async fn lid_waits_then_phone_read(h: &Harness) -> Instant {
 /// R3 (review 6, M): the LID's read that waited goes for the phone chat,
 /// whose own read went at `t0 + 1 s` and covers it: it asks for the phone
 /// chat's turn, and nothing goes.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_lid_read_that_waited_is_covered_by_the_phone_chats_read() {
     let h = Harness::new().await;
     let t0 = lid_waits_then_phone_read(&h).await;
@@ -1325,7 +1345,7 @@ async fn a_lid_read_that_waited_is_covered_by_the_phone_chats_read() {
 /// R3 (review 6, M a): the phone chat's own read waits for its turn at
 /// `t0 + 6 s`. The LID's read that woke at `t0 + 5 s` joins it rather than
 /// going inside the phone chat's gap: one read goes, at `t0 + 6 s`.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_lid_read_that_waited_joins_the_phone_chats_waiting_read() {
     let h = Harness::new().await;
     let t0 = lid_waits_then_phone_read(&h).await;
@@ -1351,7 +1371,7 @@ async fn a_lid_read_that_waited_joins_the_phone_chats_waiting_read() {
 /// chat out of view, while the phone chat's own read waits for `t0 + 6 s`.
 /// Back in view at `t0 + 5.5 s`, the owed read joins the waiting one: one
 /// read goes, at `t0 + 6 s`, not one at once and another in its gap.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn an_owed_lid_read_joins_the_phone_chats_waiting_read() {
     let h = Harness::new().await;
     let t0 = lid_waits_then_phone_read(&h).await;
@@ -1378,7 +1398,7 @@ async fn an_owed_lid_read_joins_the_phone_chats_waiting_read() {
 /// R3 (review 6, L): the account's own message, sent from another device
 /// and stored in the gap, leaves the last read covering the chat: a mark
 /// then asks nothing.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn the_accounts_own_message_leaves_the_last_read_covering_the_chat() {
     let h = Harness::new().await;
     let english = h.english();
