@@ -18,8 +18,9 @@ pub async fn group_info(chat: ChatRef) -> Result<GroupInfoDto, BridgeError> {
 }
 
 /// One page of a group's members, from this computer (R6): those `query`
-/// matches, by name, pushname or the digits of their number, in any case;
-/// every one for an empty query. Admins come first, then by name. The first
+/// matches, by name or pushname in any case, or, for a query that looks
+/// like a number, by the digits of their number; every one for an empty
+/// query. Admins come first, then by name. The first
 /// page has no cursor; the next one passes `next` back with the same query.
 /// `limit` is 1 to 500. Read them again when the group's chat comes as
 /// `ChatChanged`, or `ContactAvatars` names one of them.

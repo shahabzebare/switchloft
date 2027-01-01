@@ -1438,14 +1438,7 @@ impl<'r, 'c> Names<'r, 'c> {
     /// the file is there (spec M3-17, R4). A read thread: the check may
     /// block.
     fn cached_file(&mut self, hash: Option<&str>) -> Result<Option<String>, StoreError> {
-        let Some(hash) = hash.and_then(ContentHash::parse) else {
-            return Ok(None);
-        };
-        if media_repo::get(self.conn, hash.as_str())?.is_none() {
-            return Ok(None);
-        }
-        let path = self.media.cache.path(&hash);
-        Ok(path.exists().then(|| path.to_string_lossy().into_owned()))
+        self.media.cached_file(self.conn, hash)
     }
 
     /// An inbox row (R6). `now` is in Unix seconds.

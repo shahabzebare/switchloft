@@ -470,7 +470,7 @@ impl Ingest {
         let ran = Arc::new(AtomicBool::new(false));
         let work = Work {
             session,
-            // Never read outside `What::Messages`.
+            // A write never reads it.
             origin: Origin::Initial,
             account: None,
             what: What::Write {

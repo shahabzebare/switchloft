@@ -596,7 +596,9 @@ class FakeCoreApi implements CoreApi {
     ));
     final all = members[chat] ?? const <ParticipantDto>[];
     final text = query.trim().toLowerCase();
-    final digits = text.replaceAll(RegExp(r'\D'), '');
+    // Only a query that looks like a number matches by number.
+    final numberLike = RegExp(r'^[\d+\s\-().]*$').hasMatch(text);
+    final digits = numberLike ? text.replaceAll(RegExp(r'\D'), '') : '';
     bool matches(ParticipantDto member) {
       if (text.isEmpty) return true;
       final named = [

@@ -77,12 +77,12 @@ use serde_json::Value;
 use switchloft_media::cache::{CacheError, ContentHash, MediaCache, Sealed, Variant};
 use switchloft_media::download::{self, Eager, MediaKind};
 use switchloft_media::{thumbs, url_rules};
-use switchloft_store::StoreError;
 use switchloft_store::repo::chats as chats_repo;
 use switchloft_store::repo::media::{self as media_repo, MediaRow};
 use switchloft_store::repo::servers as stored_servers;
 use switchloft_store::repo::sessions as stored_sessions;
 use switchloft_store::repo::{messages, reactions, settings};
+use switchloft_store::{ReadConn, StoreError};
 use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::task::{AbortHandle, JoinSet};
 use tracing::Instrument;
@@ -292,6 +292,28 @@ impl MediaLookup {
             failed: Arc::default(),
             dead: Arc::default(),
         }
+    }
+
+    /// Where the cache has the file with this hash: its row is stored and
+    /// the file is there (spec M3-17, R4), for an avatar of an inbox row or
+    /// of a group's member (spec M3-22). A read thread: the check may block.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`] of the row's read.
+    pub(crate) fn cached_file(
+        &self,
+        conn: &ReadConn<'_>,
+        hash: Option<&str>,
+    ) -> Result<Option<String>, StoreError> {
+        let Some(hash) = hash.and_then(ContentHash::parse) else {
+            return Ok(None);
+        };
+        if media_repo::get(conn, hash.as_str())?.is_none() {
+            return Ok(None);
+        }
+        let path = self.cache.path(&hash);
+        Ok(path.exists().then(|| path.to_string_lossy().into_owned()))
     }
 
     /// Whether a server with these facts can download media: anything but

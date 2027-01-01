@@ -362,7 +362,14 @@ async fn a_failed_refresh_says_why_only_without_a_cache() {
         .await
         .expect("reads");
     assert_eq!(view.unavailable, Some(GroupsUnavailable::NotSupported));
-    assert!(view.loading, "never fetched: it tries again");
+    assert!(!view.loading, "it waits before it asks again (review H1)");
+    harness.clock.move_by(GROUP_TTL);
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(view.loading, "never fetched: an hour later it tries again");
     assert_eq!(harness.refresh_ended().await, Ok(()));
     let view = harness
         .app
@@ -394,6 +401,128 @@ async fn a_failed_refresh_says_why_only_without_a_cache() {
     assert_eq!(view.unavailable, None, "the cache shows");
     assert_eq!(view.fields.subject.as_deref(), Some("Switchloft Team"));
     assert_eq!(view.member_count, 4);
+}
+
+/// Review H1: a failure that lasts doesn't loop. The UI reads again when a
+/// refresh ends, also a failed one; that read starts no refresh until the
+/// failure's wait is over: an hour when the server doesn't support it, a
+/// minute when it failed or couldn't be reached.
+#[tokio::test]
+async fn a_lasting_failure_waits_before_it_is_asked_again() {
+    let mut harness = Harness::start().await;
+    let info = "/api/{session}/groups/{group_id}";
+    // Both refreshes below get it, and nothing else.
+    harness
+        .mock
+        .fault(info, Fault::status(501).times(2))
+        .expect("faults");
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::NotSupported)
+    );
+    for _ in 0..3 {
+        let view = harness
+            .app
+            .group_info(harness.group())
+            .await
+            .expect("reads");
+        assert!(!view.loading);
+        assert_eq!(view.unavailable, Some(GroupsUnavailable::NotSupported));
+    }
+    assert_eq!(harness.asks(), (1, 0), "asked once");
+    harness.clock.move_by(GROUP_TTL - Duration::from_secs(1));
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(harness.asks(), (1, 0));
+    harness.clock.move_by(Duration::from_secs(1));
+    assert!(
+        harness
+            .app
+            .group_info(harness.group())
+            .await
+            .expect("reads")
+            .loading
+    );
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::NotSupported)
+    );
+    assert_eq!(harness.asks(), (2, 0));
+
+    harness
+        .mock
+        .fault(info, Fault::status(400).times(10))
+        .expect("faults");
+    harness.clock.move_by(GROUP_TTL);
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::Server { status: Some(400) })
+    );
+    harness.clock.move_by(FAILURE_WAIT - Duration::from_secs(1));
+    assert!(
+        !harness
+            .app
+            .group_info(harness.group())
+            .await
+            .expect("reads")
+            .loading
+    );
+    harness.clock.move_by(Duration::from_secs(1));
+    assert!(
+        harness
+            .app
+            .group_info(harness.group())
+            .await
+            .expect("reads")
+            .loading
+    );
+}
+
+/// Review L6: a row that only an event made, such as the account's leave,
+/// is no cache of the details: a failed refresh still says why.
+#[tokio::test]
+async fn a_row_only_an_event_made_still_says_why_nothing_shows() {
+    let mut harness = Harness::start().await;
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    harness
+        .app
+        .store()
+        .write(move |conn| stored::set_left(conn, &session, &id, Some(1)))
+        .await
+        .expect("leaves");
+    harness
+        .mock
+        .fault("/api/{session}/groups/{group_id}", Fault::status(404))
+        .expect("faults");
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::NotSupported)
+    );
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(view.unavailable, Some(GroupsUnavailable::NotSupported));
+    assert!(!view.is_member && !view.me_is_admin);
 }
 
 /// R9: a 404, as GOWS answers with its group storage off, isn't supported.
@@ -528,6 +657,52 @@ async fn the_account_known_only_by_its_lid_is_you() {
         .await
         .expect("reads");
     assert!(view.me_is_admin);
+
+    // Review L2: once it left, the account is no admin of the group.
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    harness
+        .app
+        .store()
+        .write(move |conn| stored::set_left(conn, &session, &id, Some(1)))
+        .await
+        .expect("leaves");
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(!view.is_member && !view.me_is_admin);
+}
+
+/// Review M2: a member stored by `@lid` alone shows the phone number the
+/// store knows for them, the id `ContactAvatars` names them by.
+#[tokio::test]
+async fn a_member_known_by_lid_alone_has_the_phone_the_store_knows() {
+    let mut harness = Harness::start().await;
+    harness.opened().await;
+    assert_eq!(harness.canonical(MEMBER_LID).await.to_string(), MEMBER);
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    let write = harness.app.store().write(move |conn| {
+        let only_lid = stored::Participant {
+            id: MEMBER_LID.to_owned(),
+            pn: None,
+            role: None,
+        };
+        // Dropped first: a member stored again keeps a known `pn`.
+        stored::replace_participants(conn, &session, &id, &[])?;
+        stored::replace_participants(conn, &session, &id, &[only_lid])
+    });
+    write.await.expect("writes");
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    let stored = harness
+        .app
+        .store()
+        .read(move |conn| stored::participants(conn, &session, &id))
+        .await
+        .expect("reads");
+    assert_eq!(stored[0].pn, None, "stored without its phone id");
+    let page = harness.members("", None, 50).await;
+    assert_eq!(page.items[0].pn.as_deref(), Some(MEMBER));
 }
 
 // ---- Pure rules (R6) ---------------------------------------------------------------
@@ -585,7 +760,9 @@ fn the_search_matches_names_and_digits() {
     for query in ["", "  ", "sara", "ALI", "s", "+1 555", "0001", "100"] {
         assert!(Filter::new(query).matches(&sara), "{query:?}");
     }
-    for query in ["bob", "999", "-"] {
+    for query in ["bob", "999", "-", "bob 1"] {
         assert!(!Filter::new(query).matches(&sara), "{query:?}");
     }
+    let bob = view("7@lid", Some("bob 1"), None, None);
+    assert!(Filter::new("bob 1").matches(&bob), "by name");
 }

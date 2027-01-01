@@ -39,11 +39,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use switchloft_media::cache::ContentHash;
 use switchloft_store::repo::groups::{
-    self as stored, Participant, ROLE_ADMIN, ROLE_SUPERADMIN, StoredParticipant,
+    self as stored, Participant, ROLE_ADMIN, ROLE_LEFT, ROLE_PARTICIPANT, ROLE_SUPERADMIN,
+    StoredParticipant,
 };
-use switchloft_store::repo::media as media_repo;
 use switchloft_store::repo::{aliases, chats, contacts, servers, sessions};
 use switchloft_store::{ReadConn, StoreError};
 use tokio::task::JoinSet;
@@ -66,6 +65,13 @@ pub use switchloft_store::repo::groups::GroupSettings;
 /// How long a group's fetched details stay as they are before the drawer
 /// fetches them again (R2). The spec proposes it.
 pub const GROUP_TTL: Duration = Duration::from_secs(60 * 60);
+
+/// How long a group waits after a refresh that failed, as the server or
+/// the network did, before it is asked again (review H1). After a
+/// [`GroupsUnavailable::NotSupported`] it waits [`GROUP_TTL`]. Without a
+/// wait, a lasting failure would loop: the UI reads the details again when
+/// a refresh ends, also a failed one.
+pub const FAILURE_WAIT: Duration = Duration::from_secs(60);
 
 /// The most members one [`Groups::participants`] page has.
 pub const MAX_PARTICIPANTS_PAGE: u32 = 500;
@@ -191,8 +197,9 @@ struct Inner {
 struct State {
     /// The groups whose refresh runs now.
     refreshing: HashSet<ChatRef>,
-    /// Why the last refresh of each group failed, until one succeeds.
-    failed: HashMap<ChatRef, GroupsUnavailable>,
+    /// Why the last refresh of each group failed, and when, in Unix
+    /// seconds, until one succeeds.
+    failed: HashMap<ChatRef, (GroupsUnavailable, i64)>,
 }
 
 /// A poisoned lock is recovered: every change is a few set writes.
@@ -242,8 +249,10 @@ impl Groups {
             let group = stored::get(conn, &session, &id)?;
             let members = stored::participants(conn, &session, &id)?;
             let me = Me::of(conn, &session)?;
+            let left = group.as_ref().is_some_and(|group| group.left_at.is_some());
             let mut me_is_admin = false;
-            for member in &members {
+            // Once it left, the account is no admin (review L2).
+            for member in members.iter().filter(|_| !left) {
                 let admin = matches!(role_of(member), MemberRole::SuperAdmin | MemberRole::Admin);
                 if admin && me.is(conn, &session, &member.id, member.pn.as_deref())? {
                     me_is_admin = true;
@@ -262,15 +271,22 @@ impl Groups {
             .is_none_or(|group| !is_fresh(group.fetched_at, now));
         let (loading, failed) = {
             let mut state = lock(&self.inner.state);
-            if stale && state.refreshing.insert(chat.clone()) {
+            let failed = state.failed.get(&chat).copied();
+            let waits = failed.is_some_and(|(reason, at)| waits_after(reason, at, now));
+            if stale && !waits && state.refreshing.insert(chat.clone()) {
                 self.start_refresh(chat.clone());
             }
             (
                 state.refreshing.contains(&chat),
-                state.failed.get(&chat).copied(),
+                failed.map(|(reason, _)| reason),
             )
         };
-        let cached = group.is_some();
+        // A row that only events made, such as the account's leave, holds
+        // no details (review L6).
+        let cached = member_count > 0
+            || group.as_ref().is_some_and(|group| {
+                group.fetched_at.is_some() || group.fields != GroupFields::default()
+            });
         let group = group.unwrap_or_default();
         Ok(GroupInfoView {
             fields: group.fields,
@@ -373,11 +389,12 @@ impl Inner {
             tracing::debug!(?reason, "a group's details weren't fetched");
         }
         {
+            let now = self.now();
             let mut state = lock(&self.state);
             state.refreshing.remove(&chat);
             match result {
                 Ok(()) => state.failed.remove(&chat),
-                Err(reason) => state.failed.insert(chat.clone(), reason),
+                Err(reason) => state.failed.insert(chat.clone(), (reason, now)),
             };
         }
         // After the state: a drawer that reads again sees the refresh end.
@@ -413,7 +430,7 @@ impl Inner {
             .read(move |conn| Ok(servers::get(conn, server)?.map(|row| row.engine)));
         let engine = read
             .await
-            .map_err(|_| GroupsUnavailable::Server { status: None })?
+            .map_err(|error| stored_failed(&error))?
             .unwrap_or(Engine::Unknown);
         let (name, id) = (&chat.session.name, &chat.chat_id);
         let raw = client.group(name, id).await.map_err(|e| unavailable(&e))?;
@@ -443,9 +460,7 @@ impl Inner {
             let events = normalize::learn_in(conn, &session, &pairs, AliasSource::Participants)?;
             Ok(((), events))
         });
-        write
-            .await
-            .map_err(|_| GroupsUnavailable::Server { status: None })
+        write.await.map_err(|error| stored_failed(&error))
     }
 }
 
@@ -453,8 +468,8 @@ impl Inner {
 pub(crate) fn participant(member: &GroupParticipant) -> Participant {
     let role = member.role.as_ref().map(|role| {
         match role {
-            WireRole::Left => "left",
-            WireRole::Participant => "participant",
+            WireRole::Left => ROLE_LEFT,
+            WireRole::Participant => ROLE_PARTICIPANT,
             WireRole::Admin => ROLE_ADMIN,
             WireRole::Superadmin => ROLE_SUPERADMIN,
             WireRole::Unknown(role) => role.as_str(),
@@ -474,6 +489,24 @@ pub(crate) fn pairs(members: &[GroupParticipant]) -> Vec<(ChatId, ChatId)> {
         .iter()
         .filter_map(|member| lid_pair(&member.id, member.pn.as_deref()?))
         .collect()
+}
+
+/// What a refresh whose store read or write failed says: the store's own
+/// error goes to the log (review L10).
+fn stored_failed(error: &StoreError) -> GroupsUnavailable {
+    tracing::debug!(%error, "a group's refresh wasn't stored");
+    GroupsUnavailable::Server { status: None }
+}
+
+/// Whether a group whose refresh failed for `reason` at `at` still waits at
+/// `now`, all in Unix seconds (review H1).
+fn waits_after(reason: GroupsUnavailable, at: i64, now: i64) -> bool {
+    let wait = match reason {
+        GroupsUnavailable::NotSupported => GROUP_TTL,
+        GroupsUnavailable::Network | GroupsUnavailable::Server { .. } => FAILURE_WAIT,
+    };
+    let wait = i64::try_from(wait.as_secs()).unwrap_or(i64::MAX);
+    (0..wait).contains(&now.saturating_sub(at))
 }
 
 /// Whether the member with this id and phone id is the session's own
@@ -587,6 +620,14 @@ fn member_view(
         (None, Some(pn)) => Some(pn),
         (None, None) => None,
     };
+    // The phone id the store knows for them, as `ContactAvatars` names them
+    // (review M2).
+    let pn = pn.or_else(|| {
+        filed
+            .as_ref()
+            .filter(|id| matches!(id, ChatId::Contact(_)))
+            .map(ToString::to_string)
+    });
     let (mut name, mut pushname, mut avatar, mut direct_chat) = (None, None, None, None);
     if let Some(filed) = &filed {
         if let Some(contact) = contacts::get(conn, session, filed)? {
@@ -616,26 +657,8 @@ fn member_view(
         role,
         is_me,
         direct_chat,
-        avatar_path: cached_file(conn, media, avatar.as_deref())?,
+        avatar_path: media.cached_file(conn, avatar.as_deref())?,
     })
-}
-
-/// Where the cache has the file with this hash: its row is stored and the
-/// file is there, as for an inbox row (spec M3-17, R4). A read thread: the
-/// check may block.
-fn cached_file(
-    conn: &ReadConn<'_>,
-    media: &MediaLookup,
-    hash: Option<&str>,
-) -> Result<Option<String>, StoreError> {
-    let Some(hash) = hash.and_then(ContentHash::parse) else {
-        return Ok(None);
-    };
-    if media_repo::get(conn, hash.as_str())?.is_none() {
-        return Ok(None);
-    }
-    let path = media.cache.path(&hash);
-    Ok(path.exists().then(|| path.to_string_lossy().into_owned()))
 }
 
 /// Where a member sorts within their role (R6): by the name the drawer
@@ -672,14 +695,24 @@ fn digits(id: &str) -> String {
 struct Filter {
     /// The query in lower case, trimmed. Empty matches everyone.
     text: String,
-    /// Its digits: it matches a phone number or id with them.
+    /// Its digits, when it looks like a number: it matches a phone number
+    /// or id with them.
     digits: String,
 }
 
 impl Filter {
     fn new(query: &str) -> Self {
         let text = query.trim().to_lowercase();
-        let digits = text.chars().filter(char::is_ascii_digit).collect();
+        // Only a query that looks like a number matches by number: "bob 1"
+        // is a name (review L3).
+        let number_like = text
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '+' | ' ' | '-' | '(' | ')' | '.'));
+        let digits = if number_like {
+            text.chars().filter(char::is_ascii_digit).collect()
+        } else {
+            String::new()
+        };
         Self { text, digits }
     }
 
