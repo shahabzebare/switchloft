@@ -171,6 +171,14 @@ List<String> _rows(WidgetTester tester) {
   return [for (final (key, _) in found) key];
 }
 
+/// The key of [chat]'s heading in the results.
+String _chatKey(ChatRef chat) =>
+    'chat:${chat.serverId}/${chat.session}/${chat.chatId}';
+
+/// The key of the hit on message [index] of [chat].
+String _hitKey(ChatRef chat, int index) =>
+    'hit:${chat.serverId}/${chat.session}/${_history[chat]![index].msgId}';
+
 InboxState _inbox(WidgetTester tester) =>
     tester.container().read(inboxControllerProvider);
 
@@ -261,18 +269,50 @@ void main() {
       await _pump(tester, _core());
       await _open(tester);
       await _search(tester, 'lunch');
-      String hit(ChatRef chat, int index) =>
-          'hit:${_history[chat]![index].msgId}';
       expect(_rows(tester), [
-        'chat:${_layla.chatId}',
-        hit(_layla, 50),
-        hit(_layla, 30),
-        'chat:${_team.chatId}',
-        hit(_team, 45),
-        hit(_team, 10),
+        _chatKey(_layla),
+        _hitKey(_layla, 50),
+        _hitKey(_layla, 30),
+        _chatKey(_team),
+        _hitKey(_team, 45),
+        _hitKey(_team, 10),
       ]);
       expect(find.text('Layla'), findsWidgets);
       expect(find.text('Team'), findsOneWidget);
+    });
+
+    testWidgets('the same group in two sessions is two groups, each hit '
+        'once', (tester) async {
+      const twin = ChatRef(
+        serverId: 'server-1',
+        session: 'default',
+        chatId: '120363000000000001@g.us',
+      );
+      final teamHit = _hit(_team, 45);
+      final twinHit = SearchHitDto(
+        msg: MsgRef(
+          serverId: twin.serverId,
+          session: twin.session,
+          msgId: teamHit.msg.msgId,
+        ),
+        chat: twin,
+        chatName: 'Team',
+        sessionName: twin.session,
+        sessionColor: 0,
+        senderName: 'Omar',
+        ts: teamHit.ts - 60,
+        snippet: teamHit.snippet,
+      );
+      await _pump(tester, _core(hits: [teamHit, twinHit]));
+      await _open(tester);
+      await _search(tester, 'lunch');
+      expect(tester.takeException(), isNull);
+      expect(_rows(tester), [
+        _chatKey(_team),
+        _hitKey(_team, 45),
+        _chatKey(twin),
+        'hit:${twin.serverId}/${twin.session}/${teamHit.msg.msgId}',
+      ]);
     });
 
     testWidgets('a hit shows its sender, its time and its snippet, with the '
@@ -285,7 +325,7 @@ void main() {
       );
       await _open(tester);
       await _search(tester, 'lunch');
-      final row = find.byKey(ValueKey('hit:${_history[_team]![45].msgId}'));
+      final row = find.byKey(ValueKey(_hitKey(_team, 45)));
       expect(
         find.descendant(of: row, matching: find.text('Omar')),
         findsOneWidget,
@@ -401,7 +441,7 @@ void main() {
       await _open(tester);
       await _search(tester, 'lunch');
       final target = _history[_team]![45];
-      await tester.tap(find.byKey(ValueKey('hit:${target.msgId}')));
+      await tester.tap(find.byKey(ValueKey(_hitKey(_team, 45))));
       await tester.pumpAndSettle();
       expect(_inbox(tester).open, _team);
       expect(core.messagesAroundCalls.map((call) => call.msg.msgId), [
@@ -414,7 +454,7 @@ void main() {
       expect(_panel, findsOneWidget, reason: 'the hits stay');
 
       final other = _history[_team]![10];
-      await tester.tap(find.byKey(ValueKey('hit:${other.msgId}')));
+      await tester.tap(find.byKey(ValueKey(_hitKey(_team, 10))));
       await tester.pumpAndSettle();
       expect(core.messagesAroundCalls.last.msg.msgId, other.msgId);
       expect(

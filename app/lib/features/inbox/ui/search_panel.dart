@@ -568,12 +568,18 @@ class _Results extends ConsumerWidget {
             });
           }
           return switch (rows[index]) {
+            // With the session: the same group can be in two sessions.
             _Heading(:final hit) => _ChatHeading(
-              key: ValueKey('chat:${hit.chat.chatId}'),
+              key: ValueKey(
+                'chat:${hit.chat.serverId}/${hit.chat.session}/'
+                '${hit.chat.chatId}',
+              ),
               hit: hit,
             ),
             _Hit(:final hit) => _HitRow(
-              key: ValueKey('hit:${hit.msg.msgId}'),
+              key: ValueKey(
+                'hit:${hit.msg.serverId}/${hit.msg.session}/${hit.msg.msgId}',
+              ),
               hit: hit,
             ),
           };
