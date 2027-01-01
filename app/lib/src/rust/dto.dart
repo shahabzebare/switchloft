@@ -1721,14 +1721,20 @@ class ReactionDto {
   /// Whether the account is one of them.
   final bool mine;
 
+  /// The others who reacted with it, oldest first: never the account,
+  /// which is [`Self::mine`].
+  final List<PersonDto> people;
+
   const ReactionDto({
     required this.emoji,
     required this.count,
     required this.mine,
+    required this.people,
   });
 
   @override
-  int get hashCode => emoji.hashCode ^ count.hashCode ^ mine.hashCode;
+  int get hashCode =>
+      emoji.hashCode ^ count.hashCode ^ mine.hashCode ^ people.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1737,7 +1743,8 @@ class ReactionDto {
           runtimeType == other.runtimeType &&
           emoji == other.emoji &&
           count == other.count &&
-          mine == other.mine;
+          mine == other.mine &&
+          people == other.people;
 }
 
 /// A server.

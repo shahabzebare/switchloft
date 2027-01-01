@@ -2121,12 +2121,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ReactionDto dco_decode_reaction_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return ReactionDto(
       emoji: dco_decode_String(arr[0]),
       count: dco_decode_u_32(arr[1]),
       mine: dco_decode_bool(arr[2]),
+      people: dco_decode_list_person_dto(arr[3]),
     );
   }
 
@@ -3968,7 +3969,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_emoji = sse_decode_String(deserializer);
     var var_count = sse_decode_u_32(deserializer);
     var var_mine = sse_decode_bool(deserializer);
-    return ReactionDto(emoji: var_emoji, count: var_count, mine: var_mine);
+    var var_people = sse_decode_list_person_dto(deserializer);
+    return ReactionDto(
+      emoji: var_emoji,
+      count: var_count,
+      mine: var_mine,
+      people: var_people,
+    );
   }
 
   @protected
@@ -5759,6 +5766,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.emoji, serializer);
     sse_encode_u_32(self.count, serializer);
     sse_encode_bool(self.mine, serializer);
+    sse_encode_list_person_dto(self.people, serializer);
   }
 
   @protected

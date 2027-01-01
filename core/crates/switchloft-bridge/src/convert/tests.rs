@@ -858,6 +858,10 @@ fn message_view() -> MessageView {
             emoji: "👍".to_owned(),
             count: 2,
             mine: true,
+            people: vec![Person {
+                id: "15550003333@c.us".parse().expect("an id"),
+                display_name: "Layla".to_owned(),
+            }],
         }],
         media: Some(MediaInfo {
             mime: Some("image/jpeg".to_owned()),
@@ -973,6 +977,7 @@ fn a_message_keeps_every_field() {
                 emoji: "👍".to_owned(),
                 count: 2,
                 mine: true,
+                people: vec![person("15550003333@c.us", "Layla")],
             }],
             media: Some(MediaDto {
                 mime: Some("image/jpeg".to_owned()),

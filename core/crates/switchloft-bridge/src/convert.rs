@@ -417,8 +417,18 @@ fn quoted(quoted: Quoted) -> QuotedDto {
 }
 
 fn reaction(reaction: ReactionCount) -> ReactionDto {
-    let ReactionCount { emoji, count, mine } = reaction;
-    ReactionDto { emoji, count, mine }
+    let ReactionCount {
+        emoji,
+        count,
+        mine,
+        people,
+    } = reaction;
+    ReactionDto {
+        emoji,
+        count,
+        mine,
+        people: people.into_iter().map(person).collect(),
+    }
 }
 
 fn media(media: MediaInfo) -> MediaDto {

@@ -299,6 +299,11 @@ pub struct ReactionCount {
     pub count: u32,
     /// Whether the account is one of them.
     pub mine: bool,
+    /// The others who reacted with it, oldest first, with the names the
+    /// thread shows (spec M3-11, R7). Never the account: that is [`mine`].
+    ///
+    /// [`mine`]: Self::mine
+    pub people: Vec<Person>,
 }
 
 /// A message's media (R7). Only local files: never a URL.
@@ -1686,7 +1691,7 @@ impl<'r, 'c> Names<'r, 'c> {
     }
 
     /// The message's reactions, one count per emoji in the order they first
-    /// came, with the account's own marked.
+    /// came, with the account's own marked and the others named.
     fn reactions(
         &mut self,
         session: &SessionKey,
@@ -1702,20 +1707,31 @@ impl<'r, 'c> Names<'r, 'c> {
             .unwrap_or_default();
         let mut counts: Vec<ReactionCount> = Vec::new();
         for reaction in list {
-            let mine = own.contains(&reaction.sender_id);
-            match counts
-                .iter_mut()
-                .find(|count| count.emoji == reaction.emoji)
+            // By the id the store keeps the person under, so the account's
+            // reaction under an alias is its own too.
+            let person = self.person(session, &reaction.sender_id)?;
+            let mine = own.contains(&person.id);
+            let index = match counts
+                .iter()
+                .position(|count| count.emoji == reaction.emoji)
             {
-                Some(count) => {
-                    count.count = count.count.saturating_add(1);
-                    count.mine |= mine;
+                Some(index) => index,
+                None => {
+                    counts.push(ReactionCount {
+                        emoji: reaction.emoji,
+                        count: 0,
+                        mine: false,
+                        people: Vec::new(),
+                    });
+                    counts.len() - 1
                 }
-                None => counts.push(ReactionCount {
-                    emoji: reaction.emoji,
-                    count: 1,
-                    mine,
-                }),
+            };
+            let count = &mut counts[index];
+            count.count = count.count.saturating_add(1);
+            if mine {
+                count.mine = true;
+            } else {
+                count.people.push(person);
             }
         }
         Ok(counts)

@@ -1992,12 +1992,17 @@ async fn a_message_has_its_sender_quote_reactions_and_media() {
             ReactionCount {
                 emoji: "👍".to_owned(),
                 count: 2,
-                mine: true
+                mine: true,
+                people: vec![them.clone()],
             },
             ReactionCount {
                 emoji: "😂".to_owned(),
                 count: 1,
-                mine: false
+                mine: false,
+                people: vec![Person {
+                    id: ChatId::parse("15550002222@c.us").expect("an id"),
+                    display_name: "+15550002222".to_owned(),
+                }],
             },
         ]
     );
@@ -2049,6 +2054,71 @@ async fn a_message_has_its_sender_quote_reactions_and_media() {
     let failed = video.media.as_ref().expect("media");
     assert_eq!(failed.state, MediaState::Failed);
     assert_eq!(failed.filename.as_deref(), Some("tour.mp4"));
+}
+
+/// Spec M3-11, R7: each emoji names the others who reacted with it, oldest
+/// first, by the names the thread shows. The account is never among them:
+/// it is `mine`, also when its reaction is filed under an id that the
+/// aliases give to the account.
+#[tokio::test]
+async fn a_reaction_names_the_others_who_reacted() {
+    let h = Harness::start(Seed::Builtin).await;
+    let at = START_S - 1_000;
+    h.store_history(&[text(CHAT, "FIRST", at)]).await;
+    let pk = h.stored(&format!("false_{CHAT}_FIRST")).await.pk;
+    let session = h.session.clone();
+    let id = |id: &str| ChatId::parse(id).expect("an id");
+    h.store
+        .write(move |conn| {
+            aliases::upsert(conn, &session, &id("99990000@lid"), &id(ME))?;
+            let all = [
+                ("15550002222@c.us", "👍", 7),
+                (CHAT, "👍", 5),
+                ("99990000@lid", "👍", 6),
+                ("15550003333@c.us", "😂", 8),
+            ];
+            for (sender, emoji, after) in all {
+                let reaction = Reaction {
+                    sender_id: id(sender),
+                    emoji: emoji.to_owned(),
+                    ts: Some(at + after),
+                };
+                reactions::set(conn, pk, &reaction)?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("reacts");
+
+    let page = h
+        .inbox
+        .messages(h.chat(CHAT), None, Direction::Older, 10)
+        .await
+        .expect("a page");
+    let person = |who: &str, name: &str| Person {
+        id: id(who),
+        display_name: name.to_owned(),
+    };
+    assert_eq!(
+        page.items[0].reactions,
+        [
+            ReactionCount {
+                emoji: "👍".to_owned(),
+                count: 3,
+                mine: true,
+                people: vec![
+                    person(CHAT, "+55555550001"),
+                    person("15550002222@c.us", "+15550002222"),
+                ],
+            },
+            ReactionCount {
+                emoji: "😂".to_owned(),
+                count: 1,
+                mine: false,
+                people: vec![person("15550003333@c.us", "+15550003333")],
+            },
+        ]
+    );
 }
 
 // ---- Rows of changed messages (spec M3-10, R10) ------------------------------

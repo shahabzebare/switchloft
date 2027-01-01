@@ -1107,6 +1107,9 @@ pub struct ReactionDto {
     pub count: u32,
     /// Whether the account is one of them.
     pub mine: bool,
+    /// The others who reacted with it, oldest first: never the account,
+    /// which is [`Self::mine`].
+    pub people: Vec<PersonDto>,
 }
 
 /// A message's media. Files are on this computer: never a URL.
