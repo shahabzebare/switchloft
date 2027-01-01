@@ -722,11 +722,13 @@ async fn connect_timeout_applies_before_the_request_timeout() {
         .expect("the client's own timeout fires first")
         .expect_err("times out");
     let elapsed = start.elapsed();
+    // A connect that timed out sent nothing: it is a failed connect, not a
+    // request that may have gone (spec M4-01, review 4, L-C).
     assert!(
         matches!(
             err,
             ApiError::Network {
-                kind: NetworkKind::Timeout,
+                kind: NetworkKind::Connect,
                 trace_id: None,
             }
         ),

@@ -308,7 +308,8 @@ impl fmt::Debug for MessageLength<'_> {
 /// What part of the network round trip failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NetworkKind {
-    /// The TCP connection failed (refused, unreachable, reset).
+    /// The TCP connection failed (refused, unreachable, reset, or the
+    /// connect timeout ran out): nothing was sent.
     Connect,
     /// The host name didn't resolve.
     Dns,
@@ -316,7 +317,8 @@ pub enum NetworkKind {
     /// nothing was sent. A TLS error on an open connection is
     /// [`NetworkKind::Other`].
     Tls,
-    /// The connect or request timeout ran out.
+    /// The request timeout ran out once the connection was open: the
+    /// request may have gone.
     Timeout,
     /// Anything else, such as a connection closed while reading the body.
     Other,
@@ -478,12 +480,16 @@ pub(crate) fn trace_id_without_key(traceparent: &str, key: Option<&str>) -> Opti
 
 /// Picks the [`NetworkKind`]: timeout, then DNS, then TLS, then connect.
 ///
-/// TLS only when the connect step failed: a rustls error can also come on
-/// a connection that was open, such as a reused one while the response is
-/// read, and then the request may have gone (spec M4-01, review 3, H-1).
+/// A connect that timed out sent nothing: it is [`NetworkKind::Connect`],
+/// not a timeout of a request that may have gone (spec M4-01, review 4,
+/// L-C). TLS only when the connect step failed: a rustls error can also
+/// come on a connection that was open, such as a reused one while the
+/// response is read, and then the request may have gone (review 3, H-1).
 /// That is [`NetworkKind::Other`].
 pub(crate) fn classify(timeout: bool, dns: bool, tls: bool, connect: bool) -> NetworkKind {
-    if timeout {
+    if timeout && connect {
+        NetworkKind::Connect
+    } else if timeout {
         NetworkKind::Timeout
     } else if dns {
         NetworkKind::Dns
@@ -809,7 +815,11 @@ mod tests {
             for dns in [false, true] {
                 for tls in [false, true] {
                     for connect in [false, true] {
-                        let expected = if timeout {
+                        // A connect that timed out sent nothing: `Connect`
+                        // (review 4, L-C).
+                        let expected = if timeout && connect {
+                            Connect
+                        } else if timeout {
                             Timeout
                         } else if dns {
                             Dns
