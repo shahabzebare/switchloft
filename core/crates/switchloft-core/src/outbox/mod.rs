@@ -502,7 +502,8 @@ impl Shared {
     /// ends: not when it was woken since (review 3, L-1), which may be a send
     /// of the session, back meanwhile. Under the lock that every wake-up
     /// takes, so none is lost. A worker started since stays, and this one
-    /// ends.
+    /// ends. One that ends takes with it what [`Outbox::recover`] left for
+    /// its session.
     fn forget_worker(&self, session: &SessionKey, task: tokio::task::Id, seen: u64) -> bool {
         let mut workers = lock(&self.workers);
         let Some(handle) = workers
@@ -515,6 +516,9 @@ impl Shared {
             return false;
         }
         workers.remove(session);
+        // Its sends went with its server or were done: none the last run
+        // left is still on its way.
+        lock(&self.recovered).remove(session);
         true
     }
 

@@ -2611,3 +2611,30 @@ async fn cancelling_the_last_send_of_a_session_that_went_ends_its_worker() {
     h.settled().await;
     assert!(!h.outbox.has_worker(&h.session), "nothing left");
 }
+
+/// M-2: a worker that ends forgets the sends the last run left on their way
+/// for its session, which went with its server.
+#[tokio::test]
+async fn a_worker_that_ends_forgets_the_sends_the_last_run_left() {
+    let h = Harness::new().await;
+    h.fake.connected.store(false, Ordering::SeqCst);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    interrupt(&h, temp, Some("3EB0SENDING")).await;
+    let h = h.restart();
+    h.fake.connected.store(false, Ordering::SeqCst);
+    within("the recovery", h.outbox.recover())
+        .await
+        .expect("recovers");
+    h.settled().await;
+    assert!(lock(&h.outbox.shared.recovered).contains_key(&h.session));
+    let server = h.session.server;
+    h.store
+        .write(move |conn| servers::delete(conn, server))
+        .await
+        .expect("the server went");
+    h.set_status_event(SessionStatus::Working);
+    h.settled().await;
+    assert!(!h.outbox.has_worker(&h.session));
+    assert!(lock(&h.outbox.shared.recovered).is_empty(), "forgotten");
+}
