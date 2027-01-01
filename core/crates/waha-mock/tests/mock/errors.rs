@@ -111,3 +111,67 @@ async fn an_invalid_error_rule_is_rejected() {
     }
     assert_eq!(get(&mock, "/api/sessions").await.0, 200, "nothing injected");
 }
+
+/// Spec M5-05, AC3: an injected error can carry a `traceparent` header, as
+/// WAHA's answers do since 2026.8.2, with or without its own body.
+#[tokio::test]
+async fn an_injected_error_can_carry_a_traceparent() {
+    const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    let mock = start().await;
+    let path = format!("/api/{SESSION}/chats/overview");
+    mock.fault(
+        "/api/{session}/chats/overview",
+        Fault::status(500).traceparent(TRACEPARENT),
+    )
+    .expect("valid");
+    let body = json!({ "message": "boom" });
+    mock.fault(
+        "/api/{session}/chats/overview",
+        Fault::status(502).traceparent(TRACEPARENT).body(body),
+    )
+    .expect("valid");
+    for status in [500, 502] {
+        let response = crate::common::client()
+            .get(format!("{}{path}", mock.base_url()))
+            .header("X-Api-Key", KEY)
+            .send()
+            .await
+            .expect("the request completes");
+        assert_eq!(response.status().as_u16(), status);
+        let header = response.headers().get("traceparent");
+        assert_eq!(
+            header.and_then(|value| value.to_str().ok()),
+            Some(TRACEPARENT),
+            "{status}"
+        );
+    }
+    // Without one, an answer has none.
+    mock.fault("/api/{session}/chats/overview", Fault::status(500))
+        .expect("valid");
+    let response = crate::common::client()
+        .get(format!("{}{path}", mock.base_url()))
+        .header("X-Api-Key", KEY)
+        .send()
+        .await
+        .expect("the request completes");
+    assert_eq!(response.status().as_u16(), 500);
+    assert!(response.headers().get("traceparent").is_none());
+}
+
+/// Only an injected status has an answer to carry a `traceparent`, and the
+/// value must be one a header can hold.
+#[tokio::test]
+async fn a_traceparent_needs_a_status_and_a_header_value() {
+    let mock = start().await;
+    let route = "/api/{session}/chats/overview";
+    let delay = Fault::delay(std::time::Duration::from_millis(1)).traceparent("00-a-b-01");
+    let broken = Fault::status(500).traceparent("line\nbreak");
+    for fault in [delay, broken] {
+        assert!(
+            matches!(mock.fault(route, fault), Err(MockError::InvalidFault(_))),
+            "refused"
+        );
+    }
+    mock.fault(route, Fault::status(500).traceparent("00-a-b-01"))
+        .expect("valid");
+}

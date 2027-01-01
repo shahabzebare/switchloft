@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Request, State as Shared};
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
@@ -24,6 +24,9 @@ use tokio::sync::{Barrier, watch};
 
 use crate::MockError;
 use crate::state::State;
+
+/// The W3C trace context header WAHA answers with.
+const TRACEPARENT: &str = "traceparent";
 
 /// What to do to the next calls on a route. Build one with
 /// [`Fault::status`], [`Fault::delay`] or [`Fault::barrier`], then pass it
@@ -34,6 +37,7 @@ pub struct Fault {
     times: u32,
     method: Option<String>,
     body: Option<Value>,
+    traceparent: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +54,7 @@ impl Fault {
             times,
             method: None,
             body: None,
+            traceparent: None,
         }
     }
 
@@ -104,6 +109,15 @@ impl Fault {
         self
     }
 
+    /// Answers with this `traceparent` header too, as WAHA does since
+    /// 2026.8.2 (spec M5-05, AC3). Only a [`Fault::status`] has an answer
+    /// to carry it.
+    #[must_use]
+    pub fn traceparent(mut self, value: &str) -> Self {
+        self.traceparent = Some(value.to_owned());
+        self
+    }
+
     /// Checks the fault's own values; the route is checked separately.
     fn validate(&self) -> Result<(), String> {
         if self.times == 0 {
@@ -111,6 +125,14 @@ impl Fault {
         }
         if self.body.is_some() && !matches!(self.kind, FaultKind::Status(_)) {
             return Err("only a status has a body".to_owned());
+        }
+        if let Some(value) = &self.traceparent {
+            if !matches!(self.kind, FaultKind::Status(_)) {
+                return Err("only a status has a traceparent".to_owned());
+            }
+            if HeaderValue::from_str(value).is_err() {
+                return Err(format!("{value:?} can't be a header value"));
+            }
         }
         match self.kind {
             FaultKind::Status(code) if !(400..=599).contains(&code) => {
@@ -231,8 +253,9 @@ fn check_name(name: &str) -> Result<(), String> {
 /// What a matching call gets.
 #[derive(Clone)]
 pub(crate) enum Action {
-    /// This status, with this body or WAHA's error body.
-    Status(StatusCode, Option<Value>),
+    /// This status, with this body or WAHA's error body, and this
+    /// `traceparent` header when there is one.
+    Status(StatusCode, Option<Value>, Option<HeaderValue>),
     Delay(Duration),
     Barrier(Arc<Barrier>),
 }
@@ -274,6 +297,12 @@ impl FaultTable {
                 StatusCode::from_u16(code)
                     .map_err(|_| MockError::InvalidFault(format!("status {code}")))?,
                 fault.body.clone(),
+                fault
+                    .traceparent
+                    .as_deref()
+                    .map(HeaderValue::from_str)
+                    .transpose()
+                    .map_err(|_| MockError::InvalidFault("traceparent".to_owned()))?,
             ),
             FaultKind::Delay(by) => Action::Delay(by),
             FaultKind::Barrier(calls) => Action::Barrier(Arc::new(Barrier::new(calls))),
@@ -334,8 +363,16 @@ pub(crate) async fn inject(
         return next.run(request).await;
     };
     let held = match action {
-        Action::Status(status, Some(body)) => return (status, Json(body)).into_response(),
-        Action::Status(status, None) => return crate::routes::error(status, &message(status)),
+        Action::Status(status, body, traceparent) => {
+            let mut response = match body {
+                Some(body) => (status, Json(body)).into_response(),
+                None => crate::routes::error(status, &message(status)),
+            };
+            if let Some(value) = traceparent {
+                response.headers_mut().insert(TRACEPARENT, value);
+            }
+            return response;
+        }
         Action::Delay(by) => hold(tokio::time::sleep(by), state.stop_signal()).await,
         Action::Barrier(barrier) => {
             let wait = async move {
@@ -471,7 +508,7 @@ mod tests {
             .expect("valid");
         table.add("/{x}", &Fault::status(404)).expect("valid");
         let status = |action: Option<Action>| match action {
-            Some(Action::Status(status, _)) => Some(status.as_u16()),
+            Some(Action::Status(status, ..)) => Some(status.as_u16()),
             _ => None,
         };
         let take = || status(table.take(&Method::GET, "/a"));
