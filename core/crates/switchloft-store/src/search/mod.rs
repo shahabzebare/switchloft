@@ -66,5 +66,10 @@ pub use query::{
 };
 pub use words::{IndexWord, find_term, index_words, term_words};
 
+/// The tokenizer of `messages_fts` (migration 002, spec M1-11), which
+/// [`index_words`] asks: a test checks that the migration creates the
+/// index with it (spec M3-21, review 2 L1).
+pub const TOKENIZER: &str = "unicode61 remove_diacritics 2";
+
 /// The `settings` key that records what the search index was built with.
 pub const NORMALIZE_SETTINGS_KEY: &str = "search.normalize";

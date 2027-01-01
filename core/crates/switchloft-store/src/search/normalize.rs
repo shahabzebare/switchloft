@@ -4,9 +4,7 @@
 use std::ops::{Range, RangeInclusive};
 
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::{
-    canonical_combining_class, compose, decompose_compatible, is_combining_mark,
-};
+use unicode_normalization::char::{canonical_combining_class, compose, decompose_compatible};
 
 /// The normalization's version. Bump it whenever [`normalize_for_search`]
 /// gives a different result for any text: the store then rebuilds the
@@ -269,14 +267,6 @@ fn fold(c: char, options: &NormalizeOptions) -> char {
     }
 }
 
-/// Whether `text` has a letter or a digit. A combining mark doesn't count,
-/// although Unicode calls some of them alphabetic: FTS5 doesn't index marks
-/// on their own.
-pub(crate) fn has_letter_or_digit(text: &str) -> bool {
-    text.chars()
-        .any(|c| (c.is_alphabetic() && !is_combining_mark(c)) || c.is_numeric())
-}
-
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -498,34 +488,6 @@ mod tests {
                 ("ب\u{0654}", "ب\u{0654}"),
             ],
         );
-    }
-
-    /// R5, R7: letters and digits of any script count; marks, punctuation,
-    /// symbols, spaces and controls don't.
-    #[test]
-    fn has_letter_or_digit_ignores_marks_and_punctuation() {
-        for text in ["a", "Z", "٣", "7", "ب", "x!", "\"a", "ﻻ", "中", "ä"] {
-            assert!(has_letter_or_digit(text), "{text:?}");
-        }
-        for text in [
-            "",
-            " ",
-            "\"",
-            "*",
-            "(",
-            ")",
-            "-",
-            "؟",
-            "،",
-            "\u{064E}",
-            "\u{0670}",
-            "\u{0301}",
-            "\u{0}",
-            "\u{2}\u{3}",
-            "😀",
-        ] {
-            assert!(!has_letter_or_digit(text), "{}", code_points(text));
-        }
     }
 
     /// Letters, marks and controls the normalization treats specially, with

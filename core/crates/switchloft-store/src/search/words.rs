@@ -13,13 +13,14 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension};
 use unicode_normalization::char::is_combining_mark;
 
-use crate::search::NormalizeOptions;
 use crate::search::query::query_terms;
+use crate::search::{NormalizeOptions, TOKENIZER};
 
 /// A word of normalized text, as the index holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,10 +64,10 @@ struct Oracle {
 impl Oracle {
     fn new() -> Self {
         let conn = Connection::open_in_memory().ok().filter(|conn| {
-            conn.execute_batch(
-                "CREATE VIRTUAL TABLE t USING fts5 (body, tokenize = 'unicode61 remove_diacritics 2');
-                 CREATE VIRTUAL TABLE v USING fts5vocab (t, 'instance');",
-            )
+            conn.execute_batch(&format!(
+                "CREATE VIRTUAL TABLE t USING fts5 (body, tokenize = '{TOKENIZER}');
+                 CREATE VIRTUAL TABLE v USING fts5vocab (t, 'instance');"
+            ))
             .is_ok()
         });
         Self {
@@ -75,30 +76,38 @@ impl Oracle {
         }
     }
 
-    /// The word `c` alone is, folded, or `None` when it is none. Without
-    /// SQLite, as Rust's tables say, unfolded.
+    /// The word `c` alone is, folded, or `None` when it is none. When
+    /// SQLite can't be asked, Rust's tables guess, unfolded, and the guess
+    /// isn't kept: the next call asks again.
     fn ask(&mut self, c: char) -> Option<char> {
         if let Some(answer) = self.known.get(&c) {
             return *answer;
         }
-        let answer = match &self.conn {
-            Some(conn) => Self::tokenize(conn, c).unwrap_or_else(|_| Self::guess(c)),
-            None => Self::guess(c),
-        };
-        self.known.insert(c, answer);
-        answer
+        let asked = self.conn.as_ref().map(|conn| Self::tokenize(conn, c));
+        match asked {
+            Some(Ok(answer)) => {
+                self.known.insert(c, answer);
+                answer
+            }
+            Some(Err(_)) | None => {
+                static WARNED: AtomicBool = AtomicBool::new(false);
+                if !WARNED.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        "search highlights guess words: SQLite's tokenizer can't be asked"
+                    );
+                }
+                Self::guess(c)
+            }
+        }
     }
 
     fn tokenize(conn: &Connection, c: char) -> rusqlite::Result<Option<char>> {
-        conn.execute_batch("DELETE FROM t")?;
-        conn.execute(
-            "INSERT INTO t (rowid, body) VALUES (1, ?1)",
-            [c.to_string()],
-        )?;
+        conn.prepare_cached("DELETE FROM t")?.execute([])?;
+        conn.prepare_cached("INSERT INTO t (rowid, body) VALUES (1, ?1)")?
+            .execute([c.to_string()])?;
         let term: Option<String> = conn
-            .query_row("SELECT term FROM v ORDER BY offset LIMIT 1", [], |row| {
-                row.get(0)
-            })
+            .prepare_cached("SELECT term FROM v ORDER BY offset LIMIT 1")?
+            .query_row([], |row| row.get(0))
             .optional()?;
         Ok(term.and_then(|term| term.chars().next()))
     }
@@ -218,10 +227,10 @@ mod tests {
     /// by token position.
     fn sqlite_tokenizer() -> Connection {
         let conn = Connection::open_in_memory().expect("opens");
-        conn.execute_batch(
-            "CREATE VIRTUAL TABLE t USING fts5 (body, tokenize = 'unicode61 remove_diacritics 2');
-             CREATE VIRTUAL TABLE v USING fts5vocab (t, 'instance');",
-        )
+        conn.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE t USING fts5 (body, tokenize = '{TOKENIZER}');
+             CREATE VIRTUAL TABLE v USING fts5vocab (t, 'instance');"
+        ))
         .expect("creates");
         conn
     }
@@ -256,6 +265,22 @@ mod tests {
         for (text, expected) in cases {
             assert_eq!(folded(text), *expected, "{text}");
         }
+    }
+
+    /// Review 2 L2: an answer the tokenizer couldn't give is guessed, and
+    /// not kept: the next call asks again.
+    #[test]
+    fn a_guess_is_not_kept() {
+        let mut oracle = Oracle {
+            conn: None,
+            known: HashMap::new(),
+        };
+        assert_eq!(oracle.ask('é'), Some('é'), "Rust's tables guess");
+        assert_eq!(oracle.ask('؟'), None);
+        assert!(oracle.known.is_empty());
+        let mut asked = Oracle::new();
+        assert_eq!(asked.ask('é'), Some('e'), "SQLite folds it");
+        assert_eq!(asked.known.get(&'é'), Some(&Some('e')));
     }
 
     /// Spec M3-21 (D2): a term's words match in a row, the last a prefix.

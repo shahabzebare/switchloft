@@ -23,6 +23,9 @@ rusqlite_migration.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true
+# search: one warning, without content, when SQLite's tokenizer can't be
+# asked (spec M3-21, review 2 L2).
+tracing.workspace = true
 # The writer thread's own runtime (time driver for the 16 ms window), its
 # channels, the read pool's semaphore and spawn_blocking.
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }

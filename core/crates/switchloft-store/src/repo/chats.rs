@@ -975,23 +975,29 @@ impl RawChat {
     }
 }
 
-/// The people with a name: the direct chats (`@c.us` and `@lid`) with a
-/// stored name, of `sessions`, every session's when empty, without what is
-/// kept apart of an earlier account. The store keeps them under their
-/// canonical ids. For a search by sender (spec M3-21, review H1).
-const NAMED_PEOPLE: &str = concat!(
+/// The people with a name, in the sessions `?1` (a JSON array of
+/// `[server, name]` pairs): their direct chats (`@c.us` and `@lid`) with a
+/// stored name, which the store keeps under their canonical ids. Only those
+/// sessions' chats are read, through an index that starts with (server,
+/// session). For a search by sender (spec M3-21, review H1).
+const NAMED_PEOPLE_IN: &str = "SELECT c.server_id, c.session, c.chat_id, c.name \
+     FROM json_each(?1) AS s CROSS JOIN chats AS c \
+     WHERE c.server_id = s.value ->> 0 AND c.session = s.value ->> 1 \
+     AND c.kind IN ('contact', 'lid') AND c.name IS NOT NULL AND c.name <> ''";
+
+/// The same in every session, without what is kept apart of an earlier
+/// account: every chat is read.
+const NAMED_PEOPLE_ALL: &str = concat!(
     "SELECT server_id, session, chat_id, name FROM chats \
      WHERE kind IN ('contact', 'lid') AND name IS NOT NULL AND name <> '' AND ",
-    of_a_current_account!("session"),
-    " AND (?1 IS NULL OR (server_id, session) IN \
-     (SELECT s.value ->> 0, s.value ->> 1 FROM json_each(?1) AS s))"
+    of_a_current_account!("session")
 );
 
 /// The people the app names by their direct chat's name, in `sessions`
 /// (every session when empty): each with their session, id and name, in
 /// no order (spec M3-21, review H1). A row whose key doesn't decode is left
-/// out. It reads every chat of the sessions: a search by sender asks it
-/// once per page.
+/// out. It reads the chats of the sessions, through an index when they are
+/// given, every chat when not.
 ///
 /// # Errors
 ///
@@ -1000,25 +1006,29 @@ pub fn named_people(
     conn: &ReadConn<'_>,
     sessions: &[SessionKey],
 ) -> Result<Vec<(SessionKey, ChatId, String)>, StoreError> {
-    let pairs = (!sessions.is_empty()).then(|| {
+    let row = |row: &Row<'_>| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    };
+    let rows = if sessions.is_empty() {
+        conn.inner
+            .prepare_cached(NAMED_PEOPLE_ALL)?
+            .query_map([], row)?
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
         let pairs: Vec<[String; 2]> = sessions
             .iter()
             .map(|key| [key.server.to_string(), key.name.clone()])
             .collect();
-        serde_json::Value::from(pairs).to_string()
-    });
-    let rows = conn
-        .inner
-        .prepare_cached(NAMED_PEOPLE)?
-        .query_map([pairs], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+        conn.inner
+            .prepare_cached(NAMED_PEOPLE_IN)?
+            .query_map([serde_json::Value::from(pairs).to_string()], row)?
+            .collect::<Result<Vec<_>, _>>()?
+    };
     Ok(rows
         .into_iter()
         .filter_map(|(server, name, chat_id, chat_name)| {
@@ -2146,5 +2156,20 @@ mod tests {
             named_people(&read, std::slice::from_ref(&work)).expect("reads"),
             [(work, layla, "Layla W".to_owned())]
         );
+    }
+
+    /// Spec M3-21, review 2 M3: with sessions, the named people are read
+    /// through the chats' (server, session, …) index, only those sessions'
+    /// chats; without, every chat once. Pinned word for word.
+    #[test]
+    fn named_people_reads_only_the_sessions_chats_through_an_index() {
+        let dir = TempDir::new("chats-named-plan");
+        let conn = support::migrated_conn(&dir);
+        assert_eq!(
+            support::query_plan(&conn, NAMED_PEOPLE_IN),
+            "SCAN s VIRTUAL TABLE INDEX 1:\n\
+             SEARCH c USING INDEX chats_by_session_last_ts (server_id=? AND session=?)"
+        );
+        assert_eq!(support::query_plan(&conn, NAMED_PEOPLE_ALL), "SCAN chats");
     }
 }

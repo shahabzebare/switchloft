@@ -5,6 +5,8 @@
 //! receiving §6). The `@c.us` id is the canonical one. A row maps the `@lid`
 //! to it; a `@lid` without a row is its own canonical id.
 
+use std::collections::HashSet;
+
 use rusqlite::OptionalExtension;
 use waha_types::{ChatId, SessionKey};
 
@@ -80,48 +82,72 @@ pub fn upsert(
     Ok(())
 }
 
-/// The canonical ids of an alias, in every session.
-const CANONICALS_OF: &str = "SELECT DISTINCT chat_id FROM chat_aliases WHERE alias_id = ?1";
+/// The canonical ids of the aliases `?2` (a JSON array of ids) in the
+/// sessions `?1` (a JSON array of `[server, name]` pairs), through the
+/// primary key.
+const CANONICALS_IN: &str = "SELECT DISTINCT a.chat_id \
+     FROM json_each(?1) AS s CROSS JOIN json_each(?2) AS i CROSS JOIN chat_aliases AS a \
+     WHERE a.server_id = s.value ->> 0 AND a.session = s.value ->> 1 AND a.alias_id = i.value";
 
-/// The aliases of a canonical id, in every session.
-const ALIASES_OF: &str = "SELECT DISTINCT alias_id FROM chat_aliases WHERE chat_id = ?1";
+/// The aliases of the canonical ids `?2` in the sessions `?1`, through
+/// `chat_aliases_by_chat`.
+const ALIASES_IN: &str = "SELECT DISTINCT a.alias_id \
+     FROM json_each(?1) AS s CROSS JOIN json_each(?2) AS c CROSS JOIN chat_aliases AS a \
+     WHERE a.server_id = s.value ->> 0 AND a.session = s.value ->> 1 AND a.chat_id = c.value";
 
-/// Every id of the people `ids` name, in any session: each id in its
+/// Every id of the people `ids` name, in `sessions`: each id in its
 /// canonical form, the `@c.us` id its `@lid` maps to, and every `@lid` that
 /// maps to it (spec M3-21, review H2). For a search by sender: a message
 /// stored before its sender's alias was known keeps the `@lid`, and a merge
-/// moves chats, not senders. In no order, each once.
+/// moves chats, not senders. Each once, the ids first.
 ///
-/// It reads `chat_aliases` whole for each id (its keys start with the
-/// session): the table has a row per person known by both ids.
+/// Two statements, whatever the number of ids and sessions, each reading
+/// `chat_aliases` through its keys (review 2, H1). Pass every session the
+/// search covers ([`sessions::keys`] when it covers all).
+///
+/// [`sessions::keys`]: crate::repo::sessions::keys
 ///
 /// # Errors
 ///
 /// [`StoreError::Corrupt`] when a stored id doesn't decode, or any SQLite
 /// error.
-pub fn linked(conn: &ReadConn<'_>, ids: &[ChatId]) -> Result<Vec<ChatId>, StoreError> {
-    let read = |sql: &str, id: &ChatId| -> Result<Vec<ChatId>, StoreError> {
+pub fn linked(
+    conn: &ReadConn<'_>,
+    sessions: &[SessionKey],
+    ids: &[ChatId],
+) -> Result<Vec<ChatId>, StoreError> {
+    let mut seen = HashSet::new();
+    let mut linked = Vec::new();
+    let mut add = |id: ChatId, linked: &mut Vec<ChatId>| {
+        if seen.insert(id.clone()) {
+            linked.push(id);
+        }
+    };
+    for id in ids {
+        add(id.canonical(), &mut linked);
+    }
+    if linked.is_empty() || sessions.is_empty() {
+        return Ok(linked);
+    }
+    let pairs: Vec<[String; 2]> = sessions
+        .iter()
+        .map(|key| [key.server.to_string(), key.name.clone()])
+        .collect();
+    let pairs = serde_json::Value::from(pairs).to_string();
+    let read = |sql: &str, ids: &[ChatId]| -> Result<Vec<ChatId>, StoreError> {
+        let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        let ids = serde_json::Value::from(ids).to_string();
         conn.inner
             .prepare_cached(sql)?
-            .query_map([id.to_string()], |row| row.get::<_, String>(0))?
+            .query_map([&pairs, &ids], |row| row.get::<_, String>(0))?
             .map(|text| ChatId::parse(&text?).map_err(|_| corrupt("chat_aliases", "chat_id")))
             .collect()
     };
-    let mut canonical: Vec<ChatId> = Vec::new();
-    for id in ids {
-        for found in std::iter::once(id.canonical()).chain(read(CANONICALS_OF, id)?) {
-            if !canonical.contains(&found) {
-                canonical.push(found);
-            }
-        }
+    for canonical in read(CANONICALS_IN, &linked.clone())? {
+        add(canonical, &mut linked);
     }
-    let mut linked = canonical.clone();
-    for id in &canonical {
-        for alias in read(ALIASES_OF, id)? {
-            if !linked.contains(&alias) {
-                linked.push(alias);
-            }
-        }
+    for alias in read(ALIASES_IN, &linked.clone())? {
+        add(alias, &mut linked);
     }
     Ok(linked)
 }
@@ -269,37 +295,82 @@ mod tests {
     }
 
     /// Spec M3-21, review H2: a person's ids are found from any of them, in
-    /// any form, across sessions; an id without an alias is itself.
+    /// any form, in the sessions asked for; an id without an alias is
+    /// itself; an alias of a session not asked for doesn't count.
     #[test]
     fn linked_finds_every_id_of_a_person_from_any_of_them() {
         let dir = TempDir::new("aliases-linked");
         let conn = support::migrated_conn(&dir);
         let key = support::seed_session(&conn);
+        let other = support::session_key(support::server_id(1), "other");
         let write = WriteConn::new(&conn);
+        crate::repo::sessions::upsert(&write, &support::session(other.clone())).expect("stores");
         let pn = id("15550002222@c.us");
-        let (lid, other_lid) = (id("111@lid"), id("222@lid"));
+        let (lid, other_lid, elsewhere) = (id("111@lid"), id("222@lid"), id("333@lid"));
         upsert(&write, &key, &lid, &pn).expect("stores");
         upsert(&write, &key, &other_lid, &pn).expect("stores");
+        upsert(&write, &other, &elsewhere, &pn).expect("stores");
         let read = ReadConn::new(&conn);
         let sorted = |mut ids: Vec<ChatId>| {
             ids.sort_by_key(ToString::to_string);
             ids
         };
+        let scope = std::slice::from_ref(&key);
         let all = sorted(vec![pn.clone(), lid.clone(), other_lid.clone()]);
         for from in [&pn, &lid, &other_lid] {
-            assert_eq!(
-                sorted(linked(&read, std::slice::from_ref(from)).expect("reads")),
-                all,
-                "{from}"
-            );
+            let found = linked(&read, scope, std::slice::from_ref(from)).expect("reads");
+            assert_eq!(sorted(found), all, "{from}");
         }
         let whatsapp_net = id("15550002222@s.whatsapp.net");
-        assert_eq!(sorted(linked(&read, &[whatsapp_net]).expect("reads")), all);
+        assert_eq!(
+            sorted(linked(&read, scope, &[whatsapp_net]).expect("reads")),
+            all
+        );
+        let both = [key.clone(), other.clone()];
+        let mut everywhere = all.clone();
+        everywhere.push(elsewhere.clone());
+        assert_eq!(
+            sorted(linked(&read, &both, std::slice::from_ref(&pn)).expect("reads")),
+            sorted(everywhere)
+        );
         let alone = id("15550003333@c.us");
         assert_eq!(
-            linked(&read, std::slice::from_ref(&alone)).expect("reads"),
-            [alone]
+            linked(&read, scope, std::slice::from_ref(&alone)).expect("reads"),
+            std::slice::from_ref(&alone)
         );
-        assert_eq!(linked(&read, &[]).expect("reads"), Vec::<ChatId>::new());
+        assert_eq!(
+            linked(&read, &[], std::slice::from_ref(&lid)).expect("reads"),
+            [lid]
+        );
+        assert_eq!(
+            linked(&read, scope, &[]).expect("reads"),
+            Vec::<ChatId>::new()
+        );
+    }
+
+    /// Spec M3-21, review 2 H1: `linked` reads `chat_aliases` through its
+    /// keys, once per direction for every id and session at once: the
+    /// aliases by the primary key (server, session, alias; its automatic
+    /// index), the canonical
+    /// ids' aliases by `chat_aliases_by_chat` (server, session, chat).
+    /// Pinned word for word (the SQLite build is bundled).
+    #[test]
+    fn linked_reads_chat_aliases_through_its_keys() {
+        let dir = TempDir::new("aliases-linked-plan");
+        let conn = support::migrated_conn(&dir);
+        assert_eq!(
+            support::query_plan(&conn, CANONICALS_IN),
+            "SCAN s VIRTUAL TABLE INDEX 1:\n\
+             SCAN i VIRTUAL TABLE INDEX 1:\n\
+             SEARCH a USING INDEX sqlite_autoindex_chat_aliases_1 (server_id=? AND session=? AND alias_id=?)\n\
+             USE TEMP B-TREE FOR DISTINCT"
+        );
+        assert_eq!(
+            support::query_plan(&conn, ALIASES_IN),
+            "SCAN s VIRTUAL TABLE INDEX 1:\n\
+             SCAN c VIRTUAL TABLE INDEX 1:\n\
+             SEARCH a USING INDEX chat_aliases_by_chat (server_id=? AND session=? AND chat_id=?)\n\
+             USE TEMP B-TREE FOR DISTINCT"
+        );
     }
 }

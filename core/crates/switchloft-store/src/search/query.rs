@@ -7,7 +7,8 @@ use crate::repo::accounts::of_a_current_account;
 use crate::repo::messages::{MessageCursor, MessagePk};
 use crate::repo::{Page, corrupt, fetch_limit, into_page, page_limit};
 use crate::search::NormalizeOptions;
-use crate::search::normalize::{has_letter_or_digit, normalize_for_search};
+use crate::search::normalize::normalize_for_search;
+use crate::search::words::index_words;
 use crate::{ReadConn, StoreError};
 
 /// Marks where a matched word starts in [`SearchHit::snippet`].
@@ -149,6 +150,11 @@ impl SearchHit {
 /// Revoked messages are left out, and so is what is kept apart of an
 /// earlier account.
 ///
+/// Status updates and channels are left out, as the inbox never lists them
+/// (spec M3-08, R2; `chats::listed_in_inbox`, whose rule this is by the
+/// stored chat id's text: `status@broadcast` and `…@newsletter`; a test
+/// holds the two together).
+///
 /// The FTS5 rowid is the message's pk: each match reads its message by its
 /// primary key, and every filter is checked on that row. The sessions and
 /// the sender name are each read once, into an ephemeral index, as they
@@ -156,7 +162,8 @@ impl SearchHit {
 macro_rules! search_conditions {
     () => {
         concat!(
-            "messages_fts MATCH ?1 AND m.revoked = 0 AND ",
+            "messages_fts MATCH ?1 AND m.revoked = 0 \
+             AND m.chat_id <> 'status@broadcast' AND m.chat_id NOT GLOB '*@newsletter' AND ",
             of_a_current_account!("m.session"),
             " AND (?2 IS NULL OR m.server_id = ?2) \
              AND (?3 IS NULL OR (m.server_id, m.session) IN \
@@ -228,9 +235,9 @@ fn query_words(text: &str) -> String {
 /// The FTS5 expression for normalized query text, or `None` when no term
 /// is left.
 ///
-/// Terms are split at whitespace and control characters. A term without a
-/// letter or digit is dropped (FTS5 would find no word in it), and so is a
-/// repeated one; the first [`MAX_QUERY_TERMS`] are kept. Each term is
+/// Terms are split at whitespace and control characters. A term the index
+/// makes no word of ([`index_words`], SQLite's tokenizer) is dropped, and so
+/// is a repeated one; the first [`MAX_QUERY_TERMS`] are kept. Each term is
 /// quoted, with any `"` inside doubled, and followed by `*`, so it matches
 /// words that start with it and FTS5's syntax (`AND`, `OR`, `NOT`, `NEAR(`,
 /// `*`, `^`, `:`, parentheses) is only ever text. FTS5 ANDs the terms.
@@ -252,7 +259,9 @@ fn terms(normalized: &str) -> Vec<&str> {
         if terms.len() == MAX_QUERY_TERMS {
             break;
         }
-        if has_letter_or_digit(term) && !terms.contains(&term) {
+        // A term the index makes no word of finds nothing, and FTS5 would
+        // read it as an empty phrase.
+        if !index_words(term).is_empty() && !terms.contains(&term) {
             terms.push(term);
         }
     }
@@ -274,8 +283,8 @@ fn expression(normalized: &str, column: &str) -> Option<String> {
 
 /// The terms [`search`] looks for in `text`, normalized with `options`, in
 /// the order it has them: the words of its first [`MAX_QUERY_CHARS`]
-/// characters, without FTS5's operator words, repeats and words with no
-/// letter or digit, at most [`MAX_QUERY_TERMS`]. A message matches when it
+/// characters, without FTS5's operator words, repeats and words the index
+/// makes no word of, at most [`MAX_QUERY_TERMS`]. A message matches when it
 /// has a word that starts with each, in its body or its sender name (spec
 /// M3-21, D2: for the highlights of a hit). FTS5's tokenizer splits a term
 /// with punctuation inside into words it matches in a row.
@@ -296,8 +305,9 @@ pub fn query_terms(text: &str, options: &NormalizeOptions) -> Vec<String> {
 ///
 /// Only the first [`MAX_QUERY_CHARS`] characters of the text are read.
 ///
-/// A query with no letter or digit after normalization (only punctuation,
-/// marks or FTS5 syntax) gives an empty page, never an error (R7). So does
+/// A query the index makes no word of after normalization (only
+/// punctuation, marks or FTS5 syntax) gives an empty page, never an error
+/// (R7). So does
 /// a query of only FTS5's operator words in capitals (`AND`, `OR`, `NOT`):
 /// a word that is exactly one of them is dropped as syntax (AC6). A bare
 /// `NEAR` is a word, as FTS5 reads it.
@@ -976,6 +986,59 @@ mod tests {
             found(&conn, SearchQuery::new("lunch", 50)),
             [own, arabic, unnamed, omar, layla]
         );
+    }
+
+    /// Review 2 L3: a term is kept when the index makes a word of it, as
+    /// SQLite's tokenizer decides, not by Rust's tables: a private-use
+    /// character is a word to the index, and finds what has it.
+    #[test]
+    fn a_term_the_index_makes_a_word_of_is_searched() {
+        let dir = TempDir::new("search-private-use");
+        let (conn, key) = seeded(&dir);
+        let pk = store_bodies(&conn, &key, &["see \u{E000} now"])[0];
+        assert_eq!(pks(&conn, "\u{E000}"), [pk]);
+    }
+
+    /// Spec M3-21, lead decision: search leaves out status updates and
+    /// channels, as the inbox does (spec M3-08, R2), and so does the count.
+    /// Each kind of chat is searched exactly when
+    /// `chats::listed_in_inbox` says the inbox lists it: the two rules are
+    /// one. The ids are stored as `ChatId`'s text.
+    #[test]
+    fn search_and_count_leave_out_what_the_inbox_never_lists() {
+        let dir = TempDir::new("search-listed");
+        let (conn, key) = seeded(&dir);
+        let ids = [
+            "15550001111@c.us",
+            "status@broadcast",
+            "100000000000001@lid",
+            "120363000000000003@newsletter",
+            "120363000000000002@g.us",
+            "1234567890@broadcast",
+        ];
+        let mut expected = Vec::new();
+        for (n, id) in ids.iter().enumerate() {
+            let chat = ChatId::parse(id).expect("a chat id");
+            let ts = i64::try_from(n).expect("fits") + 1;
+            let message = support::message_with_body(&key, &chat, &format!("M{n}"), ts, "hello");
+            let pk = store(&conn, &message, None);
+            let stored: String = conn
+                .query_row(
+                    "SELECT chat_id FROM messages WHERE pk = ?1",
+                    [pk.get()],
+                    |row| row.get(0),
+                )
+                .expect("reads");
+            assert_eq!(stored, *id, "stored as its text");
+            if crate::repo::chats::listed_in_inbox(&chat) {
+                expected.push(pk);
+            }
+        }
+        expected.reverse();
+        assert_eq!(expected.len(), 4);
+        assert_eq!(pks(&conn, "hello"), expected);
+        let counted = count(&ReadConn::new(&conn), &SearchQuery::new("hello", 1), 1_000);
+        assert_eq!(counted.expect("counts"), expected.len());
     }
 
     /// Spec M3-21, R1, AC3: `from_ts` and `to_ts` are inclusive bounds on

@@ -369,6 +369,34 @@ pub fn list_by_server(conn: &ReadConn<'_>, server: ServerId) -> Result<Vec<Sessi
     raw.into_iter().map(RawSession::decode).collect()
 }
 
+/// Every session's key.
+const KEYS: &str = "SELECT server_id, name FROM sessions ORDER BY server_id, name";
+
+/// Every stored session's key, by server and name. A row whose server id
+/// doesn't decode is left out.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn keys(conn: &ReadConn<'_>) -> Result<Vec<SessionKey>, StoreError> {
+    let rows = conn
+        .inner
+        .prepare_cached(KEYS)?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(server, name)| {
+            Some(SessionKey {
+                server: server.parse().ok()?,
+                name,
+            })
+        })
+        .collect())
+}
+
 /// The sessions whose account has a name, of `sessions` (every one when
 /// empty), with the name.
 const NAMED_ACCOUNTS: &str = "SELECT server_id, name, me_pushname FROM sessions \
@@ -997,5 +1025,16 @@ mod tests {
             [(named.clone(), "Sam".to_owned())]
         );
         assert_eq!(named_accounts(&read, &[key]).expect("reads"), []);
+    }
+
+    /// Spec M3-21, review 2 H1: every session's key, for a search over all.
+    #[test]
+    fn keys_are_every_sessions_key() {
+        let dir = TempDir::new("sessions-keys");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let work = support::session_key(support::server_id(1), "work");
+        upsert(&WriteConn::new(&conn), &support::session(work.clone())).expect("stores");
+        assert_eq!(keys(&ReadConn::new(&conn)).expect("reads"), [key, work]);
     }
 }
