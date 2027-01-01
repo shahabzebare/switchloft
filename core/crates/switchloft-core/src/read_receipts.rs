@@ -547,6 +547,11 @@ impl Shared {
     /// goes, waits, or was covered. Call it on the runtime.
     fn take_turn(self: &Arc<Self>, target: Target) -> Option<Target> {
         let mut state = self.state();
+        self.take_turn_locked(&mut state, target)
+    }
+
+    /// [`Shared::take_turn`], with the state locked.
+    fn take_turn_locked(self: &Arc<Self>, state: &mut State, target: Target) -> Option<Target> {
         if state.closed {
             return None;
         }
@@ -605,21 +610,25 @@ impl Shared {
                 return;
             }
             match looked {
-                Ok(Some((target, true))) => {
-                    // The turn is the chat's as the store keeps it now: an
-                    // alias learned in the gap moves it off the LID. A read
-                    // of it that waits meanwhile is covered by this one.
-                    state.turns.dropped(&chat);
-                    if let Some(other) = state.waiting.remove(&target.chat) {
-                        other.task.abort();
-                    }
-                    state.turns.went(&target.chat, Instant::now());
+                Ok(Some((target, true))) if target.chat == chat => {
+                    state.turns.went(&chat, Instant::now());
                     Verdict::Go(target)
+                }
+                Ok(Some((target, true))) => {
+                    // An alias learned in the gap filed the LID it waited
+                    // for under the phone chat: the read is that chat's now,
+                    // and takes that chat's turn, whose gap a read of it
+                    // that went or waits may hold (review 6).
+                    state.turns.dropped(&chat);
+                    match self.take_turn_locked(&mut state, target) {
+                        Some(target) => Verdict::Go(target),
+                        None => Verdict::Not,
+                    }
                 }
                 Ok(Some((target, false))) => {
                     state.turns.dropped(&chat);
-                    state.turns.dropped(&target.chat);
-                    // By the id the store keeps it under now.
+                    // By the id the store keeps it under now. Its read goes
+                    // by that chat's turn once it is back in view.
                     state.owed.insert(target.chat);
                     self.watch_owed(&mut state);
                     Verdict::Owed

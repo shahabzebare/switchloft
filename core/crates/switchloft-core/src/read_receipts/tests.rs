@@ -122,8 +122,19 @@ async fn step_until(what: &str, budget: Duration, mut done: impl AsyncFnMut() ->
 }
 
 /// The UI's side of the events: read, so the channel never fills.
-fn drain(mut events: mpsc::Receiver<UiEvent>) {
-    tokio::spawn(async move { while events.recv().await.is_some() {} });
+/// Notes the id of each message the UI hears of, as the core sends them
+/// after its own watchers heard of them.
+fn listen(mut events: mpsc::Receiver<UiEvent>) -> Arc<Mutex<HashSet<String>>> {
+    let heard = Arc::new(Mutex::new(HashSet::new()));
+    let noted = Arc::clone(&heard);
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if let UiEvent::MessagesUpsert { messages } = event {
+                lock(&noted).extend(messages.iter().map(|row| row.message.id.canonical_string()));
+            }
+        }
+    });
+    heard
 }
 
 /// Every `messages/read` the mock got: the chat's path and the status.
@@ -164,6 +175,8 @@ struct Harness {
     app: App,
     mock: MockHandle,
     server: ServerId,
+    /// The ids of the messages the UI heard of.
+    heard: Arc<Mutex<HashSet<String>>>,
     _dir: TempDir,
 }
 
@@ -177,7 +190,7 @@ impl Harness {
         let dir = TempDir::new();
         let started = spin("the core starts", App::start(&dir.0, Keys::in_memory())).await;
         let (app, events) = started.expect("starts");
-        drain(events);
+        let heard = listen(events);
         let mock = spin("the mock", MockServer::start(config))
             .await
             .expect("the mock starts");
@@ -196,6 +209,7 @@ impl Harness {
             app,
             mock,
             server,
+            heard,
             _dir: dir,
         };
         // The first sync is over: its row is there, so messages from the
@@ -416,27 +430,46 @@ impl Harness {
 
     /// [`Harness::message_in`], sent at `ts`, in Unix seconds.
     async fn message_at(&self, chat: &str, n: u32, ts: i64) {
+        self.emit_message(chat, n, ts, false).await;
+    }
+
+    /// A message the account sent in the chat `chat`, as the socket brings
+    /// it (from another device), and once the core stored it.
+    async fn own_message_in(&self, chat: &str, n: u32) {
+        let ts = self.mock.now_ms() / 1000 + i64::from(n);
+        self.emit_message(chat, n, ts, true).await;
+    }
+
+    /// A message in `chat` sent at `ts`, by the account when `from_me`,
+    /// else by the other side, once the core stored it ([`step_until`]).
+    async fn emit_message(&self, chat: &str, n: u32, ts: i64, from_me: bool) {
         let bare = format!("3EB0READ{n:04}");
+        let (from, to) = if from_me { (ME, chat) } else { (chat, ME) };
         let payload = json!({
-            "id": format!("false_{chat}_{bare}"),
+            "id": format!("{from_me}_{chat}_{bare}"),
             "timestamp": ts,
-            "from": chat, "fromMe": false, "to": ME,
+            "from": from, "fromMe": from_me, "to": to,
             "body": format!("message {n}"), "hasMedia": false, "_data": {},
         });
         self.mock
             .emit(SESSION, "message.any", payload)
             .expect("emits");
-        let id = MessageId::parse(&format!("false_{chat}_{bare}")).expect("an id");
+        let id = MessageId::parse(&format!("{from_me}_{chat}_{bare}")).expect("an id");
         let key = self.key(SESSION);
+        // Stored, and told to the UI, as the app hears of it: the core's
+        // own watchers heard of it before that.
+        let id = id.canonical_string();
         step_until("the message is stored", MESSAGE_BUDGET, async || {
-            let (key, id) = (key.clone(), id.clone());
-            let stored = self
-                .app
-                .store()
-                .read(move |conn| messages::get(conn, &key, &id))
-                .await
-                .expect("reads");
-            stored.is_some()
+            lock(&self.heard).contains(&id) && {
+                let (key, id) = (key.clone(), MessageId::parse(&id).expect("an id"));
+                let stored = self
+                    .app
+                    .store()
+                    .read(move |conn| messages::get(conn, &key, &id))
+                    .await
+                    .expect("reads");
+                stored.is_some()
+            }
         })
         .await;
     }
@@ -1244,4 +1277,116 @@ async fn a_session_deleted_on_the_server_forgets_its_owed_reads() {
         receipts.owed() == 0
     })
     .await;
+}
+
+// ---- Review 6 ---------------------------------------------------------------------
+
+/// Moves the paused clock to `at`, then waits until every read this let go
+/// is answered.
+async fn advance_to(h: &Harness, at: Instant) {
+    h.advance(at.saturating_duration_since(Instant::now()))
+        .await;
+}
+
+/// A read of the LID chat waits for its turn at `t0 + 5 s`; the LID is then
+/// filed under the phone chat, and at `t0 + 1 s` a message comes into the
+/// phone chat, which is marked read at once. Returns `t0`.
+async fn lid_waits_then_phone_read(h: &Harness) -> Instant {
+    let lid = h.chat(SESSION, UNKNOWN_LID);
+    h.show(Some(&lid), true);
+    h.message_in(UNKNOWN_LID, 99).await;
+    let t0 = Instant::now();
+    h.mark_read(&lid).await;
+    h.message_in(UNKNOWN_LID, 100).await;
+    h.mark_read(&lid).await;
+    h.alias(UNKNOWN_LID, ENGLISH_CHAT).await;
+    advance_to(h, t0 + Duration::from_secs(1)).await;
+    h.message_comes(101).await;
+    h.mark_read(&h.english()).await;
+    assert_eq!(reads(&h.mock).len(), 2, "the LID's read, then the phone's");
+    t0
+}
+
+/// R3 (review 6, M): the LID's read that waited goes for the phone chat,
+/// whose own read went at `t0 + 1 s` and covers it: it asks for the phone
+/// chat's turn, and nothing goes.
+#[tokio::test(start_paused = true)]
+async fn a_lid_read_that_waited_is_covered_by_the_phone_chats_read() {
+    let h = Harness::new().await;
+    let t0 = lid_waits_then_phone_read(&h).await;
+    // Past the LID's turn, inside the phone chat's gap: one jump past both
+    // would have the read that woke ask after the phone chat's gap ended.
+    advance_to(&h, t0 + Duration::from_millis(5_500)).await;
+    assert_eq!(reads(&h.mock).len(), 2, "the phone read covers the LID's");
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 2);
+}
+
+/// R3 (review 6, M a): the phone chat's own read waits for its turn at
+/// `t0 + 6 s`. The LID's read that woke at `t0 + 5 s` joins it rather than
+/// going inside the phone chat's gap: one read goes, at `t0 + 6 s`.
+#[tokio::test(start_paused = true)]
+async fn a_lid_read_that_waited_joins_the_phone_chats_waiting_read() {
+    let h = Harness::new().await;
+    let t0 = lid_waits_then_phone_read(&h).await;
+    h.message_comes(102).await;
+    h.mark_read(&h.english()).await;
+    advance_to(&h, t0 + Duration::from_millis(5_500)).await;
+    assert_eq!(
+        reads(&h.mock).len(),
+        2,
+        "nothing inside the phone chat's gap"
+    );
+    advance_to(&h, t0 + Duration::from_secs(7)).await;
+    assert_eq!(
+        reads(&h.mock).len(),
+        3,
+        "the phone chat's read, at its turn"
+    );
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 3);
+}
+
+/// R3 (review 6, M c): the LID's read that woke at `t0 + 5 s` is owed, the
+/// chat out of view, while the phone chat's own read waits for `t0 + 6 s`.
+/// Back in view at `t0 + 5.5 s`, the owed read joins the waiting one: one
+/// read goes, at `t0 + 6 s`, not one at once and another in its gap.
+#[tokio::test(start_paused = true)]
+async fn an_owed_lid_read_joins_the_phone_chats_waiting_read() {
+    let h = Harness::new().await;
+    let t0 = lid_waits_then_phone_read(&h).await;
+    h.message_comes(102).await;
+    h.mark_read(&h.english()).await;
+    h.show(Some(&h.chat(SESSION, ARABIC_CHAT)), true);
+    advance_to(&h, t0 + Duration::from_millis(5_500)).await;
+    assert_eq!(h.app.receipts().owed(), 1, "the LID's read is owed");
+    h.show(Some(&h.english()), true);
+    h.until_nothing_owed().await;
+    assert_eq!(
+        reads(&h.mock).len(),
+        2,
+        "nothing inside the phone chat's gap"
+    );
+    advance_to(&h, t0 + Duration::from_secs(7)).await;
+    assert_eq!(
+        reads(&h.mock).len(),
+        3,
+        "the phone chat's read, at its turn"
+    );
+}
+
+/// R3 (review 6, L): the account's own message, sent from another device
+/// and stored in the gap, leaves the last read covering the chat: a mark
+/// then asks nothing.
+#[tokio::test(start_paused = true)]
+async fn the_accounts_own_message_leaves_the_last_read_covering_the_chat() {
+    let h = Harness::new().await;
+    let english = h.english();
+    h.show(Some(&english), true);
+    h.message_comes(1).await;
+    h.mark_read(&english).await;
+    h.own_message_in(ENGLISH_CHAT, 2).await;
+    h.mark_read(&english).await;
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 1);
 }
