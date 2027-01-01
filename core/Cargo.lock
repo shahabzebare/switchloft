@@ -2741,6 +2741,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "waha-api",
  "waha-mock",
  "waha-types",
