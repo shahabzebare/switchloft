@@ -955,3 +955,55 @@ async fn a_link_that_isnt_a_picture_falls_back_to_the_endpoint() {
     let bytes = std::fs::read(&path).expect("reads");
     assert_eq!(bytes.get(..2), Some(&[0xFF, 0xD8][..]), "a JPEG");
 }
+
+/// PR #251 review: a refresh cancelled while it waits for its turns asked
+/// nothing: it leaves no reservation and no cooldown behind.
+#[tokio::test]
+async fn a_cancelled_refresh_leaves_no_cooldown() {
+    let h = Harness::start().await;
+    let english = h.chat(ENGLISH_CHAT);
+    let held = h.app.avatars().hold_turns(&h.session).await;
+    {
+        let refresh = h.app.refresh_avatar(english.clone());
+        tokio::pin!(refresh);
+        within("the reservation", async {
+            while !h.app.avatars().is_refreshing(&english) {
+                tokio::select! {
+                    biased;
+                    ended = &mut refresh => panic!("it ended: {ended:?}"),
+                    () = tokio::task::yield_now() => {}
+                }
+            }
+        })
+        .await;
+    }
+    assert!(!h.app.avatars().is_refreshing(&english), "cancelled");
+    drop(held);
+
+    within("the refresh", h.app.refresh_avatar(english.clone()))
+        .await
+        .expect("asks now");
+    assert_eq!(h.picture_asks(ENGLISH_CHAT), ["true"]);
+}
+
+/// Review N1 and PR #251: only a failure that a server answered makes a
+/// chat wait. A picture that isn't one is; a server that isn't connected,
+/// or a chat without an avatar, isn't.
+#[test]
+fn only_a_servers_failure_makes_a_chat_wait() {
+    for error in [
+        MediaError::NotAPicture,
+        MediaError::BadLink,
+        MediaError::TooLarge,
+        MediaError::Failed,
+    ] {
+        assert!(server_failed(&AvatarError::Media(error)));
+    }
+    for error in [
+        AvatarError::Media(MediaError::NotConnected),
+        AvatarError::Media(MediaError::NotCached),
+        AvatarError::NoAvatar,
+    ] {
+        assert!(!server_failed(&error), "{error:?}");
+    }
+}

@@ -1364,13 +1364,19 @@ impl Inner {
             let (width, height) =
                 match tokio::task::spawn_blocking(move || thumbs::dimensions(&path)).await {
                     Ok(Ok((width, height))) => (Some(width), Some(height)),
-                    // Not the avatar: the caller tries the next link (PR #251
-                    // review).
-                    _ => {
+                    // Not the avatar, or not known to be one: the caller
+                    // tries the next link (PR #251 review). A check that
+                    // stopped is the cache's own failure.
+                    checked => {
                         if stored.new {
                             let _ = tokio::fs::remove_file(&stored.path).await;
                         }
-                        return Err(MediaError::NotAPicture);
+                        return Err(match checked {
+                            Ok(_) => MediaError::NotAPicture,
+                            Err(_) => MediaError::Cache(CacheError::Io(std::io::Error::other(
+                                "the picture check stopped",
+                            ))),
+                        });
                     }
                 };
             let now = self.now();

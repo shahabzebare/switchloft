@@ -286,9 +286,13 @@ impl Avatars {
     ///
     /// [`AvatarError::Cooldown`] when the last refresh of this chat that
     /// asked WAHA was less than [`REFRESH_COOLDOWN`] ago: nothing is asked
-    /// then. Otherwise [`AvatarError::NoAvatar`] or the fetch's own error. A
-    /// refresh that failed before it asked anything, as for a server that
-    /// isn't connected, starts no cooldown (review M2).
+    /// then. Otherwise [`AvatarError::NoAvatar`] or the fetch's own error.
+    ///
+    /// The cooldown starts as the `refresh=true` request is sent, also when
+    /// it then fails on the way, as a connection refused: it counts as
+    /// asked. A refresh that failed before that, as for a server that isn't
+    /// connected, or that was cancelled while it waited for its turns,
+    /// starts none (review M2).
     pub(crate) async fn refresh(&self, chat: ChatRef) -> Result<(), AvatarError> {
         let span = tracing::debug_span!(
             "avatar",
