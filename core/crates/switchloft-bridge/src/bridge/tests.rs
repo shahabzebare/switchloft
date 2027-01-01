@@ -1777,3 +1777,104 @@ async fn media_reaches_dart_as_local_files() {
         .expect_err("not an id");
     assert_eq!(error.code, ErrorCode::InvalidInput);
 }
+
+// ---- Diagnostics (spec M5-05) ----------------------------------------------------
+
+fn dart_side() -> DiagnosticsAppDto {
+    DiagnosticsAppDto {
+        flutter_version: "3.50.1".to_owned(),
+        dart_version: "3.14.0".to_owned(),
+        os: "macos".to_owned(),
+        os_version: "Version 15.2 (Build 24C101)".to_owned(),
+        cpu_arch: "arm64".to_owned(),
+        ui_language: "ar".to_owned(),
+        ui_direction: "rtl".to_owned(),
+    }
+}
+
+/// R7: the logs folder is the one `init` got.
+#[tokio::test]
+async fn the_logs_folder_is_the_one_init_got() {
+    let dir = TempDir::new();
+    let bridge = started(&dir, Keys::in_memory()).await;
+    let core = bridge.core().expect("runs");
+    assert_eq!(core.logs_dir(), dir.sub("logs"));
+}
+
+/// R1, R4: the report has what Dart knows, and the build's versions: the
+/// app's, the git commit's, the core's and flutter_rust_bridge's.
+#[tokio::test]
+async fn the_report_has_dart_s_side_and_the_build_s() {
+    let dir = TempDir::new();
+    let bridge = started(&dir, Keys::in_memory()).await;
+    let core = bridge.core().expect("runs");
+    let report = core
+        .diagnostics_report(false, dart_side())
+        .await
+        .expect("a report");
+    for line in [
+        format!("App: {}", env!("CARGO_PKG_VERSION")),
+        format!("Git commit: {}", crate::build_info::GIT_COMMIT),
+        format!("Rust core: {}", switchloft_core::VERSION),
+        "flutter_rust_bridge: 2.13.0".to_owned(),
+        "Flutter: 3.50.1".to_owned(),
+        "Dart: 3.14.0".to_owned(),
+        "OS: macos Version 15.2 (Build 24C101)".to_owned(),
+        "CPU architecture: arm64".to_owned(),
+        "UI language: ar".to_owned(),
+        "UI direction: rtl".to_owned(),
+        "== Servers (0) ==".to_owned(),
+    ] {
+        assert!(report.lines().any(|l| l == line), "{line}\n{report}");
+    }
+}
+
+/// R4: the git commit is a short hash, or `unknown` without git, as in a
+/// source tarball.
+#[test]
+fn the_git_commit_is_a_hash_or_unknown() {
+    let commit = crate::build_info::GIT_COMMIT;
+    let is_hash = (7..=40).contains(&commit.len()) && commit.chars().all(|c| c.is_ascii_hexdigit());
+    assert!(is_hash || commit == "unknown", "{commit}");
+}
+
+/// R4: flutter_rust_bridge's version is the one the bindings were made
+/// with, which the workspace pins for the runtime too.
+#[test]
+fn the_frb_version_is_the_pinned_one() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let manifest = std::fs::read_to_string(manifest).expect("reads");
+    let pinned = format!(
+        "flutter_rust_bridge = {{ version = \"={}\"",
+        crate::build_info::FRB_VERSION
+    );
+    assert!(manifest.contains(&pinned), "{pinned}");
+}
+
+/// R4, R5: with names on, the server's name is there, without its URL.
+#[tokio::test]
+async fn with_names_on_the_report_names_the_server_but_not_its_url() {
+    let dir = TempDir::new();
+    let mock = mock().await;
+    let (bridge, _stream, _session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let servers = core.list_servers().await.expect("lists");
+    let id = servers[0].id.clone();
+    core.update_server(id, rename("Office"))
+        .await
+        .expect("renames");
+    let without = core
+        .diagnostics_report(false, dart_side())
+        .await
+        .expect("a report");
+    let with = core
+        .diagnostics_report(true, dart_side())
+        .await
+        .expect("a report");
+    assert!(without.lines().any(|l| l == "server-1"), "{without}");
+    assert!(with.lines().any(|l| l == "server-1 \"Office\""), "{with}");
+    for report in [&without, &with] {
+        assert!(!report.contains(mock.base_url()), "{report}");
+        assert!(!report.contains(DEFAULT_API_KEY), "{report}");
+    }
+}

@@ -8,6 +8,7 @@
 
 import 'api/avatars.dart';
 import 'api/caps.dart';
+import 'api/diagnostics.dart';
 import 'api/inbox.dart';
 import 'api/lifecycle.dart';
 import 'api/media.dart';
@@ -76,6 +77,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Cursor dco_decode_box_autoadd_cursor(dynamic raw);
+
+  @protected
+  DiagnosticsAppDto dco_decode_box_autoadd_diagnostics_app_dto(dynamic raw);
 
   @protected
   DisconnectReasonDto dco_decode_box_autoadd_disconnect_reason_dto(dynamic raw);
@@ -204,6 +208,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Cursor dco_decode_cursor(dynamic raw);
+
+  @protected
+  DiagnosticsAppDto dco_decode_diagnostics_app_dto(dynamic raw);
 
   @protected
   Direction dco_decode_direction(dynamic raw);
@@ -550,6 +557,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Cursor sse_decode_box_autoadd_cursor(SseDeserializer deserializer);
 
   @protected
+  DiagnosticsAppDto sse_decode_box_autoadd_diagnostics_app_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DisconnectReasonDto sse_decode_box_autoadd_disconnect_reason_dto(
     SseDeserializer deserializer,
   );
@@ -696,6 +708,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Cursor sse_decode_cursor(SseDeserializer deserializer);
+
+  @protected
+  DiagnosticsAppDto sse_decode_diagnostics_app_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Direction sse_decode_direction(SseDeserializer deserializer);
@@ -1090,6 +1107,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_cursor(Cursor self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_diagnostics_app_dto(
+    DiagnosticsAppDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_disconnect_reason_dto(
     DisconnectReasonDto self,
     SseSerializer serializer,
@@ -1295,6 +1318,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_cursor(Cursor self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_diagnostics_app_dto(
+    DiagnosticsAppDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_direction(Direction self, SseSerializer serializer);

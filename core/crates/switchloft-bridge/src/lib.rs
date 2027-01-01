@@ -5,6 +5,7 @@
 
 pub mod api;
 mod bridge;
+mod build_info;
 mod coalesce;
 mod convert;
 pub mod dto;

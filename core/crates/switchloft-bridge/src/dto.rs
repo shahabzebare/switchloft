@@ -1197,6 +1197,28 @@ pub struct StorageUsageDto {
     pub cap_bytes: i64,
 }
 
+/// What the diagnostics report says about the UI and this computer, which
+/// Dart knows and the core doesn't (spec M5-05, R1). Nothing in it is
+/// personal.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct DiagnosticsAppDto {
+    /// Flutter's version, for example `3.50.1`.
+    pub flutter_version: String,
+    /// Dart's version, for example `3.14.0`.
+    pub dart_version: String,
+    /// The OS: `macos`, `windows` or `linux`.
+    pub os: String,
+    /// The OS's version, as the OS gives it.
+    pub os_version: String,
+    /// The CPU architecture, for example `arm64` or `x64`.
+    pub cpu_arch: String,
+    /// The UI's language, for example `en` or `ar`.
+    pub ui_language: String,
+    /// The UI's direction: `ltr` or `rtl`.
+    pub ui_direction: String,
+}
+
 /// What clearing the media cache did (spec M3-13, R6, R7).
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug, serde::Serialize))]
