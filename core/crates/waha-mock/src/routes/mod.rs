@@ -1,5 +1,5 @@
 //! The mock's HTTP and WebSocket routes (P0-07, R2; M1-14; M2-01, R1 to R7;
-//! M3-02, R1 to R8).
+//! M3-02, R1 to R8; M4-01, design notes).
 
 mod auth;
 mod chats;
@@ -8,6 +8,7 @@ pub(crate) mod media;
 mod pairing;
 mod people;
 mod presence;
+mod send;
 mod server;
 mod sessions;
 pub(crate) mod ws;
@@ -35,6 +36,9 @@ const LIFECYCLE_SINCE: (u32, u32, u32) = (2024, 9, 1);
 const PASSKEY_SINCE: (u32, u32, u32) = (2026, 7, 1);
 /// The first version with `GET …/timelock` and `…/capping` (same).
 const RESTRICTIONS_SINCE: (u32, u32, u32) = (2026, 8, 1);
+/// The first version that pre-generates message ids (research sending
+/// §2.1).
+const NEW_MESSAGE_ID_SINCE: (u32, u32, u32) = (2026, 4, 3);
 
 pub(crate) fn router(state: Arc<State>) -> Router {
     // axum 0.8 path syntax is `/{param}`; `Path` decodes `%40` to `@`.
@@ -50,6 +54,7 @@ pub(crate) fn router(state: Arc<State>) -> Router {
         .route("/{session}/auth/qr", get(pairing::qr))
         .route("/{session}/auth/request-code", post(pairing::request_code))
         .route("/sendSeen", post(chats::send_seen))
+        .route("/sendText", post(send::send_text))
         .route("/files/{*name}", get(media::file))
         .route("/contacts/all", get(people::contacts))
         .route("/contacts/profile-picture", get(people::profile_picture))
@@ -109,6 +114,9 @@ pub(crate) fn router(state: Arc<State>) -> Router {
                 "/{session}/auth/passkey/confirm",
                 post(pairing::confirm_passkey),
             );
+    }
+    if has(NEW_MESSAGE_ID_SINCE) {
+        api = api.route("/{session}/new-message-id", get(send::new_message_id));
     }
     if has(RESTRICTIONS_SINCE) {
         api = api
