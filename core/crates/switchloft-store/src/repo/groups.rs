@@ -215,11 +215,10 @@ pub fn upsert_info(
     write: InfoWrite,
     fetched_at: Option<i64>,
 ) -> Result<(), StoreError> {
-    let (pk, stored) = match row(conn, session, id)? {
-        Some(found) => found,
-        None => (add(conn, session, id)?, StoredGroup::default()),
-    };
     if write == InfoWrite::Replace {
+        // What was stored doesn't count, nor whether it decodes (review of
+        // fix round 2, Low 4).
+        let pk = group_pk(conn, session, id)?;
         conn.inner
             .prepare_cached(REPLACE_INFO)?
             .execute(rusqlite::params![
@@ -233,6 +232,10 @@ pub fn upsert_info(
             ])?;
         return Ok(());
     }
+    let (pk, stored) = match row(conn, session, id)? {
+        Some(found) => found,
+        None => (add(conn, session, id)?, StoredGroup::default()),
+    };
     let was = stored.fields.settings;
     let now = fields.settings;
     let settings = GroupSettings {
@@ -981,6 +984,29 @@ mod tests {
         write(&full, InfoWrite::Replace, None);
         assert_eq!(read().fields, full, "a join replaces it all");
         assert_eq!(read().fetched_at, Some(200), "and keeps the fetch time");
+    }
+
+    /// Review of fix round 2, Low 4: a whole group replaces settings that
+    /// don't decode, where a patch can't read them.
+    #[test]
+    fn a_whole_group_heals_settings_that_do_not_decode() {
+        let dir = TempDir::new("groups-heal");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let subject = GroupFields {
+            subject: Some("Team".to_owned()),
+            ..GroupFields::default()
+        };
+        let write = |how| upsert_info(&WriteConn::new(&conn), &key, &group(), &subject, how, None);
+        write(InfoWrite::Replace).expect("writes");
+        conn.execute("UPDATE groups SET settings_json = 'nope'", [])
+            .expect("breaks it");
+        assert!(write(InfoWrite::Patch).is_err(), "a patch merges");
+        write(InfoWrite::Replace).expect("replaces");
+        let stored = get(&ReadConn::new(&conn), &key, &group())
+            .expect("reads")
+            .expect("stored");
+        assert_eq!(stored.fields, subject);
     }
 
     /// Fix round 2, L5: a leave removes every stored row of the person, by

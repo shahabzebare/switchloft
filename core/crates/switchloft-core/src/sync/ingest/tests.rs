@@ -1443,6 +1443,58 @@ mod cache {
         assert_eq!(group.fields.settings, stored::GroupSettings::default());
     }
 
+    /// Review of fix round 2, Medium 1: an own join that comes as `left`
+    /// says the account is out, so it doesn't clear `left_at`.
+    #[tokio::test]
+    async fn an_own_join_as_left_keeps_the_account_out() {
+        let h = Harness::new().await.with_account().await;
+        h.live(join(1_767_225_650)).await;
+        h.live(leave(1_767_226_300)).await;
+        let own = member(ME_LID, Some(ME), Role::Left);
+        h.live(members(
+            ParticipantsChange::Join,
+            std::slice::from_ref(&own),
+            1_767_226_400,
+        ))
+        .await;
+        h.settle().await;
+        let (session, id) = (h.session(), chat_id(GROUP));
+        let group = h
+            .read(move |conn| stored::get(conn, &session, &id))
+            .await
+            .expect("stored");
+        assert_eq!(group.left_at, Some(1_767_226_300));
+    }
+
+    /// Review of fix round 2, Low 2: a join without a subject isn't a
+    /// whole group: it keeps what it doesn't carry.
+    #[tokio::test]
+    async fn a_join_without_a_subject_keeps_what_is_known() {
+        let h = Harness::new().await.with_account().await;
+        h.live(join(1_767_225_650)).await;
+        let bare = json!({
+            "timestamp": 1_767_225_700,
+            "group": { "id": GROUP },
+            "_data": {},
+        });
+        h.live(group_event(bare, |join: GroupJoin| {
+            Event::GroupJoin(Box::new(join))
+        }))
+        .await;
+        h.settle().await;
+        let (session, id) = (h.session(), chat_id(GROUP));
+        let group = h
+            .read(move |conn| stored::get(conn, &session, &id))
+            .await
+            .expect("stored");
+        assert_eq!(group.fields.subject.as_deref(), Some("Team"));
+        assert_eq!(group.fields.description.as_deref(), Some("Plans"));
+        assert_eq!(
+            group.fields.invite.as_deref(),
+            Some("https://chat.whatsapp.com/X")
+        );
+    }
+
     /// AC2, R8: `group.v2.leave` sets `left_at` to its time and tells the
     /// group's chat; a join clears it.
     #[tokio::test]

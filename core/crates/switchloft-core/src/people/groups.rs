@@ -88,8 +88,10 @@ pub const MAX_PARTICIPANTS_PAGE: u32 = 500;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GroupsUnavailable {
-    /// The server or its engine doesn't have them: a 501 or a 404, or an
-    /// answer that says nothing, as GOWS gives with its group storage off.
+    /// The server or its engine doesn't have them: a 501 or a 404, an
+    /// answer that says nothing, as GOWS gives with its group storage off,
+    /// or one in a shape this build doesn't know. Also a refresh whose
+    /// session was deleted while it ran.
     NotSupported,
     /// The server isn't connected, or didn't answer.
     Network,
@@ -183,7 +185,8 @@ pub struct MemberPage {
 }
 
 /// The group service. See the module docs. Dropping it stops its
-/// refreshes.
+/// refreshes; each one's ending still marks it done, and tells the UI in a
+/// task of its own, which a runtime that shuts down drops.
 pub(crate) struct Groups {
     inner: Arc<Inner>,
     /// The refreshes it started: they stop with it.
@@ -517,9 +520,12 @@ impl Inner {
                 // Among them, the account is a member again, as after it
                 // was added back while the app was closed (fix round 2, M3).
                 // Its absence says nothing: the list can be partial.
+                // One that comes as `left` is out (review of fix round 2,
+                // Medium 1).
+                let me = Me::of(conn, &session)?;
                 let mut own = false;
-                for member in &members {
-                    own = own || is_own(conn, &session, &member.id, member.pn.as_deref())?;
+                for member in members.iter().filter(|member| !has_left(member)) {
+                    own = own || me.is(conn, &session, &member.id, member.pn.as_deref())?;
                 }
                 if own {
                     stored::set_left(conn, &session, &id, None)?;
@@ -591,6 +597,11 @@ pub(crate) fn participant(member: &GroupParticipant) -> Participant {
         pn: member.pn.clone(),
         role,
     }
+}
+
+/// Whether a member comes as `left`: no longer one (R3).
+pub(crate) fn has_left(member: &GroupParticipant) -> bool {
+    matches!(member.role, Some(WireRole::Left))
 }
 
 /// The pairs `(@lid, phone id)` that members carry, as `id` and `pn` (R3).

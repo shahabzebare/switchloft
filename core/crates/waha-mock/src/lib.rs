@@ -302,7 +302,8 @@ impl MockHandle {
     /// Answers `GET /api/{session}/groups/{id}` with `info`, as it is, for
     /// the group its `id` names, and `participants/v2` with its
     /// `participants`: for tests of answers in other shapes, or that
-    /// changed (spec M3-22). It replaces that group's seeded info.
+    /// changed (spec M3-22). It replaces that group's seeded info. An
+    /// `info` without a string `id` is kept, but no route finds it.
     ///
     /// # Errors
     ///

@@ -888,6 +888,71 @@ async fn a_refresh_with_the_account_among_the_members_clears_left() {
     assert!(view.me_is_admin, "the account is the superadmin");
 }
 
+/// Review of fix round 2, Medium 1: a refresh that lists the account as
+/// `left` doesn't make it a member again.
+#[tokio::test]
+async fn a_refresh_listing_the_account_as_left_keeps_it_out() {
+    let mut harness = Harness::start().await;
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    harness
+        .app
+        .store()
+        .write(move |conn| stored::set_left(conn, &session, &id, Some(1)))
+        .await
+        .expect("leaves");
+    harness.change_group(|info| {
+        info["participants"][0]["role"] = json!("left");
+    });
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(harness.refresh_ended().await, Ok(()));
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(!view.is_member);
+    assert_eq!(view.member_count, 3, "the left entry isn't stored");
+}
+
+/// Review of fix round 2, Low 6: an answer in a foreign shape leaves the
+/// details that are known as they were, and their fetch time.
+#[tokio::test]
+async fn a_foreign_answer_keeps_what_is_known() {
+    let mut harness = Harness::start().await;
+    let known = harness.opened().await;
+    let fetched = harness.stored_group().await.expect("stored").fetched_at;
+    harness.change_group(|info| {
+        let subject = info.remove("subject").expect("a subject");
+        info.insert("Subject".to_owned(), subject);
+        info.remove("description");
+    });
+    harness.clock.move_by(GROUP_TTL);
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::NotSupported)
+    );
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(view.fields, known.fields);
+    assert_eq!(view.unavailable, None, "the cache shows");
+    assert_eq!(
+        harness.stored_group().await.expect("stored").fetched_at,
+        fetched
+    );
+}
+
 /// Fix round 2, L2: a refresh that panics ends all the same: it counts as
 /// failed, and the group isn't left loading.
 #[tokio::test]

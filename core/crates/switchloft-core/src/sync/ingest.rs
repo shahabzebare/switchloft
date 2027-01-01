@@ -1604,7 +1604,15 @@ fn store_group_change(
         GroupChange::Join { fields, members } => {
             store_group(conn, session, id, fields.subject.clone(), touched)?;
             // The whole group: what it no longer has goes (fix round 2, M2).
-            groups_repo::upsert_info(conn, session, id, &fields, InfoWrite::Replace, None)?;
+            // GroupInfo always has a subject; a join without one isn't
+            // whole, and keeps what it doesn't carry (review of fix round 2,
+            // Low 2).
+            let how = if fields.subject.is_some() {
+                InfoWrite::Replace
+            } else {
+                InfoWrite::Patch
+            };
+            groups_repo::upsert_info(conn, session, id, &fields, how, None)?;
             if let Some(members) = members.filter(|members| !members.is_empty()) {
                 let members: Vec<_> = members.iter().map(people::participant).collect();
                 groups_repo::replace_participants(conn, session, id, &members)?;
@@ -1634,14 +1642,23 @@ fn store_group_change(
             signals.extend(store_message(conn, row, at, pending, hooks, touched)?);
             let stored: Vec<_> = members.iter().map(people::participant).collect();
             groups_repo::apply_participants(conn, session, id, change, &stored)?;
-            let mut own = false;
+            // The account among them: as a member, or as one that comes as
+            // `left`, which is out whatever the change says (review of fix
+            // round 2, Medium 1).
+            let (mut own, mut own_out) = (false, false);
             for member in &members {
-                own |= people::is_own(conn, session, &member.id, member.pn.as_deref())?;
+                if people::is_own(conn, session, &member.id, member.pn.as_deref())? {
+                    if people::has_left(member) {
+                        own_out = true;
+                    } else {
+                        own = true;
+                    }
+                }
             }
             match change {
                 // WAHA can repeat them (research contacts gotcha 13): each
                 // write is the same again.
-                ParticipantChange::Leave if own => {
+                ParticipantChange::Leave if own || own_out => {
                     groups_repo::set_left(conn, session, id, Some(when))?;
                 }
                 ParticipantChange::Join if own => groups_repo::set_left(conn, session, id, None)?,
