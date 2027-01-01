@@ -411,6 +411,8 @@ impl App {
     /// What the diagnostics report is made of (spec M5-05, R1–R3): every
     /// server with its connection, every session with what it can do, and
     /// the recent errors, read now, with `facts` from the bridge and the UI.
+    /// The names of servers and sessions it may show have lost any API key
+    /// the servers hold (R5).
     ///
     /// # Errors
     ///
@@ -428,25 +430,26 @@ impl App {
                     .flatten()
                     .map(|id| id.to_string())
                     .collect(),
-                name: view.key.name.clone(),
+                name: self.servers.mask_keys(&view.key.name).await,
                 key: view.key,
                 status: view.status,
                 capabilities: capabilities.unwrap_or_default(),
             });
         }
-        let servers = servers
-            .into_iter()
-            .map(|view| ReportServer {
+        let mut reported = Vec::with_capacity(servers.len());
+        for view in servers {
+            reported.push(ReportServer {
                 id: view.server.id,
-                name: view.server.name,
+                name: self.servers.mask_keys(&view.server.name).await,
                 base_url: view.server.base_url,
                 engine: view.server.engine,
                 version: view.server.version,
                 tier: view.server.tier,
                 state: view.state,
                 last_seen_at: view.server.last_seen_at,
-            })
-            .collect();
+            });
+        }
+        let servers = reported;
         Ok(ReportInput {
             env: facts,
             at_ms: unix_ms(SystemTime::now()),

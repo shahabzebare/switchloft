@@ -156,3 +156,23 @@ async fn the_report_has_nothing_personal_and_names_only_when_asked() {
         assert!(with.contains(&line), "{line}\n{with}");
     }
 }
+
+/// LOW-5 (R5): a name that holds the server's real API key shows without
+/// it, with names on: the core masks the keys it holds before the report
+/// is written, and never hands them out.
+#[tokio::test]
+async fn a_name_with_the_servers_key_shows_without_it() {
+    let dir = TempDir::new();
+    let (app, _events, _mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |_| {}).await;
+    let name = format!("prod {DEFAULT_API_KEY} box");
+    let patch = ServerPatch::new(Some(name), None, None);
+    app.servers().update(server, patch).await.expect("renames");
+
+    let input = app.diagnostics(facts()).await.expect("reads");
+    let with = render(&input, true);
+    assert!(!with.contains(DEFAULT_API_KEY), "{with}");
+    assert!(
+        with.lines().any(|line| line == "server-1 \"prod *** box\""),
+        "{with}"
+    );
+}

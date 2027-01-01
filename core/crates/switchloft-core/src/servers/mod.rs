@@ -867,6 +867,18 @@ impl Servers {
         WeakServers(Arc::downgrade(&self.inner))
     }
 
+    /// `text` scrubbed, and with every copy of the API key of every server
+    /// that has a socket as `***` (spec M5-05, R5): for names the user
+    /// typed, which the diagnostics report may show. The keys themselves
+    /// never leave their clients.
+    pub(crate) async fn mask_keys(&self, text: &str) -> String {
+        let links = self.inner.links.lock().await;
+        let scrubbed = waha_types::redact::scrub(text).into_owned();
+        links
+            .values()
+            .fold(scrubbed, |text, link| link.client.mask_key(&text))
+    }
+
     /// What its sessions write and tell through.
     #[cfg(test)]
     pub(crate) fn changes(&self) -> &Changes {
