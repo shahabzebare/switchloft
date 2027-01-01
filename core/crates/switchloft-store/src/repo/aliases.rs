@@ -11,7 +11,7 @@ use rusqlite::OptionalExtension;
 use waha_types::{ChatId, SessionKey};
 
 use crate::repo::accounts::of_a_current_account;
-use crate::repo::{Scope, corrupt};
+use crate::repo::{SessionScope, corrupt};
 use crate::{ReadConn, StoreError, WriteConn};
 
 const CANONICAL: &str = "SELECT chat_id FROM chat_aliases \
@@ -111,10 +111,10 @@ const ALIASES_IN: &str = "SELECT DISTINCT a.alias_id \
 /// before its sender's alias was known keeps the `@lid`, and a merge moves
 /// chats, not senders. Each once, the ids first.
 ///
-/// [`Scope::All`] covers every session with aliases stored, its row there
-/// or not (review 3, H1). Then two statements, whatever the number of ids
-/// and sessions, each reading `chat_aliases` through its keys (review 2,
-/// H1).
+/// [`SessionScope::All`] covers every session with aliases stored, its
+/// row there or not (review 3, H1). Then two statements, whatever the
+/// number of ids and sessions, each reading `chat_aliases` through its
+/// keys (review 2, H1).
 ///
 /// # Errors
 ///
@@ -122,7 +122,7 @@ const ALIASES_IN: &str = "SELECT DISTINCT a.alias_id \
 /// error.
 pub fn linked(
     conn: &ReadConn<'_>,
-    scope: Scope<'_>,
+    scope: SessionScope<'_>,
     ids: &[ChatId],
 ) -> Result<Vec<ChatId>, StoreError> {
     let mut seen = HashSet::new();
@@ -136,11 +136,11 @@ pub fn linked(
         add(id.canonical(), &mut linked);
     }
     let sessions: Vec<[String; 2]> = match scope {
-        Scope::Sessions(sessions) => sessions
+        SessionScope::Sessions(sessions) => sessions
             .iter()
             .map(|key| [key.server.to_string(), key.name.clone()])
             .collect(),
-        Scope::All => conn
+        SessionScope::All => conn
             .inner
             .prepare_cached(ALIAS_SESSIONS)?
             .query_map([], |row| Ok([row.get(0)?, row.get(1)?]))?
@@ -339,34 +339,52 @@ mod tests {
         let scope = std::slice::from_ref(&key);
         let all = sorted(vec![pn.clone(), lid.clone(), other_lid.clone()]);
         for from in [&pn, &lid, &other_lid] {
-            let found =
-                linked(&read, Scope::Sessions(scope), std::slice::from_ref(from)).expect("reads");
+            let found = linked(
+                &read,
+                SessionScope::Sessions(scope),
+                std::slice::from_ref(from),
+            )
+            .expect("reads");
             assert_eq!(sorted(found), all, "{from}");
         }
         let whatsapp_net = id("15550002222@s.whatsapp.net");
-        let found = linked(&read, Scope::Sessions(scope), &[whatsapp_net]).expect("reads");
+        let found = linked(&read, SessionScope::Sessions(scope), &[whatsapp_net]).expect("reads");
         assert_eq!(sorted(found), all);
         let mut everywhere = all.clone();
         everywhere.push(elsewhere.clone());
         let everywhere = sorted(everywhere);
         let both = [key.clone(), other.clone()];
-        let found = linked(&read, Scope::Sessions(&both), std::slice::from_ref(&pn));
+        let found = linked(
+            &read,
+            SessionScope::Sessions(&both),
+            std::slice::from_ref(&pn),
+        );
         assert_eq!(sorted(found.expect("reads")), everywhere);
         // Every session: also one whose row is gone; not what is kept apart.
         crate::repo::sessions::delete(&write, &other).expect("deletes");
-        let found = linked(&read, Scope::All, std::slice::from_ref(&lid)).expect("reads");
+        let found = linked(&read, SessionScope::All, std::slice::from_ref(&lid)).expect("reads");
         assert_eq!(sorted(found), everywhere);
         let alone = id("15550003333@c.us");
         assert_eq!(
-            linked(&read, Scope::Sessions(scope), std::slice::from_ref(&alone)).expect("reads"),
+            linked(
+                &read,
+                SessionScope::Sessions(scope),
+                std::slice::from_ref(&alone)
+            )
+            .expect("reads"),
             std::slice::from_ref(&alone)
         );
         assert_eq!(
-            linked(&read, Scope::Sessions(&[]), std::slice::from_ref(&lid)).expect("reads"),
+            linked(
+                &read,
+                SessionScope::Sessions(&[]),
+                std::slice::from_ref(&lid)
+            )
+            .expect("reads"),
             std::slice::from_ref(&lid)
         );
         assert_eq!(
-            linked(&read, Scope::All, &[]).expect("reads"),
+            linked(&read, SessionScope::All, &[]).expect("reads"),
             Vec::<ChatId>::new()
         );
     }

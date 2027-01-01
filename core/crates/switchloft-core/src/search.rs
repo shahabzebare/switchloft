@@ -41,7 +41,7 @@ use std::ops::Range;
 
 use switchloft_store::repo::messages::{self, MessageCursor};
 use switchloft_store::repo::sessions as sessions_repo;
-use switchloft_store::repo::{MAX_PAGE_LIMIT, Scope, aliases, chats};
+use switchloft_store::repo::{MAX_PAGE_LIMIT, SessionScope, aliases, chats};
 use switchloft_store::search::{
     self as store_search, NormalizeOptions, SenderFilter, find_term, index_words,
     normalize_for_search, normalize_with_sources, query_terms,
@@ -203,9 +203,9 @@ pub(crate) fn page(
         .map(|sender| {
             // No sessions is a search of all of them.
             let scope = if sessions.is_empty() {
-                Scope::All
+                SessionScope::All
             } else {
-                Scope::Sessions(&sessions)
+                SessionScope::Sessions(&sessions)
             };
             senders(conn, sender, scope, &options)
         })
@@ -378,7 +378,8 @@ fn phone_number(text: &str) -> Option<String> {
 ///   `@c.us` id, bare digits for a `@lid` (bare digits are tried as both);
 /// - the people whose name, as the app shows it, has a word starting with
 ///   each word of the text, normalized: a direct chat's stored name;
-/// - the account, by its own name: its own messages.
+/// - the account, by its own name: its own messages, of a session that
+///   still has its row, where the name is kept.
 ///
 /// Each person's every id goes in, `@lid` and `@c.us` alike, in the
 /// sessions the search covers. The sender names the index can hold are not
@@ -386,7 +387,7 @@ fn phone_number(text: &str) -> Option<String> {
 fn senders(
     conn: &ReadConn<'_>,
     text: &str,
-    scope: Scope<'_>,
+    scope: SessionScope<'_>,
     options: &NormalizeOptions,
 ) -> Result<SenderFilter, StoreError> {
     let mut ids = HashSet::new();

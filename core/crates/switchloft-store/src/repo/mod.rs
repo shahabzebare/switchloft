@@ -46,7 +46,7 @@ pub struct Page<T, C> {
 
 /// Which sessions a read covers (spec M3-21, review 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scope<'s> {
+pub enum SessionScope<'s> {
     /// Every session the store has rows of, whether its `sessions` row is
     /// still there or not (what is stored of a session outlives its row:
     /// see [`accounts`]), without what is kept apart of an earlier account.
@@ -55,9 +55,9 @@ pub enum Scope<'s> {
     Sessions(&'s [SessionKey]),
 }
 
-impl Scope<'_> {
+impl SessionScope<'_> {
     /// The sessions as a JSON array of `[server, name]` pairs, for
-    /// `json_each`; `None` for [`Scope::All`].
+    /// `json_each`; `None` for [`SessionScope::All`].
     pub(crate) fn pairs(self) -> Option<String> {
         match self {
             Self::All => None,

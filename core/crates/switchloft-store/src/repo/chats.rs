@@ -6,7 +6,7 @@ use waha_types::{ChatId, SessionKey};
 
 use crate::repo::accounts::of_a_current_account;
 use crate::repo::messages::MessagePk;
-use crate::repo::{Page, Scope, corrupt, fetch_limit, into_page, page_limit};
+use crate::repo::{Page, SessionScope, corrupt, fetch_limit, into_page, page_limit};
 use crate::{ReadConn, StoreError, WriteConn};
 
 pub use crate::repo::merge::{Merged, merge_into};
@@ -996,14 +996,14 @@ const NAMED_PEOPLE_ALL: &str = concat!(
 /// The people the app names by their direct chat's name, in `scope`: each
 /// with their session, id and name, in no order (spec M3-21, review H1). A
 /// row whose key doesn't decode is left out. It reads the chats of the
-/// sessions through an index, or every chat for [`Scope::All`].
+/// sessions through an index, or every chat for [`SessionScope::All`].
 ///
 /// # Errors
 ///
 /// Any SQLite error.
 pub fn named_people(
     conn: &ReadConn<'_>,
-    scope: Scope<'_>,
+    scope: SessionScope<'_>,
 ) -> Result<Vec<(SessionKey, ChatId, String)>, StoreError> {
     let row = |row: &Row<'_>| {
         Ok((
@@ -2108,8 +2108,9 @@ mod tests {
     }
 
     /// Spec M3-21, review H1: the people with a name are the named direct
-    /// chats (`@c.us` and `@lid`) of the sessions asked for, every
-    /// session's without any; not groups, and not a chat without a name.
+    /// chats (`@c.us` and `@lid`) of the sessions asked for: every
+    /// session's for [`SessionScope::All`], none for no sessions; not
+    /// groups, and not a chat without a name.
     #[test]
     fn named_people_are_the_named_direct_chats_of_the_sessions() {
         let dir = TempDir::new("chats-named-people");
@@ -2141,7 +2142,7 @@ mod tests {
             people
         };
         assert_eq!(
-            sorted(named_people(&read, Scope::All).expect("reads")),
+            sorted(named_people(&read, SessionScope::All).expect("reads")),
             [
                 (key.clone(), layla.clone(), "Layla".to_owned()),
                 (work.clone(), layla.clone(), "Layla W".to_owned()),
@@ -2149,14 +2150,20 @@ mod tests {
             ]
         );
         assert_eq!(
-            named_people(&read, Scope::Sessions(std::slice::from_ref(&work))).expect("reads"),
+            named_people(&read, SessionScope::Sessions(std::slice::from_ref(&work)))
+                .expect("reads"),
             [(work, layla, "Layla W".to_owned())]
+        );
+        assert_eq!(
+            named_people(&read, SessionScope::Sessions(&[])).expect("reads"),
+            []
         );
     }
 
     /// Spec M3-21, review 2 M3: with sessions, the named people are read
     /// through the chats' (server, session, …) index, only those sessions'
-    /// chats; without, every chat once. Pinned word for word.
+    /// chats; for [`SessionScope::All`], every chat once. Pinned word for
+    /// word.
     #[test]
     fn named_people_reads_only_the_sessions_chats_through_an_index() {
         let dir = TempDir::new("chats-named-plan");
