@@ -12,6 +12,7 @@ use tracing::Instrument;
 use waha_types::WahaVersion;
 use waha_types::redact::REDACTED;
 
+use crate::EndpointSpec;
 use crate::error::{self, ApiError, ConfigError};
 use crate::path;
 use crate::ratelimit::{Limiters, RateLimit};
@@ -98,6 +99,9 @@ pub struct ClientConfig {
     pub session_rate: RateLimit,
     /// The rate limit for server-wide requests.
     pub server_rate: RateLimit,
+    /// Hears about every request that failed (spec M5-05, R3). `None` by
+    /// default.
+    pub observer: Option<Arc<dyn CallObserver>>,
 }
 
 impl ClientConfig {
@@ -110,6 +114,7 @@ impl ClientConfig {
             retry: RetryPolicy::default(),
             session_rate: RateLimit::default(),
             server_rate: RateLimit::default(),
+            observer: None,
         }
     }
 }
@@ -127,6 +132,7 @@ impl fmt::Debug for ClientConfig {
             .field("retry", &self.retry)
             .field("session_rate", &self.session_rate)
             .field("server_rate", &self.server_rate)
+            .field("observer", &self.observer.is_some())
             .finish()
     }
 }
@@ -139,6 +145,37 @@ fn loggable_url(url: &Url, key: Option<&str>) -> String {
     let _ = url.set_username("");
     let _ = url.set_password(None);
     error::redact(url.as_str(), key)
+}
+
+/// A request that failed, as a [`CallObserver`] hears it (spec M5-05, R3).
+///
+/// It names the endpoint as its definition writes it, such as
+/// `/api/{session}/chats/{chatId}/messages`, never the path that was sent:
+/// that one holds the session's name, chat ids and message ids.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct FailedCall<'a> {
+    /// The endpoint: its method and path template.
+    pub endpoint: &'static EndpointSpec,
+    /// The request's scope: the session's name, for a session's request.
+    pub scope: &'a Scope,
+    /// Why it failed, after any retries.
+    pub error: &'a ApiError,
+}
+
+/// Hears about every request of a [`WahaClient`] that failed, once per
+/// request, retries included: a request to an endpoint of [`ENDPOINTS`]
+/// that came back with an error, or couldn't be sent (spec M5-05, R3).
+/// Media files ([`WahaClient::get_file`]) have no endpoint, so they aren't
+/// told.
+///
+/// It is called on the task that sent the request, so it must return at
+/// once: no I/O, no waiting for a lock that is held long.
+///
+/// [`ENDPOINTS`]: crate::ENDPOINTS
+pub trait CallObserver: Send + Sync {
+    /// One request failed.
+    fn failed(&self, call: FailedCall<'_>);
 }
 
 /// Which rate-limit bucket a request draws from.
@@ -222,6 +259,8 @@ struct Inner {
     retry: RetryPolicy,
     limiters: Limiters,
     server_version: RwLock<Option<WahaVersion>>,
+    /// See [`ClientConfig::observer`].
+    observer: Option<Arc<dyn CallObserver>>,
 }
 
 impl fmt::Debug for WahaClient {
@@ -275,6 +314,7 @@ impl WahaClient {
                 retry: config.retry,
                 limiters: Limiters::new(config.server_rate, config.session_rate),
                 server_version: RwLock::new(None),
+                observer: config.observer,
             }),
         })
     }
@@ -464,6 +504,23 @@ impl WahaClient {
             "WAHA request failed without a whole response"
         );
         ApiError::Network { kind, trace_id }
+    }
+
+    /// Tells the observer, if there is one, that a request to `endpoint`
+    /// failed.
+    pub(crate) fn tell_failed(
+        &self,
+        endpoint: &'static EndpointSpec,
+        scope: &Scope,
+        error: &ApiError,
+    ) {
+        if let Some(observer) = &self.inner.observer {
+            observer.failed(FailedCall {
+                endpoint,
+                scope,
+                error,
+            });
+        }
     }
 
     /// The server's base URL, as configured: no credentials, query or

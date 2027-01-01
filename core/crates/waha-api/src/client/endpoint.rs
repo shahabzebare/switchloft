@@ -205,13 +205,37 @@ impl Call<'_> {
     }
 
     /// Sends the request and decodes the answer. Only a `GET` is ever
-    /// retried.
+    /// retried. A failure is told to the client's observer, once.
     ///
     /// # Panics
     ///
     /// In debug builds, when `T` isn't the model that the endpoint lists: the
     /// contract test checks only that one.
     pub(crate) async fn send<T: DeserializeOwned + WireType>(self) -> Result<T, ApiError> {
+        let (client, endpoint, scope) = (self.client, self.endpoint, self.scope.clone());
+        let result = self.send_untold().await;
+        if let Err(error) = &result {
+            client.tell_failed(endpoint, &scope, error);
+        }
+        result
+    }
+
+    /// [`Self::send`] for an endpoint whose 2xx means that it worked,
+    /// whatever the body: WAHA documents none, or none that this crate needs.
+    pub(crate) async fn send_ignoring_body(self) -> Result<(), ApiError> {
+        let (client, endpoint, scope) = (self.client, self.endpoint, self.scope.clone());
+        match self.send_untold().await {
+            // `Decode` only comes from a 2xx, here one that isn't JSON.
+            Ok(IgnoredAny) | Err(ApiError::Decode { .. }) => Ok(()),
+            Err(error) => {
+                client.tell_failed(endpoint, &scope, &error);
+                Err(error)
+            }
+        }
+    }
+
+    /// [`Self::send`] without telling the observer.
+    async fn send_untold<T: DeserializeOwned + WireType>(self) -> Result<T, ApiError> {
         debug_assert!(
             self.endpoint.answers_with::<T>(),
             "{} {}: decoded as another model than it lists",
@@ -234,16 +258,6 @@ impl Call<'_> {
                 },
             )
             .await
-    }
-
-    /// [`Self::send`] for an endpoint whose 2xx means that it worked,
-    /// whatever the body: WAHA documents none, or none that this crate needs.
-    pub(crate) async fn send_ignoring_body(self) -> Result<(), ApiError> {
-        match self.send().await {
-            // `Decode` only comes from a 2xx, here one that isn't JSON.
-            Ok(IgnoredAny) | Err(ApiError::Decode { .. }) => Ok(()),
-            Err(err) => Err(err),
-        }
     }
 }
 
