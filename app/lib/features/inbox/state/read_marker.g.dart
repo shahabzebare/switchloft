@@ -96,7 +96,7 @@ final class ReadMarkerProvider extends $NotifierProvider<ReadMarker, void> {
   }
 }
 
-String _$readMarkerHash() => r'aab500903036d308ba895929234f295e5a62a2f8';
+String _$readMarkerHash() => r'6289d722980da574a080a1d3fd191d11cd3b5330';
 
 /// Marks the open chat read while the user can read it (spec M3-18, R2,
 /// R3): while its thread shows in a visible window that has the focus, #82's

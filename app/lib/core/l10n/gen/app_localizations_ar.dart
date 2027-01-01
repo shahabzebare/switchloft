@@ -320,6 +320,16 @@ class AppLocalizationsAr extends AppLocalizations {
   String get threadJumpFailed => 'تعذّر عرض هذه الرسائل';
 
   @override
+  String get threadMenu => 'مزيد من الخيارات';
+
+  @override
+  String get threadMarkReadOnPhone => 'تعليم كمقروءة على الهاتف';
+
+  @override
+  String get threadMarkReadOnPhoneFailed =>
+      'تعذّر تعليم المحادثة كمقروءة على هاتفك';
+
+  @override
   String get threadScrollToBottom => 'الانتقال إلى أحدث رسالة';
 
   @override

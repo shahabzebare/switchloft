@@ -5,10 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/bridge/core_api.dart';
-import '../../../core/bridge/core_providers.dart';
 import '../../../platform/window_activity.dart';
 import '../../thread/state/thread_controller.dart';
 import '../../thread/state/window_focus.dart';
+import '../data/inbox_repository.dart';
 import 'inbox_controller.dart';
 
 part 'read_marker.g.dart';
@@ -28,7 +28,7 @@ part 'read_marker.g.dart';
 /// tries again.
 @riverpod
 class ReadMarker extends _$ReadMarker {
-  late CoreApi _core;
+  late InboxRepository _repository;
   late ValueListenable<bool> _focused;
 
   /// Whether the chat has something unread that the core wasn't told about.
@@ -36,7 +36,7 @@ class ReadMarker extends _$ReadMarker {
 
   @override
   void build(ChatRef chat) {
-    _core = ref.watch(coreApiProvider);
+    _repository = ref.watch(inboxRepositoryProvider);
     _focused = ref.watch(windowActivityProvider).focused;
     _focused.addListener(_check);
     ref.onDispose(() => _focused.removeListener(_check));
@@ -75,7 +75,7 @@ class ReadMarker extends _$ReadMarker {
 
   Future<void> _tell() async {
     try {
-      await _core.markRead(chat);
+      await _repository.markRead(chat);
     } on Object catch (error) {
       // Its type only: the text can hold a phone number.
       debugPrint(

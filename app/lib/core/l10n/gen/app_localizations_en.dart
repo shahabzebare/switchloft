@@ -314,6 +314,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get threadJumpFailed => 'Couldn\'t show those messages';
 
   @override
+  String get threadMenu => 'More options';
+
+  @override
+  String get threadMarkReadOnPhone => 'Mark as read on phone';
+
+  @override
+  String get threadMarkReadOnPhoneFailed =>
+      'Couldn\'t mark the chat as read on your phone';
+
+  @override
   String get threadScrollToBottom => 'Scroll to the newest message';
 
   @override

@@ -626,6 +626,24 @@ abstract class AppLocalizations {
   /// **'Couldn\'t show those messages'**
   String get threadJumpFailed;
 
+  /// Tooltip of the menu button (three dots) in the thread's header. It shows only while the menu has something to offer: "Mark as read on phone", while read receipts are off.
+  ///
+  /// In en, this message translates to:
+  /// **'More options'**
+  String get threadMenu;
+
+  /// Item of the thread's menu, offered while "Send read receipts" is off in Settings › Privacy. It tells WhatsApp once that the chat was read, so it is read on the user's phone too and the senders see blue ticks.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark as read on phone'**
+  String get threadMarkReadOnPhone;
+
+  /// Short notice when "Mark as read on phone" failed, or couldn't go because the chat's session isn't working.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t mark the chat as read on your phone'**
+  String get threadMarkReadOnPhoneFailed;
+
   /// Tooltip of the round button at the bottom of the thread that goes back to the chat's newest message.
   ///
   /// In en, this message translates to:

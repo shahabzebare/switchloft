@@ -414,6 +414,18 @@
   "@threadJumpFailed": {
     "description": "Short notice when a jump to a date or a message failed."
   },
+  "threadMenu": "More options",
+  "@threadMenu": {
+    "description": "Tooltip of the menu button (three dots) in the thread's header. It shows only while the menu has something to offer: \"Mark as read on phone\", while read receipts are off."
+  },
+  "threadMarkReadOnPhone": "Mark as read on phone",
+  "@threadMarkReadOnPhone": {
+    "description": "Item of the thread's menu, offered while \"Send read receipts\" is off in Settings › Privacy. It tells WhatsApp once that the chat was read, so it is read on the user's phone too and the senders see blue ticks."
+  },
+  "threadMarkReadOnPhoneFailed": "Couldn't mark the chat as read on your phone",
+  "@threadMarkReadOnPhoneFailed": {
+    "description": "Short notice when \"Mark as read on phone\" failed, or couldn't go because the chat's session isn't working."
+  },
   "threadScrollToBottom": "Scroll to the newest message",
   "@threadScrollToBottom": {
     "description": "Tooltip of the round button at the bottom of the thread that goes back to the chat's newest message."
