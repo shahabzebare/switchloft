@@ -112,6 +112,17 @@ abstract class CoreApi {
   /// or of no message, is left out. At most 200 row ids a call.
   Future<List<MessageDto>> messageRows(ChatRef chat, List<int> pks);
 
+  /// Marks [chat] read: its unread counts go to 0 (spec M3-18, R2, R3). Call
+  /// it while its thread shows in a focused window, when it has unread
+  /// messages and again as new ones come. The core tells WhatsApp, at most
+  /// once in 5 s, when the user's read receipts setting is on.
+  Future<void> markRead(ChatRef chat);
+
+  /// "Mark as read on phone" (spec M3-18, R4): WhatsApp hears that [chat]
+  /// was read now, whatever the read receipts setting says. False when it
+  /// can't: the session isn't working.
+  Future<bool> markReadOnPhone(ChatRef chat);
+
   /// Every setting that was stored.
   Future<List<SettingDto>> getSettings();
 
@@ -226,6 +237,13 @@ class RustCoreApi implements CoreApi {
   @override
   Future<List<MessageDto>> messageRows(ChatRef chat, List<int> pks) =>
       rust.messageRows(chat: chat, pks: Int64List.fromList(pks));
+
+  @override
+  Future<void> markRead(ChatRef chat) => rust.markRead(chat: chat);
+
+  @override
+  Future<bool> markReadOnPhone(ChatRef chat) =>
+      rust.markReadOnPhone(chat: chat);
 
   @override
   Future<List<SettingDto>> getSettings() => rust.getSettings();

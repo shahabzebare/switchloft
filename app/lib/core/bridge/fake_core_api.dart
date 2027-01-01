@@ -157,6 +157,19 @@ class FakeCoreApi implements CoreApi {
   /// What [clearMediaCache] waits for before it answers, while it is set.
   Completer<void>? holdClear;
 
+  /// Every [markRead] call, in order.
+  final List<ChatRef> markReadCalls = [];
+
+  /// What the next [markRead] throws, once. The app makes those calls on
+  /// its own, so they have an error of their own, like the window's.
+  BridgeError? nextMarkReadError;
+
+  /// Every [markReadOnPhone] call, in order.
+  final List<ChatRef> markReadOnPhoneCalls = [];
+
+  /// What [markReadOnPhone] returns: whether a read went.
+  bool markReadOnPhoneResult = true;
+
   /// What [setWindowState] was told, in order.
   final List<({bool visible, ChatRef? focusedChat})> windowStates = [];
 
@@ -523,6 +536,21 @@ class FakeCoreApi implements CoreApi {
     final pk = int.tryParse(parts[1]);
     final at = (history[chat] ?? const []).indexWhere((m) => m.pk == pk);
     return at < 0 ? null : at;
+  }
+
+  @override
+  Future<void> markRead(ChatRef chat) async {
+    final error = nextMarkReadError;
+    nextMarkReadError = null;
+    if (error != null) throw error;
+    markReadCalls.add(chat);
+  }
+
+  @override
+  Future<bool> markReadOnPhone(ChatRef chat) async {
+    _failOnce();
+    markReadOnPhoneCalls.add(chat);
+    return markReadOnPhoneResult;
   }
 
   @override
