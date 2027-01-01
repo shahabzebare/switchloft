@@ -19,6 +19,7 @@ pub mod chats;
 pub mod media;
 mod merge;
 pub mod messages;
+pub mod outbox;
 pub mod reactions;
 pub mod receipts;
 pub mod servers;

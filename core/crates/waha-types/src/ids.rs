@@ -21,6 +21,9 @@ pub enum IdError {
     /// The server id is not a ULID.
     #[error("server id is not a ULID")]
     InvalidServerId,
+    /// The temp id of an optimistic send is not a ULID.
+    #[error("temp id is not a ULID")]
+    InvalidTempId,
     /// The chat id has no `@`.
     #[error("chat id has no '@'")]
     MissingAt,
@@ -77,6 +80,40 @@ impl FromStr for ServerId {
         Ulid::from_string(s)
             .map(Self)
             .map_err(|_| IdError::InvalidServerId)
+    }
+}
+
+/// An optimistic send's own id (spec M4-01, R1): a local ULID that names the
+/// message until WAHA confirms it, and after. It is never sent to WAHA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TempId(Ulid);
+
+impl TempId {
+    /// A new random id.
+    #[expect(
+        clippy::new_without_default,
+        reason = "a random id is not a sensible Default: derived Defaults would mint ids"
+    )]
+    pub fn new() -> Self {
+        Self(Ulid::generate())
+    }
+}
+
+impl fmt::Display for TempId {
+    /// The 26-character uppercase ULID.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl FromStr for TempId {
+    type Err = IdError;
+
+    /// Parses a ULID in either case.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ulid::from_string(s)
+            .map(Self)
+            .map_err(|_| IdError::InvalidTempId)
     }
 }
 
@@ -517,6 +554,23 @@ mod tests {
                 .map(|id| id.to_string()),
             Ok("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned())
         );
+    }
+
+    #[test]
+    fn temp_id_round_trips_through_display_and_from_str() {
+        let id = TempId::new();
+        let text = id.to_string();
+        assert_eq!(text.len(), 26, "a ULID is 26 characters: {text}");
+        assert_eq!(text.parse::<TempId>(), Ok(id));
+        assert_eq!(text.to_ascii_lowercase().parse::<TempId>(), Ok(id));
+        assert_ne!(TempId::new(), TempId::new(), "new() is random");
+        for bad in ["", "tmp-1", "01ARZ3NDEKTSV4RRFFQ69G5FA"] {
+            assert_eq!(
+                bad.parse::<TempId>(),
+                Err(IdError::InvalidTempId),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]
