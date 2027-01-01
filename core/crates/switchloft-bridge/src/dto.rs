@@ -1263,9 +1263,11 @@ pub struct SearchQueryDto {
     /// set, its session must be one of them, or nothing is found.
     pub chat: Option<ChatRef>,
     /// Only messages from this sender: a person's WhatsApp id, or the
-    /// number the app shows for them without a name (`+digits`, or bare
-    /// digits for a `@lid`), or words that start the words of their name as
-    /// the app shows it (the account's own name finds its own messages).
+    /// number the app shows for them without a name (`+digits` is a phone
+    /// number; bare digits are tried as a phone number and as a `@lid`, as
+    /// the app shows an unnamed `@lid`), or words that start the words of
+    /// their name as the app shows it (the account's own name finds its own
+    /// messages).
     /// Each person is found by all their ids, `@lid` and `@c.us`. Blank is
     /// no filter, and white space around it doesn't count.
     pub sender: Option<String>,
