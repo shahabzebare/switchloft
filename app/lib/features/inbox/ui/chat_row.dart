@@ -6,6 +6,7 @@ import '../../../core/bridge/core_api.dart';
 import '../../../core/l10n/l10n.dart';
 import '../../../core/theme/theme.dart';
 import '../../../core/theme/tokens.dart';
+import '../../../core/widgets/avatar.dart';
 import '../state/inbox_clock.dart';
 import '../state/inbox_controller.dart';
 import 'chat_preview.dart';
@@ -93,7 +94,16 @@ class _ChatRowTileState extends ConsumerState<ChatRowTile> {
                 padding: const EdgeInsetsDirectional.symmetric(horizontal: 12),
                 child: Row(
                   children: [
-                    _Avatar(row: row),
+                    Avatar(
+                      name: row.displayName,
+                      tint: sessionColor(colors, row.sessionColor),
+                      path: row.avatarPath,
+                      kind: switch (row.kind) {
+                        ChatKindDto.group => AvatarKind.group,
+                        ChatKindDto.broadcast => AvatarKind.broadcast,
+                        _ => AvatarKind.person,
+                      },
+                    ),
                     const SizedBox(width: 12),
                     Expanded(child: _Lines(row: row)),
                   ],
@@ -197,66 +207,6 @@ class _Lines extends ConsumerWidget {
         ),
       ],
     );
-  }
-}
-
-/// The avatar until #80 loads pictures: the name's initials, or an icon for
-/// a group, a broadcast list or a number, on a circle tinted with the
-/// session's color.
-class _Avatar extends StatelessWidget {
-  const _Avatar({required this.row});
-
-  final ChatRowDto row;
-
-  static const double _size = 44;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    final tint = sessionColor(colors, row.sessionColor);
-    final initials = _initials(row.displayName);
-    final icon = switch (row.kind) {
-      ChatKindDto.group => Icons.group_outlined,
-      ChatKindDto.broadcast => Icons.campaign_outlined,
-      _ when initials.isEmpty => Icons.person_outline,
-      _ => null,
-    };
-    return ExcludeSemantics(
-      child: Container(
-        width: _size,
-        height: _size,
-        alignment: AlignmentDirectional.center,
-        decoration: BoxDecoration(
-          color: Color.alphaBlend(tint.withValues(alpha: 0.18), colors.surface),
-          shape: BoxShape.circle,
-        ),
-        child: icon != null
-            ? Icon(icon, size: 22, color: colors.ink2)
-            : Text(
-                initials,
-                style: Theme.of(context).textTheme.titleSmall
-                    ?.copyWith(color: colors.ink, fontWeight: FontWeight.w600),
-              ),
-      ),
-    );
-  }
-
-  /// The first letters of the first two words of [name]: none for a name
-  /// that starts with no letter, such as a phone number.
-  static String _initials(String name) {
-    final words = name.trim().split(RegExp(r'\s+'));
-    final letters = [
-      for (final word in words.take(2))
-        if (word.isNotEmpty) word.characters.first,
-    ];
-    if (letters.isEmpty ||
-        !RegExp(r'\p{L}', unicode: true).hasMatch(letters.first)) {
-      return '';
-    }
-    return letters
-        .where((letter) => RegExp(r'\p{L}', unicode: true).hasMatch(letter))
-        .join()
-        .toUpperCase();
   }
 }
 

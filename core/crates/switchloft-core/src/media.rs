@@ -110,8 +110,13 @@ pub const DEFAULT_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// `false` when it isn't set (R3).
 pub const AUTO_DOWNLOAD_VIDEO: &str = "media.auto_download_video";
 
-/// How many downloads one server runs at once (R4).
+/// How many downloads one server runs at once (R4). Avatars share them
+/// (spec M3-17, R6).
 pub const DOWNLOADS_PER_SERVER: usize = 4;
+
+/// The most bytes a profile picture may have (spec M3-17): WhatsApp's are
+/// small JPEGs.
+const PICTURE_MAX_BYTES: u64 = 5 * 1024 * 1024;
 
 /// How many thumbnails and previews are made at once: each decodes a whole
 /// image.
@@ -181,6 +186,10 @@ pub enum MediaError {
     /// The server isn't connected.
     #[error("the server isn't connected")]
     NotConnected,
+    /// A picture's link answered a file that isn't a picture, as an HTML
+    /// page (spec M3-17).
+    #[error("the file isn't a picture")]
+    NotAPicture,
     /// The server couldn't download the media: its payload has
     /// `media.error`, or asking for the message again brought no link.
     #[error("the server couldn't download the media")]
@@ -509,6 +518,11 @@ impl Media {
         self.inner.ensure(msg, variant).instrument(span).await
     }
 
+    /// What the avatars share with the downloads (spec M3-17, R4, R6).
+    pub(crate) fn pictures(&self) -> Pictures {
+        Pictures(Arc::clone(&self.inner))
+    }
+
     /// Evicts the least recently used files while the cache holds more
     /// than its limit, many at a time (spec M3-13, R4): for a limit that
     /// was just lowered.
@@ -575,6 +589,17 @@ impl Media {
         let (release, released) = tokio::sync::oneshot::channel();
         *lock(&self.inner.evict_hold) = Some((held, released));
         (is_held, release)
+    }
+
+    /// Takes every one of the server's download turns, so its downloads and
+    /// avatars wait until the permits are dropped.
+    #[cfg(test)]
+    pub(crate) async fn hold_turns(&self, server: ServerId) -> Vec<OwnedSemaphorePermit> {
+        let mut held = Vec::new();
+        for _ in 0..DOWNLOADS_PER_SERVER {
+            held.extend(self.inner.turn(server).await.ok());
+        }
+        held
     }
 
     /// The most downloads `server` ran at once so far.
@@ -1318,6 +1343,77 @@ impl Inner {
         Ok(hash)
     }
 
+    /// Puts a picture in the cache under its hash and stores its row, the
+    /// most recently used, holding the file's lock (spec M3-17, R4). No
+    /// message links it, and the UI hears nothing here: the avatar's owner
+    /// does. A new file whose row couldn't be stored, or that isn't a
+    /// picture ([`MediaError::NotAPicture`]), is deleted again. Then the
+    /// cache evicts to its limit.
+    async fn store_picture(&self, fetched: Fetched) -> Result<String, MediaError> {
+        let Fetched {
+            sealed,
+            content_type,
+            mime,
+            source,
+        } = fetched;
+        let hash = sealed.hash().clone();
+        {
+            let _file = self.files.lock(hash.clone()).await;
+            let stored = sealed.place().await?;
+            let path = stored.path.clone();
+            let (width, height) =
+                match tokio::task::spawn_blocking(move || thumbs::dimensions(&path)).await {
+                    Ok(Ok((width, height))) => (Some(width), Some(height)),
+                    // Not the avatar, or not known to be one: the caller
+                    // tries the next link (PR #251 review). A check that
+                    // stopped is the cache's own failure.
+                    checked => {
+                        if stored.new {
+                            let _ = tokio::fs::remove_file(&stored.path).await;
+                        }
+                        return Err(match checked {
+                            Ok(_) => MediaError::NotAPicture,
+                            Err(_) => MediaError::Cache(CacheError::Io(std::io::Error::other(
+                                "the picture check stopped",
+                            ))),
+                        });
+                    }
+                };
+            let now = self.now();
+            let row = MediaRow {
+                hash: hash.to_string(),
+                mime: mime.or(content_type),
+                bytes: Some(i64::try_from(stored.bytes).unwrap_or(i64::MAX)),
+                path: Some(shown(&stored.path)),
+                width,
+                height,
+                duration_ms: None,
+                source_url: Some(stored_link(&source)),
+                last_access_at: Some(now),
+            };
+            let written = self
+                .changes
+                .store
+                .write(move |conn| {
+                    media_repo::upsert(conn, &row)?;
+                    media_repo::touch(conn, &row.hash, now)?;
+                    Ok(())
+                })
+                .await;
+            if let Err(error) = written {
+                // No row would ever count or evict it.
+                if stored.new {
+                    let _ = tokio::fs::remove_file(&stored.path).await;
+                }
+                return Err(error.into());
+            }
+        }
+        if let Err(error) = self.evict(&hash).await {
+            tracing::debug!(%error, "the media cache wasn't evicted");
+        }
+        Ok(hash.to_string())
+    }
+
     /// Tells the UI the message as it is stored now, for a failure (R10).
     async fn tell_patch(&self, msg: &MessageRef) {
         let (session, id) = (msg.session.clone(), msg.id.clone());
@@ -1481,6 +1577,51 @@ impl Inner {
             );
         }
         Ok(())
+    }
+}
+
+/// What the avatars share with the media service (spec M3-17): each
+/// server's [`DOWNLOADS_PER_SERVER`] turns and client, and the cache, with
+/// its URL rules: the key goes to the server's own origin only.
+#[derive(Clone)]
+pub(crate) struct Pictures(Arc<Inner>);
+
+impl Pictures {
+    /// Waits for one of the server's turns, which downloads use too (R6).
+    pub(crate) async fn turn(&self, server: ServerId) -> Result<OwnedSemaphorePermit, MediaError> {
+        self.0.turn(server).await
+    }
+
+    /// The server's client, while it is connected.
+    pub(crate) async fn client(&self, server: ServerId) -> Result<WahaClient, MediaError> {
+        self.0.client(server).await
+    }
+
+    /// Whether the cache's file with this hash is there (spec M3-17, review
+    /// N3).
+    pub(crate) async fn exists(&self, hash: &str) -> bool {
+        let Some(hash) = ContentHash::parse(hash) else {
+            return false;
+        };
+        tokio::fs::try_exists(self.0.lookup.cache.path(&hash))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// Downloads the picture at `link` with `client`, at most
+    /// [`PICTURE_MAX_BYTES`], into the cache, and stores its row: the most
+    /// recently used. `turn` is one of the server's turns: it goes once the
+    /// bytes are here, as storing them takes none (review L4). Returns its
+    /// hash. The cache then evicts to its limit, as after any download.
+    pub(crate) async fn download(
+        &self,
+        client: &WahaClient,
+        link: &str,
+        turn: OwnedSemaphorePermit,
+    ) -> Result<String, MediaError> {
+        let fetched = self.0.download(client, link, PICTURE_MAX_BYTES).await;
+        drop(turn);
+        self.0.store_picture(fetched?).await
     }
 }
 

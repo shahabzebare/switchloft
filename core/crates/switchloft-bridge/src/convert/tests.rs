@@ -1435,6 +1435,7 @@ fn nothing_that_goes_to_dart_has_a_field_for_a_key() {
         code: ErrorCode::Keychain,
         message: "the keychain failed".to_owned(),
         trace_id: Some("trace".to_owned()),
+        retry_after_secs: None,
     };
     let min = "2026.3.1".parse().expect("a version");
     let status = core::UiEvent::SessionStatus {

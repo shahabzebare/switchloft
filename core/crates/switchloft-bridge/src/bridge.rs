@@ -331,6 +331,20 @@ impl Core {
         Ok(convert::media_file(file))
     }
 
+    pub(crate) fn ensure_avatars(&self, chats: Vec<ChatRef>) -> Result<(), BridgeError> {
+        let chats = chats
+            .into_iter()
+            .map(convert::chat_ref)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.app.ensure_avatars(chats);
+        Ok(())
+    }
+
+    pub(crate) async fn refresh_avatar(&self, chat: ChatRef) -> Result<(), BridgeError> {
+        let chat = convert::chat_ref(chat)?;
+        Ok(self.app.refresh_avatar(chat).await?)
+    }
+
     pub(crate) async fn storage_usage(&self) -> Result<StorageUsageDto, BridgeError> {
         let usage = self.app.storage_usage().await?;
         Ok(convert::storage_usage(usage))

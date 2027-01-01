@@ -220,6 +220,7 @@ fn error(message: &str) -> UiEvent {
         code: ErrorCode::Store,
         message: message.to_owned(),
         trace_id: None,
+        retry_after_secs: None,
     })
 }
 

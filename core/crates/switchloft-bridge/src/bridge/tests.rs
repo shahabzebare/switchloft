@@ -219,7 +219,7 @@ async fn init_twice_gives_the_same_info_and_starts_the_log() {
         AppInfo {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             core_version: switchloft_core::VERSION.to_owned(),
-            schema_version: 13,
+            schema_version: 14,
         }
     );
 
@@ -1446,6 +1446,93 @@ async fn a_cursor_of_another_chat_is_invalid_input() {
 }
 
 // ---- Media (spec M3-12) -------------------------------------------------------------
+
+/// Spec M3-17 (R1, R4, R7): `ensure_avatars` fetches the chat's picture in
+/// the background; the chat comes as `ChatChanged`, and its row has the
+/// picture as a local file, with no key or server address anywhere. A
+/// second `refresh_avatar` within 10 minutes is a `Cooldown` that says when;
+/// the status chat has no picture, and a chat that isn't one is refused.
+#[tokio::test]
+async fn avatars_reach_dart_as_local_files_and_a_refresh_cools_down() {
+    use waha_mock::seed::ENGLISH_CHAT;
+
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let chat = |id: &str| ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: id.to_owned(),
+    };
+    let english = chat(ENGLISH_CHAT);
+    let query = InboxQuery {
+        sessions: Vec::new(),
+        unread_only: false,
+        groups_only: false,
+        label_id: None,
+        archived: false,
+        cursor: None,
+        limit: 50,
+    };
+
+    // As the inbox does: it asks for the chats it lists.
+    stream
+        .first(
+            "the chat is listed",
+            |event| matches!(event, UiEvent::ChatChanged { chat, .. } if *chat == english),
+        )
+        .await;
+
+    core.ensure_avatars(vec![english.clone()]).expect("queued");
+    let row = within("the avatar", async {
+        loop {
+            stream
+                .first(
+                    "the chat",
+                    |event| matches!(event, UiEvent::ChatChanged { chat, .. } if *chat == english),
+                )
+                .await;
+            let rows = core
+                .chat_rows(query.clone(), vec![english.clone()])
+                .await
+                .expect("rows");
+            if let Some(row) = rows.into_iter().find(|row| row.avatar_path.is_some()) {
+                return row;
+            }
+        }
+    })
+    .await;
+    let path = row.avatar_path.clone().expect("a file");
+    assert!(path.starts_with(&dir.sub("cache")), "{path}");
+    assert!(std::path::Path::new(&path).is_file());
+    let text = serde_json::to_string(&json_of(&row)).expect("serializes");
+    let host = mock.addr().to_string();
+    for secret in [DEFAULT_API_KEY, mock.base_url(), host.as_str()] {
+        assert!(!text.contains(secret), "{secret} reached Dart");
+    }
+
+    within("the refresh", core.refresh_avatar(english.clone()))
+        .await
+        .expect("refreshes");
+    let again = core
+        .refresh_avatar(english.clone())
+        .await
+        .expect_err("cools down");
+    assert_eq!(again.code, ErrorCode::Cooldown);
+    let after = again.retry_after_secs.expect("says when");
+    assert!((590..=600).contains(&after), "{after}");
+
+    let status = core
+        .refresh_avatar(chat("status@broadcast"))
+        .await
+        .expect_err("no picture");
+    assert_eq!(status.code, ErrorCode::InvalidInput);
+    let bad = core
+        .ensure_avatars(vec![chat("not a chat")])
+        .expect_err("not a chat");
+    assert_eq!(bad.code, ErrorCode::InvalidInput);
+}
 
 /// Two documents of 49 bytes each in the English chat, there before the
 /// server is added, and their files downloaded: the bridge, its stream read
