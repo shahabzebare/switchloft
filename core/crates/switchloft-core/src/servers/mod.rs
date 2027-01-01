@@ -52,6 +52,7 @@ use waha_types::{Engine, ServerId, SessionKey, Tier, WahaEnvironment};
 use waha_ws::{ApiKey, Backoff, Scope, WsClient, WsConfig, WsError, WsHandle, WsOutput};
 
 use crate::caps::{self, Caps, ServerFacts, SessionFacts, SettingsLearnedStore};
+use crate::diagnostics::{ErrorRing, RestErrors};
 use crate::events::{Changes, ServerView, UiEvent};
 use crate::normalize::Normalizer;
 use crate::sessions::{self, ActionLog, Call, CallRequest, SessionAction, StartedAction};
@@ -379,6 +380,8 @@ struct Inner {
     updates: Arc<tokio::sync::Mutex<()>>,
     /// The last action started on each session (spec M2-02, R9).
     started: ActionLog,
+    /// The last errors of the REST clients and the sockets (spec M5-05, R3).
+    errors: Arc<ErrorRing>,
     /// The REST clients' rate limit, for tests that send many requests:
     /// `None` keeps the client's default.
     #[cfg(test)]
@@ -516,6 +519,7 @@ impl Servers {
             links: Arc::default(),
             updates: Arc::default(),
             started: ActionLog::default(),
+            errors: Arc::default(),
             #[cfg(test)]
             rest_rate: std::sync::Mutex::default(),
         });
@@ -845,6 +849,12 @@ impl Servers {
     /// before [`Servers::connect_all`].
     pub(crate) fn resynced(&self) -> broadcast::Receiver<ServerId> {
         self.inner.resyncs.subscribe()
+    }
+
+    /// The last errors of every server's REST client and socket (spec
+    /// M5-05, R3).
+    pub fn errors(&self) -> &Arc<ErrorRing> {
+        &self.inner.errors
     }
 
     /// The capability registry.
@@ -1260,6 +1270,8 @@ impl Inner {
             .map_err(|reason| ServersError::HttpClient(ConfigError::BaseUrl(reason)))?;
         let mut rest = ClientConfig::new(base.url().clone());
         rest.api_key = Some(waha_api::ApiKey::new(key.expose()));
+        let errors = RestErrors::new(Arc::clone(&self.errors), id, self.wakes.clock());
+        rest.observer = Some(Arc::new(errors));
         #[cfg(test)]
         if let Some(rate) = *self
             .rest_rate
