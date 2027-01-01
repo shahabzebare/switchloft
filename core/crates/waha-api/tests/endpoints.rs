@@ -135,6 +135,9 @@ async fn call_chats(client: &WahaClient) {
     let _ = client.all_messages(SESSION, 1, 10, 0).await;
     let _ = client.message(SESSION, &chat, &message_id(), true).await;
     let _ = client.message_by_bare_id(SESSION, "AAAA").await;
+    let _ = client
+        .message_in_chat_by_bare_id(SESSION, &chat, "AAAA")
+        .await;
     for count in [None, Some(5)] {
         let _ = client.read_chat(SESSION, &chat, count, count).await;
     }

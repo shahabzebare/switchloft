@@ -433,6 +433,45 @@ async fn message_by_bare_id_looks_in_every_chat_without_downloading_media() {
     );
 }
 
+/// Spec M4-01, R11: a send's pre-generated id is looked up in its chat,
+/// without the media.
+#[tokio::test]
+async fn message_in_chat_by_bare_id_asks_the_chat_without_downloading_media() {
+    let json = message_json(Value::Null);
+    let (server, client) = answering_json(200, json.clone()).await;
+    let message = client
+        .message_in_chat_by_bare_id("default", &chat(CHAT), BARE_ID)
+        .await
+        .expect("the message");
+    assert_eq!(
+        sent(&server).await,
+        request(
+            "GET",
+            &format!("/api/default/chats/11111111111%40c.us/messages/{BARE_ID}"),
+            "downloadMedia=false"
+        )
+    );
+    assert_eq!(message, decoded(json));
+
+    let (_server, client) = answering(refusal(404)).await;
+    let missing = client
+        .message_in_chat_by_bare_id("default", &chat(CHAT), BARE_ID)
+        .await;
+    assert!(
+        matches!(missing, Err(ApiError::NotFound { .. })),
+        "{missing:?}"
+    );
+    let (server, client) = answering_json(200, json!([])).await;
+    let refused = client
+        .message_in_chat_by_bare_id("default", &chat(CHAT), "..")
+        .await;
+    assert!(
+        matches!(refused, Err(ApiError::InvalidRequest { .. })),
+        "{refused:?}"
+    );
+    assert!(received(&server).await.is_empty(), "nothing was sent");
+}
+
 /// R7: the session name and the bare id are plain text from outside, so they
 /// are escaped too, and an id that can't be a path segment sends nothing.
 #[tokio::test]

@@ -1155,6 +1155,10 @@ async fn chats_endpoints_draw_from_their_session_bucket() {
         client.message("a", &chat, &id, false).await.map(drop),
         client.all_messages("a", 0, 10, 0).await.map(drop),
         client.message_by_bare_id("a", "A").await.map(drop),
+        client
+            .message_in_chat_by_bare_id("a", &chat, "A")
+            .await
+            .map(drop),
         client.read_chat("a", &chat, None, None).await.map(drop),
     ];
     for result in results {
@@ -1164,7 +1168,7 @@ async fn chats_endpoints_draw_from_their_session_bucket() {
         );
     }
     let limiters = &client.inner.limiters;
-    assert_eq!(limiters.grants(&Scope::Session("a".to_owned())), 6);
+    assert_eq!(limiters.grants(&Scope::Session("a".to_owned())), 7);
     assert_eq!(limiters.grants(&Scope::Server), 0);
 }
 
