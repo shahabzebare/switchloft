@@ -5,7 +5,7 @@ library;
 
 /// What a [LinkMatch] found.
 enum LinkKind {
-  /// An `http://`, `https://` or `www.` link.
+  /// An `http://`, `https://` or `www.` link, or a bare domain.
   link,
 
   /// `@` followed by digits.
@@ -46,6 +46,13 @@ final class LinkMatch {
 ///   start of the text or after whitespace or punctuation. It runs to the next
 ///   whitespace, `<`, `>`, `"` or backtick, then drops a trailing `.`, `,`,
 ///   `!`, `?`, `:`, `;`, `،`, `؛`, `؟` or unbalanced `)`.
+/// - A bare domain is a link too (spec M3-11, R2): ASCII labels joined by
+///   dots, whose last label is a common top-level domain or a country's
+///   ([isLinkTld]), with a letter in a label before it, at the start of
+///   the text or after whitespace or
+///   punctuation other than what joins a URL (`/`, `:`, `@`, `.`, `-` and
+///   the like), so a domain inside another scheme's URL or an email address
+///   stays text. A port and a path may follow, as in a link.
 /// - A mention is `@` followed by digits, at the start of the text or after
 ///   whitespace.
 ///
@@ -62,7 +69,9 @@ List<LinkMatch> findLinks(String text, [int start = 0, int? end]) {
         : (c | 0x20) == 0x68 ||
               (c | 0x20) ==
                   0x77 // h, w in either case
-        ? _linkAt(text, i, stop)
+        ? _linkAt(text, i, stop) ?? _bareDomainAt(text, i, stop)
+        : _isLabelUnit(c)
+        ? _bareDomainAt(text, i, stop)
         : null;
     if (match != null) {
       found.add(match);
@@ -112,10 +121,16 @@ int trimLinkEnd(String text, int start, int end) {
   return e;
 }
 
-/// The URL to open for a link written as [linkText]: `www.` links get
-/// `https://` in front.
-String linkUrl(String linkText) =>
-    linkPrefixLength(linkText, 0) == 4 ? 'https://$linkText' : linkText;
+/// The URL to open for a link written as [linkText]: `www.` links and bare
+/// domains get `https://` in front.
+String linkUrl(String linkText) => switch (linkPrefixLength(linkText, 0)) {
+  0 || 4 => 'https://$linkText',
+  _ => linkText,
+};
+
+/// Whether [label] (any case) ends a bare domain: a common generic
+/// top-level domain, or a country's.
+bool isLinkTld(String label) => _tlds.contains(label.toLowerCase());
 
 /// Whether the UTF-16 code unit [c] is whitespace, as `String.trim` sees it.
 bool isWhitespaceUnit(int c) =>
@@ -188,6 +203,67 @@ LinkMatch? _linkAt(String text, int at, int stop) {
   return end > at + prefix ? LinkMatch(LinkKind.link, at, end) : null;
 }
 
+/// A bare domain at [at], with its port and path: the link it is, or null.
+LinkMatch? _bareDomainAt(String text, int at, int stop) {
+  if (at > 0) {
+    final before = text.codeUnitAt(at - 1);
+    final opens =
+        isWhitespaceUnit(before) ||
+        (isPunctuationUnit(before) && !_joiners.contains(before));
+    if (!opens) return null;
+  }
+  // The labels: letters, digits and inner hyphens, joined by single dots.
+  var j = at;
+  var labels = 0;
+  var lastStart = at;
+  // Whether a label before the last has a letter: "1.no" is a numbered
+  // line, not Norway.
+  var lettered = false;
+  while (true) {
+    final start = j;
+    while (j < stop && _isLabelUnit(text.codeUnitAt(j))) {
+      j++;
+    }
+    if (j == start ||
+        text.codeUnitAt(start) == _hyphen ||
+        text.codeUnitAt(j - 1) == _hyphen) {
+      return null;
+    }
+    if (labels > 0 && !lettered) {
+      lettered = _hasLetter(text, lastStart, start - 1);
+    }
+    labels++;
+    lastStart = start;
+    final more =
+        j + 1 < stop &&
+        text.codeUnitAt(j) == _dot &&
+        _isLabelUnit(text.codeUnitAt(j + 1));
+    if (!more) break;
+    j++;
+  }
+  if (labels < 2 || !lettered || !isLinkTld(text.substring(lastStart, j))) {
+    return null;
+  }
+  if (j < stop && text.codeUnitAt(j) == _at) return null; // an email's name
+  // A port, then a path, query or fragment.
+  if (j + 1 < stop &&
+      text.codeUnitAt(j) == _colon &&
+      _isDigit(text.codeUnitAt(j + 1))) {
+    j++;
+    while (j < stop && _isDigit(text.codeUnitAt(j))) {
+      j++;
+    }
+  }
+  final domainEnd = j;
+  if (j < stop && _pathStarts.contains(text.codeUnitAt(j))) {
+    while (j < stop && _isUrlUnit(text.codeUnitAt(j))) {
+      j++;
+    }
+  }
+  final end = trimLinkEnd(text, at, j);
+  return LinkMatch(LinkKind.link, at, end < domainEnd ? domainEnd : end);
+}
+
 bool _hasPrefix(String text, int at, String lowerCasePrefix) {
   for (var k = 0; k < lowerCasePrefix.length; k++) {
     final c = text.codeUnitAt(at + k);
@@ -206,3 +282,76 @@ bool _isUrlUnit(int c) =>
     c != 0x60; // `
 
 bool _isDigit(int c) => c >= 0x30 && c <= 0x39;
+
+/// Whether `text[start, end)` has an ASCII letter.
+bool _hasLetter(String text, int start, int end) {
+  for (var k = start; k < end; k++) {
+    final c = text.codeUnitAt(k) | 0x20;
+    if (c >= 0x61 && c <= 0x7A) return true;
+  }
+  return false;
+}
+
+/// An ASCII letter, digit or hyphen: what a domain's labels are made of.
+bool _isLabelUnit(int c) =>
+    _isDigit(c) ||
+    (c >= 0x41 && c <= 0x5A) ||
+    (c >= 0x61 && c <= 0x7A) ||
+    c == _hyphen;
+
+const _hyphen = 0x2D;
+const _dot = 0x2E;
+const _colon = 0x3A;
+
+/// What starts a bare domain's path: `/`, `?` or `#`.
+const _pathStarts = {0x2F, 0x3F, 0x23};
+
+/// Punctuation that joins a domain to what comes before it in a URL or an
+/// address, so no bare domain starts after it: `/`, `\`, `:`, `@`, `.`,
+/// `-`, `=`, `&`, `%`, `+`, `#`, `?` and `$`.
+const _joiners = {
+  0x2F,
+  0x5C,
+  0x3A,
+  0x40,
+  0x2E,
+  0x2D,
+  0x3D,
+  0x26,
+  0x25,
+  0x2B,
+  0x23,
+  0x3F,
+  0x24,
+};
+
+/// The top-level domains a bare domain can end in: common generic ones,
+/// and every country's.
+const _tlds = {
+  // Generic.
+  'com', 'org', 'net', 'edu', 'gov', 'mil', 'int', 'info', 'biz', 'name',
+  'pro', 'mobi', 'asia', 'app', 'dev', 'xyz', 'online', 'site', 'shop',
+  'store', 'tech', 'blog', 'news', 'cloud', 'page', 'link', 'live',
+  // Countries.
+  'ac', 'ad', 'ae', 'af', 'ag', 'ai', 'al', 'am', 'ao', 'aq', 'ar', 'as',
+  'at', 'au', 'aw', 'ax', 'az', 'ba', 'bb', 'bd', 'be', 'bf', 'bg', 'bh',
+  'bi', 'bj', 'bm', 'bn', 'bo', 'br', 'bs', 'bt', 'bw', 'by', 'bz', 'ca',
+  'cc', 'cd', 'cf', 'cg', 'ch', 'ci', 'ck', 'cl', 'cm', 'cn', 'co', 'cr',
+  'cu', 'cv', 'cw', 'cx', 'cy', 'cz', 'de', 'dj', 'dk', 'dm', 'do', 'dz',
+  'ec', 'ee', 'eg', 'er', 'es', 'et', 'eu', 'fi', 'fj', 'fk', 'fm', 'fo',
+  'fr', 'ga', 'gd', 'ge', 'gf', 'gg', 'gh', 'gi', 'gl', 'gm', 'gn', 'gp',
+  'gq', 'gr', 'gs', 'gt', 'gu', 'gw', 'gy', 'hk', 'hm', 'hn', 'hr', 'ht',
+  'hu', 'id', 'ie', 'il', 'im', 'in', 'io', 'iq', 'ir', 'is', 'it', 'je',
+  'jm', 'jo', 'jp', 'ke', 'kg', 'kh', 'ki', 'km', 'kn', 'kp', 'kr', 'kw',
+  'ky', 'kz', 'la', 'lb', 'lc', 'li', 'lk', 'lr', 'ls', 'lt', 'lu', 'lv',
+  'ly', 'ma', 'mc', 'md', 'me', 'mg', 'mh', 'mk', 'ml', 'mm', 'mn', 'mo',
+  'mp', 'mq', 'mr', 'ms', 'mt', 'mu', 'mv', 'mw', 'mx', 'my', 'mz', 'na',
+  'nc', 'ne', 'nf', 'ng', 'ni', 'nl', 'no', 'np', 'nr', 'nu', 'nz', 'om',
+  'pa', 'pe', 'pf', 'pg', 'ph', 'pk', 'pl', 'pm', 'pn', 'pr', 'ps', 'pt',
+  'pw', 'py', 'qa', 're', 'ro', 'rs', 'ru', 'rw', 'sa', 'sb', 'sc', 'sd',
+  'se', 'sg', 'sh', 'si', 'sk', 'sl', 'sm', 'sn', 'so', 'sr', 'ss', 'st',
+  'su', 'sv', 'sx', 'sy', 'sz', 'tc', 'td', 'tf', 'tg', 'th', 'tj', 'tk',
+  'tl', 'tm', 'tn', 'to', 'tr', 'tt', 'tv', 'tw', 'tz', 'ua', 'ug', 'uk',
+  'us', 'uy', 'uz', 'va', 'vc', 've', 'vg', 'vi', 'vn', 'vu', 'wf', 'ws',
+  'ye', 'yt', 'za', 'zm', 'zw',
+};
