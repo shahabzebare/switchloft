@@ -312,7 +312,9 @@ pub enum NetworkKind {
     Connect,
     /// The host name didn't resolve.
     Dns,
-    /// The TLS handshake or certificate check failed.
+    /// The TLS handshake or certificate check failed, while connecting:
+    /// nothing was sent. A TLS error on an open connection is
+    /// [`NetworkKind::Other`].
     Tls,
     /// The connect or request timeout ran out.
     Timeout,
@@ -475,12 +477,17 @@ pub(crate) fn trace_id_without_key(traceparent: &str, key: Option<&str>) -> Opti
 }
 
 /// Picks the [`NetworkKind`]: timeout, then DNS, then TLS, then connect.
+///
+/// TLS only when the connect step failed: a rustls error can also come on
+/// a connection that was open, such as a reused one while the response is
+/// read, and then the request may have gone (spec M4-01, review 3, H-1).
+/// That is [`NetworkKind::Other`].
 pub(crate) fn classify(timeout: bool, dns: bool, tls: bool, connect: bool) -> NetworkKind {
     if timeout {
         NetworkKind::Timeout
     } else if dns {
         NetworkKind::Dns
-    } else if tls {
+    } else if tls && connect {
         NetworkKind::Tls
     } else if connect {
         NetworkKind::Connect
@@ -791,6 +798,10 @@ mod tests {
         assert_eq!(err.trace_id(), Some(TRACE_ID));
     }
 
+    /// Timeout, then DNS, then TLS, then connect. TLS only when the
+    /// connect step failed (spec M4-01, review 3, H-1): a rustls error on a
+    /// connection that was open, as while a response is read, is `Other`,
+    /// so a caller never takes it for a request that didn't go.
     #[test]
     fn network_kind_prefers_timeout_then_dns_then_tls_then_connect() {
         use NetworkKind::*;
@@ -802,7 +813,7 @@ mod tests {
                             Timeout
                         } else if dns {
                             Dns
-                        } else if tls {
+                        } else if tls && connect {
                             Tls
                         } else if connect {
                             Connect
