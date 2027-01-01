@@ -2057,9 +2057,10 @@ async fn a_message_has_its_sender_quote_reactions_and_media() {
 }
 
 /// Spec M3-11, R7: each emoji names the others who reacted with it, oldest
-/// first, by the names the thread shows. The account is never among them:
-/// it is `mine`, also when its reaction is filed under an id that the
-/// aliases give to the account.
+/// first, by the names the thread shows: a direct chat's name, else the
+/// number, and for an `@lid` the person the aliases give it to. The account
+/// is never among them: it is `mine`, also when its reaction is filed under
+/// an id that the aliases give to the account.
 #[tokio::test]
 async fn a_reaction_names_the_others_who_reacted() {
     let h = Harness::start(Seed::Builtin).await;
@@ -2071,11 +2072,16 @@ async fn a_reaction_names_the_others_who_reacted() {
     h.store
         .write(move |conn| {
             aliases::upsert(conn, &session, &id("99990000@lid"), &id(ME))?;
+            aliases::upsert(conn, &session, &id("77770000@lid"), &id("15550004444@c.us"))?;
+            let mut layla = plain_chat(&session, "15550002222@c.us", at);
+            layla.name = Some("Layla".to_owned());
+            chats::upsert(conn, &layla)?;
             let all = [
                 ("15550002222@c.us", "👍", 7),
                 (CHAT, "👍", 5),
                 ("99990000@lid", "👍", 6),
                 ("15550003333@c.us", "😂", 8),
+                ("77770000@lid", "😂", 9),
             ];
             for (sender, emoji, after) in all {
                 let reaction = Reaction {
@@ -2108,14 +2114,17 @@ async fn a_reaction_names_the_others_who_reacted() {
                 mine: true,
                 people: vec![
                     person(CHAT, "+55555550001"),
-                    person("15550002222@c.us", "+15550002222"),
+                    person("15550002222@c.us", "Layla"),
                 ],
             },
             ReactionCount {
                 emoji: "😂".to_owned(),
-                count: 1,
+                count: 2,
                 mine: false,
-                people: vec![person("15550003333@c.us", "+15550003333")],
+                people: vec![
+                    person("15550003333@c.us", "+15550003333"),
+                    person("15550004444@c.us", "+15550004444"),
+                ],
             },
         ]
     );

@@ -1721,8 +1721,8 @@ class ReactionDto {
   /// Whether the account is one of them.
   final bool mine;
 
-  /// The others who reacted with it, oldest first: never the account,
-  /// which is [`Self::mine`].
+  /// The others who reacted with it, oldest first: never the account
+  /// when its ids are known, which is [`Self::mine`].
   final List<PersonDto> people;
 
   const ReactionDto({

@@ -291,6 +291,9 @@ pub struct Quoted {
 }
 
 /// One emoji's reactions to a message (R7).
+///
+/// **Privacy:** its people hold phone numbers. Never log its `Debug` output
+/// at `info` or above.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactionCount {
     /// The emoji.
@@ -299,8 +302,10 @@ pub struct ReactionCount {
     pub count: u32,
     /// Whether the account is one of them.
     pub mine: bool,
-    /// The others who reacted with it, oldest first, with the names the
-    /// thread shows (spec M3-11, R7). Never the account: that is [`mine`].
+    /// The others who reacted with it, with the names the thread shows
+    /// (spec M3-11, R7): oldest first, and first of all those WAHA gave no
+    /// time. Never the account when its ids are known: that is [`mine`].
+    /// A session without them lists the account here too.
     ///
     /// [`mine`]: Self::mine
     pub people: Vec<Person>,
@@ -1709,8 +1714,8 @@ impl<'r, 'c> Names<'r, 'c> {
         for reaction in list {
             // By the id the store keeps the person under, so the account's
             // reaction under an alias is its own too.
-            let person = self.person(session, &reaction.sender_id)?;
-            let mine = own.contains(&person.id);
+            let id = aliases::canonical(self.conn, session, &reaction.sender_id)?;
+            let mine = own.contains(&id);
             let index = match counts
                 .iter()
                 .position(|count| count.emoji == reaction.emoji)
@@ -1731,7 +1736,7 @@ impl<'r, 'c> Names<'r, 'c> {
             if mine {
                 count.mine = true;
             } else {
-                count.people.push(person);
+                count.people.push(self.person(session, &id)?);
             }
         }
         Ok(counts)
