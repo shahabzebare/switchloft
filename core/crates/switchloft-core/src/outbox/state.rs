@@ -32,7 +32,8 @@ pub(crate) enum Failure {
     /// WhatsApp's timelock (463) or message capping (475): the send fails at
     /// once, and nothing sends it again by itself (R7). Comes before the
     /// server error rule: a timelock that comes as a 500 is never retried
-    /// (lead decision L2; `waha-api` reads the status and the body's text).
+    /// (design notes, 463 and 475; `waha-api` reads the status and the body's
+    /// text).
     Restricted(Restriction),
     /// 404 or 501: the send fails at once, and the capability it used is
     /// downgraded (R8).
@@ -189,7 +190,7 @@ mod tests {
 
     /// R5 to R8: each answer to a send means one thing. A timelock or
     /// capping is a restriction whatever its status: `waha-api` reads it
-    /// from a 500's text too (L2).
+    /// from a 500's text too (design notes).
     #[test]
     fn each_error_means_one_thing_for_a_send() {
         let network = ApiError::Network {

@@ -11,10 +11,10 @@
 //! order per chat, while the session is `WORKING` and its server's socket is
 //! open (R9). It waits on a wake-up: a send, a retry, a session that becomes
 //! `WORKING`, a server whose sessions were resynced after a connect. A timer
-//! runs only while a send waits for its next try (lead decision L5). For a
+//! runs only while a send waits for its next try (Plan §2, principle 7). For a
 //! text, while the capability registry says yes to
 //! [`Action::PregeneratedMessageId`](crate::caps::Action), it first asks
-//! WAHA for an id and keeps it for every later try (R2, L6). WAHA's answer
+//! WAHA for an id and keeps it for every later try (R2). WAHA's answer
 //! names the message, raises its ack to `SERVER` and marks the send `SENT`
 //! (R3). What a failed try means is in `state` (R5 to R8, R12).
 //!

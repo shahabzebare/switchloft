@@ -229,7 +229,7 @@ impl From<MediaError> for BridgeError {
 
 impl From<OutboxError> for BridgeError {
     /// A temp id of no send, a send that can't do it now, and a mention
-    /// that isn't one are all the caller's input (spec M4-01, L4).
+    /// that isn't one are all the caller's input (spec M4-01, design notes).
     fn from(error: OutboxError) -> Self {
         let code = match error {
             OutboxError::UnknownSession => ErrorCode::NotFound,

@@ -383,7 +383,7 @@ fn every_media_error_has_its_code() {
     }
 }
 
-/// Spec M4-01, L4: a temp id of no send, a send that can't do it now and a
+/// Spec M4-01, design notes (bridge): a temp id of no send, a send that can't do it now and a
 /// mention that isn't one are invalid input; a session that isn't stored is
 /// not found.
 #[test]

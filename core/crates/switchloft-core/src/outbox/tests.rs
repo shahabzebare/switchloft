@@ -731,7 +731,7 @@ async fn a_pregenerated_id_is_kept_and_sent_again_on_each_try() {
     assert_eq!(message.message.quoted_msg_id.as_deref(), Some("3EB0QUOTED"));
 }
 
-/// R2, L6: a server that answers 404 or 501 for an id teaches the registry
+/// R2, design notes: a server that answers 404 or 501 for an id teaches the registry
 /// that it has none, and the send goes without one. The next send doesn't
 /// ask.
 #[tokio::test]
@@ -915,7 +915,7 @@ async fn a_network_error_requeues_without_counting_and_the_send_goes_again() {
     assert_eq!(entry.attempts, 0, "network errors don't count");
 }
 
-/// R5, L5: while a send waits for its next try it stays QUEUED, nothing else
+/// R5, Plan §2 principle 7: while a send waits for its next try it stays QUEUED, nothing else
 /// goes to WAHA, and the worker has nothing to do until then.
 #[tokio::test]
 async fn a_send_that_waits_for_its_next_try_stays_queued() {
@@ -973,7 +973,7 @@ async fn server_errors_are_retried_three_times_then_the_send_fails() {
 
 /// R7: a timelock or capping fails the send at once, with one restriction
 /// event that has the reset time the session's data gives, and no retry. A
-/// timelock that comes as a 500 is no server error (L2).
+/// timelock that comes as a 500 is no server error (design notes).
 #[tokio::test]
 async fn a_restriction_fails_the_send_at_once_with_one_event() {
     let data = json!({

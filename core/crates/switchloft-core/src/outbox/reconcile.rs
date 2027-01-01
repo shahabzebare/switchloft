@@ -1,12 +1,12 @@
 //! Reconciliation: the account's own message, as WAHA tells it, is the
-//! outbox's message of a send (spec M4-01, R4; lead decision L7).
+//! outbox's message of a send (spec M4-01, R4 and its design notes).
 //!
 //! Ingest calls [`adopt`] in its write, before it stores such a message
 //! under an id the store doesn't have. The send's message is found by its
-//! bare id first: the pre-generated id, or the id WAHA's answer named it by
-//! (L6). Else, for a message from the API, it is the oldest send of the
-//! same chat that went out, that WAHA hasn't named yet, and that has the
-//! same kind and text. That message takes the new id in place, so it keeps
+//! bare id first: the pre-generated id, or the id WAHA's answer named it
+//! by. Else, for a message from the API, it is the oldest send of the same
+//! chat that went out, that WAHA hasn't named yet, and that has the same
+//! kind and text. That message takes the new id in place, so it keeps
 //! its row id, and ingest updates it: it is never stored twice, whether the
 //! echo comes before WAHA's answer or after it. The send is `SENT` then.
 //!

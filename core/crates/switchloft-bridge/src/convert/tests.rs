@@ -1682,7 +1682,7 @@ fn a_message_from_dart_is_the_cores_or_invalid_input() {
 
 // ---- Sending (spec M4-01) ------------------------------------------------------
 
-/// R7, L3: a refused send reaches Dart with its session, its restriction and
+/// R7, design notes (the banner): a refused send reaches Dart with its session, its restriction and
 /// the time it ends.
 #[test]
 fn a_refused_send_reaches_dart_with_its_reset_time() {
@@ -1742,7 +1742,7 @@ fn a_cancelled_send_reaches_dart_as_its_chats_messages() {
     assert_eq!(unlisted, []);
 }
 
-/// L4: a draft keeps what Dart gave; its quote must be of the chat's
+/// Design notes (bridge): a draft keeps what Dart gave; its quote must be of the chat's
 /// session, and a temp id must be one.
 #[test]
 fn a_draft_keeps_its_quote_of_the_same_session_and_temp_ids_parse() {

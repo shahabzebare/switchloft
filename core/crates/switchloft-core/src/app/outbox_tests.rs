@@ -346,7 +346,7 @@ async fn sends_wait_for_a_stopped_session_then_go_in_order() {
     }
 }
 
-/// AC5 (R6 to R8, L2): each answer ends as the spec says. 500 four times is
+/// AC5 (R6 to R8; design notes, 463 and 475): each answer ends as the spec says. 500 four times is
 /// three retries, then FAILED; 463 and 475, also as the text of a 500, fail
 /// at once with one restriction event; 400 and 501 fail at once, and the 501
 /// downgrades the pre-generated id.

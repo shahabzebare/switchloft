@@ -1,4 +1,4 @@
-//! One worker per session (spec M4-01, R2 to R9, R11; lead decision L5).
+//! One worker per session (spec M4-01, R2 to R9, R11; Plan §2, principle 7).
 //!
 //! It waits for a wake-up, then takes one step at a time until there is
 //! nothing to do now: each step reads the session and its sends again, so a
@@ -224,7 +224,7 @@ impl Shared {
             match self.transport.new_message_id(session).await {
                 Ok(id) => minted = Some(id),
                 Err(error) => match Failure::of(&error) {
-                    // L6: the server has none; this send goes without.
+                    // The server has none; this send goes without (design notes).
                     Failure::Unsupported => self.learn_no_ids(session, server).await,
                     // R5: the server can't be reached; the send waits.
                     Failure::Network => {
@@ -363,8 +363,8 @@ impl Shared {
         Ok(())
     }
 
-    /// Records that the server has no pre-generated ids (L6). A save that
-    /// fails still holds for this run.
+    /// Records that the server has no pre-generated ids (design notes). A
+    /// save that fails still holds for this run.
     async fn learn_no_ids(&self, session: &SessionKey, server: &ServerFacts) {
         let learned = SettingsLearnedStore::new(self.changes.store.clone());
         let saved = self
@@ -615,7 +615,7 @@ fn mark_failed(conn: &WriteConn<'_>, entry: &OutboxEntry) -> Result<Option<UiEve
     Ok(None)
 }
 
-/// When the restriction ends, as the session's stored data says (R7, L3).
+/// When the restriction ends, as the session's stored data says (R7, design notes).
 fn resets_at(
     conn: &WriteConn<'_>,
     session: &SessionKey,

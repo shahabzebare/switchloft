@@ -1778,7 +1778,7 @@ async fn media_reaches_dart_as_local_files() {
     assert_eq!(error.code, ErrorCode::InvalidInput);
 }
 
-/// Spec M4-01, L4: a send through the bridge gives its temp id at once, and
+/// Spec M4-01, design notes (bridge): a send through the bridge gives its temp id at once, and
 /// Dart hears the chat's messages change. What isn't a send, a chat or a
 /// quote of the session is refused as invalid input, and a session that
 /// isn't stored as not found.
