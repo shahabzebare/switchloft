@@ -314,6 +314,18 @@ abstract class AppLocalizations {
   /// **'Any request to WhatsApp can show your account online for 90 seconds, and your phone gets no notifications while it\'s online.'**
   String get settingsPrivacyOnlineNote;
 
+  /// Privacy section: switch, on by default. When on, opening a chat in Switchloft tells WhatsApp that its messages were read, so senders see blue ticks.
+  ///
+  /// In en, this message translates to:
+  /// **'Send read receipts'**
+  String get settingsPrivacySendReadReceipts;
+
+  /// Privacy section: one line under "Send read receipts". It says what turning the switch off means: chats read in Switchloft stay unread on the user's phone, and the people who sent the messages don't see the two blue ticks that mean "read".
+  ///
+  /// In en, this message translates to:
+  /// **'When off, messages stay unread on your phone and senders see no blue ticks.'**
+  String get settingsPrivacySendReadReceiptsNote;
+
   /// Message at the bottom of the window when a privacy switch could not be stored. The switch goes back to what it was, because the app goes by the stored value.
   ///
   /// In en, this message translates to:

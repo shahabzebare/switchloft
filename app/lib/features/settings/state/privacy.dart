@@ -6,16 +6,17 @@ import 'startup_settings.dart';
 
 part 'privacy.g.dart';
 
-/// The two privacy switches of the presence policy (spec M3-19, R7). The
-/// core reads the stored values when it decides; these are what the
-/// switches show.
+/// The two privacy switches of the presence policy (spec M3-19, R7), and
+/// read receipts (spec M3-18, R1). The core reads the stored values when it
+/// decides; these are what the switches show.
 @immutable
 final class PrivacySettings {
-  /// The defaults, unless given: the phone keeps notifying, and the account
-  /// isn't shown online on focus.
+  /// The defaults, unless given: the phone keeps notifying, the account
+  /// isn't shown online on focus, and read receipts go.
   const PrivacySettings({
     this.keepPhoneNotifications = true,
     this.onlineOnFocus = false,
+    this.sendReadReceipts = true,
   });
 
   /// The switches from their stored JSON values. One that is missing or
@@ -23,11 +24,13 @@ final class PrivacySettings {
   factory PrivacySettings.fromStored({
     Object? keepPhoneNotifications,
     Object? onlineOnFocus,
+    Object? sendReadReceipts,
   }) => PrivacySettings(
     keepPhoneNotifications: keepPhoneNotifications is bool
         ? keepPhoneNotifications
         : true,
     onlineOnFocus: onlineOnFocus is bool ? onlineOnFocus : false,
+    sendReadReceipts: sendReadReceipts is bool ? sendReadReceipts : true,
   );
 
   /// Whether the core tells WhatsApp that the account is offline while the
@@ -38,29 +41,38 @@ final class PrivacySettings {
   /// window is used again (R4).
   final bool onlineOnFocus;
 
+  /// Whether marking a chat read tells WhatsApp, so the sender sees blue
+  /// ticks (spec M3-18, R1). Off, the thread offers "Mark as read on phone"
+  /// (R4).
+  final bool sendReadReceipts;
+
   /// These settings with the given switches changed.
   PrivacySettings copyWith({
     bool? keepPhoneNotifications,
     bool? onlineOnFocus,
+    bool? sendReadReceipts,
   }) => PrivacySettings(
     keepPhoneNotifications:
         keepPhoneNotifications ?? this.keepPhoneNotifications,
     onlineOnFocus: onlineOnFocus ?? this.onlineOnFocus,
+    sendReadReceipts: sendReadReceipts ?? this.sendReadReceipts,
   );
 
   @override
   bool operator ==(Object other) =>
       other is PrivacySettings &&
       other.keepPhoneNotifications == keepPhoneNotifications &&
-      other.onlineOnFocus == onlineOnFocus;
+      other.onlineOnFocus == onlineOnFocus &&
+      other.sendReadReceipts == sendReadReceipts;
 
   @override
-  int get hashCode => Object.hash(keepPhoneNotifications, onlineOnFocus);
+  int get hashCode =>
+      Object.hash(keepPhoneNotifications, onlineOnFocus, sendReadReceipts);
 
   @override
   String toString() =>
       'PrivacySettings(keepPhoneNotifications: $keepPhoneNotifications, '
-      'onlineOnFocus: $onlineOnFocus)';
+      'onlineOnFocus: $onlineOnFocus, sendReadReceipts: $sendReadReceipts)';
 }
 
 /// The privacy switches: `privacySettingsProvider`. They start as stored.
@@ -95,6 +107,15 @@ class PrivacySettingsNotifier extends _$PrivacySettingsNotifier {
     online,
     (settings) => settings.onlineOnFocus,
     (settings, value) => settings.copyWith(onlineOnFocus: value),
+  );
+
+  /// The user turned "Send read receipts" on or off (spec M3-18, R1), as
+  /// [setKeepPhoneNotifications] does.
+  Future<void> setSendReadReceipts(bool send) => _store(
+    SettingKeys.sendReadReceipts,
+    send,
+    (settings) => settings.sendReadReceipts,
+    (settings, value) => settings.copyWith(sendReadReceipts: value),
   );
 
   /// Writes run one at a time, in order (see `SettingsRepository.write`), so

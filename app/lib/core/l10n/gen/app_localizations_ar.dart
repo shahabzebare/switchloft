@@ -128,6 +128,13 @@ class AppLocalizationsAr extends AppLocalizations {
       'قد يُظهر أي طلب إلى WhatsApp حسابك متصلًا لمدة 90 ثانية، ولا تصل إلى هاتفك أي إشعارات ما دام متصلًا.';
 
   @override
+  String get settingsPrivacySendReadReceipts => 'إرسال إشعارات القراءة';
+
+  @override
+  String get settingsPrivacySendReadReceiptsNote =>
+      'عند إيقافه، تبقى الرسائل غير مقروءة على هاتفك ولا يرى المرسلون العلامتين الزرقاوين.';
+
+  @override
   String get settingsPrivacySaveFailed =>
       'تعذّر حفظ هذا الإعداد. حاول مرة أخرى.';
 

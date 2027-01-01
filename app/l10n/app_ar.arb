@@ -36,6 +36,8 @@
   "settingsPrivacyKeepPhoneNotifications": "إبقاء إشعارات الهاتف",
   "settingsPrivacyOnlineOnFocus": "إظهاري متصلًا ما دامت نافذة Switchloft نشطة",
   "settingsPrivacyOnlineNote": "قد يُظهر أي طلب إلى WhatsApp حسابك متصلًا لمدة 90 ثانية، ولا تصل إلى هاتفك أي إشعارات ما دام متصلًا.",
+  "settingsPrivacySendReadReceipts": "إرسال إشعارات القراءة",
+  "settingsPrivacySendReadReceiptsNote": "عند إيقافه، تبقى الرسائل غير مقروءة على هاتفك ولا يرى المرسلون العلامتين الزرقاوين.",
   "settingsPrivacySaveFailed": "تعذّر حفظ هذا الإعداد. حاول مرة أخرى.",
   "spikesEntry": "التجارب الأولية",
   "coreStarting": "جارٍ تشغيل النواة",
