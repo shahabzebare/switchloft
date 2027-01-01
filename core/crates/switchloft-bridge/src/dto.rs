@@ -1261,8 +1261,10 @@ pub struct SearchQueryDto {
     /// Only this chat's messages: the search in a thread. With `sessions`
     /// set, its session must be one of them, or nothing is found.
     pub chat: Option<ChatRef>,
-    /// Only messages from this sender: their WhatsApp id, exactly, or words
-    /// that start the words of their name.
+    /// Only messages from this sender: a person's WhatsApp id or phone
+    /// number, or words that start the words of their name as the app shows
+    /// it (the account's own name finds its own messages). Each person is
+    /// found by all their ids, `@lid` and `@c.us`. Empty is no filter.
     pub sender: Option<String>,
     /// Only messages sent at or after this time.
     pub from_ts: Option<i64>,
