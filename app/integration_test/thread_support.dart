@@ -41,19 +41,21 @@ List<MessageDto> threadSampleHistory(int count) => fakeHistory(
 const threadShotKey = ValueKey('thread-shot');
 
 /// The app on a fake core with [history] and [overrides], its window on
-/// top, and the sample chat open once its first page has come. Returns the
-/// core.
+/// top, and the sample chat, or [chat], open once its first page has come.
+/// Returns the core.
 Future<FakeCoreApi> openSampleThread(
   WidgetTester tester,
   List<MessageDto> history, {
   List<Override> overrides = const [],
+  ChatRowDto? chat,
 }) async {
+  final row = chat ?? threadSampleChat;
   await startApp(tester); // the Rust core and the 1280×800 window
   final core =
       FakeCoreApi(
-          chats: [threadSampleChat],
+          chats: [row],
           sessions: [fakeSession()],
-          history: {threadSampleChat.chat: history},
+          history: {row.chat: history},
         )
         // As the real core does: an answer comes in a later event, never in
         // the microtasks of the frame that asked. Otherwise a page could land
@@ -73,9 +75,7 @@ Future<FakeCoreApi> openSampleThread(
     tester,
     () => find.byKey(const ValueKey('inbox-list-view')).evaluate().isNotEmpty,
   );
-  container(tester)
-      .read(inboxControllerProvider.notifier)
-      .open(threadSampleChat.chat);
+  container(tester).read(inboxControllerProvider.notifier).open(row.chat);
   await pumpUntil(
     tester,
     () => find.byKey(const ValueKey('thread-scroll')).evaluate().isNotEmpty,

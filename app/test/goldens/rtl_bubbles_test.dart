@@ -15,8 +15,9 @@ import 'package:switchloft/features/thread/ui/bubbles/text_bubble.dart';
 
 // P0-13 (#14), R1 to R3: mixed Arabic and English bubbles in both app
 // directions, with the real fonts from assets/fonts/. Since M3-10 (#73) they
-// are the production TextBubble on MessageDtos; the images are the ones the
-// P0-10 spike's bubbles made, and must stay byte for byte the same. Made and compared on
+// are the production TextBubble on MessageDtos. Since M3-11 (#74) they show
+// its bubble colors (R12) and ticks (R8), so they differ from the P0-10
+// spike's images. Made and compared on
 // Linux only, because text renders differently on each OS: CI's Linux job
 // compares them, and CI's manual run with update_goldens makes them
 // (--update-goldens; see ci.yml).
