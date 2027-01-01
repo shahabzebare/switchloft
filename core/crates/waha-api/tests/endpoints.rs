@@ -412,11 +412,11 @@ async fn every_endpoint_lists_exactly_what_its_functions_send() {
 }
 
 /// The endpoints whose requests make WAHA talk to WhatsApp (spec M3-19, R3):
-/// sending and acting on messages, reading a chat, typing, presence, a
-/// picture the user asks to refresh, messages whose media WAHA downloads
-/// (spec M3-12), and the requests that research says ask WhatsApp each time.
-/// Reads that WAHA answers from what it has stored are not here (spec M3-19,
-/// open question).
+/// sending and acting on messages, reading a chat, typing, presence,
+/// pictures (which may be fetched from WhatsApp), messages whose media WAHA
+/// downloads (spec M3-12), and the requests that research says ask WhatsApp
+/// each time. Reads that WAHA always answers from what it has stored are not
+/// here (spec M3-19, open question).
 const REACH_WHATSAPP: [&str; 22] = [
     "DELETE /api/{session}/chats/{chatId}/messages/{messageId}",
     "GET /api/contacts/check-exists",
@@ -443,9 +443,8 @@ const REACH_WHATSAPP: [&str; 22] = [
 ];
 
 /// The list marks exactly [`REACH_WHATSAPP`], and the tap hears exactly the
-/// requests to them, with their session, whatever WAHA answers. A picture
-/// counts only with `refresh=true`, and a message or a page of messages
-/// only with `downloadMedia=true`.
+/// requests to them, with their session, whatever WAHA answers. Which of an
+/// endpoint's requests count, when only some do, is in `whatsapp_tap.rs`.
 #[tokio::test]
 async fn the_tap_hears_exactly_the_requests_that_reach_whatsapp() {
     let expected: BTreeSet<String> = REACH_WHATSAPP.map(str::to_owned).into();
@@ -464,10 +463,6 @@ async fn the_tap_hears_exactly_the_requests_that_reach_whatsapp() {
     call_chats(&client).await;
     call_send(&client).await;
     call_people_and_presence(&client).await;
-    let (contact, group) = (chat("111@c.us"), chat("333@g.us"));
-    let _ = client.chat_picture(SESSION, &contact, true).await;
-    let _ = client.contact_picture(SESSION, &contact, true).await;
-    let _ = client.group_picture(SESSION, &group, true).await;
 
     let heard = heard.all();
     let sessions: BTreeSet<&str> = heard.iter().map(|(session, _)| session.as_str()).collect();

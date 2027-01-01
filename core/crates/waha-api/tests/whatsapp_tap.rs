@@ -24,30 +24,35 @@ async fn created() -> MockServer {
     server_with(reply(201, &json!({}))).await
 }
 
-/// A picture is asked of WhatsApp only when the user refreshes it: the 24 h
-/// cache answers the rest (research contacts §7, item 3).
+/// A picture counts as reaching WhatsApp whether or not it is refreshed.
+/// With `refresh=true` WAHA always asks WhatsApp. Without it, WAHA answers
+/// from its 24 h cache (research contacts §7, item 3); a picture that isn't
+/// in it, a new contact's for one, is assumed to be fetched from WhatsApp,
+/// and whether that shows the account online isn't documented (spec M3-19,
+/// open question). The avatars fetch pictures with `refresh=false` on their
+/// own, also while the app isn't in use (spec M3-17). So the policy hears
+/// every picture request: at worst, one `offline` more than needed per
+/// picture request.
 #[tokio::test]
-async fn a_picture_reaches_whatsapp_only_when_it_is_refreshed() {
+async fn a_picture_counts_as_reaching_whatsapp_refreshed_or_not() {
     let server = server_with(reply(200, &json!({ "url": null }))).await;
     let (client, heard) = tapped_client(&server);
     let (contact, group) = (chat("111@c.us"), chat("333@g.us"));
-    let _ = client.chat_picture(SESSION, &contact, false).await;
-    let _ = client.contact_picture(SESSION, &contact, false).await;
-    let _ = client.group_picture(SESSION, &group, false).await;
-    assert_eq!(heard.take(), [], "from the cache");
-
-    let _ = client.chat_picture(SESSION, &contact, true).await;
-    let _ = client.contact_picture(SESSION, &contact, true).await;
-    let _ = client.group_picture(SESSION, &group, true).await;
-    let endpoints: Vec<String> = heard.take().into_iter().map(|(_, name)| name).collect();
-    assert_eq!(
-        endpoints,
-        [
-            "GET /api/{session}/chats/{chatId}/picture",
-            "GET /api/contacts/profile-picture",
-            "GET /api/{session}/groups/{id}/picture",
-        ]
-    );
+    let pictures = [
+        "GET /api/{session}/chats/{chatId}/picture",
+        "GET /api/contacts/profile-picture",
+        "GET /api/{session}/groups/{id}/picture",
+    ];
+    for refresh in [false, true] {
+        let _ = client.chat_picture(SESSION, &contact, refresh).await;
+        let _ = client.contact_picture(SESSION, &contact, refresh).await;
+        let _ = client.group_picture(SESSION, &group, refresh).await;
+        let got = heard.take();
+        let sessions: Vec<&str> = got.iter().map(|(session, _)| session.as_str()).collect();
+        assert_eq!(sessions, [SESSION; 3], "refresh={refresh}");
+        let endpoints: Vec<&str> = got.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(endpoints, pictures, "refresh={refresh}");
+    }
 }
 
 /// A message read is answered from what WAHA has stored, except when it asks
