@@ -38,6 +38,9 @@ const SET_INFO: &str = "UPDATE groups SET \
      owner = coalesce(?4, owner), invite = coalesce(?5, invite), \
      settings_json = ?6, fetched_at = coalesce(?7, fetched_at) WHERE pk = ?1";
 
+const LEFT_AT: &str =
+    "SELECT left_at FROM groups WHERE server_id = ?1 AND session = ?2 AND id = ?3";
+
 const SET_LEFT: &str = "UPDATE groups SET left_at = ?2 WHERE pk = ?1";
 
 const PK: &str = "SELECT pk FROM groups WHERE server_id = ?1 AND session = ?2 AND id = ?3";
@@ -319,6 +322,28 @@ pub fn set_left(
         .prepare_cached(SET_LEFT)?
         .execute(rusqlite::params![pk, at])?;
     Ok(())
+}
+
+/// When the account stopped being a member of the group, in Unix seconds
+/// (R8). `None` while it is one, or when nothing is stored about the group.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn left_at(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    id: &ChatId,
+) -> Result<Option<i64>, StoreError> {
+    let left = conn
+        .inner
+        .prepare_cached(LEFT_AT)?
+        .query_row(
+            rusqlite::params![session.server.to_string(), session.name, id.to_string()],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()?;
+    Ok(left.flatten())
 }
 
 /// Every stored member of the group, by id. None when the group isn't
@@ -778,6 +803,10 @@ mod tests {
             set_left(&WriteConn::new(&conn), &key, &group(), Some(500)).expect("writes");
         }
         assert_eq!(left(&conn), Some(Some(500)));
+        assert_eq!(
+            left_at(&ReadConn::new(&conn), &key, &group()).expect("reads"),
+            Some(500)
+        );
         for _ in 0..2 {
             set_left(&WriteConn::new(&conn), &key, &group(), None).expect("writes");
         }

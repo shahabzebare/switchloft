@@ -1,0 +1,591 @@
+//! The groups in the running core, against `waha-mock`, a real `store.db`
+//! and a fake clock (spec M3-22, AC1 to AC3, R6, R9). Nothing sleeps: the
+//! tests wait for each refresh to end, and for events.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use switchloft_store::repo::groups::{self as stored, ROLE_SUPERADMIN};
+use switchloft_store::repo::{aliases, sessions as stored_sessions};
+use tokio::sync::{broadcast, mpsc};
+use tokio::time::timeout;
+use waha_mock::seed::{
+    ENGLISH_CHAT, GROUP_CHAT, LID_CHAT, ME, ME_LID, MEMBER, MEMBER_LID, SESSION, UNKNOWN_LID,
+};
+use waha_mock::{DEFAULT_API_KEY, Fault, MockConfig, MockHandle, MockServer};
+
+use super::*;
+use crate::app::{App, Keys};
+use crate::servers::{AddServer, ServerState};
+use crate::sleep::tests::FakeClock;
+use crate::sync::SyncPhase;
+
+/// Upper bound for one wait, so a bug fails the test instead of hanging it.
+const WAIT: Duration = Duration::from_secs(10);
+
+async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+    timeout(WAIT, future)
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"))
+}
+
+static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+
+/// A fresh folder under the system temp folder, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "switchloft-core-groups-{}-{}",
+            std::process::id(),
+            FOLDERS.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("creates the temp folder");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The core on a fake clock, with the mock's server added, its socket open
+/// and its first sync done.
+struct Harness {
+    app: App,
+    clock: Arc<FakeClock>,
+    events: mpsc::UnboundedReceiver<UiEvent>,
+    refreshed: broadcast::Receiver<(ChatRef, Result<(), GroupsUnavailable>)>,
+    mock: MockHandle,
+    session: SessionKey,
+    _dir: TempDir,
+}
+
+impl Harness {
+    async fn start() -> Self {
+        let dir = TempDir::new();
+        let (clock, _hands) = FakeClock::new();
+        let (app, mut core_events) = within(
+            "the core starts",
+            App::start_with_clock(
+                &dir.0.join("data"),
+                &dir.0.join("cache"),
+                Keys::in_memory(),
+                clock.clone(),
+            ),
+        )
+        .await
+        .expect("opens the store");
+        let refreshed = app.groups().refreshed();
+        let mock = MockServer::start(MockConfig::default())
+            .await
+            .expect("the mock starts");
+        let add = AddServer::new(
+            "req-1".to_owned(),
+            None,
+            mock.base_url().to_owned(),
+            DEFAULT_API_KEY.to_owned(),
+            None,
+        );
+        let added = within("the add", app.servers().add(add, |_, _| {}))
+            .await
+            .expect("adds");
+        let session = SessionKey {
+            server: added.id,
+            name: SESSION.to_owned(),
+        };
+        let (mut connected, mut live) = (false, false);
+        within("the socket and the first sync", async {
+            while !(connected && live) {
+                let event = core_events.recv().await.expect("the core runs");
+                connected |= matches!(&event, UiEvent::ServerChanged { server }
+                    if server.state == Some(ServerState::Connected));
+                live |= matches!(&event, UiEvent::SyncProgress {
+                    session: synced, chat: None, phase: SyncPhase::Live, ..
+                } if *synced == session);
+            }
+        })
+        .await;
+        within("the sync's tasks", app.sync().settle()).await;
+        let (sender, events) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(event) = core_events.recv().await {
+                if sender.send(event).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            app,
+            clock,
+            events,
+            refreshed,
+            mock,
+            session,
+            _dir: dir,
+        }
+    }
+
+    fn chat(&self, id: &str) -> ChatRef {
+        ChatRef {
+            session: self.session.clone(),
+            chat_id: ChatId::parse(id).expect("an id"),
+        }
+    }
+
+    fn group(&self) -> ChatRef {
+        self.chat(GROUP_CHAT)
+    }
+
+    /// How the next refresh of the group ends.
+    async fn refresh_ended(&mut self) -> Result<(), GroupsUnavailable> {
+        let group = self.group();
+        let refreshed = &mut self.refreshed;
+        within("the refresh", async {
+            loop {
+                let (chat, result) = refreshed.recv().await.expect("the groups run");
+                if chat == group {
+                    return result;
+                }
+            }
+        })
+        .await
+    }
+
+    /// Waits for a `ChatsUpsert` with the group's chat in it.
+    async fn group_upserted(&mut self) {
+        let group = self.group();
+        let events = &mut self.events;
+        within("the group's upsert", async {
+            loop {
+                let event = events.recv().await.expect("the core runs");
+                if let UiEvent::ChatsUpsert { chats } = event
+                    && chats.iter().any(|stored| {
+                        stored.chat.session == group.session && stored.chat.chat_id == group.chat_id
+                    })
+                {
+                    return;
+                }
+            }
+        })
+        .await;
+    }
+
+    /// Opens the drawer and waits for the refresh it starts.
+    async fn opened(&mut self) -> GroupInfoView {
+        self.app.group_info(self.group()).await.expect("reads");
+        self.refresh_ended().await.expect("refreshes");
+        self.app.group_info(self.group()).await.expect("reads")
+    }
+
+    /// The requests the mock got for the group, and for its members.
+    fn asks(&self) -> (usize, usize) {
+        let requests = self.mock.requests();
+        let paths: Vec<String> = requests
+            .iter()
+            .map(|request| request.path.replace("%40", "@"))
+            .collect();
+        let info = format!("/api/{SESSION}/groups/{GROUP_CHAT}");
+        let members = format!("{info}/participants/v2");
+        (
+            paths.iter().filter(|path| **path == info).count(),
+            paths.iter().filter(|path| **path == members).count(),
+        )
+    }
+
+    async fn members(&self, query: &str, cursor: Option<u32>, limit: u32) -> MemberPage {
+        self.app
+            .group_participants(self.group(), query.to_owned(), cursor, limit)
+            .await
+            .expect("reads")
+    }
+
+    async fn canonical(&self, id: &str) -> ChatId {
+        let (session, id) = (self.session.clone(), ChatId::parse(id).expect("an id"));
+        self.app
+            .store()
+            .read(move |conn| aliases::canonical(conn, &session, &id))
+            .await
+            .expect("reads")
+    }
+}
+
+// ---- R2, R3 (AC1 against the default engine) ------------------------------------
+
+/// R2, R3: a group opens with nothing cached and a refresh under way; once it
+/// ends, the drawer reads the mock's group, its members are stored, the
+/// `pn` pairs are learned, and the UI heard the group's chat.
+#[tokio::test]
+async fn a_group_opens_at_once_and_fills_in_the_background() {
+    let mut harness = Harness::start().await;
+    assert_eq!(harness.canonical(MEMBER_LID).await.to_string(), MEMBER_LID);
+
+    let first = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        first,
+        GroupInfoView {
+            is_member: true,
+            loading: true,
+            ..GroupInfoView::default()
+        },
+        "nothing is cached yet"
+    );
+    harness.refresh_ended().await.expect("refreshes");
+    harness.group_upserted().await;
+
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(view.fields.subject.as_deref(), Some("Switchloft Team"));
+    assert_eq!(
+        view.fields.description.as_deref(),
+        Some("Planning and updates for the team.")
+    );
+    assert_eq!(
+        view.fields.invite.as_deref(),
+        Some("https://chat.whatsapp.com/MOCKINVITE0001")
+    );
+    assert_eq!(view.fields.settings.members_can_send_messages, Some(true));
+    assert_eq!(view.fields.settings.members_can_add_new_member, Some(false));
+    assert_eq!(
+        view.fields.settings.new_members_approval_required,
+        Some(false)
+    );
+    assert_eq!(view.member_count, 4);
+    assert!(view.is_member && view.me_is_admin && !view.loading);
+    assert_eq!(view.unavailable, None);
+
+    assert_eq!(harness.canonical(MEMBER_LID).await.to_string(), MEMBER);
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    let members = harness
+        .app
+        .store()
+        .read(move |conn| stored::participants(conn, &session, &id))
+        .await
+        .expect("reads");
+    let ids: Vec<_> = members.iter().map(|member| member.id.as_str()).collect();
+    assert_eq!(ids, [ME_LID, LID_CHAT, MEMBER_LID, UNKNOWN_LID]);
+    assert_eq!(members[0].role.as_deref(), Some(ROLE_SUPERADMIN));
+}
+
+// ---- AC3 (R2) ---------------------------------------------------------------------
+
+/// AC3: two opens within the hour make one pair of requests; an open after
+/// it makes a second pair.
+#[tokio::test]
+async fn opens_within_an_hour_make_one_pair_of_requests() {
+    let mut harness = Harness::start().await;
+    assert_eq!(harness.asks(), (0, 0));
+    harness.opened().await;
+    assert_eq!(harness.asks(), (1, 1));
+
+    harness.clock.move_by(GROUP_TTL - Duration::from_secs(1));
+    let again = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(!again.loading, "fresh: nothing runs");
+    assert_eq!(harness.asks(), (1, 1));
+
+    harness.clock.move_by(Duration::from_secs(2));
+    let stale = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(stale.loading, "an hour later it refreshes");
+    assert_eq!(
+        stale.fields.subject.as_deref(),
+        Some("Switchloft Team"),
+        "from the cache meanwhile"
+    );
+    harness.refresh_ended().await.expect("refreshes");
+    assert_eq!(harness.asks(), (2, 2));
+}
+
+/// AC3: two opens at once start one refresh.
+#[tokio::test]
+async fn two_opens_at_once_make_one_pair_of_requests() {
+    let mut harness = Harness::start().await;
+    let (one, two) = tokio::join!(
+        harness.app.group_info(harness.group()),
+        harness.app.group_info(harness.group())
+    );
+    assert!(one.expect("reads").loading && two.expect("reads").loading);
+    harness.refresh_ended().await.expect("refreshes");
+    let third = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(!third.loading);
+    assert_eq!(harness.asks(), (1, 1));
+}
+
+// ---- R9 -----------------------------------------------------------------------------
+
+/// R9: a refresh that fails with nothing cached says why, and the drawer
+/// hears it; one that fails with a cache keeps it and says nothing. A
+/// success forgets the failure.
+#[tokio::test]
+async fn a_failed_refresh_says_why_only_without_a_cache() {
+    let mut harness = Harness::start().await;
+    let info = "/api/{session}/groups/{group_id}";
+    harness
+        .mock
+        .fault(info, Fault::status(501))
+        .expect("faults");
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::NotSupported)
+    );
+    harness.group_upserted().await;
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(view.unavailable, Some(GroupsUnavailable::NotSupported));
+    assert!(view.loading, "never fetched: it tries again");
+    assert_eq!(harness.refresh_ended().await, Ok(()));
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(view.unavailable, None);
+    assert_eq!(view.fields.subject.as_deref(), Some("Switchloft Team"));
+
+    harness.clock.move_by(GROUP_TTL);
+    harness
+        .mock
+        .fault(info, Fault::status(400))
+        .expect("faults");
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::Server { status: Some(400) })
+    );
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(view.unavailable, None, "the cache shows");
+    assert_eq!(view.fields.subject.as_deref(), Some("Switchloft Team"));
+    assert_eq!(view.member_count, 4);
+}
+
+/// R9: a 404, as GOWS answers with its group storage off, isn't supported.
+#[tokio::test]
+async fn a_missing_group_is_not_supported() {
+    let mut harness = Harness::start().await;
+    let members = "/api/{session}/groups/{group_id}/participants/v2";
+    harness
+        .mock
+        .fault(members, Fault::status(404))
+        .expect("faults");
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::NotSupported)
+    );
+}
+
+/// Only a group has details.
+#[tokio::test]
+async fn a_chat_that_is_not_a_group_is_refused() {
+    let harness = Harness::start().await;
+    let direct = harness.chat(ENGLISH_CHAT);
+    assert!(matches!(
+        harness.app.group_info(direct.clone()).await,
+        Err(GroupsError::NotAGroup)
+    ));
+    assert!(matches!(
+        harness
+            .app
+            .group_participants(direct, String::new(), None, 10)
+            .await,
+        Err(GroupsError::NotAGroup)
+    ));
+}
+
+// ---- R6, R7 -----------------------------------------------------------------------
+
+/// R6, R7: the account first (superadmin), then the admin, then the rest by
+/// name; "You" by `me`; the phone from `pn`; the direct chat where one is
+/// stored; and a member without a phone number.
+#[tokio::test]
+async fn members_sort_admins_first_and_know_the_account_and_their_chats() {
+    let mut harness = Harness::start().await;
+    harness.opened().await;
+    let page = harness.members("", None, 50).await;
+    assert_eq!((page.total, page.total_matching, page.next), (4, 4, None));
+    let ids: Vec<_> = page.items.iter().map(|member| member.id.as_str()).collect();
+    assert_eq!(ids, [ME_LID, LID_CHAT, MEMBER_LID, UNKNOWN_LID]);
+    let me = &page.items[0];
+    assert!(me.is_me);
+    assert_eq!(me.role, MemberRole::SuperAdmin);
+    assert_eq!(me.pn.as_deref(), Some(ME));
+    let admin = &page.items[1];
+    assert!(!admin.is_me);
+    assert_eq!(admin.role, MemberRole::Admin);
+    assert_eq!(admin.pn.as_deref(), Some(ENGLISH_CHAT));
+    assert_eq!(
+        admin.direct_chat,
+        Some(harness.chat(ENGLISH_CHAT)),
+        "the chat the store files them under"
+    );
+    assert!(admin.name.is_some(), "their chat's name");
+    let member = &page.items[2];
+    assert_eq!(member.role, MemberRole::Participant);
+    assert_eq!(member.pn.as_deref(), Some(MEMBER));
+    assert_eq!(member.direct_chat, None, "no chat with them");
+    let unknown = &page.items[3];
+    assert_eq!(
+        (unknown.pn.as_deref(), unknown.name.as_deref()),
+        (None, None)
+    );
+}
+
+/// R6: the search matches a name in any case, or the digits of a phone
+/// number; paging goes on from the cursor.
+#[tokio::test]
+async fn members_filter_and_page() {
+    let mut harness = Harness::start().await;
+    harness.opened().await;
+    let all = harness.members("", None, 50).await;
+    let admin_name = all.items[1].name.clone().expect("a name");
+
+    let by_name = harness.members(&admin_name.to_uppercase(), None, 50).await;
+    assert_eq!(by_name.total, 4);
+    assert_eq!(by_name.total_matching, 1);
+    assert_eq!(by_name.items[0].id, LID_CHAT);
+
+    let by_phone = harness.members("+44 444", None, 50).await;
+    let ids: Vec<_> = by_phone.items.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, [MEMBER_LID]);
+
+    let first = harness.members("", None, 3).await;
+    assert_eq!(first.items.len(), 3);
+    assert_eq!(first.next, Some(3));
+    let rest = harness.members("", first.next, 3).await;
+    let ids: Vec<_> = rest.items.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, [UNKNOWN_LID]);
+    assert_eq!(rest.next, None);
+}
+
+/// R6, AC5: "You" shows for the account's own entry known only by its
+/// `@lid`, which `me.lid` matches.
+#[tokio::test]
+async fn the_account_known_only_by_its_lid_is_you() {
+    let mut harness = Harness::start().await;
+    harness.opened().await;
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    let write = harness.app.store().write(move |conn| {
+        let row = stored_sessions::get(conn, &session)?.expect("the session");
+        assert_eq!(
+            row.me_lid.map(|lid| lid.to_string()).as_deref(),
+            Some(ME_LID)
+        );
+        let only_lid = stored::Participant {
+            id: ME_LID.to_owned(),
+            pn: None,
+            role: Some("admin".to_owned()),
+        };
+        stored::replace_participants(conn, &session, &id, &[only_lid])
+    });
+    write.await.expect("writes");
+    let page = harness.members("", None, 50).await;
+    assert!(page.items[0].is_me);
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(view.me_is_admin);
+}
+
+// ---- Pure rules (R6) ---------------------------------------------------------------
+
+fn view(id: &str, name: Option<&str>, pushname: Option<&str>, pn: Option<&str>) -> MemberView {
+    MemberView {
+        id: id.to_owned(),
+        pn: pn.map(str::to_owned),
+        name: name.map(str::to_owned),
+        pushname: pushname.map(str::to_owned),
+        role: MemberRole::Participant,
+        is_me: false,
+        direct_chat: None,
+        avatar_path: None,
+    }
+}
+
+/// R6: within a role, saved names come first in any case, then
+/// pushnames, then phone numbers, then LIDs; a tie goes by id.
+#[test]
+fn members_sort_by_the_name_the_drawer_shows() {
+    let mut members = [
+        view("9@lid", None, None, None),
+        view("5@c.us", None, None, Some("5@c.us")),
+        view("3@lid", None, Some("bob"), None),
+        view("2@lid", Some("zed"), None, None),
+        view("1@lid", Some("Adam"), None, None),
+        view("0@lid", Some("adam"), None, None),
+        MemberView {
+            role: MemberRole::Admin,
+            ..view("8@lid", None, None, None)
+        },
+    ];
+    members.sort_by(compare);
+    let ids: Vec<_> = members.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "8@lid", "0@lid", "1@lid", "2@lid", "3@lid", "5@c.us", "9@lid"
+        ]
+    );
+}
+
+/// R6: the search matches names and pushnames in any case, and digits of
+/// the phone number or the id; a query without digits never matches by
+/// number.
+#[test]
+fn the_search_matches_names_and_digits() {
+    let sara = view(
+        "100@lid",
+        Some("Sara Ali"),
+        Some("S"),
+        Some("15550001@c.us"),
+    );
+    for query in ["", "  ", "sara", "ALI", "s", "+1 555", "0001", "100"] {
+        assert!(Filter::new(query).matches(&sara), "{query:?}");
+    }
+    for query in ["bob", "999", "-"] {
+        assert!(!Filter::new(query).matches(&sara), "{query:?}");
+    }
+}

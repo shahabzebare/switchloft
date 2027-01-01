@@ -19,7 +19,8 @@
 //! UI (Plan §4.10). [`media`] downloads received media into the cache
 //! and hands the UI its local files (Plan §4.6), and [`storage`] says how
 //! much disk that and the database use (Plan §5.3). [`avatars`] fetches the
-//! profile pictures the UI shows into the same cache (Plan §4.9).
+//! profile pictures the UI shows into the same cache (Plan §4.9), and
+//! [`people`] keeps a group's details and members for its drawer.
 
 pub mod app;
 pub mod avatars;
@@ -28,6 +29,7 @@ pub mod events;
 pub mod inbox;
 pub mod media;
 pub mod normalize;
+pub mod people;
 pub mod servers;
 pub mod sessions;
 pub mod sleep;

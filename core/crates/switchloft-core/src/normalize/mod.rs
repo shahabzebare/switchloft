@@ -35,7 +35,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use switchloft_store::repo::chats;
-use switchloft_store::{Store, StoreError};
+use switchloft_store::{Store, StoreError, WriteConn};
 use tokio::sync::mpsc;
 use tracing::Instrument;
 use waha_api::{ApiError, WahaClient};
@@ -385,23 +385,59 @@ impl Normalizer {
         let outcomes = self
             .inner
             .changes
-            .write(move |conn| {
-                // A merge of two threads with unread messages leaves the
-                // session one unread chat less (spec M3-07, R6).
-                let before = chats::unread_totals(conn, &session)?;
-                let outcomes = merge::learn(conn, &session, &news, source)?;
-                let totals = if outcomes.is_empty() {
-                    None
-                } else {
-                    unread::changed_totals(conn, &session, before)?
-                };
-                let merges = outcomes.iter().flat_map(MergeOutcome::events);
-                let events = merges.chain(totals).collect();
-                Ok((outcomes, events))
-            })
+            .write(move |conn| merge_and_tell(conn, &session, &news, source))
             .await?;
         Ok(outcomes)
     }
+}
+
+/// [`Normalizer::learn_aliases`] inside a write operation that does more,
+/// such as storing a group's members (spec M3-22, R3): it stores the pairs
+/// that are news and merges the threads they link in that operation, and
+/// returns the events to send once it is committed. A pair that isn't one
+/// `@lid` and one phone id is left out.
+///
+/// # Errors
+///
+/// [`StoreError`]. The operation's caller rolls it back then.
+pub(crate) fn learn_in(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    pairs: &[(ChatId, ChatId)],
+    source: AliasSource,
+) -> Result<Vec<UiEvent>, StoreError> {
+    let mut seen = HashSet::new();
+    let pairs: Vec<_> = pairs
+        .iter()
+        .filter_map(|(lid, pn)| aliases::person_pair(lid, pn))
+        .filter(|pair| seen.insert(pair.clone()))
+        .collect();
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(merge_and_tell(conn, session, &pairs, source)?.1)
+}
+
+/// Stores the pairs that are news, merges the threads they link, and
+/// returns what merged with the events that tell it.
+fn merge_and_tell(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    pairs: &[(ChatId, ChatId)],
+    source: AliasSource,
+) -> Result<(Vec<MergeOutcome>, Vec<UiEvent>), StoreError> {
+    // A merge of two threads with unread messages leaves the session one
+    // unread chat less (spec M3-07, R6).
+    let before = chats::unread_totals(conn, session)?;
+    let outcomes = merge::learn(conn, session, pairs, source)?;
+    let totals = if outcomes.is_empty() {
+        None
+    } else {
+        unread::changed_totals(conn, session, before)?
+    };
+    let merges = outcomes.iter().flat_map(MergeOutcome::events);
+    let events = merges.chain(totals).collect();
+    Ok((outcomes, events))
 }
 
 #[cfg(test)]
