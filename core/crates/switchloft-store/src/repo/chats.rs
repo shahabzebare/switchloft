@@ -975,6 +975,62 @@ impl RawChat {
     }
 }
 
+/// The people with a name: the direct chats (`@c.us` and `@lid`) with a
+/// stored name, of `sessions`, every session's when empty, without what is
+/// kept apart of an earlier account. The store keeps them under their
+/// canonical ids. For a search by sender (spec M3-21, review H1).
+const NAMED_PEOPLE: &str = concat!(
+    "SELECT server_id, session, chat_id, name FROM chats \
+     WHERE kind IN ('contact', 'lid') AND name IS NOT NULL AND name <> '' AND ",
+    of_a_current_account!("session"),
+    " AND (?1 IS NULL OR (server_id, session) IN \
+     (SELECT s.value ->> 0, s.value ->> 1 FROM json_each(?1) AS s))"
+);
+
+/// The people the app names by their direct chat's name, in `sessions`
+/// (every session when empty): each with their session, id and name, in
+/// no order (spec M3-21, review H1). A row whose key doesn't decode is left
+/// out. It reads every chat of the sessions: a search by sender asks it
+/// once per page.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn named_people(
+    conn: &ReadConn<'_>,
+    sessions: &[SessionKey],
+) -> Result<Vec<(SessionKey, ChatId, String)>, StoreError> {
+    let pairs = (!sessions.is_empty()).then(|| {
+        let pairs: Vec<[String; 2]> = sessions
+            .iter()
+            .map(|key| [key.server.to_string(), key.name.clone()])
+            .collect();
+        serde_json::Value::from(pairs).to_string()
+    });
+    let rows = conn
+        .inner
+        .prepare_cached(NAMED_PEOPLE)?
+        .query_map([pairs], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(server, name, chat_id, chat_name)| {
+            let key = SessionKey {
+                server: server.parse().ok()?,
+                name,
+            };
+            Some((key, ChatId::parse(&chat_id).ok()?, chat_name))
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};
@@ -2042,6 +2098,53 @@ mod tests {
                 ),
                 (quiet, UnreadTotals::default()),
             ]
+        );
+    }
+
+    /// Spec M3-21, review H1: the people with a name are the named direct
+    /// chats (`@c.us` and `@lid`) of the sessions asked for, every
+    /// session's without any; not groups, and not a chat without a name.
+    #[test]
+    fn named_people_are_the_named_direct_chats_of_the_sessions() {
+        let dir = TempDir::new("chats-named-people");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let work = support::session_key(support::server_id(1), "work");
+        let write = WriteConn::new(&conn);
+        crate::repo::sessions::upsert(&write, &support::session(work.clone())).expect("stores");
+        let layla = support::chat_id("15550001111");
+        let lid = support::lid("999");
+        let group = ChatId::parse("120363000000000002@g.us").expect("valid");
+        let nameless = support::chat_id("15550002222");
+        for (session, id, name) in [
+            (&key, &layla, Some("Layla")),
+            (&key, &lid, Some("Omar")),
+            (&key, &group, Some("Family")),
+            (&key, &nameless, None),
+            (&work, &layla, Some("Layla W")),
+        ] {
+            let chat = Chat {
+                name: name.map(str::to_owned),
+                ..support::chat(session, id, 1)
+            };
+            upsert(&write, &chat).expect("stores");
+        }
+        let read = ReadConn::new(&conn);
+        let sorted = |mut people: Vec<(SessionKey, ChatId, String)>| {
+            people.sort_by_key(|(_, _, name)| name.clone());
+            people
+        };
+        assert_eq!(
+            sorted(named_people(&read, &[]).expect("reads")),
+            [
+                (key.clone(), layla.clone(), "Layla".to_owned()),
+                (work.clone(), layla.clone(), "Layla W".to_owned()),
+                (key.clone(), lid, "Omar".to_owned()),
+            ]
+        );
+        assert_eq!(
+            named_people(&read, std::slice::from_ref(&work)).expect("reads"),
+            [(work, layla, "Layla W".to_owned())]
         );
     }
 }

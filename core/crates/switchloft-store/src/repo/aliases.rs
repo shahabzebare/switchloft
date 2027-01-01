@@ -80,6 +80,52 @@ pub fn upsert(
     Ok(())
 }
 
+/// The canonical ids of an alias, in every session.
+const CANONICALS_OF: &str = "SELECT DISTINCT chat_id FROM chat_aliases WHERE alias_id = ?1";
+
+/// The aliases of a canonical id, in every session.
+const ALIASES_OF: &str = "SELECT DISTINCT alias_id FROM chat_aliases WHERE chat_id = ?1";
+
+/// Every id of the people `ids` name, in any session: each id in its
+/// canonical form, the `@c.us` id its `@lid` maps to, and every `@lid` that
+/// maps to it (spec M3-21, review H2). For a search by sender: a message
+/// stored before its sender's alias was known keeps the `@lid`, and a merge
+/// moves chats, not senders. In no order, each once.
+///
+/// It reads `chat_aliases` whole for each id (its keys start with the
+/// session): the table has a row per person known by both ids.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] when a stored id doesn't decode, or any SQLite
+/// error.
+pub fn linked(conn: &ReadConn<'_>, ids: &[ChatId]) -> Result<Vec<ChatId>, StoreError> {
+    let read = |sql: &str, id: &ChatId| -> Result<Vec<ChatId>, StoreError> {
+        conn.inner
+            .prepare_cached(sql)?
+            .query_map([id.to_string()], |row| row.get::<_, String>(0))?
+            .map(|text| ChatId::parse(&text?).map_err(|_| corrupt("chat_aliases", "chat_id")))
+            .collect()
+    };
+    let mut canonical: Vec<ChatId> = Vec::new();
+    for id in ids {
+        for found in std::iter::once(id.canonical()).chain(read(CANONICALS_OF, id)?) {
+            if !canonical.contains(&found) {
+                canonical.push(found);
+            }
+        }
+    }
+    let mut linked = canonical.clone();
+    for id in &canonical {
+        for alias in read(ALIASES_OF, id)? {
+            if !linked.contains(&alias) {
+                linked.push(alias);
+            }
+        }
+    }
+    Ok(linked)
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::{Connection, ErrorCode};
@@ -220,5 +266,40 @@ mod tests {
             "{error:?}"
         );
         assert!(!format!("{error} {error:?}").contains("15550001111"));
+    }
+
+    /// Spec M3-21, review H2: a person's ids are found from any of them, in
+    /// any form, across sessions; an id without an alias is itself.
+    #[test]
+    fn linked_finds_every_id_of_a_person_from_any_of_them() {
+        let dir = TempDir::new("aliases-linked");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let write = WriteConn::new(&conn);
+        let pn = id("15550002222@c.us");
+        let (lid, other_lid) = (id("111@lid"), id("222@lid"));
+        upsert(&write, &key, &lid, &pn).expect("stores");
+        upsert(&write, &key, &other_lid, &pn).expect("stores");
+        let read = ReadConn::new(&conn);
+        let sorted = |mut ids: Vec<ChatId>| {
+            ids.sort_by_key(ToString::to_string);
+            ids
+        };
+        let all = sorted(vec![pn.clone(), lid.clone(), other_lid.clone()]);
+        for from in [&pn, &lid, &other_lid] {
+            assert_eq!(
+                sorted(linked(&read, std::slice::from_ref(from)).expect("reads")),
+                all,
+                "{from}"
+            );
+        }
+        let whatsapp_net = id("15550002222@s.whatsapp.net");
+        assert_eq!(sorted(linked(&read, &[whatsapp_net]).expect("reads")), all);
+        let alone = id("15550003333@c.us");
+        assert_eq!(
+            linked(&read, std::slice::from_ref(&alone)).expect("reads"),
+            [alone]
+        );
+        assert_eq!(linked(&read, &[]).expect("reads"), Vec::<ChatId>::new());
     }
 }

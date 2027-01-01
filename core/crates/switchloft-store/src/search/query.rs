@@ -53,12 +53,8 @@ pub struct SearchQuery {
     /// Only messages in this chat (in any session, unless `sessions` is
     /// set).
     pub chat: Option<ChatId>,
-    /// Only messages from this sender (spec M3-21, R1): a message matches
-    /// when its `sender_id` is exactly this text, or when its indexed sender
-    /// name has a word starting with each word of it, normalized as the
-    /// index is, through the FTS5 index's `sender_norm` column. Text
-    /// without a letter or digit matches by `sender_id` only.
-    pub sender: Option<String>,
+    /// Only messages from these senders (spec M3-21, R1).
+    pub sender: Option<SenderFilter>,
     /// Only messages sent at or after this time, in Unix seconds.
     pub from_ts: Option<i64>,
     /// Only messages sent at or before this time, in Unix seconds.
@@ -85,6 +81,28 @@ impl SearchQuery {
             cursor: None,
         }
     }
+}
+
+/// Who a search's messages are from (spec M3-21, R1): a message matches
+/// when any of the three holds. One that is empty holds for none.
+///
+/// **Privacy:** it holds phone numbers and what the user typed. Never log
+/// it at `info` or above.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SenderFilter {
+    /// Its `sender_id` is one of these, as stored. Pass each person's every
+    /// id, `@lid` and `@c.us` ([`aliases::linked`]): a message stored
+    /// before its sender's alias was known keeps the `@lid`.
+    ///
+    /// [`aliases::linked`]: crate::repo::aliases::linked
+    pub ids: Vec<ChatId>,
+    /// Its indexed sender name has a word starting with each word of this
+    /// text, normalized as the index is (the FTS5 index's `sender_norm`
+    /// column). Only names passed to
+    /// [`index_message`](crate::search::index_message) are indexed.
+    pub name: String,
+    /// It is the account's own, in one of these sessions.
+    pub own_in: Vec<SessionKey>,
 }
 
 /// A message that matched.
@@ -122,10 +140,12 @@ impl SearchHit {
 }
 
 /// The conditions a match must meet, shared by [`SEARCH`] and [`COUNT`].
-/// `?1` is the FTS5 expression; `?2` to `?8` the filters, NULL when unset:
+/// `?1` is the FTS5 expression; `?2` to `?9` the filters, NULL when unset:
 /// the server; the sessions, as a JSON array of `[server, name]` pairs; the
-/// chat; the sender as typed, for `sender_id`, and its FTS5 expression on
-/// the sender name, NULL without a term; the first and the last time.
+/// chat; the sender's ids as a JSON array (NULL without a sender filter),
+/// the FTS5 expression on the sender name (NULL without a term) and the
+/// sessions of the account's own messages, as pairs; the first and the last
+/// time.
 /// Revoked messages are left out, and so is what is kept apart of an
 /// earlier account.
 ///
@@ -142,16 +162,19 @@ macro_rules! search_conditions {
              AND (?3 IS NULL OR (m.server_id, m.session) IN \
              (SELECT s.value ->> 0, s.value ->> 1 FROM json_each(?3) AS s)) \
              AND (?4 IS NULL OR m.chat_id = ?4) \
-             AND (?5 IS NULL OR m.sender_id = ?5 OR (?6 IS NOT NULL AND m.pk IN \
-             (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?6))) \
-             AND (?7 IS NULL OR m.ts >= ?7) \
-             AND (?8 IS NULL OR m.ts <= ?8)"
+             AND (?5 IS NULL OR m.sender_id IN (SELECT i.value FROM json_each(?5) AS i) \
+             OR (?6 IS NOT NULL AND m.pk IN \
+             (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?6)) \
+             OR (m.from_me = 1 AND (m.server_id, m.session) IN \
+             (SELECT o.value ->> 0, o.value ->> 1 FROM json_each(?7) AS o))) \
+             AND (?8 IS NULL OR m.ts >= ?8) \
+             AND (?9 IS NULL OR m.ts <= ?9)"
         )
     };
 }
 
-/// One search page: the [`search_conditions`], then `?9` to `?11` the
-/// cursor and `?12` the fetch limit.
+/// One search page: the [`search_conditions`], then `?10` to `?12` the
+/// cursor and `?13` the fetch limit.
 ///
 /// It runs in two steps, so only the page's rows pay for a snippet.
 /// `page` finds the page's rows, with no snippet: SQLite computes every
@@ -168,8 +191,8 @@ pub(crate) const SEARCH: &str = concat!(
      FROM messages_fts JOIN messages AS m ON m.pk = messages_fts.rowid \
      WHERE ",
     search_conditions!(),
-    " AND (?9 IS NULL OR (m.ts, m.ord, m.pk) < (?9, ?10, ?11)) \
-     ORDER BY m.ts DESC, m.ord DESC, m.pk DESC LIMIT ?12) \
+    " AND (?10 IS NULL OR (m.ts, m.ord, m.pk) < (?10, ?11, ?12)) \
+     ORDER BY m.ts DESC, m.ord DESC, m.pk DESC LIMIT ?13) \
      SELECT page.pk, page.server_id, page.session, page.chat_id, page.ts, page.ord, \
      snippet(messages_fts, -1, char(2), char(3), '…', 12) \
      FROM messages_fts CROSS JOIN page ON page.pk = messages_fts.rowid \
@@ -177,14 +200,14 @@ pub(crate) const SEARCH: &str = concat!(
      ORDER BY page.ts DESC, page.ord DESC, page.pk DESC"
 );
 
-/// How many messages match, up to `?9`: the [`search_conditions`], with no
-/// order, stopping at the cap.
+/// How many messages match, up to `?10`: the [`search_conditions`], with
+/// no order, stopping at the cap.
 pub(crate) const COUNT: &str = concat!(
     "SELECT count(*) FROM (SELECT 1 \
      FROM messages_fts JOIN messages AS m ON m.pk = messages_fts.rowid \
      WHERE ",
     search_conditions!(),
-    " LIMIT ?9)"
+    " LIMIT ?10)"
 );
 
 /// The words of the query's first [`MAX_QUERY_CHARS`] characters, without
@@ -307,8 +330,9 @@ pub fn search(
                 filters.server,
                 filters.sessions,
                 filters.chat,
-                filters.sender,
-                filters.sender_expression,
+                filters.sender_ids,
+                filters.sender_name,
+                filters.own_in,
                 query.from_ts,
                 query.to_ts,
                 query.cursor.map(|cursor| cursor.ts),
@@ -346,8 +370,9 @@ pub fn count(conn: &ReadConn<'_>, query: &SearchQuery, cap: usize) -> Result<usi
             filters.server,
             filters.sessions,
             filters.chat,
-            filters.sender,
-            filters.sender_expression,
+            filters.sender_ids,
+            filters.sender_name,
+            filters.own_in,
             query.from_ts,
             query.to_ts,
             i64::try_from(cap).unwrap_or(i64::MAX),
@@ -365,8 +390,22 @@ struct Filters {
     /// every session.
     sessions: Option<String>,
     chat: Option<String>,
-    sender: Option<String>,
-    sender_expression: Option<String>,
+    /// The sender filter's ids, as a JSON array; `None` without a filter.
+    sender_ids: Option<String>,
+    /// The sender filter's FTS5 expression on the sender name.
+    sender_name: Option<String>,
+    /// The sessions of the account's own messages the sender filter keeps,
+    /// as pairs.
+    own_in: Option<String>,
+}
+
+/// Sessions as a JSON array of `[server, name]` pairs.
+fn session_pairs(sessions: &[SessionKey]) -> String {
+    let pairs: Vec<[String; 2]> = sessions
+        .iter()
+        .map(|key| [key.server.to_string(), key.name.clone()])
+        .collect();
+    serde_json::Value::from(pairs).to_string()
 }
 
 impl Filters {
@@ -375,24 +414,27 @@ impl Filters {
     fn of(conn: &ReadConn<'_>, query: &SearchQuery) -> Option<Self> {
         let normalized = normalize_for_search(&query_words(&query.text), &conn.search);
         let expression = match_expression(&normalized)?;
-        let sessions = (!query.sessions.is_empty()).then(|| {
-            let pairs: Vec<[String; 2]> = query
-                .sessions
-                .iter()
-                .map(|key| [key.server.to_string(), key.name.clone()])
-                .collect();
-            serde_json::Value::from(pairs).to_string()
+        let sessions = (!query.sessions.is_empty()).then(|| session_pairs(&query.sessions));
+        let sender = query.sender.as_ref();
+        let sender_ids = sender.map(|sender| {
+            let ids: Vec<String> = sender.ids.iter().map(ToString::to_string).collect();
+            serde_json::Value::from(ids).to_string()
         });
-        let sender_expression = query.sender.as_deref().and_then(|sender| {
-            sender_expression(&normalize_for_search(&query_words(sender), &conn.search))
+        let sender_name = sender.and_then(|sender| {
+            sender_expression(&normalize_for_search(
+                &query_words(&sender.name),
+                &conn.search,
+            ))
         });
+        let own_in = sender.map(|sender| session_pairs(&sender.own_in));
         Some(Self {
             expression,
             server: query.server.map(|server| server.to_string()),
             sessions,
             chat: query.chat.as_ref().map(ToString::to_string),
-            sender: query.sender.clone(),
-            sender_expression,
+            sender_ids,
+            sender_name,
+            own_in,
         })
     }
 }
@@ -846,12 +888,13 @@ mod tests {
         );
     }
 
-    /// Spec M3-21, R1, AC3: `sender` keeps a message whose `sender_id` is
-    /// exactly the text, or whose indexed sender name has a word starting
-    /// with each of its words, normalized; a body that has the name doesn't
-    /// count.
+    /// Spec M3-21, R1, AC3 (review H1, H2): the sender filter keeps a
+    /// message whose `sender_id` is one of its ids, whose indexed sender
+    /// name has a word starting with each word of its name, normalized, or
+    /// that is the account's own in one of its sessions. A body that has
+    /// the name doesn't count; an empty filter keeps nothing.
     #[test]
-    fn search_filters_by_sender_id_or_sender_name() {
+    fn search_filters_by_sender_ids_name_or_own_messages() {
         let dir = TempDir::new("search-sender-filter");
         let (conn, key) = seeded(&dir);
         let layla_id = support::chat_id("15550001001");
@@ -876,25 +919,62 @@ mod tests {
             &from("D", 4, "lunch soon", &omar_id),
             Some("أحمد عليّ"),
         );
-        let by = |sender: &str| {
+        let own_message = Message {
+            id: waha_types::MessageId::parse("true_120363000000000002@g.us_E").expect("valid"),
+            ..from("E", 5, "lunch for me", &omar_id)
+        };
+        let own = store(&conn, &own_message, None);
+        let by = |filter: SenderFilter| {
             found(
                 &conn,
                 SearchQuery {
-                    sender: Some(sender.to_owned()),
+                    sender: Some(filter),
                     ..SearchQuery::new("lunch", 50)
                 },
             )
         };
-        assert_eq!(by(&layla_id.to_string()), [unnamed, layla], "by sender_id");
-        assert_eq!(by("layla"), [layla], "by name, not by the body");
-        assert_eq!(by("LAY HAS"), [layla], "every word, each a prefix");
-        assert_eq!(by("hassan omar"), []);
-        assert_eq!(by("احمد علي"), [arabic], "normalized as the index is");
-        assert_eq!(by("15550001001"), [], "a sender_id matches only whole");
-        assert_eq!(by("@@"), [], "no letter or digit, no error");
+        let ids = |ids: &[&ChatId]| SenderFilter {
+            ids: ids.iter().map(|id| (*id).clone()).collect(),
+            ..SenderFilter::default()
+        };
+        let name = |name: &str| SenderFilter {
+            name: name.to_owned(),
+            ..SenderFilter::default()
+        };
+        assert_eq!(by(ids(&[&layla_id])), [unnamed, layla], "by sender_id");
+        assert_eq!(
+            by(ids(&[&layla_id, &omar_id])),
+            [own, arabic, unnamed, omar, layla]
+        );
+        assert_eq!(by(name("layla")), [layla], "by name, not by the body");
+        assert_eq!(by(name("LAY HAS")), [layla], "every word, each a prefix");
+        assert_eq!(by(name("hassan omar")), []);
+        assert_eq!(by(name("احمد علي")), [arabic], "normalized as the index is");
+        assert_eq!(by(name("@@")), [], "no letter or digit, no error");
+        let own_in = |sessions: Vec<SessionKey>| SenderFilter {
+            own_in: sessions,
+            ..SenderFilter::default()
+        };
+        assert_eq!(by(own_in(vec![key.clone()])), [own], "the account's own");
+        let other = support::session_key(support::server_id(1), "other");
+        assert_eq!(by(own_in(vec![other])), [], "in another session");
+        assert_eq!(
+            by(SenderFilter {
+                ids: vec![omar_id.clone()],
+                name: "layla".to_owned(),
+                own_in: Vec::new(),
+            }),
+            [own, arabic, omar, layla],
+            "any of them"
+        );
+        assert_eq!(
+            by(SenderFilter::default()),
+            [],
+            "an empty filter keeps none"
+        );
         assert_eq!(
             found(&conn, SearchQuery::new("lunch", 50)),
-            [arabic, unnamed, omar, layla]
+            [own, arabic, unnamed, omar, layla]
         );
     }
 
@@ -1386,9 +1466,9 @@ mod tests {
     ///    and cut to the page. No snippet is computed here: SQLite computes
     ///    every result column before a row goes into the sorter, and
     ///    `snippet()` reads and tokenizes the whole message again.
-    ///    The sessions filter and the sender name's MATCH (spec M3-21, R1)
-    ///    are list subqueries: each runs once, into a Bloom filter and an
-    ///    ephemeral index, not once per match.
+    ///    The sessions filter and the sender filter's ids, name MATCH and
+    ///    sessions (spec M3-21, R1) are list subqueries: each runs once,
+    ///    into a Bloom filter and an ephemeral index, not once per match.
     /// 2. The same MATCH, joined to `page` through a Bloom filter and an
     ///    index on its pk, so `snippet()` runs only for the page's rows.
     ///
@@ -1407,7 +1487,13 @@ mod tests {
              SCAN s VIRTUAL TABLE INDEX 1:\n\
              CREATE BLOOM FILTER\n\
              LIST SUBQUERY 2\n\
+             SCAN i VIRTUAL TABLE INDEX 1:\n\
+             CREATE BLOOM FILTER\n\
+             LIST SUBQUERY 3\n\
              SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
+             CREATE BLOOM FILTER\n\
+             LIST SUBQUERY 4\n\
+             SCAN o VIRTUAL TABLE INDEX 1:\n\
              CREATE BLOOM FILTER\n\
              USE TEMP B-TREE FOR ORDER BY\n\
              SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
@@ -1426,16 +1512,22 @@ mod tests {
         let conn = support::migrated_conn(&dir);
         assert_eq!(
             support::query_plan(&conn, COUNT),
-            "CO-ROUTINE (subquery-3)\n\
+            "CO-ROUTINE (subquery-5)\n\
              SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
              SEARCH m USING INTEGER PRIMARY KEY (rowid=?)\n\
              LIST SUBQUERY 1\n\
              SCAN s VIRTUAL TABLE INDEX 1:\n\
              CREATE BLOOM FILTER\n\
              LIST SUBQUERY 2\n\
+             SCAN i VIRTUAL TABLE INDEX 1:\n\
+             CREATE BLOOM FILTER\n\
+             LIST SUBQUERY 3\n\
              SCAN messages_fts VIRTUAL TABLE INDEX 0:M2\n\
              CREATE BLOOM FILTER\n\
-             SCAN (subquery-3)"
+             LIST SUBQUERY 4\n\
+             SCAN o VIRTUAL TABLE INDEX 1:\n\
+             CREATE BLOOM FILTER\n\
+             SCAN (subquery-5)"
         );
     }
 }

@@ -159,6 +159,10 @@ pub fn normalize_with_sources(text: &str, options: &NormalizeOptions) -> Normali
             }
         }
     }
+    debug_assert!(
+        lowered.next().is_none(),
+        "str::to_lowercase gave as many chars as char::to_lowercase"
+    );
 
     let mut folds = Folds::new(options);
     let mut folded: Vec<Traced> = Vec::with_capacity(cased.len());

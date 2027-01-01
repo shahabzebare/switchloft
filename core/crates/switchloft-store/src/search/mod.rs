@@ -13,12 +13,15 @@
 //! - [`search`] pages through the messages that have a word starting with
 //!   each query word, newest first, with a marked snippet per hit. Revoked
 //!   messages are left out. Its filters (spec M3-21, R1) are a server,
-//!   sessions, a chat, a sender (by `sender_id`, or by the indexed sender
-//!   name) and a time range; [`count`] counts what it finds, up to a cap.
+//!   sessions, a chat, senders ([`SenderFilter`]: ids, the indexed sender
+//!   name, the account's own messages) and a time range; [`count`] counts
+//!   what it finds, up to a cap.
 //! - [`normalize_with_sources`] normalizes like [`normalize_for_search`],
-//!   and says where each normalized character came from, and
-//!   [`query_terms`] gives the terms a query looks for: with them the search
-//!   UI highlights a hit in the original text (spec M3-21, R4).
+//!   and says where each normalized character came from; [`index_words`]
+//!   splits normalized text into the index's words, as SQLite's tokenizer
+//!   does, and [`term_words`] and [`find_term`] find a query's terms in
+//!   them: with them the search UI highlights a hit in the original text
+//!   (spec M3-21, R4).
 //!
 //! The index remembers what it was built with (the [`NORMALIZE_VERSION`],
 //! the options and the Unicode versions) in `settings` under
@@ -47,6 +50,7 @@ pub mod corpus;
 mod index;
 mod normalize;
 mod query;
+mod words;
 
 #[cfg(test)]
 mod corpus_tests;
@@ -57,9 +61,10 @@ pub use normalize::{
     NORMALIZE_VERSION, NormalizeOptions, Normalized, normalize_for_search, normalize_with_sources,
 };
 pub use query::{
-    MAX_QUERY_CHARS, MAX_QUERY_TERMS, SNIPPET_END, SNIPPET_START, SearchHit, SearchQuery, count,
-    query_terms, search,
+    MAX_QUERY_CHARS, MAX_QUERY_TERMS, SNIPPET_END, SNIPPET_START, SearchHit, SearchQuery,
+    SenderFilter, count, query_terms, search,
 };
+pub use words::{IndexWord, find_term, index_words, term_words};
 
 /// The `settings` key that records what the search index was built with.
 pub const NORMALIZE_SETTINGS_KEY: &str = "search.normalize";
