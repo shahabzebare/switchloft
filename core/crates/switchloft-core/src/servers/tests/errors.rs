@@ -50,6 +50,7 @@ async fn a_failed_call_puts_its_trace_id_in_the_ring() {
             kind: "Server",
             close_code: None,
             trace_id: Some(TRACE_ID.to_owned()),
+            count: 1,
         }
     );
 }

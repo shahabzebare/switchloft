@@ -853,7 +853,7 @@ impl Servers {
 
     /// The last errors of every server's REST client and socket (spec
     /// M5-05, R3).
-    pub fn errors(&self) -> &Arc<ErrorRing> {
+    pub fn errors(&self) -> &ErrorRing {
         &self.inner.errors
     }
 

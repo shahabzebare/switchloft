@@ -2,9 +2,10 @@
 //! to paste into a public bug report.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use waha_api::Url;
-use waha_types::redact::scrub;
+use waha_types::redact::{REDACTED, scrub};
 use waha_types::{Engine, ServerId, SessionKey, SessionStatus, Tier, WahaVersion};
 use waha_ws::DisconnectReason;
 
@@ -39,8 +40,10 @@ pub struct ReportEnv {
 }
 
 /// One server, as the report needs it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReportServer {
+///
+/// `Debug` prints its URL as `***`.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ReportServer {
     /// The local id. Never printed.
     pub id: ServerId,
     /// The name the user gave it, printed only with names on, and then
@@ -61,8 +64,10 @@ pub struct ReportServer {
 }
 
 /// One session, as the report needs it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReportSession {
+///
+/// `Debug` prints how many account ids it has, not the ids.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ReportSession {
     /// The server and the session's name, which errors name it by. Never
     /// printed: see [`ReportSession::name`].
     pub key: SessionKey,
@@ -80,7 +85,7 @@ pub struct ReportSession {
 
 /// Everything one report is made of, read at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReportInput {
+pub(crate) struct ReportInput {
     /// The build and this computer.
     pub env: ReportEnv,
     /// When it was read, in Unix milliseconds.
@@ -93,10 +98,37 @@ pub struct ReportInput {
     pub errors: Vec<ErrorEntry>,
 }
 
+impl fmt::Debug for ReportServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReportServer")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("base_url", &format_args!("{REDACTED}"))
+            .field("engine", &self.engine)
+            .field("version", &self.version)
+            .field("tier", &self.tier)
+            .field("state", &self.state)
+            .field("last_seen_at", &self.last_seen_at)
+            .finish()
+    }
+}
+
+impl fmt::Debug for ReportSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReportSession")
+            .field("key", &self.key)
+            .field("name", &self.name)
+            .field("status", &self.status)
+            .field("me_ids", &self.me_ids.len())
+            .field("capabilities", &self.capabilities)
+            .finish()
+    }
+}
+
 /// The report. Servers and sessions are `server-1`, `session-1` and so on,
 /// in the order of `input`; with `include_names`, each one's name follows
 /// where it is listed, and that is the only difference.
-pub fn render(input: &ReportInput, include_names: bool) -> String {
+pub(crate) fn render(input: &ReportInput, include_names: bool) -> String {
     let labels = Labels::of(input);
     let known = Known::of(input);
     let mut out = String::new();
@@ -741,7 +773,7 @@ fn capability(answer: &Capability) -> String {
 }
 
 /// `time server [session] source method route [status] kind [close code]
-/// [trace id]`.
+/// [(N times, the last shown)] [trace id]`.
 fn error_line(error: &ErrorEntry, labels: &Labels) -> String {
     let mut parts = vec![utc(error.at_ms), labels.server(error.server)];
     if let Some(name) = &error.session {
@@ -762,6 +794,9 @@ fn error_line(error: &ErrorEntry, labels: &Labels) -> String {
     parts.push(error.kind.to_owned());
     if let Some(code) = error.close_code {
         parts.push(format!("close {code}"));
+    }
+    if error.count > 1 {
+        parts.push(format!("({} times, the last shown)", error.count));
     }
     if let Some(trace_id) = &error.trace_id {
         // Always 32 hex digits from waha-api; anything else isn't shown.

@@ -71,6 +71,7 @@ fn error(server: u64, session: Option<&str>, at_ms: i64) -> ErrorEntry {
         kind: "Server",
         close_code: None,
         trace_id: Some("0af7651916cd43dd8448eb211c80319c".to_owned()),
+        count: 1,
     }
 }
 
@@ -278,6 +279,7 @@ fn errors_are_listed_newest_first() {
         kind: "Closed",
         close_code: Some(1011),
         trace_id: None,
+        count: 1,
     });
     let report = render(&input, false);
     let errors: Vec<&str> = report
@@ -597,4 +599,40 @@ fn an_unknown_status_must_start_with_a_letter() {
         report.lines().any(|l| l.trim() == "Status: unknown"),
         "{report}"
     );
+}
+
+/// LOW-3 (R3): an error that came many times in a row says how many.
+#[test]
+fn an_error_that_came_many_times_says_how_many() {
+    let mut input = input();
+    input.errors = vec![ErrorEntry {
+        at_ms: NOW_MS,
+        server: id(1),
+        session: None,
+        source: ErrorSource::WebSocket,
+        method: "GET",
+        route: "/ws",
+        status: None,
+        kind: "Network",
+        close_code: None,
+        trace_id: None,
+        count: 37,
+    }];
+    let report = render(&input, false);
+    let line =
+        "2027-01-02 10:00:00 UTC server-1 WebSocket GET /ws Network (37 times, the last shown)";
+    assert!(report.lines().any(|l| l == line), "{report}");
+}
+
+/// LOW-6 (R5): `Debug` of what the report is made of never prints a
+/// server's URL or an account's ids, in case it reaches a log.
+#[test]
+fn debug_hides_urls_and_account_ids() {
+    let input = input();
+    let printed = format!("{input:?}");
+    for hidden in ["example.net", "491701234567", "123456789012345"] {
+        assert!(!printed.contains(hidden), "{hidden} in {printed}");
+    }
+    assert!(printed.contains("base_url: ***"), "{printed}");
+    assert!(printed.contains("me_ids: 2"), "{printed}");
 }

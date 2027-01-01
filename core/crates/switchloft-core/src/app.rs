@@ -417,7 +417,7 @@ impl App {
     /// # Errors
     ///
     /// [`StoreError`] when the database can't be read.
-    pub async fn diagnostics(&self, facts: ReportEnv) -> Result<ReportInput, StoreError> {
+    pub(crate) async fn diagnostics(&self, facts: ReportEnv) -> Result<ReportInput, StoreError> {
         let servers = self.servers.list().await?;
         let views = self.sessions(None).await?;
         let mut sessions = Vec::with_capacity(views.len());
@@ -459,9 +459,10 @@ impl App {
         })
     }
 
-    /// The diagnostics report, as [`crate::diagnostics::render`] writes it
-    /// (spec M5-05, R4): with the servers' and sessions' names only when
-    /// `include_names` is set.
+    /// The diagnostics report (spec M5-05, R4): versions, this computer,
+    /// every server and session with what it can do, and the recent errors,
+    /// with the servers' and sessions' names only when `include_names` is
+    /// set, and never a key, URL, host, id, phone number or message.
     ///
     /// # Errors
     ///

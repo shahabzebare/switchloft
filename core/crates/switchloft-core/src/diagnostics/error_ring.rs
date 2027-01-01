@@ -50,6 +50,21 @@ pub struct ErrorEntry {
     /// The trace id of the answer's `traceparent` header, to find the
     /// request in WAHA's log.
     pub trace_id: Option<String>,
+    /// How many times it came in a row: a socket that fails the same way
+    /// again is one entry, with the time of the last (see
+    /// [`ErrorRing::record`]). 1 for every other error.
+    pub count: u32,
+}
+
+impl ErrorEntry {
+    /// Whether `next` is this socket error again: the same server, source,
+    /// route, kind, status and close code.
+    fn is_again(&self, next: &ErrorEntry) -> bool {
+        self.source == ErrorSource::WebSocket
+            && (self.server, self.source, self.route, self.kind)
+                == (next.server, next.source, next.route, next.kind)
+            && (self.status, self.close_code) == (next.status, next.close_code)
+    }
 }
 
 /// The last [`ERROR_RING_CAPACITY`] errors, oldest first. In memory only.
@@ -60,8 +75,22 @@ pub struct ErrorRing {
 
 impl ErrorRing {
     /// Keeps `entry`, and drops the oldest when there are too many.
-    pub fn record(&self, entry: ErrorEntry) {
+    ///
+    /// A socket error that is the same as the newest entry of its server
+    /// (the same kind, status and close code) isn't a new entry: that one
+    /// counts one more and takes the new time, and moves to the end. So a
+    /// server that is down all night keeps one entry, and another server's
+    /// errors in between don't split it.
+    pub(crate) fn record(&self, entry: ErrorEntry) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entry = entry;
+        if entry.source == ErrorSource::WebSocket
+            && let Some(at) = entries.iter().rposition(|kept| kept.server == entry.server)
+            && entries[at].is_again(&entry)
+            && let Some(before) = entries.remove(at)
+        {
+            entry.count = before.count.saturating_add(entry.count);
+        }
         if entries.len() >= ERROR_RING_CAPACITY {
             entries.pop_front();
         }
@@ -116,6 +145,7 @@ impl CallObserver for RestErrors {
             },
             close_code: None,
             trace_id: error.trace_id().map(str::to_owned),
+            count: 1,
         });
     }
 }
@@ -160,6 +190,7 @@ impl SocketErrors {
             kind,
             close_code,
             trace_id: None,
+            count: 1,
         });
     }
 }
@@ -206,6 +237,7 @@ mod tests {
             kind: "Server",
             close_code: None,
             trace_id: None,
+            count: 1,
         }
     }
 
@@ -218,5 +250,97 @@ mod tests {
         }
         let kept: Vec<i64> = ring.entries().iter().map(|entry| entry.at_ms).collect();
         assert_eq!(kept, (50..150).collect::<Vec<_>>());
+    }
+
+    /// A socket error of `server` at `at_ms`, of `kind`.
+    fn socket(
+        server: ServerId,
+        kind: &'static str,
+        close_code: Option<u16>,
+        at_ms: i64,
+    ) -> ErrorEntry {
+        ErrorEntry {
+            at_ms,
+            server,
+            session: None,
+            source: ErrorSource::WebSocket,
+            method: "GET",
+            route: "/ws",
+            status: None,
+            kind,
+            close_code,
+            trace_id: None,
+            count: 1,
+        }
+    }
+
+    /// LOW-3 (R3): a socket that keeps failing the same way is one entry,
+    /// with how many times and the last time, so a server that is down all
+    /// night doesn't push the REST errors out. Another server's errors in
+    /// between don't split it; another error of the same server does.
+    #[test]
+    fn a_socket_that_keeps_failing_is_one_entry_with_a_count() {
+        let (a, b) = (ServerId::new(), ServerId::new());
+        let ring = ErrorRing::default();
+        let mut rest = entry(0);
+        rest.server = a;
+        ring.record(rest.clone());
+        for at in 1..=300 {
+            ring.record(socket(a, "Network", None, at * 10));
+            ring.record(socket(b, "Network", None, at * 10 + 1));
+        }
+        let kept = ring.entries();
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        assert_eq!(kept[0], rest);
+        assert_eq!(
+            kept[1],
+            ErrorEntry {
+                count: 300,
+                ..socket(a, "Network", None, 3000)
+            }
+        );
+        assert_eq!(
+            kept[2],
+            ErrorEntry {
+                count: 300,
+                ..socket(b, "Network", None, 3001)
+            }
+        );
+
+        // Another kind, then the first again: three entries of `a`.
+        ring.record(socket(a, "Closed", Some(1011), 4000));
+        ring.record(socket(a, "Closed", Some(1012), 4001));
+        ring.record(socket(a, "Network", None, 4002));
+        let kinds: Vec<(&str, Option<u16>, u32)> = ring
+            .entries()
+            .iter()
+            .filter(|entry| entry.server == a && entry.source == ErrorSource::WebSocket)
+            .map(|entry| (entry.kind, entry.close_code, entry.count))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("Network", None, 300),
+                ("Closed", Some(1011), 1),
+                ("Closed", Some(1012), 1),
+                ("Network", None, 1),
+            ]
+        );
+    }
+
+    /// LOW-3: REST errors are never merged.
+    #[test]
+    fn rest_errors_are_never_merged() {
+        let ring = ErrorRing::default();
+        let (first, second) = (
+            entry(1),
+            ErrorEntry {
+                at_ms: 2,
+                ..entry(1)
+            },
+        );
+        ring.record(first.clone());
+        ring.record(second.clone());
+        assert_eq!(ring.entries(), [first, second]);
     }
 }
