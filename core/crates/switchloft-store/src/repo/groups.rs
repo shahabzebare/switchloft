@@ -4,14 +4,15 @@
 //!
 //! **Whole or partial writes.** [`upsert_info`] replaces every field with a
 //! whole group (a REST refresh, a `group.v2.join` that has a subject), so
-//! what the group no longer has goes, and writes only the fields it is
-//! given for a `group.v2.update`, which carries only what changed (research
-//! contacts gotcha 13), or a join without a subject, so the rest stays. The settings are kept in `settings_json`
-//! under `GroupInfo`'s own names (`membersCanSendMessages`,
-//! `membersCanAddNewMember`, `newMembersApprovalRequired`), merged key by
-//! key by an update: the security-settings endpoints name them inverted
-//! (gotcha 10), so nothing here phrases them. `fetched_at` is set only by a
-//! REST refresh, never by an event.
+//! what the group no longer has goes. It writes only the fields it is given
+//! for a `group.v2.update`, which carries only what changed (research
+//! contacts gotcha 13), or a join without a subject, so the rest stays. The
+//! settings are kept in `settings_json` under `GroupInfo`'s own names
+//! (`membersCanSendMessages`, `membersCanAddNewMember`,
+//! `newMembersApprovalRequired`), merged key by key by a partial write: the
+//! security-settings endpoints name them inverted (gotcha 10), so nothing
+//! here phrases them. `fetched_at` is set only by a REST refresh, never by
+//! an event.
 //!
 //! **Members.** Stored as WAHA sends them: `participant_id` is the member's
 //! id, `@lid` or `@c.us`, not canonical, and `pn` their phone id when known.
@@ -165,8 +166,9 @@ pub struct StoredParticipant {
 /// How [`upsert_info`] writes a group's fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InfoWrite {
-    /// What changed (`group.v2.update`): only what is `Some` is written,
-    /// each setting by itself, and the rest stays (gotcha 13).
+    /// What changed (`group.v2.update`, or a `group.v2.join` without a
+    /// subject): only what is `Some` is written, each setting by itself,
+    /// and the rest stays (gotcha 13).
     Patch,
     /// The whole group (a REST refresh, a `group.v2.join` that has a
     /// subject): `None` is written as not known, so what the group no
@@ -208,7 +210,7 @@ pub fn get(
 ///
 /// # Errors
 ///
-/// For a [`InfoWrite::Patch`], [`StoreError::Corrupt`] when the stored
+/// For an [`InfoWrite::Patch`], [`StoreError::Corrupt`] when the stored
 /// settings don't decode: a Replace doesn't read them. Any SQLite error.
 pub fn upsert_info(
     conn: &WriteConn<'_>,

@@ -1471,6 +1471,39 @@ mod cache {
         assert_eq!(h.group_cache().await, cache, "a repeat changes nothing");
     }
 
+    /// Review of fix round 3, L-4: the account's own leave in
+    /// `group.v2.participants` drops its stored row also when that row
+    /// names it by its other id, which neither its `pn` nor the alias table
+    /// ties to the event's.
+    #[tokio::test]
+    async fn an_own_leave_drops_the_accounts_row_by_either_id() {
+        // No join: its members would teach the pair of the account's ids.
+        let h = Harness::new().await.with_account().await;
+        let (session, id) = (h.session(), chat_id(GROUP));
+        h.store
+            .write(move |conn| {
+                let by_phone = stored::Participant {
+                    id: ME.to_owned(),
+                    pn: None,
+                    role: Some("admin".to_owned()),
+                };
+                stored::replace_participants(conn, &session, &id, &[by_phone])
+            })
+            .await
+            .expect("stores the account by its phone id");
+        let by_lid = member(ME_LID, None, Role::Participant);
+        h.live(members(
+            ParticipantsChange::Leave,
+            std::slice::from_ref(&by_lid),
+            1_767_226_100,
+        ))
+        .await;
+        h.settle().await;
+        let cache = h.group_cache().await;
+        assert!(cache.contains("1767226100"), "{cache}");
+        assert!(!cache.contains(ME), "no row of the account: {cache}");
+    }
+
     /// Fix round 3, M1: an own join that comes as `left`, with no leave
     /// stored before, records one at its time; a repeat, also a later one,
     /// keeps the first time, and the account has no row.

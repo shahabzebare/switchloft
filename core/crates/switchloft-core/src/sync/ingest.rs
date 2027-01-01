@@ -39,8 +39,10 @@
 //! carries; a member change applies to the stored members; and
 //! `group.v2.leave`, or a `leave` of the account's own id, says since when
 //! the account is no longer a member (R8) and drops its own rows from the
-//! members, which a join of its own clears. The members' pairs of ids are
-//! learned like senders'. The UI hears the group's chat for each.
+//! members. A join of its own as a member clears that; one that comes as
+//! `left` records it, unless a leave is stored, and drops its rows too. The
+//! members' pairs of ids are learned like senders'. The UI hears the
+//! group's chat for each.
 //!
 //! **Batches.** One task writes everything, in order. It takes what comes in
 //! the [`WINDOW`] after a batch's first item, up to [`MAX_MESSAGES`], and
@@ -1648,8 +1650,11 @@ fn store_group_change(
             let own = people::own_in(conn, session, &members)?;
             match (change, own) {
                 (_, people::Own::Absent) => {}
+                // Each out also drops the account's rows by its own ids, which
+                // the event may name another way (review of fix round 3, L-4).
                 (ParticipantChange::Leave, _) => {
                     groups_repo::set_left(conn, session, id, Some(when))?;
+                    people::drop_own_members(conn, session, id)?;
                 }
                 (ParticipantChange::Join, people::Own::Member) => {
                     groups_repo::set_left(conn, session, id, None)?;
@@ -1658,6 +1663,7 @@ fn store_group_change(
                 // unless one is stored (fix round 3, M1).
                 (ParticipantChange::Join, people::Own::Left) => {
                     groups_repo::mark_left(conn, session, id, when)?;
+                    people::drop_own_members(conn, session, id)?;
                 }
                 (ParticipantChange::Promote | ParticipantChange::Demote, _) => {}
             }

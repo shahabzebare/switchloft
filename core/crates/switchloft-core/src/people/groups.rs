@@ -255,7 +255,9 @@ impl Groups {
     /// background when they were never fetched or are older than
     /// [`GROUP_TTL`], unless one runs, or the last one failed less than
     /// [`FAILURE_WAIT`] ago ([`GROUP_TTL`] after
-    /// [`GroupsUnavailable::NotSupported`]).
+    /// [`GroupsUnavailable::NotSupported`]). A row whose settings don't
+    /// decode reads as nothing cached but its leave, and is refreshed: no
+    /// error.
     ///
     /// # Errors
     ///
@@ -272,7 +274,13 @@ impl Groups {
             let group = match stored::get(conn, &session, &id) {
                 Err(StoreError::Corrupt { table, column }) => {
                     tracing::debug!(table, column, "a group's row doesn't decode: refreshing it");
-                    None
+                    // Nothing cached, but a stored leave still counts (R8;
+                    // review of fix round 3, M-1).
+                    let left_at = stored::left_at(conn, &session, &id)?;
+                    Some(stored::StoredGroup {
+                        left_at,
+                        ..stored::StoredGroup::default()
+                    })
                 }
                 read => read?,
             };

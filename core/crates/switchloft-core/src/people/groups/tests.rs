@@ -63,7 +63,7 @@ struct Harness {
     refreshed: broadcast::Receiver<(ChatRef, Result<(), GroupsUnavailable>)>,
     mock: MockHandle,
     session: SessionKey,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl Harness {
@@ -127,7 +127,7 @@ impl Harness {
             refreshed,
             mock,
             session,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -947,17 +947,84 @@ async fn a_refresh_listing_the_account_as_left_marks_it_out() {
     assert_eq!(left_at, Some(now));
 }
 
+impl Harness {
+    /// Breaks the group's stored settings, through a second connection.
+    fn break_settings(&self) {
+        let path = self
+            .dir
+            .0
+            .join("data")
+            .join(switchloft_store::STORE_FILE_NAME);
+        let db = rusqlite::Connection::open(path).expect("opens");
+        db.busy_timeout(WAIT).expect("sets the timeout");
+        db.execute("UPDATE groups SET settings_json = 'nope'", [])
+            .expect("breaks it");
+    }
+}
+
+/// Review of fix round 3, M-1: a row whose settings don't decode still
+/// keeps a stored leave: the drawer says so, as the thread does (R8).
+#[tokio::test]
+async fn a_group_whose_settings_do_not_decode_keeps_its_leave() {
+    let mut harness = Harness::start().await;
+    harness.opened().await;
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    harness
+        .app
+        .store()
+        .write(move |conn| stored::set_left(conn, &session, &id, Some(1)))
+        .await
+        .expect("leaves");
+    harness.break_settings();
+    let broken = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(broken.loading, "it refreshes");
+    assert!(!broken.is_member && !broken.me_is_admin);
+}
+
+/// Review of fix round 3, L-1: a refresh whose members don't list the
+/// account says nothing about it: a stored leave stays as it was.
+#[tokio::test]
+async fn a_refresh_without_the_account_keeps_its_leave() {
+    let mut harness = Harness::start().await;
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    harness
+        .app
+        .store()
+        .write(move |conn| stored::set_left(conn, &session, &id, Some(1)))
+        .await
+        .expect("leaves");
+    harness.change_group(|info| {
+        let participants = info["participants"].as_array_mut().expect("a list");
+        participants.remove(0);
+    });
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(harness.refresh_ended().await, Ok(()));
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(!view.is_member);
+    assert_eq!(view.member_count, 3);
+    let left_at = harness.stored_group().await.expect("stored").left_at;
+    assert_eq!(left_at, Some(1));
+}
+
 /// Fix round 3, L1: settings that don't decode don't stop the drawer: the
 /// group reads as not cached, and the refresh that heals it starts.
 #[tokio::test]
 async fn a_group_whose_settings_do_not_decode_refreshes_and_heals() {
     let mut harness = Harness::start().await;
     harness.opened().await;
-    let db =
-        rusqlite::Connection::open(harness._dir.0.join("data").join("store.db")).expect("opens");
-    db.busy_timeout(WAIT).expect("sets the timeout");
-    db.execute("UPDATE groups SET settings_json = 'nope'", [])
-        .expect("breaks it");
+    harness.break_settings();
     let broken = harness
         .app
         .group_info(harness.group())
