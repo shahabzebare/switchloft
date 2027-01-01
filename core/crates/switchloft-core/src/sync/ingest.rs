@@ -232,6 +232,9 @@ pub struct Ingest {
     /// A hold on the task's next batch, in tests.
     #[cfg(test)]
     hold: Arc<std::sync::Mutex<Option<BatchHold>>>,
+    /// How many items the task took from its queue, in tests.
+    #[cfg(test)]
+    received: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// A hold on the next batch, before its write ([`Ingest::hold_next_batch`]).
@@ -271,6 +274,8 @@ impl Ingest {
         let (signals, _) = broadcast::channel(SIGNAL_CAPACITY);
         #[cfg(test)]
         let hold = Arc::default();
+        #[cfg(test)]
+        let received = Arc::default();
         let pending = Arc::new(Pending::new(clock));
         let worker = Worker {
             changes,
@@ -284,6 +289,8 @@ impl Ingest {
             signals: signals.clone(),
             #[cfg(test)]
             hold: Arc::clone(&hold),
+            #[cfg(test)]
+            received: Arc::clone(&received),
         };
         tokio::spawn(worker.run(items));
         Self {
@@ -291,7 +298,17 @@ impl Ingest {
             signals,
             #[cfg(test)]
             hold,
+            #[cfg(test)]
+            received,
         }
+    }
+
+    /// How many items the task took from its queue so far: each one that
+    /// starts a batch starts its [`WINDOW`]. For tests whose clock is paused,
+    /// which move it past a window once the task has the item.
+    #[cfg(test)]
+    pub(crate) fn received(&self) -> usize {
+        self.received.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Holds the task's next batch, once it is cut, before its write: until
@@ -810,6 +827,10 @@ struct Worker {
     /// A hold on the next batch, in tests ([`Ingest::hold_next_batch`]).
     #[cfg(test)]
     hold: Arc<std::sync::Mutex<Option<BatchHold>>>,
+    /// How many items it took from its queue, in tests
+    /// ([`Ingest::received`]).
+    #[cfg(test)]
+    received: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Worker {
@@ -820,7 +841,11 @@ impl Worker {
             let first = match next.take() {
                 Some(item) => item,
                 None => match queue.recv().await {
-                    Some(item) => item,
+                    Some(item) => {
+                        #[cfg(test)]
+                        self.note_received();
+                        item
+                    }
                     None => break,
                 },
             };
@@ -833,6 +858,8 @@ impl Worker {
                     biased;
                     item = queue.recv() => match item {
                         Some(item) => {
+                            #[cfg(test)]
+                            self.note_received();
                             size += item.work.size();
                             batch.push(item);
                         }
@@ -855,6 +882,13 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Counts an item taken from the queue ([`Ingest::received`]).
+    #[cfg(test)]
+    fn note_received(&self) {
+        self.received
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Waits while a test holds the batch that was just cut
@@ -972,6 +1006,9 @@ impl Worker {
                 signals,
                 #[cfg(test)]
                 hold: Arc::default(),
+                // Only sends: the worker counts what it takes.
+                #[cfg(test)]
+                received: Arc::default(),
             };
             let server = session.server;
             if let Err(error) = ingest

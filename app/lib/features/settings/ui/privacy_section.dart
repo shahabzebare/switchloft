@@ -6,10 +6,12 @@ import '../../../core/l10n/l10n.dart';
 import '../../../core/theme/theme.dart';
 import '../data/settings_repository.dart';
 import '../state/privacy.dart';
+import 'read_receipts_switch.dart';
 
 /// Privacy (spec M3-19, R7): the two switches of the core's presence policy
 /// on a card, and one line under it that says why they exist. Each switch
-/// is keyed by its setting's key. #81 adds its read receipts here.
+/// is keyed by its setting's key. Under them, "Send read receipts" (spec
+/// M3-18, R1).
 class PrivacySection extends ConsumerWidget {
   /// The section.
   const PrivacySection({super.key});
@@ -92,6 +94,12 @@ class PrivacySection extends ConsumerWidget {
             l10n.settingsPrivacyOnlineNote,
             style: text.bodySmall?.copyWith(color: colors.ink2),
           ),
+        ),
+        const SizedBox(height: 24),
+        ReadReceiptsSwitch(
+          value: privacy.sendReadReceipts,
+          onChanged: (send) =>
+              _store(context, () => notifier.setSendReadReceipts(send)),
         ),
       ],
     );

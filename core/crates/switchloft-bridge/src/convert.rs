@@ -1218,5 +1218,6 @@ fn action(action: Action) -> ActionDto {
         Action::DeleteSession => ActionDto::DeleteSession,
         Action::LifecycleRoutes => ActionDto::LifecycleRoutes,
         Action::DownloadMedia => ActionDto::DownloadMedia,
+        Action::ReadMessages => ActionDto::ReadMessages,
     }
 }

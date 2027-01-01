@@ -12,7 +12,8 @@ import 'theme_mode.dart';
 part 'startup_settings.g.dart';
 
 /// The theme and the language that the app starts with (spec M1-19, R4),
-/// and the privacy switches as they are stored (spec M3-19, R7).
+/// and the privacy switches as they are stored (spec M3-19, R7; spec
+/// M3-18, R1).
 @immutable
 final class StartupSettings {
   /// Theme and language as the system is, and the privacy defaults, unless
@@ -35,6 +36,7 @@ final class StartupSettings {
             stored[SettingKeys.keepPhoneNotifications],
           ),
           onlineOnFocus: _decode(stored[SettingKeys.onlineOnFocus]),
+          sendReadReceipts: _decode(stored[SettingKeys.sendReadReceipts]),
         ),
       );
 

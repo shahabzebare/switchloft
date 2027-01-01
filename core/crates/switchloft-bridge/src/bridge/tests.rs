@@ -585,7 +585,7 @@ async fn capabilities_are_the_cores_answers_for_one_session() {
         name: name.to_owned(),
     };
     let caps = core.capabilities(session(SESSION)).await.expect("answers");
-    assert_eq!(caps.capabilities.len(), 36);
+    assert_eq!(caps.capabilities.len(), 37);
     let passkey = CapabilityDto {
         action: ActionDto::PasskeyPairing,
         support: SupportDto::Yes,
@@ -596,6 +596,11 @@ async fn capabilities_are_the_cores_answers_for_one_session() {
         support: SupportDto::Yes,
     };
     assert!(caps.capabilities.contains(&media), "spec M3-12");
+    let read = CapabilityDto {
+        action: ActionDto::ReadMessages,
+        support: SupportDto::Yes,
+    };
+    assert!(caps.capabilities.contains(&read), "spec M3-18");
     let error = core
         .capabilities(session("gone"))
         .await
@@ -1246,12 +1251,18 @@ async fn no_inbox_or_thread_dto_holds_the_key_or_a_server_url() {
     within("mark read", core.mark_read(chat(ENGLISH_CHAT)))
         .await
         .expect("marks");
-    let receipts = mock
-        .requests()
-        .into_iter()
-        .filter(|request| request.method == "POST" && request.path.ends_with("/messages/read"))
-        .count();
-    assert_eq!(receipts, 1);
+    let receipts = || {
+        mock.requests()
+            .into_iter()
+            .filter(|request| request.method == "POST" && request.path.ends_with("/messages/read"))
+            .count()
+    };
+    assert_eq!(receipts(), 1);
+    // Spec M3-18, R4: "Mark as read on phone" goes at once, whatever the
+    // 5 s between the app's reads of a chat.
+    let went = within("mark on phone", core.mark_read_on_phone(chat(ENGLISH_CHAT))).await;
+    assert!(went.expect("reads"), "a read went");
+    assert_eq!(receipts(), 2);
 
     let text = serde_json::to_string(&told).expect("serializes");
     assert!(

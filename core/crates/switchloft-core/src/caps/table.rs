@@ -281,6 +281,15 @@ pub(crate) static TABLE: &[Rule] = &[
         None,
         CORE_BEFORE_2026_6_1,
     ),
+    // Spec M3-18, R5. Research receiving §5.1: `POST
+    // …/chats/{chatId}/messages/read` "✔ ✔ ✔ⁿ ✔" (ⁿ: NOWEB requires the
+    // store); apps §8.3: "Read messages API … 2025.4.2".
+    Rule::new(
+        Action::ReadMessages,
+        [Y, Y, STORE, Y],
+        Some(WahaVersion::V2025_4_2),
+        None,
+    ),
 ];
 
 /// The rule for `action`. Tests check that every action has exactly one,
@@ -384,7 +393,7 @@ mod tests {
 
     /// Spec R4 (and spec M2-02, R3 and R5): each gated action, one build
     /// below its minimum, and the minimum.
-    const GATES: [(Action, &str, &str); 14] = [
+    const GATES: [(Action, &str, &str); 15] = [
         (Action::Merge, "2026.3.0", "2026.3.1"),
         (Action::PregeneratedMessageId, "2026.4.2", "2026.4.3"),
         (Action::PasskeyPairing, "2026.7.0", "2026.7.1"),
@@ -399,6 +408,7 @@ mod tests {
         (Action::LogoutPurgeApps, "2026.8.1", "2026.8.2"),
         (Action::DeleteSession, "2024.9.0", "2024.9.1"),
         (Action::LifecycleRoutes, "2024.9.0", "2024.9.1"),
+        (Action::ReadMessages, "2025.4.1", "2025.4.2"),
     ];
 
     fn version(text: &str) -> WahaVersion {
@@ -678,6 +688,19 @@ mod tests {
             assert_eq!(caps.can(&unknown, None, Action::DownloadMedia), YES);
         }
         assert_eq!(Action::DownloadMedia.as_str(), "download_media");
+    }
+
+    /// Spec M3-18, R5: `messages/read` on every engine, NOWEB with its
+    /// store (research receiving §5.1: ✔ ✔ ✔ⁿ ✔), from 2025.4.2 (research
+    /// apps §8.3, "Read messages API").
+    #[test]
+    fn read_messages_needs_the_store_on_noweb() {
+        assert_eq!(row(Action::ReadMessages), [YES, YES, YES, YES]);
+        assert_eq!(
+            row_with(Action::ReadMessages, ALL_OFF),
+            [YES, YES, NO_CONFIG, YES]
+        );
+        assert_eq!(Action::ReadMessages.as_str(), "read_messages");
     }
 
     /// Spec M2-02: research sessions §2.3 and §3.1 give every engine each

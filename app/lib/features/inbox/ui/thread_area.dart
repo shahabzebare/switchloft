@@ -8,13 +8,16 @@ import '../../../core/widgets/empty_state.dart';
 import '../../../spikes/spike_flags.dart';
 import '../../../spikes/spikes_page.dart';
 import '../../thread/ui/jump_to_date.dart';
+import '../../thread/ui/thread_header.dart';
 import '../../thread/ui/thread_view.dart';
 import '../state/inbox_controller.dart';
+import '../state/read_marker.dart';
 
 /// The thread area of the Inbox screen (spec M3-09, R1): the open chat's
-/// header (its name, the jump to a date and the details toggle) over its
+/// header (its name, the jump to a date, the details toggle, and the menu
+/// while it has something to offer: spec M3-18, R4) over its
 /// thread (spec M3-10), or, with no chat open, the wordmark, the tagline
-/// and the empty state.
+/// and the empty state. It keeps the open chat's [ReadMarker] (spec M3-18).
 class ThreadArea extends ConsumerWidget {
   /// The area. [onToggleDrawer] opens or closes the details drawer, which is
   /// [drawerOpen] now.
@@ -38,6 +41,9 @@ class ThreadArea extends ConsumerWidget {
     if (row == null) {
       ref.read(inboxControllerProvider.notifier).want(open);
     }
+    // Marks the chat read while the user can read it (spec M3-18, R2, R3).
+    // Listened to, so it rebuilds nothing here.
+    ref.listen(readMarkerProvider(open), (_, _) {});
     final colors = context.colors;
     final l10n = context.l10n;
     return ColoredBox(
@@ -75,6 +81,7 @@ class ThreadArea extends ConsumerWidget {
                   icon: Icon(Icons.info_outline, color: colors.ink2),
                   selectedIcon: Icon(Icons.info, color: colors.accent),
                 ),
+                ThreadHeaderMenu(chat: open),
               ],
             ),
           ),

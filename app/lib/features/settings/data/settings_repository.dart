@@ -26,6 +26,11 @@ abstract final class SettingKeys {
   /// M3-19, R4). The core reads it too.
   static const String onlineOnFocus = 'privacy.online_on_focus';
 
+  /// Whether marking a chat read tells WhatsApp, so the sender sees blue
+  /// ticks: a bool, `true` when it was never stored (spec M3-18, R1). The
+  /// core reads it.
+  static const String sendReadReceipts = 'privacy.send_read_receipts';
+
   /// The most bytes the media cache holds: a JSON integer (spec M3-13, R3).
   /// The core evicts down to a lower one as it is stored (R4).
   static const String mediaCacheMaxBytes = 'storage.media_cache_max_bytes';

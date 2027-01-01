@@ -105,6 +105,9 @@ impl WahaVersion {
     /// /api/server/version`. Older servers have only the deprecated routes
     /// (research apps §8.3).
     pub const V2024_9_1: WahaVersion = WahaVersion::known(2024, 9, 1, "2024.9.1");
+    /// 2025.4.2: `POST /api/{session}/chats/{chatId}/messages/read`, the
+    /// Read messages API (research apps §8.3).
+    pub const V2025_4_2: WahaVersion = WahaVersion::known(2025, 4, 2, "2025.4.2");
     /// 2026.3.1: NOWEB and GOWS merge `@lid` and `@c.us` chats, and the
     /// `merge` query param exists (research receiving §6, apps §8.3).
     pub const V2026_3_1: WahaVersion = WahaVersion::known(2026, 3, 1, "2026.3.1");
@@ -392,6 +395,7 @@ mod tests {
     fn waha_version_constants_match_their_strings() {
         let constants = [
             (WahaVersion::V2024_9_1, "2024.9.1"),
+            (WahaVersion::V2025_4_2, "2025.4.2"),
             (WahaVersion::V2026_3_1, "2026.3.1"),
             (WahaVersion::V2026_4_3, "2026.4.3"),
             (WahaVersion::V2026_6_1, "2026.6.1"),

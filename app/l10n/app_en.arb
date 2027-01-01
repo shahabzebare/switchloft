@@ -156,6 +156,14 @@
   "@settingsPrivacyOnlineNote": {
     "description": "Privacy section: one line under the two switches. It explains why they exist: anything the app asks WhatsApp makes the account look online for 90 seconds, and WhatsApp doesn't notify the phone meanwhile."
   },
+  "settingsPrivacySendReadReceipts": "Send read receipts",
+  "@settingsPrivacySendReadReceipts": {
+    "description": "Privacy section: switch, on by default. When on, opening a chat in Switchloft tells WhatsApp that its messages were read, so senders see blue ticks."
+  },
+  "settingsPrivacySendReadReceiptsNote": "When off, messages stay unread on your phone and senders see no blue ticks.",
+  "@settingsPrivacySendReadReceiptsNote": {
+    "description": "Privacy section: one line under \"Send read receipts\". It says what turning the switch off means: chats read in Switchloft stay unread on the user's phone, and the people who sent the messages don't see the two blue ticks that mean \"read\"."
+  },
   "settingsPrivacySaveFailed": "Couldn't save this setting. Try again.",
   "@settingsPrivacySaveFailed": {
     "description": "Message at the bottom of the window when a privacy switch could not be stored. The switch goes back to what it was, because the app goes by the stored value."
@@ -405,6 +413,18 @@
   "threadJumpFailed": "Couldn't show those messages",
   "@threadJumpFailed": {
     "description": "Short notice when a jump to a date or a message failed."
+  },
+  "threadMenu": "More options",
+  "@threadMenu": {
+    "description": "Tooltip of the menu button (three dots) in the thread's header. It shows only while the menu has something to offer: \"Mark as read on phone\", while read receipts are off."
+  },
+  "threadMarkReadOnPhone": "Mark as read on phone",
+  "@threadMarkReadOnPhone": {
+    "description": "Item of the thread's menu, offered while \"Send read receipts\" is off in Settings › Privacy. It tells WhatsApp once that the chat was read, so it is read on the user's phone too and the senders see blue ticks."
+  },
+  "threadMarkReadOnPhoneFailed": "Couldn't mark the chat as read on your phone",
+  "@threadMarkReadOnPhoneFailed": {
+    "description": "Short notice when \"Mark as read on phone\" failed, or couldn't go because the chat's session isn't working."
   },
   "threadScrollToBottom": "Scroll to the newest message",
   "@threadScrollToBottom": {

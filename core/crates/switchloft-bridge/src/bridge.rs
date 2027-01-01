@@ -328,6 +328,11 @@ impl Core {
         Ok(self.app.mark_read(chat).await?)
     }
 
+    pub(crate) async fn mark_read_on_phone(&self, chat: ChatRef) -> Result<bool, BridgeError> {
+        let chat = convert::chat_ref(chat)?;
+        Ok(self.app.mark_read_on_phone(chat).await?)
+    }
+
     pub(crate) async fn ensure_media(
         &self,
         msg: MsgRef,

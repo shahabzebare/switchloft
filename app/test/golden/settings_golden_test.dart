@@ -17,7 +17,8 @@ import 'package:switchloft/features/settings/ui/settings_section.dart';
 import 'golden_harness.dart';
 
 // The Settings screen (spec M1-19, AC4): Appearance, Privacy (spec M3-19,
-// AC6: its two switches as they are when nothing is stored), Storage (spec
+// AC6: its two switches as they are when nothing is stored; spec M3-18,
+// AC1: "Send read receipts" under them, on), Storage (spec
 // M3-13, AC4: a cache of 1.2 GB under its 2 GB limit, with the video switch
 // off) and About, at the size they have in a new window (the window less
 // the rail and the line about the core), light and dark, English left to

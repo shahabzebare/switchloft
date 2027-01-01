@@ -29,6 +29,7 @@ pub mod inbox;
 pub mod media;
 pub mod normalize;
 pub(crate) mod presence;
+pub(crate) mod read_receipts;
 pub mod servers;
 pub mod sessions;
 pub mod sleep;

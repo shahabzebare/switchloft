@@ -130,6 +130,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'Any request to WhatsApp can show your account online for 90 seconds, and your phone gets no notifications while it\'s online.';
 
   @override
+  String get settingsPrivacySendReadReceipts => 'Send read receipts';
+
+  @override
+  String get settingsPrivacySendReadReceiptsNote =>
+      'When off, messages stay unread on your phone and senders see no blue ticks.';
+
+  @override
   String get settingsPrivacySaveFailed =>
       'Couldn\'t save this setting. Try again.';
 
@@ -305,6 +312,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get threadJumpFailed => 'Couldn\'t show those messages';
+
+  @override
+  String get threadMenu => 'More options';
+
+  @override
+  String get threadMarkReadOnPhone => 'Mark as read on phone';
+
+  @override
+  String get threadMarkReadOnPhoneFailed =>
+      'Couldn\'t mark the chat as read on your phone';
 
   @override
   String get threadScrollToBottom => 'Scroll to the newest message';

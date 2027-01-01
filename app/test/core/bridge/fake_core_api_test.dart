@@ -78,6 +78,26 @@ void main() {
     expect(core.windowFocus, [false, true]);
     await core.noteUserInput();
     expect(core.userInputs, 1);
+    await core.markRead(chat);
+    expect(core.markReadCalls, [chat]);
+    expect(await core.markReadOnPhone(chat), isTrue);
+    core.markReadOnPhoneResult = false;
+    expect(await core.markReadOnPhone(chat), isFalse);
+    expect(core.markReadOnPhoneCalls, [chat, chat]);
+  });
+
+  test('markRead has its own next error: the app makes it on its own '
+      '(spec M3-18)', () async {
+    final core = FakeCoreApi();
+    const error = BridgeError(code: ErrorCode.store, message: 'disk full');
+    const chat = ChatRef(serverId: 'a', session: 'b', chatId: 'c@c.us');
+    core.nextError = error;
+    await core.markRead(chat);
+    expect(core.markReadCalls, [chat]);
+    await expectLater(core.markReadOnPhone(chat), throwsA(error));
+    core.nextMarkReadError = error;
+    await expectLater(core.markRead(chat), throwsA(error));
+    expect(core.markReadCalls, [chat]);
   });
 
   test('the window calls have their own next error, so input from a click '

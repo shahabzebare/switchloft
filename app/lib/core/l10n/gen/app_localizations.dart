@@ -314,6 +314,18 @@ abstract class AppLocalizations {
   /// **'Any request to WhatsApp can show your account online for 90 seconds, and your phone gets no notifications while it\'s online.'**
   String get settingsPrivacyOnlineNote;
 
+  /// Privacy section: switch, on by default. When on, opening a chat in Switchloft tells WhatsApp that its messages were read, so senders see blue ticks.
+  ///
+  /// In en, this message translates to:
+  /// **'Send read receipts'**
+  String get settingsPrivacySendReadReceipts;
+
+  /// Privacy section: one line under "Send read receipts". It says what turning the switch off means: chats read in Switchloft stay unread on the user's phone, and the people who sent the messages don't see the two blue ticks that mean "read".
+  ///
+  /// In en, this message translates to:
+  /// **'When off, messages stay unread on your phone and senders see no blue ticks.'**
+  String get settingsPrivacySendReadReceiptsNote;
+
   /// Message at the bottom of the window when a privacy switch could not be stored. The switch goes back to what it was, because the app goes by the stored value.
   ///
   /// In en, this message translates to:
@@ -613,6 +625,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Couldn\'t show those messages'**
   String get threadJumpFailed;
+
+  /// Tooltip of the menu button (three dots) in the thread's header. It shows only while the menu has something to offer: "Mark as read on phone", while read receipts are off.
+  ///
+  /// In en, this message translates to:
+  /// **'More options'**
+  String get threadMenu;
+
+  /// Item of the thread's menu, offered while "Send read receipts" is off in Settings › Privacy. It tells WhatsApp once that the chat was read, so it is read on the user's phone too and the senders see blue ticks.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark as read on phone'**
+  String get threadMarkReadOnPhone;
+
+  /// Short notice when "Mark as read on phone" failed, or couldn't go because the chat's session isn't working.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t mark the chat as read on your phone'**
+  String get threadMarkReadOnPhoneFailed;
 
   /// Tooltip of the round button at the bottom of the thread that goes back to the chat's newest message.
   ///

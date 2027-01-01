@@ -23,6 +23,7 @@ class RecordingApi implements RustLibApi {
     #crateApiThreadMessagesAround: Future.value(const MessagePage(items: [])),
     #crateApiThreadMessageAtOrAfter: Future<MsgRef?>.value(),
     #crateApiThreadMessageRows: Future.value(<MessageDto>[]),
+    #crateApiInboxMarkReadOnPhone: Future.value(true),
   };
 
   @override
@@ -131,5 +132,26 @@ void main() {
       [for (final pk in rows[#pks]! as List) (pk as BigInt).toInt()],
       [3, 1],
     );
+  });
+
+  test('marking a chat read, and on the phone, reach their functions (spec '
+      'M3-18)', () async {
+    final api = RecordingApi();
+    RustLib.initMock(api: api);
+    addTearDown(RustLib.dispose);
+    const CoreApi core = RustCoreApi();
+    const chat = ChatRef(serverId: 'a', session: 'b', chatId: 'c@c.us');
+
+    await core.markRead(chat);
+    expect(await core.markReadOnPhone(chat), isTrue);
+
+    expect(api.calls.map((call) => call.$1), [
+      #crateApiInboxMarkRead,
+      #crateApiInboxMarkReadOnPhone,
+    ]);
+    expect(api.calls.map((call) => call.$2), [
+      {#chat: chat},
+      {#chat: chat},
+    ]);
   });
 }

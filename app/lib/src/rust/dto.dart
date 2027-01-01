@@ -143,6 +143,10 @@ enum ActionDto {
 
   /// Download received media. Without it, media shows as unavailable.
   downloadMedia,
+
+  /// Not an action to offer: whether the server marks a chat read with
+  /// its own call. Without it, the core marks it read another way.
+  readMessages,
 }
 
 /// What the user filled in to add a server.

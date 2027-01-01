@@ -822,6 +822,9 @@ pub enum ActionDto {
     LifecycleRoutes,
     /// Download received media. Without it, media shows as unavailable.
     DownloadMedia,
+    /// Not an action to offer: whether the server marks a chat read with
+    /// its own call. Without it, the core marks it read another way.
+    ReadMessages,
 }
 
 // ---- The inbox and its threads (spec M3-08) -----------------------------------------

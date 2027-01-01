@@ -6,6 +6,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -37,14 +38,22 @@ class WindowActivity {
   /// When input was last told to the core.
   Duration? _lastInput;
 
+  /// Whether the window has the keyboard focus, as last told: focused until
+  /// told otherwise, as the core assumes. The thread marks its chat read
+  /// only while it is (spec M3-18, R2, R3).
+  ValueListenable<bool> get focused => _focused;
+  final ValueNotifier<bool> _focused = ValueNotifier(true);
+
   static Duration Function() _stopwatch() {
     final stopwatch = Stopwatch()..start();
     return () => stopwatch.elapsed;
   }
 
   /// The window got ([focused] true) or lost the keyboard focus.
-  void focusChanged(bool focused) =>
-      unawaited(_tell(() => _core.setWindowFocus(focused)));
+  void focusChanged(bool focused) {
+    unawaited(_tell(() => _core.setWindowFocus(focused)));
+    _focused.value = focused;
+  }
 
   /// The user typed, clicked or scrolled. The core hears about it unless it
   /// heard about input less than [kUserInputInterval] ago.

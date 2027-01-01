@@ -36,6 +36,9 @@ class InboxRepository {
   /// Fetches the avatars of [chats], the rows that show, in the background
   /// (spec M3-17, R2).
   Future<void> ensureAvatars(List<ChatRef> chats) => _core.ensureAvatars(chats);
+
+  /// Marks [chat] read (spec M3-18, R2, R3).
+  Future<void> markRead(ChatRef chat) => _core.markRead(chat);
 }
 
 /// The app's [InboxRepository], on the core it talks to.

@@ -75,6 +75,9 @@ class ThreadRepository {
   /// [kMaxMessageRowsPerCall].
   Future<List<MessageDto>> rows(ChatRef chat, List<int> pks) =>
       _core.messageRows(chat, pks);
+
+  /// "Mark as read on phone" (spec M3-18, R4): whether a read went.
+  Future<bool> markReadOnPhone(ChatRef chat) => _core.markReadOnPhone(chat);
 }
 
 /// The app's [ThreadRepository], on the core it talks to.
