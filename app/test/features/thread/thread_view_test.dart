@@ -14,12 +14,14 @@ import 'package:switchloft/core/bridge/fake_core_api.dart';
 import 'package:switchloft/core/bridge/fake_history.dart';
 import 'package:switchloft/core/l10n/l10n.dart';
 import 'package:switchloft/core/theme/theme.dart';
+import 'package:switchloft/features/thread/format/parsed_text.dart';
 import 'package:switchloft/features/thread/state/message_window.dart';
 import 'package:switchloft/features/thread/state/thread_clock.dart';
 import 'package:switchloft/features/thread/state/thread_controller.dart';
+import 'package:switchloft/features/thread/ui/bubbles/system_line.dart';
+import 'package:switchloft/features/thread/ui/bubbles/text_bubble.dart';
 import 'package:switchloft/features/thread/ui/date_separator.dart';
 import 'package:switchloft/features/thread/ui/jump_to_date.dart';
-import 'package:switchloft/features/thread/ui/text_bubble.dart';
 import 'package:switchloft/features/thread/ui/thread_view.dart';
 
 const _chat = ChatRef(
@@ -365,11 +367,17 @@ void main() {
     final pk = shown[shown.length ~/ 2];
     final history = core.history[_chat]!;
     final index = history.indexWhere((m) => m.pk == pk);
+    // Only the text changes: the same side, ticks and quote keep the
+    // bubble's height, so no other bubble comes into view.
+    final old = history[index];
     history[index] = fakeMessage(
       pk: pk,
-      ts: history[index].ts,
+      ts: old.ts,
       body: 'edited text',
       chatId: _chat.chatId,
+      fromMe: old.fromMe,
+      ack: old.ack,
+      quoted: old.quoted,
     );
     final builds = TextBubble.debugBuilds;
     core.push([
@@ -500,5 +508,85 @@ void main() {
       expect(_state(tester).window.length, lessThanOrEqualTo(150));
     }
     expect(reanchors, greaterThan(0));
+  });
+
+  group('bubbles in the thread (spec M3-11)', () {
+    testWidgets('tapping a quote jumps to the quoted message and highlights '
+        'it (R4)', (tester) async {
+      final history = _history(300);
+      final target = history[40];
+      final last = history.last;
+      history[history.length - 1] = fakeMessage(
+        pk: last.pk,
+        ts: last.ts,
+        body: 'the answer',
+        chatId: _chat.chatId,
+        quoted: QuotedDto(
+          msg: _ref(target),
+          senderName: target.sender?.displayName,
+          body: target.body,
+          kind: MessageKindDto.text,
+        ),
+      );
+      await _pump(tester, history);
+      expect(_shown(tester), isNot(contains(target.pk)));
+      await tester.tap(find.byKey(ValueKey('quote-${last.pk}')));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(_shown(tester), contains(target.pk));
+      expect(find.byKey(ValueKey('highlight-${target.pk}')), findsOneWidget);
+      await tester.pumpAndSettle(const Duration(seconds: 3));
+    });
+
+    testWidgets('a system message is a line in the middle, not a bubble '
+        '(R6)', (tester) async {
+      final history = _history(50);
+      final last = history.last;
+      history[history.length - 1] = fakeMessage(
+        pk: last.pk,
+        ts: last.ts,
+        body: '',
+        chatId: _chat.chatId,
+        kind: MessageKindDto.system,
+        system: const SystemDto(
+          action: 'leave',
+          participants: [
+            PersonDto(id: '15550000002@c.us', displayName: 'Sara'),
+          ],
+        ),
+      );
+      await _pump(tester, history);
+      final line = find.text('\u2068Sara\u2069 left');
+      expect(line, findsOneWidget);
+      expect(find.byType(SystemLine), findsOneWidget);
+      expect(
+        tester.getCenter(line).dx,
+        moreOrLessEquals(_viewport(tester).center.dx, epsilon: 1),
+      );
+      expect(
+        find.ancestor(of: line, matching: find.byType(TextBubble)),
+        findsNothing,
+      );
+    });
+
+    testWidgets('scrolling away and back parses no text again', (tester) async {
+      final start = ParsedTextCache.debugParses;
+      await _pump(tester, _history(300));
+      // The thread parses through its cache.
+      expect(ParsedTextCache.debugParses - start, greaterThan(0));
+      final position = _position(tester);
+      position.jumpTo(position.pixels + 1500);
+      await tester.pump();
+      await tester.pump();
+      final parses = ParsedTextCache.debugParses;
+      position.jumpTo(0);
+      await tester.pump();
+      await tester.pump();
+      position.jumpTo(1500);
+      await tester.pump();
+      await tester.pump();
+      expect(ParsedTextCache.debugParses - parses, 0);
+    });
   });
 }

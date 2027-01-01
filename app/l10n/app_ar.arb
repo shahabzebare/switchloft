@@ -109,5 +109,19 @@
   "byteSizeBytes": "{size} بايت",
   "byteSizeKilobytes": "{size} كيلوبايت",
   "byteSizeMegabytes": "{size} ميغابايت",
-  "byteSizeGigabytes": "{size} غيغابايت"
+  "byteSizeGigabytes": "{size} غيغابايت",
+  "threadEdited": "معدّلة",
+  "threadYou": "أنت",
+  "threadNamesSeparator": "، ",
+  "threadSystemJoined": "انضم {names}",
+  "threadSystemLeft": "غادر {names}",
+  "threadSystemPromoted": "{count, plural, =1{أصبح {names} مشرفًا} other{أصبح {names} مشرفين}}",
+  "threadSystemDemoted": "{count, plural, =1{لم يعد {names} مشرفًا} other{لم يعد {names} مشرفين}}",
+  "threadStatusPending": "قيد الإرسال",
+  "threadStatusSent": "أُرسلت",
+  "threadStatusDelivered": "وصلت",
+  "threadStatusRead": "قُرئت",
+  "threadStatusPlayed": "شُغّلت",
+  "threadStatusFailed": "لم تُرسل",
+  "threadReactionsSummary": "التفاعلات: {list}"
 }

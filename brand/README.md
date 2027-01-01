@@ -47,6 +47,17 @@ Switchloft uses WhatsApp-style greens, so it feels familiar to anyone who uses W
 
 In the app, sent messages use `#D9FDD3` (light theme) and `#005C4B` (dark theme), and the chat background is `#EFEAE2` (light) and `#0B141A` (dark).
 
+Text on a message bubble reaches WCAG AA, 4.5:1, against its bubble. Where the palette's color doesn't, the bubble has its own:
+
+| Use | Light, received | Light, sent | Dark, received | Dark, sent |
+|---|---|---|---|---|
+| Links | `#0275A8` | `#0275A8` | `#53BDEB` | `#81CFF0` |
+| Mentions, and a quote's sender | `#006B58` | `#006B58` | `#06CF9C` | `#8DE3C9` |
+| Time, "Edited", a quote's text | `#3B4A54` | `#3B4A54` | `#AEBAC1` | `#CCD3D8` |
+| The mark of a message that failed to send | `#BE2F2F` | `#BE2F2F` | `#F27474` | `#F8B4B4` |
+
+In groups, a sender's name takes one of eight colors: red, orange, amber, olive, blue, indigo, violet and pink (`#D04339` `#B05F2A` `#917022` `#49831F` `#2A7AB3` `#6262DA` `#AE42D2` `#D03688` light; `#DD746D` `#D37D43` `#B68C2B` `#5BA427` `#4699D4` `#8A8AE3` `#C372DE` `#DD6DA8` dark). Like the session colors, none is a teal green.
+
 The six session colors (indigo, magenta, orange, ocean, violet, olive) tell numbers apart. None of them is a teal green, so they never clash with the brand color.
 
 **The app icon is a dark green tile with a green mark.** Never put a white bubble on a bright green square: at taskbar size that looks like WhatsApp's own icon, and people who run both apps couldn't tell them apart.

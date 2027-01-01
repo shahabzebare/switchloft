@@ -440,4 +440,68 @@ class AppLocalizationsAr extends AppLocalizations {
   String byteSizeGigabytes(String size) {
     return '$size غيغابايت';
   }
+
+  @override
+  String get threadEdited => 'معدّلة';
+
+  @override
+  String get threadYou => 'أنت';
+
+  @override
+  String get threadNamesSeparator => '، ';
+
+  @override
+  String threadSystemJoined(String names) {
+    return 'انضم $names';
+  }
+
+  @override
+  String threadSystemLeft(String names) {
+    return 'غادر $names';
+  }
+
+  @override
+  String threadSystemPromoted(int count, String names) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'أصبح $names مشرفين',
+      one: 'أصبح $names مشرفًا',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String threadSystemDemoted(int count, String names) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'لم يعد $names مشرفين',
+      one: 'لم يعد $names مشرفًا',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get threadStatusPending => 'قيد الإرسال';
+
+  @override
+  String get threadStatusSent => 'أُرسلت';
+
+  @override
+  String get threadStatusDelivered => 'وصلت';
+
+  @override
+  String get threadStatusRead => 'قُرئت';
+
+  @override
+  String get threadStatusPlayed => 'شُغّلت';
+
+  @override
+  String get threadStatusFailed => 'لم تُرسل';
+
+  @override
+  String threadReactionsSummary(String list) {
+    return 'التفاعلات: $list';
+  }
 }

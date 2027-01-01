@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/bridge/core_api.dart';
 import '../../../core/l10n/l10n.dart';
+import '../../../core/widgets/message_kind.dart';
 
 /// What an inbox row shows of its last message (spec M3-09, R4): an icon for
 /// its kind, if it has one, and its text.
@@ -38,7 +39,10 @@ ChatPreviewText chatPreview(
             hasCaption ? own : l10n.previewSystem,
           ),
           MessageKindDto.unknown => (Icons.help_outline, l10n.previewUnknown),
-          final kind => (_icons[kind], hasCaption ? own : _name(kind, l10n)),
+          final kind => (
+            messageKindIcon(kind),
+            hasCaption ? own : messageKindName(kind, l10n),
+          ),
         };
   if (body.isEmpty) return (icon: icon, text: '');
   if (preview.revoked && preview.fromMe) return (icon: icon, text: body);
@@ -54,31 +58,3 @@ ChatPreviewText chatPreview(
 /// [text] as a first-strong isolate (U+2068 … U+2069): it reads in the
 /// direction of its own first strong character, whatever is around it.
 String _isolate(String text) => '\u2068$text\u2069';
-
-/// The icon of each kind of media.
-const _icons = {
-  MessageKindDto.image: Icons.photo_camera_outlined,
-  MessageKindDto.video: Icons.videocam_outlined,
-  MessageKindDto.voice: Icons.mic_none,
-  MessageKindDto.audio: Icons.headphones_outlined,
-  MessageKindDto.document: Icons.insert_drive_file_outlined,
-  MessageKindDto.sticker: Icons.emoji_emotions_outlined,
-  MessageKindDto.location: Icons.location_on_outlined,
-  MessageKindDto.vCard: Icons.person_outline,
-  MessageKindDto.poll: Icons.poll_outlined,
-};
-
-/// The name of a kind of media, for one without a caption.
-String _name(MessageKindDto kind, AppLocalizations l10n) => switch (kind) {
-  MessageKindDto.image => l10n.previewPhoto,
-  MessageKindDto.video => l10n.previewVideo,
-  MessageKindDto.voice => l10n.previewVoice,
-  MessageKindDto.audio => l10n.previewAudio,
-  MessageKindDto.document => l10n.previewDocument,
-  MessageKindDto.sticker => l10n.previewSticker,
-  MessageKindDto.location => l10n.previewLocation,
-  MessageKindDto.vCard => l10n.previewContact,
-  MessageKindDto.poll => l10n.previewPoll,
-  MessageKindDto.system => l10n.previewSystem,
-  MessageKindDto.text || MessageKindDto.unknown => l10n.previewUnknown,
-};

@@ -2434,10 +2434,12 @@ impl SseDecode for crate::dto::ReactionDto {
         let mut var_emoji = <String>::sse_decode(deserializer);
         let mut var_count = <u32>::sse_decode(deserializer);
         let mut var_mine = <bool>::sse_decode(deserializer);
+        let mut var_people = <Vec<crate::dto::PersonDto>>::sse_decode(deserializer);
         return crate::dto::ReactionDto {
             emoji: var_emoji,
             count: var_count,
             mine: var_mine,
+            people: var_people,
         };
     }
 }
@@ -3976,6 +3978,7 @@ impl flutter_rust_bridge::IntoDart for crate::dto::ReactionDto {
             self.emoji.into_into_dart().into_dart(),
             self.count.into_into_dart().into_dart(),
             self.mine.into_into_dart().into_dart(),
+            self.people.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -5686,6 +5689,7 @@ impl SseEncode for crate::dto::ReactionDto {
         <String>::sse_encode(self.emoji, serializer);
         <u32>::sse_encode(self.count, serializer);
         <bool>::sse_encode(self.mine, serializer);
+        <Vec<crate::dto::PersonDto>>::sse_encode(self.people, serializer);
     }
 }
 

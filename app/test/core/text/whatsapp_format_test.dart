@@ -482,7 +482,12 @@ void main() {
     ),
     ('www alone', 'www.', [t('www.')]),
     ('a scheme alone', 'https://', [t('https://')]),
-    ('www glued to a word', 'awww.example.com', [t('awww.example.com')]),
+    // Since M3-11 (R2) a bare domain is a link, and this is one.
+    (
+      'www glued to a word is a bare domain',
+      'awww.example.com',
+      [link('https://awww.example.com', 'awww.example.com')],
+    ),
     (
       'a link in bold',
       '*https://example.com*',
@@ -552,6 +557,73 @@ void main() {
       [block('see https://example.com')],
     ),
     ('a mention in inline code', '`@123`', [code('@123')]),
+  ]);
+
+  // Spec M3-11, AC1: Arabic in every kind of line, in code blocks, and
+  // mixed with English.
+  cases('Arabic lines, code and mixed text (M3-11, AC1)', [
+    (
+      'numbered items, Arabic',
+      '1. أولاً\n2. ثانياً',
+      [
+        numbered(1, [t('أولاً')]),
+        t('\n'),
+        numbered(2, [t('ثانياً')]),
+      ],
+    ),
+    (
+      'a dash item with bold, Arabic',
+      '- *مهم* جداً',
+      [
+        bullet([
+          b([t('مهم')]),
+          t(' جداً'),
+        ]),
+      ],
+    ),
+    (
+      'a code block keeps Arabic markers as text',
+      '```*ليس عريضاً* _ولا مائلاً_```',
+      [block('*ليس عريضاً* _ولا مائلاً_')],
+    ),
+    (
+      'a code block between Arabic lines',
+      'قبل\n```رمز```\nبعد',
+      [t('قبل\n'), block('رمز'), t('\nبعد')],
+    ),
+    (
+      'English bold in an Arabic sentence',
+      'اجتماع *meeting* غداً',
+      [
+        t('اجتماع '),
+        b([t('meeting')]),
+        t(' غداً'),
+      ],
+    ),
+    (
+      'Arabic bold in an English sentence',
+      'Say *مرحبا* to all',
+      [
+        t('Say '),
+        b([t('مرحبا')]),
+        t(' to all'),
+      ],
+    ),
+    ('an underscore inside an Arabic word', 'كلمة_مائلة_', [t('كلمة_مائلة_')]),
+    (
+      'a bare domain in Arabic bold',
+      '*موقعنا example.com*',
+      [
+        b([t('موقعنا '), link('https://example.com', 'example.com')]),
+      ],
+    ),
+    (
+      'a mention in an Arabic quote',
+      '> شكراً @15550001111',
+      [
+        q([t('شكراً '), mention('15550001111')]),
+      ],
+    ),
   ]);
 
   group('robustness (R6)', () {

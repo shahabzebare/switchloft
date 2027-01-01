@@ -9,14 +9,16 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
+import 'package:switchloft/core/l10n/l10n.dart';
 import 'package:switchloft/core/theme/theme.dart';
 import 'package:switchloft/core/theme/tokens.dart';
-import 'package:switchloft/features/thread/ui/text_bubble.dart';
+import 'package:switchloft/features/thread/ui/bubbles/text_bubble.dart';
 
 // P0-13 (#14), R1 to R3: mixed Arabic and English bubbles in both app
 // directions, with the real fonts from assets/fonts/. Since M3-10 (#73) they
-// are the production TextBubble on MessageDtos; the images are the ones the
-// P0-10 spike's bubbles made, and must stay byte for byte the same. Made and compared on
+// are the production TextBubble on MessageDtos. Since M3-11 (#74) they show
+// its bubble colors (R12) and ticks (R8), so they differ from the P0-10
+// spike's images. Made and compared on
 // Linux only, because text renders differently on each OS: CI's Linux job
 // compares them, and CI's manual run with update_goldens makes them
 // (--update-goldens; see ci.yml).
@@ -147,6 +149,9 @@ void main() {
             MaterialApp(
               debugShowCheckedModeBanner: false,
               theme: switchloftTheme(brightness),
+              // The bubbles' strings ("Edited", their Semantics labels).
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
               home: Directionality(
                 textDirection: direction,
                 // A Material, as around the thread: without one, Text gets

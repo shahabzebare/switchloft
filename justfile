@@ -122,3 +122,7 @@ thread-latency:
 # Thread: screenshots in light and dark, English and Arabic, into app/build/spike-screenshots/ (M3-10)
 thread-shots:
     cd app && flutter drive -d {{os()}} --driver=test_driver/spike_driver.dart --target=integration_test/thread_shots_test.dart
+
+# Bubbles: selection per bubble and Copy with real gestures (M3-11, AC5), then screenshots in light and dark, English and Arabic, into app/build/spike-screenshots/
+bubble-shots:
+    cd app && flutter drive -d {{os()}} --driver=test_driver/spike_driver.dart --target=integration_test/bubble_shots_test.dart

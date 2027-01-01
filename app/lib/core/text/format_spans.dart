@@ -57,6 +57,10 @@ typedef LinkRecognizerFactory = GestureRecognizer Function(String url);
 /// disposes it.
 typedef MentionRecognizerFactory = GestureRecognizer Function(String number);
 
+/// Names the person a mention of [number] stands for, or returns null when
+/// it stands for no one.
+typedef MentionNamer = String? Function(String number);
+
 /// Builds the span tree for [nodes].
 ///
 /// The root span has no style, so it takes the bubble's. Styled nodes nest, so
@@ -66,23 +70,36 @@ typedef MentionRecognizerFactory = GestureRecognizer Function(String number);
 /// Links and mentions get their recognizers from [linkRecognizer] and
 /// [mentionRecognizer]; this function never creates one. Without a factory
 /// they get none. The caller owns the recognizers and disposes them.
+///
+/// With [mentionName] (spec M3-11, R3), a mention shows `@` and the name it
+/// returns, in the name's own direction, and a mention of a number it
+/// doesn't name is plain text. Without it, every mention shows its number
+/// in [FormatStyles.mention].
 TextSpan buildFormattedSpan(
   List<FormatNode> nodes,
   FormatStyles styles, {
   LinkRecognizerFactory? linkRecognizer,
   MentionRecognizerFactory? mentionRecognizer,
+  MentionNamer? mentionName,
 }) => _SpanBuilder(
   styles,
   linkRecognizer,
   mentionRecognizer,
+  mentionName,
 ).spanFor(nodes, null);
 
 final class _SpanBuilder {
-  _SpanBuilder(this.styles, this.linkRecognizer, this.mentionRecognizer);
+  _SpanBuilder(
+    this.styles,
+    this.linkRecognizer,
+    this.mentionRecognizer,
+    this.mentionName,
+  );
 
   final FormatStyles styles;
   final LinkRecognizerFactory? linkRecognizer;
   final MentionRecognizerFactory? mentionRecognizer;
+  final MentionNamer? mentionName;
 
   TextSpan spanFor(
     List<FormatNode> children,
@@ -95,6 +112,7 @@ final class _SpanBuilder {
   );
 
   static const _lri = '\u2066'; // LEFT-TO-RIGHT ISOLATE
+  static const _fsi = '\u2068'; // FIRST STRONG ISOLATE
   static const _pdi = '\u2069'; // POP DIRECTIONAL ISOLATE
 
   InlineSpan _span(FormatNode node) => switch (node) {
@@ -118,10 +136,27 @@ final class _SpanBuilder {
     // A left-to-right isolate, so "@number" reads the same in a
     // right-to-left paragraph: otherwise the neutral @ takes the
     // paragraph's direction and lands after the digits (P0-13).
-    MentionNode(:final number) => TextSpan(
-      text: '$_lri@$number$_pdi',
-      style: styles.mention,
-      recognizer: mentionRecognizer?.call(number),
-    ),
+    MentionNode(:final number) => _mention(number),
   };
+
+  InlineSpan _mention(String number) {
+    final namer = mentionName;
+    if (namer == null) {
+      return TextSpan(
+        text: '$_lri@$number$_pdi',
+        style: styles.mention,
+        recognizer: mentionRecognizer?.call(number),
+      );
+    }
+    final name = namer(number);
+    // A name reads in its own direction, so an Arabic name in an English
+    // paragraph keeps its "@" at its start.
+    return name == null
+        ? TextSpan(text: '$_lri@$number$_pdi')
+        : TextSpan(
+            text: '$_fsi@$name$_pdi',
+            style: styles.mention,
+            recognizer: mentionRecognizer?.call(number),
+          );
+  }
 }

@@ -34,15 +34,136 @@ abstract final class SwitchloftSizes {
   static const double detailsDrawer = 320;
 }
 
-/// The colors of a link in a message bubble's text (spec M3-10), as the
-/// P0-10 thread spike drew them, so #14's `rtl_bubbles` images stay the
-/// same. Not in [SwitchloftColors]: spec M1-17's table has no link color,
-/// and #74 owns the bubble set.
+/// What the text and icons on one kind of message bubble are drawn in
+/// (spec M3-11, R12). Each text color reaches WCAG AA, 4.5:1, on [bubble],
+/// and the quote's colors also on [quote]: `bubble_contrast_test.dart`
+/// checks them all.
+@immutable
+class BubbleInk {
+  /// The colors on a bubble of color [bubble].
+  const BubbleInk({
+    required this.bubble,
+    required this.body,
+    required this.meta,
+    required this.link,
+    required this.mention,
+    required this.tickRead,
+    required this.tickError,
+  });
+
+  /// The bubble itself: [SwitchloftColors.bubbleIn] or
+  /// [SwitchloftColors.bubbleOut].
+  final Color bubble;
+
+  /// The message's text.
+  final Color body;
+
+  /// The time, the "Edited" label, the deleted placeholder, a quote's text
+  /// and the grey ticks.
+  final Color meta;
+
+  /// A link in the text.
+  final Color link;
+
+  /// A mention in the text, and a quote's sender.
+  final Color mention;
+
+  /// The blue ticks of a message that was read.
+  final Color tickRead;
+
+  /// The mark of a message that failed to send.
+  final Color tickError;
+
+  /// A quote's background: [body] at 6 % over [bubble].
+  Color get quote => Color.alphaBlend(body.withValues(alpha: 0.06), bubble);
+}
+
+/// The colors of message bubbles (spec M3-11, R9 and R12). Not in
+/// [SwitchloftColors]: spec M1-17's table has no bubble text colors.
 abstract final class SwitchloftBubbleColors {
-  /// A link in a bubble, for [brightness].
-  static Color link(Brightness brightness) => switch (brightness) {
-    Brightness.light => const Color(0xFF027EB5),
-    Brightness.dark => const Color(0xFF53BDEB),
+  /// The colors on a received bubble, light theme.
+  static const BubbleInk lightIn = BubbleInk(
+    bubble: Color(0xFFFFFFFF),
+    body: Color(0xFF111B21),
+    meta: Color(0xFF3B4A54),
+    link: Color(0xFF0275A8),
+    mention: Color(0xFF006B58),
+    tickRead: Color(0xFF1A8FD0),
+    tickError: Color(0xFFBE2F2F),
+  );
+
+  /// The colors on a sent bubble, light theme.
+  static const BubbleInk lightOut = BubbleInk(
+    bubble: Color(0xFFD9FDD3),
+    body: Color(0xFF111B21),
+    meta: Color(0xFF3B4A54),
+    link: Color(0xFF0275A8),
+    mention: Color(0xFF006B58),
+    tickRead: Color(0xFF1A8FD0),
+    tickError: Color(0xFFBE2F2F),
+  );
+
+  /// The colors on a received bubble, dark theme.
+  static const BubbleInk darkIn = BubbleInk(
+    bubble: Color(0xFF202C33),
+    body: Color(0xFFE9EDEF),
+    meta: Color(0xFFAEBAC1),
+    link: Color(0xFF53BDEB),
+    mention: Color(0xFF06CF9C),
+    tickRead: Color(0xFF53BDEB),
+    tickError: Color(0xFFF27474),
+  );
+
+  /// The colors on a sent bubble, dark theme.
+  static const BubbleInk darkOut = BubbleInk(
+    bubble: Color(0xFF005C4B),
+    body: Color(0xFFE9EDEF),
+    meta: Color(0xFFCCD3D8),
+    link: Color(0xFF81CFF0),
+    mention: Color(0xFF8DE3C9),
+    tickRead: Color(0xFF53BDEB),
+    tickError: Color(0xFFF8B4B4),
+  );
+
+  /// The colors on a bubble: a sent one when [outgoing].
+  static BubbleInk of(Brightness brightness, {required bool outgoing}) =>
+      switch ((brightness, outgoing)) {
+        (Brightness.light, false) => lightIn,
+        (Brightness.light, true) => lightOut,
+        (Brightness.dark, false) => darkIn,
+        (Brightness.dark, true) => darkOut,
+      };
+
+  /// The colors of senders' names on received bubbles in a group (R9):
+  /// red, orange, amber, olive, blue, indigo, violet and pink. No teal
+  /// green, so a name never reads as the brand's accent.
+  static const List<Color> sendersLight = [
+    Color(0xFFD04339),
+    Color(0xFFB05F2A),
+    Color(0xFF917022),
+    Color(0xFF49831F),
+    Color(0xFF2A7AB3),
+    Color(0xFF6262DA),
+    Color(0xFFAE42D2),
+    Color(0xFFD03688),
+  ];
+
+  /// [sendersLight] for the dark theme, in the same order.
+  static const List<Color> sendersDark = [
+    Color(0xFFDD746D),
+    Color(0xFFD37D43),
+    Color(0xFFB68C2B),
+    Color(0xFF5BA427),
+    Color(0xFF4699D4),
+    Color(0xFF8A8AE3),
+    Color(0xFFC372DE),
+    Color(0xFFDD6DA8),
+  ];
+
+  /// The names' colors for [brightness].
+  static List<Color> senders(Brightness brightness) => switch (brightness) {
+    Brightness.light => sendersLight,
+    Brightness.dark => sendersDark,
   };
 }
 

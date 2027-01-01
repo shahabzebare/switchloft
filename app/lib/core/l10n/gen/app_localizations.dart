@@ -757,6 +757,90 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{size} GB'**
   String byteSizeGigabytes(String size);
+
+  /// Label next to the time of a message in the thread that its sender edited after sending it.
+  ///
+  /// In en, this message translates to:
+  /// **'Edited'**
+  String get threadEdited;
+
+  /// The account itself: who reacted to a message, or who sent it, as a screen reader says it.
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get threadYou;
+
+  /// What goes between names in a list, such as the people who reacted to a message. Keep the space after the comma.
+  ///
+  /// In en, this message translates to:
+  /// **', '**
+  String get threadNamesSeparator;
+
+  /// A line in a group's thread: people joined the group. names lists them, separated by threadNamesSeparator.
+  ///
+  /// In en, this message translates to:
+  /// **'{names} joined'**
+  String threadSystemJoined(String names);
+
+  /// A line in a group's thread: people left the group. names lists them, separated by threadNamesSeparator.
+  ///
+  /// In en, this message translates to:
+  /// **'{names} left'**
+  String threadSystemLeft(String names);
+
+  /// A line in a group's thread: people were made admins of the group. names lists them; count is how many.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{{names} is now an admin} other{{names} are now admins}}'**
+  String threadSystemPromoted(int count, String names);
+
+  /// A line in a group's thread: people are no longer admins of the group. names lists them; count is how many.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{{names} is no longer an admin} other{{names} are no longer admins}}'**
+  String threadSystemDemoted(int count, String names);
+
+  /// Screen reader status of an own message that hasn't reached WhatsApp's server yet (the clock icon).
+  ///
+  /// In en, this message translates to:
+  /// **'Sending'**
+  String get threadStatusPending;
+
+  /// Screen reader status of an own message on WhatsApp's server (one grey tick).
+  ///
+  /// In en, this message translates to:
+  /// **'Sent'**
+  String get threadStatusSent;
+
+  /// Screen reader status of an own message on the recipient's device (two grey ticks).
+  ///
+  /// In en, this message translates to:
+  /// **'Delivered'**
+  String get threadStatusDelivered;
+
+  /// Screen reader status of an own message the recipient read (two blue ticks).
+  ///
+  /// In en, this message translates to:
+  /// **'Read'**
+  String get threadStatusRead;
+
+  /// Screen reader status of an own voice message or video the recipient played.
+  ///
+  /// In en, this message translates to:
+  /// **'Played'**
+  String get threadStatusPlayed;
+
+  /// Screen reader status of an own message that failed to send (the red mark).
+  ///
+  /// In en, this message translates to:
+  /// **'Not sent'**
+  String get threadStatusFailed;
+
+  /// What a screen reader says of a message's reactions. list is each emoji with its count, separated by threadNamesSeparator.
+  ///
+  /// In en, this message translates to:
+  /// **'Reactions: {list}'**
+  String threadReactionsSummary(String list);
 }
 
 class _AppLocalizationsDelegate

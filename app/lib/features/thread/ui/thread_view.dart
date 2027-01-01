@@ -13,9 +13,11 @@ import '../state/message_window.dart';
 import '../state/thread_clock.dart';
 import '../state/thread_controller.dart';
 import '../state/window_focus.dart';
+import 'bubbles/system_line.dart';
+import 'bubbles/text_bubble.dart';
 import 'date_separator.dart';
+import 'jump_to_date.dart';
 import 'scroll_to_bottom_button.dart';
-import 'text_bubble.dart';
 import 'thread_scroll_controller.dart';
 
 /// Pages load when less than this many screens of content are left beyond
@@ -425,11 +427,21 @@ class _Entry extends ConsumerWidget {
           .select((s) => (s.window.message(entry), s.highlighted == entry)),
     );
     if (message == null) return const SizedBox.shrink();
+    if (message.kind == MessageKindDto.system) {
+      return SystemLine(message: message);
+    }
+    final controller = ref.read(threadControllerProvider(chat).notifier);
+    final body = message.body ?? '';
     final bubble = TextBubble(
       message: message,
       maxWidth: maxWidth,
       showSender: group,
       launchLink: launchLink,
+      nodes: body.isEmpty || message.revoked
+          ? null
+          : controller.parsedText(message),
+      onQuoteTap: (msg) =>
+          unawaited(jumpAndTell(context, controller.jumpToMessage(msg))),
     );
     if (!highlighted) return bubble;
     return ColoredBox(
