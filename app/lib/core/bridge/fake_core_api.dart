@@ -155,6 +155,16 @@ class FakeCoreApi implements CoreApi {
   /// What [setWindowState] was told, in order.
   final List<({bool visible, ChatRef? focusedChat})> windowStates = [];
 
+  /// Every [diagnosticsReport] call, in order.
+  final List<({bool includeNames, DiagnosticsAppDto app})> diagnosticsCalls =
+      [];
+
+  /// What the next [diagnosticsReport] call throws, once.
+  BridgeError? nextDiagnosticsError;
+
+  /// What [logsDir] returns.
+  String logsDirectory = '/home/user/.local/state/app.switchloft.Switchloft';
+
   /// Replaces what [addServer] does, for example to push its steps first.
   Future<ServerDto> Function(AddServerInput input)? onAddServer;
 
@@ -549,6 +559,96 @@ class FakeCoreApi implements CoreApi {
     storageUsageCalls += 1;
     _failOnce();
     return storage;
+  }
+
+  /// A report as the core writes it, of the [servers] and [sessions] as
+  /// they are now, with no errors.
+  @override
+  Future<String> diagnosticsReport({
+    required bool includeNames,
+    required DiagnosticsAppDto app,
+  }) async {
+    diagnosticsCalls.add((includeNames: includeNames, app: app));
+    _failOnce();
+    final error = nextDiagnosticsError;
+    nextDiagnosticsError = null;
+    if (error != null) throw error;
+    String name(String of) => includeNames ? ' "$of"' : '';
+    final serverIds = [for (final server in servers) server.id];
+    String label(String serverId) =>
+        'server-${serverIds.indexOf(serverId) + 1}';
+    return [
+      'Switchloft diagnostics report',
+      'Generated: 2027-01-02 10:00:00 UTC',
+      '',
+      '== Versions ==',
+      'App: ${appInfo.appVersion}',
+      'Git commit: abc1234',
+      'Update channel: none (this build has no updater)',
+      'Package: development build (not packaged)',
+      'Flutter: ${app.flutterVersion}',
+      'Dart: ${app.dartVersion}',
+      'Rust core: ${appInfo.coreVersion}',
+      'flutter_rust_bridge: 2.13.0',
+      'Database schema: ${appInfo.schemaVersion}',
+      '',
+      '== Environment ==',
+      'OS: ${app.os} ${app.osVersion}',
+      'CPU architecture: ${app.cpuArch}',
+      'UI language: ${app.uiLanguage}',
+      'UI direction: ${app.uiDirection}',
+      '',
+      '== Servers (${servers.length}) ==',
+      if (servers.isEmpty) '(none)',
+      for (final (index, server) in servers.indexed) ...[
+        'server-${index + 1}${name(server.name)}',
+        '  Engine: ${server.engine.name.toUpperCase()}',
+        '  WAHA version: ${server.version ?? 'unknown'}',
+        '  Connection: ${_connection(server.connection)}',
+      ],
+      '',
+      '== Sessions (${sessions.length}) ==',
+      if (sessions.isEmpty) '(none)',
+      for (final (index, session) in sessions.indexed) ...[
+        'session-${index + 1}${name(session.name)} on '
+            '${label(session.serverId)}',
+        '  Status: ${_status(session.status)}',
+      ],
+      '',
+      '== Recent errors (0, newest first) ==',
+      '(none)',
+      '',
+    ].join('\n');
+  }
+
+  static String _connection(ConnectionDto connection) => switch (connection) {
+    ConnectionDto_NotStarted() => 'not started',
+    ConnectionDto_Connecting() => 'connecting',
+    ConnectionDto_Connected() => 'connected',
+    ConnectionDto_Reconnecting(:final attempt) =>
+      'reconnecting (attempt $attempt)',
+    ConnectionDto_AuthFailed() => 'the key was refused',
+    ConnectionDto_KeyMissing() => 'no key in the keychain',
+    ConnectionDto_KeyUnavailable() => "the key can't be read",
+    ConnectionDto_Unusable() => 'unusable',
+  };
+
+  static String _status(SessionStatusDto status) => switch (status) {
+    SessionStatusDto_Stopped() => 'STOPPED',
+    SessionStatusDto_Starting() => 'STARTING',
+    SessionStatusDto_ScanQrCode() => 'SCAN_QR_CODE',
+    SessionStatusDto_PasskeyRequired() => 'PASSKEY_REQUIRED',
+    SessionStatusDto_PasskeyConfirmationRequired() =>
+      'PASSKEY_CONFIRMATION_REQUIRED',
+    SessionStatusDto_Working() => 'WORKING',
+    SessionStatusDto_Failed() => 'FAILED',
+    SessionStatusDto_Unknown() => 'unknown',
+  };
+
+  @override
+  Future<String> logsDir() async {
+    _failOnce();
+    return logsDirectory;
   }
 
   @override

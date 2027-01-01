@@ -734,6 +734,102 @@ abstract class AppLocalizations {
   /// **'Couldn\'t save this setting. Try again.'**
   String get settingsStorageSaveFailed;
 
+  /// About section: the button that opens the Diagnostics page, with a report to paste into a bug report.
+  ///
+  /// In en, this message translates to:
+  /// **'Diagnostics'**
+  String get settingsAboutDiagnostics;
+
+  /// Diagnostics page (Settings › About › Diagnostics): its heading.
+  ///
+  /// In en, this message translates to:
+  /// **'Diagnostics'**
+  String get diagnosticsTitle;
+
+  /// Diagnostics page: the button that goes back to the About section. "About" is the About section's name (settingsSectionAbout).
+  ///
+  /// In en, this message translates to:
+  /// **'Back to About'**
+  String get diagnosticsBack;
+
+  /// Diagnostics page: what the report holds, and what it never holds.
+  ///
+  /// In en, this message translates to:
+  /// **'Versions, servers, what each session can do and the recent errors, to paste into a bug report. It never includes API keys, server addresses, phone numbers, chat ids or messages.'**
+  String get diagnosticsIntro;
+
+  /// Diagnostics page: the switch that adds the names the user gave the servers and sessions to the report. Off by default.
+  ///
+  /// In en, this message translates to:
+  /// **'Include server and session names'**
+  String get diagnosticsIncludeNames;
+
+  /// Diagnostics page: the line under the names switch. server and session are the labels the report, which is in English, gives the first server and session.
+  ///
+  /// In en, this message translates to:
+  /// **'When it\'s off, they show as {server}, {session} and so on. Addresses and numbers in the names are left out either way.'**
+  String diagnosticsIncludeNamesHint(String server, String session);
+
+  /// Diagnostics page: the button that copies the whole report to the clipboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy report'**
+  String get diagnosticsCopy;
+
+  /// Diagnostics page: shown after Copy report.
+  ///
+  /// In en, this message translates to:
+  /// **'The report is on the clipboard.'**
+  String get diagnosticsCopied;
+
+  /// Diagnostics page: the button that saves the report as a text file where the user picks.
+  ///
+  /// In en, this message translates to:
+  /// **'Save as file'**
+  String get diagnosticsSave;
+
+  /// Diagnostics page: shown after the report was saved as a file.
+  ///
+  /// In en, this message translates to:
+  /// **'The report is saved.'**
+  String get diagnosticsSaved;
+
+  /// Diagnostics page: shown when the report couldn't be saved as a file.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save the report.'**
+  String get diagnosticsSaveFailed;
+
+  /// Diagnostics page: the button that opens the folder of the app's log files in the system's file manager.
+  ///
+  /// In en, this message translates to:
+  /// **'Open logs folder'**
+  String get diagnosticsOpenLogs;
+
+  /// Diagnostics page: shown when the logs folder couldn't be opened.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t open the logs folder.'**
+  String get diagnosticsOpenLogsFailed;
+
+  /// Diagnostics page: the heading above the preview of the report. The report itself is in English, for the developers.
+  ///
+  /// In en, this message translates to:
+  /// **'The report'**
+  String get diagnosticsPreview;
+
+  /// Diagnostics page: shown in place of the report when the core couldn't build it.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t build the report.'**
+  String get diagnosticsLoadFailed;
+
+  /// Diagnostics page: the button that builds the report again after it couldn't be built.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get diagnosticsRetry;
+
   /// A size in bytes, for example of the media cache. size is a number formatted for the language.
   ///
   /// In en, this message translates to:

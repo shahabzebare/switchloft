@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/bridge/core_providers.dart';
 import '../../../core/l10n/l10n.dart';
 import '../../../core/links.dart';
 import '../../../core/theme/theme.dart';
+import 'diagnostics_page.dart';
 
 /// The project's page, as the About section shows it.
 const String kProjectLink = 'github.com/shahabzebare/switchloft';
@@ -15,7 +17,8 @@ const String kProjectLink = 'github.com/shahabzebare/switchloft';
 final Uri kProjectUri = Uri.https('github.com', '/shahabzebare/switchloft');
 
 /// About (spec M1-19, R6): the app's and the core's versions, the licenses,
-/// the project link and the disclaimer.
+/// the Diagnostics page (spec M5-05, R1), the project link and the
+/// disclaimer.
 class AboutSection extends ConsumerWidget {
   /// The section.
   const AboutSection({super.key});
@@ -62,6 +65,10 @@ class AboutSection extends ConsumerWidget {
                 useRootNavigator: true,
               ),
               child: Text(l10n.settingsAboutLicenses),
+            ),
+            OutlinedButton(
+              onPressed: () => context.go(DiagnosticsPage.path),
+              child: Text(l10n.settingsAboutDiagnostics),
             ),
             const _ProjectLink(),
           ],

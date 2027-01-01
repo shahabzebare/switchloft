@@ -402,6 +402,57 @@ class AppLocalizationsEn extends AppLocalizations {
       'Couldn\'t save this setting. Try again.';
 
   @override
+  String get settingsAboutDiagnostics => 'Diagnostics';
+
+  @override
+  String get diagnosticsTitle => 'Diagnostics';
+
+  @override
+  String get diagnosticsBack => 'Back to About';
+
+  @override
+  String get diagnosticsIntro =>
+      'Versions, servers, what each session can do and the recent errors, to paste into a bug report. It never includes API keys, server addresses, phone numbers, chat ids or messages.';
+
+  @override
+  String get diagnosticsIncludeNames => 'Include server and session names';
+
+  @override
+  String diagnosticsIncludeNamesHint(String server, String session) {
+    return 'When it\'s off, they show as $server, $session and so on. Addresses and numbers in the names are left out either way.';
+  }
+
+  @override
+  String get diagnosticsCopy => 'Copy report';
+
+  @override
+  String get diagnosticsCopied => 'The report is on the clipboard.';
+
+  @override
+  String get diagnosticsSave => 'Save as file';
+
+  @override
+  String get diagnosticsSaved => 'The report is saved.';
+
+  @override
+  String get diagnosticsSaveFailed => 'Couldn\'t save the report.';
+
+  @override
+  String get diagnosticsOpenLogs => 'Open logs folder';
+
+  @override
+  String get diagnosticsOpenLogsFailed => 'Couldn\'t open the logs folder.';
+
+  @override
+  String get diagnosticsPreview => 'The report';
+
+  @override
+  String get diagnosticsLoadFailed => 'Couldn\'t build the report.';
+
+  @override
+  String get diagnosticsRetry => 'Try again';
+
+  @override
   String byteSizeBytes(String size) {
     return '$size B';
   }

@@ -6,14 +6,20 @@ import '../../../core/theme/theme.dart';
 import '../../../core/widgets/empty_state.dart';
 import 'about_section.dart';
 import 'choice_sections.dart';
+import 'diagnostics_page.dart';
 import 'settings_section.dart';
 import 'storage_section.dart';
 
 /// The Settings screen (spec M1-19, R1): the list of sections, and the open
 /// section beside it. On a narrow window, the list sits above the section.
 class SettingsScreen extends StatelessWidget {
-  /// The screen, open on [section].
-  const SettingsScreen({super.key, this.section = SettingsSection.appearance});
+  /// The screen, open on [section], or on About's Diagnostics page when
+  /// [showDiagnostics] is set.
+  const SettingsScreen({
+    super.key,
+    this.section = SettingsSection.appearance,
+    this.showDiagnostics = false,
+  });
 
   /// Below this width, the list sits above the content.
   static const double twoPaneMinWidth = 600;
@@ -24,6 +30,9 @@ class SettingsScreen extends StatelessWidget {
   /// The open section.
   final SettingsSection section;
 
+  /// Whether About's Diagnostics page is open (spec M5-05).
+  final bool showDiagnostics;
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
@@ -33,7 +42,9 @@ class SettingsScreen extends StatelessWidget {
     );
     final content = KeyedSubtree(
       key: const ValueKey('settings-content'),
-      child: _SectionContent(section: section),
+      child: showDiagnostics
+          ? const _PageContent(child: DiagnosticsPage())
+          : _SectionContent(section: section),
     );
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -211,29 +222,43 @@ class _SectionContent extends StatelessWidget {
       );
     }
     final text = Theme.of(context).textTheme;
-    return FocusTraversalGroup(
-      child: Align(
-        alignment: AlignmentDirectional.topStart,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
-          child: Padding(
-            padding: const EdgeInsetsDirectional.fromSTEB(32, 28, 32, 32),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  section.label(l10n),
-                  style: text.headlineSmall?.copyWith(
-                    color: context.colors.ink,
-                  ),
-                ),
-                const SizedBox(height: 20),
-                body,
-              ],
-            ),
+    return _PageContent(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            section.label(l10n),
+            style: text.headlineSmall?.copyWith(color: context.colors.ink),
           ),
-        ),
+          const SizedBox(height: 20),
+          body,
+        ],
       ),
     );
   }
+}
+
+/// What a section or a page of one shows, at the start of the content,
+/// at most [maxWidth] wide.
+class _PageContent extends StatelessWidget {
+  const _PageContent({required this.child});
+
+  /// A section's content is no wider than this, the report's preview too.
+  static const double maxWidth = 640;
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => FocusTraversalGroup(
+    child: Align(
+      alignment: AlignmentDirectional.topStart,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: maxWidth),
+        child: Padding(
+          padding: const EdgeInsetsDirectional.fromSTEB(32, 28, 32, 32),
+          child: child,
+        ),
+      ),
+    ),
+  );
 }

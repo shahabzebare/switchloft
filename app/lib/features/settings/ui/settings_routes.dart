@@ -2,6 +2,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/shell/destinations.dart';
+import 'diagnostics_page.dart';
 import 'settings_screen.dart';
 import 'settings_section.dart';
 
@@ -17,6 +18,17 @@ List<RouteBase> settingsRoutes() => [
     path: AppDestination.settings.path,
     pageBuilder: (_, _) =>
         const NoTransitionPage(key: _page, child: SettingsScreen()),
+  ),
+  // Before `:section`, which would take `about` and drop the rest.
+  GoRoute(
+    path: DiagnosticsPage.path,
+    pageBuilder: (_, _) => const NoTransitionPage(
+      key: _page,
+      child: SettingsScreen(
+        section: SettingsSection.about,
+        showDiagnostics: true,
+      ),
+    ),
   ),
   GoRoute(
     path: '${AppDestination.settings.path}/:section',
