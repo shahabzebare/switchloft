@@ -257,9 +257,10 @@ pub fn replace_participants(
 /// with the role they come with, else as [`ROLE_PARTICIPANT`] when they are
 /// new (a repeated join keeps a known role); a leave removes them; a
 /// promote makes them admins, and a demote participants, adding those it
-/// doesn't know. A member matches a stored one by its id or its phone id.
-/// A join of a member whose role is [`ROLE_LEFT`] removes them. Adds the
-/// group when it isn't stored.
+/// doesn't know. A member matches a stored one by its id or its phone id,
+/// or by another id of the same person in the alias table. A join of a
+/// member whose role is [`ROLE_LEFT`] removes them. Adds the group when it
+/// isn't stored.
 ///
 /// # Errors
 ///
@@ -467,9 +468,10 @@ fn member_ids(conn: &ReadConn<'_>, pk: i64) -> Result<Vec<(String, Option<String
 }
 
 /// The stored id of the member `member` names: by their id or phone id,
-/// as an event can name them by the other one, or by the id the store
-/// files either under, when only the alias table knows they are one person
-/// (review M1).
+/// as an event can name them by the other one, or by another id of the same
+/// person in the alias table (review M1). The person's ids are looked up
+/// once, through the table's index by canonical id; the stored members are
+/// only compared with them.
 fn matching(
     conn: &ReadConn<'_>,
     session: &SessionKey,
@@ -480,30 +482,31 @@ fn matching(
     if stored.iter().any(|(id, _)| *id == member.id) {
         return Ok(Some(member.id.clone()));
     }
-    let names = person_ids(conn, session, [Some(&member.id), member.pn.as_ref()])?;
-    for (id, pn) in stored {
-        let theirs = person_ids(conn, session, [Some(&id), pn.as_ref()])?;
-        if theirs.iter().any(|one| names.contains(one)) {
-            return Ok(Some(id));
-        }
-    }
-    Ok(None)
+    let names = person_ids(conn, session, member)?;
+    let found = stored
+        .into_iter()
+        .find(|(id, pn)| names.contains(id) || pn.as_ref().is_some_and(|pn| names.contains(pn)));
+    Ok(found.map(|(id, _)| id))
 }
 
-/// Each of a person's ids as given, and the id the store files it under.
+/// Every id of the person `member` is: as sent, the id the alias table files
+/// each under, and every `@lid` it maps to those.
 fn person_ids(
     conn: &ReadConn<'_>,
     session: &SessionKey,
-    ids: [Option<&String>; 2],
+    member: &Participant,
 ) -> Result<Vec<String>, StoreError> {
-    let mut all = Vec::new();
-    for id in ids.into_iter().flatten() {
-        all.push(id.clone());
-        if let Ok(parsed) = ChatId::parse(id) {
-            all.push(aliases::canonical(conn, session, &parsed)?.to_string());
-        }
+    let mut ids = vec![member.id.clone()];
+    ids.extend(member.pn.clone());
+    for sent in [Some(&member.id), member.pn.as_ref()].into_iter().flatten() {
+        let Ok(parsed) = ChatId::parse(sent) else {
+            continue;
+        };
+        let canonical = aliases::canonical(conn, session, &parsed)?;
+        ids.extend(aliases::aliases_of(conn, session, &canonical)?);
+        ids.push(canonical.to_string());
     }
-    Ok(all)
+    Ok(ids)
 }
 
 /// The settings as `settings_json` keeps them: `GroupInfo`'s names, sorted,
@@ -848,6 +851,40 @@ mod tests {
         )
         .expect("leaves");
         assert_eq!(members(&conn, &key), []);
+    }
+
+    /// Review M1, the other way: a member stored by their phone id matches
+    /// an event that names them by their `@lid` alone.
+    #[test]
+    fn a_member_stored_by_phone_matches_their_lid() {
+        let dir = TempDir::new("groups-alias-back");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let (lid, phone) = (
+            support::lid("100000000000044"),
+            support::chat_id("44444444444"),
+        );
+        aliases::upsert(&WriteConn::new(&conn), &key, &lid, &phone).expect("learns the pair");
+        replace_participants(
+            &WriteConn::new(&conn),
+            &key,
+            &group(),
+            &[member(&phone.to_string(), None, Some("participant"))],
+        )
+        .expect("writes");
+        let by_lid = [member(&lid.to_string(), None, None)];
+        apply_participants(
+            &WriteConn::new(&conn),
+            &key,
+            &group(),
+            ParticipantChange::Promote,
+            &by_lid,
+        )
+        .expect("promotes");
+        assert_eq!(
+            members(&conn, &key),
+            [row(&phone.to_string(), None, "admin")]
+        );
     }
 
     /// Spec M3-22, R8: the account's leave is stored with its time, and a

@@ -525,6 +525,54 @@ async fn a_row_only_an_event_made_still_says_why_nothing_shows() {
     assert!(!view.is_member && !view.me_is_admin);
 }
 
+/// Review M-1 (of the fixes): a row that only a member event made, as a
+/// join of someone into a group whose drawer never opened, is no cache of
+/// the details either.
+#[tokio::test]
+async fn a_row_only_a_member_event_made_still_says_why_nothing_shows() {
+    let mut harness = Harness::start().await;
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    let joined = stored::Participant {
+        id: MEMBER_LID.to_owned(),
+        pn: None,
+        role: None,
+    };
+    harness
+        .app
+        .store()
+        .write(move |conn| {
+            stored::apply_participants(
+                conn,
+                &session,
+                &id,
+                stored::ParticipantChange::Join,
+                &[joined],
+            )
+        })
+        .await
+        .expect("joins");
+    harness
+        .mock
+        .fault("/api/{session}/groups/{group_id}", Fault::status(404))
+        .expect("faults");
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::NotSupported)
+    );
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(view.member_count, 1);
+    assert_eq!(view.unavailable, Some(GroupsUnavailable::NotSupported));
+}
+
 /// R9: a 404, as GOWS answers with its group storage off, isn't supported.
 #[tokio::test]
 async fn a_missing_group_is_not_supported() {
@@ -747,8 +795,8 @@ fn members_sort_by_the_name_the_drawer_shows() {
 }
 
 /// R6: the search matches names and pushnames in any case, and digits of
-/// the phone number or the id; a query without digits never matches by
-/// number.
+/// the phone number or the id; a query that doesn't look like a number
+/// never matches by number.
 #[test]
 fn the_search_matches_names_and_digits() {
     let sara = view(

@@ -4,7 +4,9 @@
 //! **Cache first** (R2). [`Groups::info`] answers at once from the store.
 //! When the group was never fetched, or more than [`GROUP_TTL`] ago, it
 //! starts a refresh in the background, one per group at a time: a second
-//! open while one runs starts nothing. A refresh asks
+//! open while one runs starts nothing, and neither does one within
+//! [`FAILURE_WAIT`] of a refresh that failed ([`GROUP_TTL`] after
+//! [`GroupsUnavailable::NotSupported`]). A refresh asks
 //! `GET /api/{s}/groups/{id}`, read by the engine's [`adapter`], then
 //! `GET /api/{s}/groups/{id}/participants/v2`, and stores both in one
 //! write, with the pairs of ids its members carry (R3). Nothing here calls
@@ -16,7 +18,9 @@
 //! current in between (`sync::ingest`, R4).
 //!
 //! **When it fails** (R9), the cache stays as it was, and the reason is kept
-//! in memory until a refresh of the group succeeds. A view without cached
+//! in memory, with when, until a refresh of the group succeeds. The wait
+//! after it keeps a lasting failure from looping: the UI reads again when a
+//! refresh ends. A view without cached
 //! data says why ([`GroupInfoView::unavailable`]). A 501 or a 404, also an
 //! answer that says nothing, as GOWS gives with its group storage off, is
 //! [`GroupsUnavailable::NotSupported`]. No capability covers reading a
@@ -234,7 +238,9 @@ impl Groups {
 
     /// The group's details as stored, at once (R2), and a refresh in the
     /// background when they were never fetched or are older than
-    /// [`GROUP_TTL`], unless one runs.
+    /// [`GROUP_TTL`], unless one runs, or the last one failed less than
+    /// [`FAILURE_WAIT`] ago ([`GROUP_TTL`] after
+    /// [`GroupsUnavailable::NotSupported`]).
     ///
     /// # Errors
     ///
@@ -252,10 +258,13 @@ impl Groups {
             let left = group.as_ref().is_some_and(|group| group.left_at.is_some());
             let mut me_is_admin = false;
             // Once it left, the account is no admin (review L2).
-            for member in members.iter().filter(|_| !left) {
-                let admin = matches!(role_of(member), MemberRole::SuperAdmin | MemberRole::Admin);
-                if admin && me.is(conn, &session, &member.id, member.pn.as_deref())? {
-                    me_is_admin = true;
+            if !left {
+                for member in &members {
+                    let admin =
+                        matches!(role_of(member), MemberRole::SuperAdmin | MemberRole::Admin);
+                    if admin && me.is(conn, &session, &member.id, member.pn.as_deref())? {
+                        me_is_admin = true;
+                    }
                 }
             }
             Ok((
@@ -283,10 +292,9 @@ impl Groups {
         };
         // A row that only events made, such as the account's leave, holds
         // no details (review L6).
-        let cached = member_count > 0
-            || group.as_ref().is_some_and(|group| {
-                group.fetched_at.is_some() || group.fields != GroupFields::default()
-            });
+        let cached = group.as_ref().is_some_and(|group| {
+            group.fetched_at.is_some() || group.fields != GroupFields::default()
+        });
         let group = group.unwrap_or_default();
         Ok(GroupInfoView {
             fields: group.fields,
@@ -302,8 +310,9 @@ impl Groups {
     /// matches, from the `cursor`-th on, at most `limit` of them (1 to
     /// [`MAX_PARTICIPANTS_PAGE`]). They sort superadmin first, then admins,
     /// then the rest; within each, by name (see [`sort_key`]), then by id.
-    /// `query` matches a member's name or pushname in any case, or the
-    /// digits of their phone number or id; an empty one matches everyone.
+    /// `query` matches a member's name or pushname in any case, or, when it
+    /// looks like a number, the digits of their phone number or id; an empty
+    /// one matches everyone.
     ///
     /// # Errors
     ///
@@ -494,7 +503,7 @@ pub(crate) fn pairs(members: &[GroupParticipant]) -> Vec<(ChatId, ChatId)> {
 /// What a refresh whose store read or write failed says: the store's own
 /// error goes to the log (review L10).
 fn stored_failed(error: &StoreError) -> GroupsUnavailable {
-    tracing::debug!(%error, "a group's refresh wasn't stored");
+    tracing::debug!(%error, "a group's refresh failed in the store");
     GroupsUnavailable::Server { status: None }
 }
 

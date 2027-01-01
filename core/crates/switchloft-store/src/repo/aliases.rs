@@ -14,6 +14,9 @@ use crate::{ReadConn, StoreError, WriteConn};
 const CANONICAL: &str = "SELECT chat_id FROM chat_aliases \
      WHERE server_id = ?1 AND session = ?2 AND alias_id = ?3";
 
+const ALIASES_OF: &str = "SELECT alias_id FROM chat_aliases \
+     WHERE server_id = ?1 AND session = ?2 AND chat_id = ?3";
+
 const UPSERT: &str = "INSERT INTO chat_aliases (server_id, session, alias_id, chat_id) \
      VALUES (?1, ?2, ?3, ?4) \
      ON CONFLICT (server_id, session, alias_id) DO UPDATE SET chat_id = excluded.chat_id";
@@ -49,6 +52,32 @@ pub fn canonical(
         Some(text) => ChatId::parse(&text).map_err(|_| corrupt("chat_aliases", "chat_id")),
         None => Ok(id.canonical()),
     }
+}
+
+/// The other ids of the person whose canonical id is `chat_id`: each
+/// `@lid` the table maps to it, as stored. Empty for an id nothing maps to.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn aliases_of(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    chat_id: &ChatId,
+) -> Result<Vec<String>, StoreError> {
+    let aliases = conn
+        .inner
+        .prepare_cached(ALIASES_OF)?
+        .query_map(
+            rusqlite::params![
+                session.server.to_string(),
+                session.name,
+                chat_id.to_string()
+            ],
+            |row| row.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    Ok(aliases)
 }
 
 /// Stores that `alias` is the person whose chat is `chat_id`, replacing what

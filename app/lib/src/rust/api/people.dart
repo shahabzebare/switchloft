@@ -10,8 +10,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 /// A group's details, at once, from this computer (R2). When they were
 /// never fetched, or more than an hour ago, the server is asked in the
-/// background; when that ends, the group's chat comes as `ChatChanged`:
-/// read them again then. The same comes when an event changes the group.
+/// background; when that ends, well or not, the group's chat comes as
+/// `ChatChanged`: read them again then. After a refresh that failed, the
+/// server isn't asked again for a minute, or for an hour when it doesn't
+/// support it. The same `ChatChanged` comes when an event changes the
+/// group.
 ///
 /// # Errors
 /// `InvalidInput` for a chat that isn't a group, and `Store` when the
