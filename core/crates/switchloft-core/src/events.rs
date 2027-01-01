@@ -165,8 +165,10 @@ pub enum UiEvent {
         /// that shows the old one switches to it.
         merged_into: Option<ChatRef>,
     },
-    /// This message is gone: the user cancelled its send before it went out
-    /// (spec M4-01, R10). A view drops its row.
+    /// This message is gone (spec M4-01): the user cancelled its send
+    /// before it went out (R10), or it was a send's row whose message WAHA's
+    /// answer named as one stored already, which stays (R4). A view drops
+    /// its row.
     MessageRemoved {
         /// The chat it was in.
         chat: ChatRef,

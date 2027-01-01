@@ -18,10 +18,10 @@
 use switchloft_store::repo::messages::{self, Message, StoredMessage};
 use switchloft_store::repo::outbox::{self, OutboxEntry, OutboxState};
 use switchloft_store::{StoreError, WriteConn};
-use waha_types::{MessageId, TempId};
+use waha_types::{Ack, MessageId, TempId};
 
-use super::Payload;
 use super::worker::message_of;
+use super::{Payload, state};
 
 /// The outbox's message that `new` is, with `new`'s id now, or `None` when
 /// it is no send of this app's. Only the account's own messages can be: one
@@ -57,14 +57,15 @@ pub(crate) fn adopt(
         .as_deref()
         .and_then(|temp| temp.parse::<TempId>().ok());
     if let Some(temp) = temp {
-        confirm(conn, temp, &new.id)?;
+        confirm(conn, temp, &row, &new.id)?;
     }
     Ok(Some(messages::get_by_pk(conn, row.pk)?))
 }
 
 /// `new` came for `stored`, a message the store has under `new`'s id: when
 /// that is a send's message, as after WAHA pre-generated its id, the send
-/// went out (R4). A copy from the phone says nothing of a send.
+/// went out (R4). Returns the message as it is then, when that changed it.
+/// A copy from the phone says nothing of a send.
 ///
 /// # Errors
 ///
@@ -73,9 +74,9 @@ pub(crate) fn echoed(
     conn: &WriteConn<'_>,
     stored: &StoredMessage,
     new: &Message,
-) -> Result<(), StoreError> {
+) -> Result<Option<StoredMessage>, StoreError> {
     if !new.id.from_me() || new.source.as_deref() == Some("app") {
-        return Ok(());
+        return Ok(None);
     }
     let temp = stored
         .message
@@ -83,15 +84,16 @@ pub(crate) fn echoed(
         .as_deref()
         .and_then(|temp| temp.parse::<TempId>().ok());
     let Some(temp) = temp else {
-        return Ok(());
+        return Ok(None);
     };
     match outbox::get(conn, &temp)? {
         Some(send)
             if send.entry.state != OutboxState::Sent || send.entry.server_msg_id.is_none() =>
         {
-            confirm(conn, temp, &new.id)
+            confirm(conn, temp, stored, &new.id)?;
+            Ok(Some(messages::get_by_pk(conn, stored.pk)?))
         }
-        _ => Ok(()),
+        _ => Ok(None),
     }
 }
 
@@ -111,13 +113,26 @@ fn by_id(conn: &WriteConn<'_>, new: &Message) -> Result<Option<StoredMessage>, S
 }
 
 /// The message of the oldest send of `new`'s chat that went out, that WAHA
-/// hasn't named, and that has `new`'s kind and text.
+/// hasn't named, and that has `new`'s kind and text. A send on its way
+/// comes first, then one that waits for its next try, then one that went
+/// without a name, and a failed one last: that is the likeliest order of
+/// what an echo is. A send WAHA refused for good never went out, and is
+/// never taken (review M6).
 fn by_text(conn: &WriteConn<'_>, new: &Message) -> Result<Option<StoredMessage>, StoreError> {
-    for stored in outbox::unconfirmed_in_chat(conn, &new.session, &new.chat_id)? {
-        let entry = stored.entry;
-        if entry.kind != new.kind || !went_out(&entry) {
-            continue;
-        }
+    let mut sends: Vec<OutboxEntry> =
+        outbox::unconfirmed_in_chat(conn, &new.session, &new.chat_id)?
+            .into_iter()
+            .map(|stored| stored.entry)
+            .filter(|entry| entry.kind == new.kind && went_out(entry))
+            .collect();
+    // Stable: each state's sends stay oldest first.
+    sends.sort_by_key(|entry| match entry.state {
+        OutboxState::Sending => 0,
+        OutboxState::Queued => 1,
+        OutboxState::Sent => 2,
+        OutboxState::Failed => 3,
+    });
+    for entry in sends {
         let Some(payload) = Payload::parse(&entry.payload_json) else {
             continue;
         };
@@ -134,18 +149,27 @@ fn by_text(conn: &WriteConn<'_>, new: &Message) -> Result<Option<StoredMessage>,
     Ok(None)
 }
 
-/// Whether a send was handed to WAHA at least once: only such a send can
-/// have an echo. A queued one that never went is never taken for another
-/// message with the same text.
+/// Whether a send was handed to WAHA at least once, and may have gone out:
+/// only such a send can have an echo. A queued one that never went is never
+/// taken for another message with the same text, nor is one that WAHA
+/// refused for good.
 fn went_out(entry: &OutboxEntry) -> bool {
     match entry.state {
-        OutboxState::Sending | OutboxState::Sent | OutboxState::Failed => true,
+        OutboxState::Sending | OutboxState::Sent => true,
+        OutboxState::Failed => !state::refused(entry.last_error.as_deref()),
         OutboxState::Queued => entry.last_error.is_some(),
     }
 }
 
-/// The send went out: WAHA named its message `id`.
-fn confirm(conn: &WriteConn<'_>, temp: TempId, id: &MessageId) -> Result<(), StoreError> {
+/// The send went out: WAHA named its message `id`, and its message, `row`,
+/// is on the server. An ERROR from a failed try goes: the echo came after it
+/// (review M4).
+fn confirm(
+    conn: &WriteConn<'_>,
+    temp: TempId,
+    row: &StoredMessage,
+    id: &MessageId,
+) -> Result<(), StoreError> {
     let Some(stored) = outbox::get(conn, &temp)? else {
         return Ok(());
     };
@@ -155,5 +179,7 @@ fn confirm(conn: &WriteConn<'_>, temp: TempId, id: &MessageId) -> Result<(), Sto
         last_error: None,
         ..stored.entry
     };
-    outbox::update(conn, &entry)
+    outbox::update(conn, &entry)?;
+    messages::set_ack(conn, row.pk, Ack::Server)?;
+    Ok(())
 }

@@ -210,8 +210,9 @@ impl Outbox {
     ///
     /// # Errors
     ///
-    /// [`OutboxError`]: the session isn't stored, a mention isn't one, or the
-    /// database failed. Nothing is stored then.
+    /// [`OutboxError`]: the session isn't stored, a mention isn't one, the
+    /// chat's id can't name a message, or the database failed. Nothing is
+    /// stored then.
     pub async fn send(&self, chat: ChatRef, draft: OutgoingDraft) -> Result<TempId, OutboxError> {
         let OutgoingDraft::Text {
             body,
@@ -229,6 +230,7 @@ impl Outbox {
         let text = Text {
             body,
             reply_to: reply_to.map(|id| id.canonical_string()),
+            reply_pk: None,
             mentions,
             link_preview,
         };
@@ -349,9 +351,9 @@ impl Outbox {
         }
     }
 
-    /// Returns once the session's worker has nothing to do: every wake-up
-    /// asked for before this call was dealt with, and no send waits for its
-    /// next try.
+    /// Returns once the session's worker has nothing to do now: every
+    /// wake-up asked for before this call was dealt with, and the worker
+    /// waits for the next one, or for a send's next try.
     #[cfg(test)]
     pub(crate) async fn settled(&self, session: &SessionKey) {
         let waiting = {
@@ -394,6 +396,7 @@ impl Shared {
             let wake = Arc::new(Notify::new());
             let wanted = Arc::new(AtomicU64::new(0));
             let (settled_tx, settled) = watch::channel(0);
+            let span = tracing::info_span!("outbox", server = %session.server);
             let task = tokio::spawn(
                 worker::run(
                     Arc::downgrade(this),
@@ -402,7 +405,7 @@ impl Shared {
                     Arc::clone(&wanted),
                     settled_tx,
                 )
-                .in_current_span(),
+                .instrument(span),
             );
             Handle {
                 wake,
@@ -425,6 +428,10 @@ pub(crate) struct Text {
     pub(crate) body: String,
     /// The answered message's full id.
     pub(crate) reply_to: Option<String>,
+    /// The answered message's row id, when it is a send of the outbox too:
+    /// its id is the app's own until WAHA names it, so the request reads it
+    /// when it goes.
+    pub(crate) reply_pk: Option<MessagePk>,
     pub(crate) mentions: Vec<String>,
     pub(crate) link_preview: bool,
 }
@@ -444,6 +451,7 @@ impl Payload {
         let Text {
             body,
             reply_to,
+            reply_pk,
             mentions,
             link_preview,
         } = &self.text;
@@ -451,6 +459,7 @@ impl Payload {
             "message_pk": self.message_pk.get(),
             "body": body,
             "reply_to": reply_to,
+            "reply_pk": reply_pk.map(MessagePk::get),
             "mentions": mentions,
             "link_preview": link_preview,
             "id": self.id,
@@ -473,6 +482,10 @@ impl Payload {
             text: Text {
                 body: text("body")?,
                 reply_to: text("reply_to"),
+                reply_pk: value
+                    .get("reply_pk")
+                    .and_then(Value::as_i64)
+                    .map(MessagePk::new),
                 mentions,
                 link_preview: value.get("link_preview")?.as_bool()?,
             },
@@ -500,10 +513,18 @@ fn mention_text(mention: &Mention) -> String {
     }
 }
 
+/// How the bare id of a send's message starts until WAHA names it.
+const TEMP_PREFIX: &str = "sl-out-";
+
 /// The id of a send's message until WAHA names it: the app's own, which no
 /// WhatsApp id looks like (like ingest's `sl-` system rows).
 fn temp_message_id(chat: &ChatId, temp: TempId) -> Option<MessageId> {
-    MessageId::parse(&format!("true_{chat}_sl-out-{temp}")).ok()
+    MessageId::parse(&format!("true_{chat}_{TEMP_PREFIX}{temp}")).ok()
+}
+
+/// Whether the id is the app's own, which WAHA doesn't know.
+pub(crate) fn is_temp_id(id: &MessageId) -> bool {
+    id.bare().starts_with(TEMP_PREFIX)
 }
 
 /// The write of [`Outbox::send`]: the send and its message, and the event.
@@ -522,10 +543,18 @@ fn queue(
     let Some(id) = temp_message_id(&chat_id, temp) else {
         return Ok((Err(OutboxError::UnusableChat), Vec::new()));
     };
+    let mut text = text;
     let quoted = match &text.reply_to {
         Some(reply_to) => match MessageId::parse(reply_to) {
             Ok(quoted) => {
-                let body = messages::get(conn, session, &quoted)?.and_then(|row| row.message.body);
+                let row = messages::get(conn, session, &quoted)?;
+                // A send of the outbox: the request reads its id when it
+                // goes (review M1).
+                text.reply_pk = row
+                    .as_ref()
+                    .filter(|row| row.message.temp_id.is_some())
+                    .map(|row| row.pk);
+                let body = row.and_then(|row| row.message.body);
                 Some((quoted.bare().to_owned(), body))
             }
             Err(_) => None,

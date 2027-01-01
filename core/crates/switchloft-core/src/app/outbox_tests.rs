@@ -277,6 +277,8 @@ async fn outbox_text_pregenerated_id() {
 
     let stored = h.by_bare(&minted).await;
     assert_eq!(stored.len(), 1, "one message: {stored:?}");
+    let placeholder = format!("sl-out-{temp}");
+    assert!(h.by_bare(&placeholder).await.is_empty(), "no second row");
     let message = &stored[0];
     assert_eq!(message.pk, echoed.pk, "the send's row");
     assert!(
@@ -341,6 +343,70 @@ async fn sends_wait_for_a_stopped_session_then_go_in_order() {
         .map(|body| body["text"].clone())
         .collect();
     assert_eq!(texts, [json!("a1"), json!("b1"), json!("a2")]);
+    for temp in temps {
+        assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+    }
+}
+
+/// AC4 (R5, R9), review M5: while the server's socket is down, three sends
+/// stay QUEUED and nothing goes to WAHA. Once it is back, the resync after
+/// the reconnect wakes the outbox, and they go in order per chat.
+#[tokio::test]
+async fn sends_wait_while_the_socket_is_down_then_go_in_order() {
+    let mut h = Live::start().await;
+    // The first reconnect is refused, so the socket stays down a while.
+    h.mock
+        .fault("/ws", Fault::status(503))
+        .expect("a valid fault");
+    h.mock.drop_sockets();
+    let server = h.session.server;
+    h.wait_for("the socket drops", |event| match event {
+        UiEvent::ServerChanged { server: view }
+            if view.server.id == server
+                && matches!(view.state, Some(ServerState::Reconnecting { .. })) =>
+        {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    let temps = [
+        h.send_to(ENGLISH_CHAT, "a1").await,
+        h.send_to(ARABIC_CHAT, "b1").await,
+        h.send_to(ENGLISH_CHAT, "a2").await,
+    ];
+    h.settled().await;
+    assert!(h.sends().is_empty(), "{:?}", h.sends());
+    for temp in temps {
+        assert_eq!(h.entry(temp).await.state, OutboxState::Queued);
+    }
+
+    let texts: Vec<String> = temps.iter().map(TempId::to_string).collect();
+    let mut sent = std::collections::HashSet::new();
+    while sent.len() < temps.len() {
+        let went = h
+            .wait_for("the three sends", |event| match event {
+                UiEvent::MessagePatch { message, .. }
+                    if message.message.ack == Some(Ack::Server)
+                        && message
+                            .message
+                            .temp_id
+                            .as_ref()
+                            .is_some_and(|temp| texts.contains(temp)) =>
+                {
+                    message.message.temp_id.clone()
+                }
+                _ => None,
+            })
+            .await;
+        sent.insert(went);
+    }
+    let bodies: Vec<Value> = h
+        .sends()
+        .into_iter()
+        .map(|body| body["text"].clone())
+        .collect();
+    assert_eq!(bodies, [json!("a1"), json!("b1"), json!("a2")]);
     for temp in temps {
         assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
     }

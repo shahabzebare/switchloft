@@ -166,6 +166,26 @@ pub(crate) fn last_error(error: &RemoteError) -> String {
     text
 }
 
+/// Whether a send's `last_error` says that WAHA refused it for good, so it
+/// never went out: a 4xx, a 501 or a restriction. After a server error, a
+/// network error or an interrupted run it may have.
+pub(crate) fn refused(last_error: Option<&str>) -> bool {
+    const REFUSALS: [&str; 8] = [
+        "unauthorized",
+        "forbidden",
+        "not_found",
+        "unsupported",
+        "reachout_timelock",
+        "message_capped",
+        "rejected",
+        "invalid_request",
+    ];
+    let kind = last_error
+        .and_then(|text| text.strip_prefix("kind="))
+        .and_then(|rest| rest.split([' ', ':']).next());
+    kind.is_some_and(|kind| REFUSALS.contains(&kind))
+}
+
 /// What `last_error` says of a send that was on its way when the app
 /// stopped, and may have gone out (R11).
 pub(crate) const MAY_HAVE_BEEN_SENT: &str = "kind=interrupted: may have been sent";
@@ -333,6 +353,30 @@ mod tests {
             jitters.windows(2).any(|pair| pair[0] != pair[1]),
             "the jitter varies"
         );
+    }
+
+    /// Review M6: only a refusal for good says that a send never went out.
+    #[test]
+    fn a_refusal_for_good_is_told_from_a_failure_that_may_have_gone() {
+        for text in [
+            "kind=rejected status=400",
+            "kind=reachout_timelock status=500",
+            "kind=message_capped status=475",
+            "kind=unsupported status=501",
+            "kind=not_found status=404",
+        ] {
+            assert!(refused(Some(text)), "{text}");
+        }
+        for text in [
+            "kind=server status=500",
+            "kind=rate_limited status=429",
+            "kind=network network=Timeout",
+            "kind=decode status=201",
+            MAY_HAVE_BEEN_SENT,
+        ] {
+            assert!(!refused(Some(text)), "{text}");
+        }
+        assert!(!refused(None));
     }
 
     /// R12: the kind, the status and the trace id; never the server's

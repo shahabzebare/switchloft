@@ -1275,11 +1275,17 @@ fn store_message(
     touched: &mut Touched,
 ) -> Result<Option<Ingested>, StoreError> {
     let Arrival { origin, place } = at;
+    // Whether the outbox changed the stored row for this message: the UI
+    // hears it then, also when the message itself changes nothing more.
+    let mut confirmed = false;
     let stored = match messages::get(conn, &new.session, &new.id)? {
-        Some(stored) => {
-            outbox::echoed(conn, &stored, &new)?;
-            Some(stored)
-        }
+        Some(stored) => match outbox::echoed(conn, &stored, &new)? {
+            Some(echoed) => {
+                confirmed = true;
+                Some(echoed)
+            }
+            None => Some(stored),
+        },
         // The account's own message, sent from the app: the outbox's row of
         // it takes its id, so it is never stored twice (spec M4-01, R4).
         None => {
@@ -1287,6 +1293,7 @@ fn store_message(
             if let Some(adopted) = &adopted {
                 // It stays in the chat the user sent it in.
                 new.chat_id = adopted.message.chat_id.clone();
+                confirmed = true;
             }
             adopted
         }
@@ -1309,7 +1316,7 @@ fn store_message(
             // its engine data can differ. The payload stored first stays.
             let payload = std::mem::replace(&mut merged.raw_json, stored.message.raw_json.clone());
             if merged == stored.message {
-                (stored, false, false)
+                (stored, false, confirmed)
             } else {
                 merged.raw_json = payload;
                 let pk = messages::upsert(conn, &merged)?;

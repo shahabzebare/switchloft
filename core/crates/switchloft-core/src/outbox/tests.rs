@@ -342,6 +342,16 @@ impl Harness {
 
     /// A harness whose session is `WORKING` with this `data`.
     async fn with_data(status_data_json: Option<String>) -> Self {
+        Self::with(Engine::Gows, None, status_data_json).await
+    }
+
+    /// A harness whose server runs `engine` and whose session has this
+    /// config and status data.
+    async fn with(
+        engine: Engine,
+        config_json: Option<String>,
+        status_data_json: Option<String>,
+    ) -> Self {
         let dir = TempDir::new();
         let store = Store::open(&dir.0).await.expect("opens");
         let server = ServerId::new();
@@ -349,10 +359,19 @@ impl Harness {
             server,
             name: "default".to_owned(),
         };
-        let row = session_row(session.clone(), status_data_json);
+        let row = Session {
+            config_json,
+            ..session_row(session.clone(), status_data_json)
+        };
         store
             .write(move |conn| {
-                servers::insert(conn, &server_row(server))?;
+                servers::insert(
+                    conn,
+                    &Server {
+                        engine,
+                        ..server_row(server)
+                    },
+                )?;
                 sessions_repo::upsert(conn, &row)
             })
             .await
@@ -1053,18 +1072,40 @@ async fn a_refusal_fails_at_once_and_404_or_501_downgrades_the_capability() {
     );
     assert_eq!(h.can_pregenerate().await, Capability::Yes);
 
-    for refusal in [not_found as fn() -> Answer, unsupported] {
+    // A 404 names no missing route here: every WAHA has `sendText`. It
+    // fails the send, and the capability stays (review M3).
+    for (refusal, learned) in [
+        (not_found as fn() -> Answer, Capability::Yes),
+        (unsupported, Capability::No(Reason::LearnedUnsupported)),
+    ] {
         let h = Harness::new().await;
         h.fake.answer_sends([refusal()]);
         let temp = h.send("Hi").await;
         h.settled().await;
         assert_eq!(h.fake.sent().len(), 1);
         assert_eq!(h.entry(temp).await.state, OutboxState::Failed);
-        assert_eq!(
-            h.can_pregenerate().await,
-            Capability::No(Reason::LearnedUnsupported)
-        );
+        assert_eq!(h.can_pregenerate().await, learned);
     }
+}
+
+/// Review M2: a send refused with 501 for its pre-generated id goes without
+/// one when it is retried, and out.
+#[tokio::test]
+async fn a_retry_after_a_refused_id_goes_without_it() {
+    let h = Harness::new().await;
+    h.fake.answer_sends([unsupported()]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Failed);
+    within("the retry", h.outbox.retry(temp))
+        .await
+        .expect("retries");
+    h.settled().await;
+    let sent = h.fake.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].id.as_deref(), Some("3EB0PRE1"));
+    assert_eq!(sent[1].id, None, "the refused id stays behind");
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
 }
 
 // ---- R9: waiting -------------------------------------------------------------------
@@ -1347,4 +1388,249 @@ async fn last_error_has_no_key_and_no_body() {
     for secret in ["SECRET-KEY", "x-api-key", "Sara", "rejected:"] {
         assert!(!error.contains(secret), "{error}");
     }
+}
+
+// ---- The review's findings ----------------------------------------------------
+
+/// Review H1 (R11): where the server can't look a message up by its bare id
+/// (WEBJS, WPP), or can't read messages at all (NOWEB without its store), a
+/// send the last run left on its way fails as "may have been sent": it is
+/// neither looked up nor sent again.
+#[tokio::test]
+async fn a_restart_fails_a_send_the_server_cannot_look_up() {
+    let no_store = json!({ "noweb": { "store": { "enabled": false } } }).to_string();
+    for (engine, config) in [
+        (Engine::Webjs, None),
+        (Engine::Wpp, None),
+        (Engine::Noweb, Some(no_store)),
+    ] {
+        let h = Harness::with(engine, config, None).await;
+        h.fake.connected.store(false, Ordering::SeqCst);
+        let temp = h.send("Hi").await;
+        h.settled().await;
+        interrupt(&h, temp, Some("3EB0SENDING")).await;
+        let h = h.restart();
+        within("the recovery", h.outbox.recover())
+            .await
+            .expect("recovers");
+        h.settled().await;
+        let entry = h.entry(temp).await;
+        assert_eq!(entry.state, OutboxState::Failed, "{engine:?}");
+        assert_eq!(entry.last_error.as_deref(), Some(state::MAY_HAVE_BEEN_SENT));
+        assert!(lock(&h.fake.looked_up).is_empty(), "{engine:?}: no lookup");
+        assert!(h.fake.sent().is_empty(), "{engine:?}: not sent again");
+    }
+}
+
+/// Review M1: a reply to a send that WAHA hasn't named yet goes with the id
+/// WAHA gave that send; a reply to one that failed goes without a quote.
+/// The app's own ids never reach WAHA.
+#[tokio::test]
+async fn a_reply_to_a_pending_send_quotes_it_by_the_id_waha_gave_it() {
+    let h = Harness::new().await;
+    h.fake.connected.store(false, Ordering::SeqCst);
+    let first = h.send("first").await;
+    let quoted = h.message(first).await.message.id;
+    let reply = OutgoingDraft::Text {
+        body: "reply".to_owned(),
+        reply_to: Some(quoted),
+        mentions: Vec::new(),
+        link_preview: true,
+    };
+    let send = h.outbox.send(h.chat(CHAT), reply.clone());
+    within("the reply", send).await.expect("queues");
+    h.fake.connected.store(true, Ordering::SeqCst);
+    h.set_status(SessionStatus::Working).await;
+    h.settled().await;
+    let sent = h.fake.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1].reply_to.as_ref().map(MessageId::canonical_string),
+        Some(format!("true_{CHAT}_3EB0PRE1"))
+    );
+
+    // A quoted send that failed has no id WAHA knows.
+    let h = Harness::new().await;
+    h.fake.answer_sends([fails(|| ApiError::Rejected {
+        status: 400,
+        message: None,
+        trace_id: None,
+    })]);
+    h.outbox.set_backoff(Duration::ZERO);
+    let failed = h.send("failed").await;
+    h.settled().await;
+    assert_eq!(h.entry(failed).await.state, OutboxState::Failed);
+    let quoted = h.message(failed).await.message.id;
+    let reply = OutgoingDraft::Text {
+        body: "reply".to_owned(),
+        reply_to: Some(quoted),
+        mentions: Vec::new(),
+        link_preview: true,
+    };
+    within("the reply", h.outbox.send(h.chat(CHAT), reply))
+        .await
+        .expect("queues");
+    h.settled().await;
+    let sent = h.fake.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1].reply_to, None,
+        "the failed send has an id, but WhatsApp has no such message"
+    );
+    for request in &sent {
+        let quoted = request.reply_to.as_ref().map(MessageId::bare);
+        assert!(
+            !quoted.is_some_and(|bare| bare.starts_with("sl-out-")),
+            "{quoted:?}"
+        );
+    }
+}
+
+/// Review M1: a quoted send that never got an id from WAHA is left out of
+/// the request.
+#[tokio::test]
+async fn a_reply_to_a_send_without_a_waha_id_goes_without_a_quote() {
+    let h = Harness::new().await;
+    let facts = h.facts().await;
+    h.caps
+        .learn(
+            &SettingsLearnedStore::new(h.store.clone()),
+            &facts,
+            Action::PregeneratedMessageId,
+            Learned::Unsupported,
+        )
+        .await
+        .expect("learns");
+    h.fake.answer_sends([fails(|| ApiError::Rejected {
+        status: 400,
+        message: None,
+        trace_id: None,
+    })]);
+    let failed = h.send("failed").await;
+    h.settled().await;
+    let quoted = h.message(failed).await.message.id;
+    assert!(quoted.bare().starts_with("sl-out-"));
+    let reply = OutgoingDraft::Text {
+        body: "reply".to_owned(),
+        reply_to: Some(quoted),
+        mentions: Vec::new(),
+        link_preview: true,
+    };
+    within("the reply", h.outbox.send(h.chat(CHAT), reply))
+        .await
+        .expect("queues");
+    h.settled().await;
+    let sent = h.fake.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].reply_to, None);
+}
+
+/// Review M4: an echo of a send that failed, but went out after all, makes
+/// it SENT and its message no longer ERROR, whether the echo comes under its
+/// pre-generated id or is matched by its text, and whatever ack it has.
+#[tokio::test]
+async fn an_echo_of_a_failed_send_clears_its_error() {
+    let refused = || {
+        fails(|| ApiError::Server {
+            status: 500,
+            message: None,
+            trace_id: None,
+        })
+    };
+    // Under its pre-generated id.
+    let mut h = Harness::new().await;
+    h.fake
+        .answer_sends([refused(), refused(), refused(), refused()]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Failed);
+    let pk = h.message(temp).await.pk;
+    h.events();
+    h.echo(CHAT, "3EB0PRE1", "Hi", "api", 0).await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+    let message = h.message(temp).await;
+    assert_eq!(message.pk, pk);
+    assert_eq!(message.message.ack, Some(Ack::Server));
+    let events = h.events();
+    let told = events.iter().any(|event| match event {
+        UiEvent::MessagesUpsert { messages } => messages
+            .iter()
+            .any(|row| row.pk == pk && row.message.ack == Some(Ack::Server)),
+        _ => false,
+    });
+    assert!(told, "the UI hears it: {events:?}");
+
+    // Matched by its text.
+    let h = Harness::new().await;
+    let facts = h.facts().await;
+    h.caps
+        .learn(
+            &SettingsLearnedStore::new(h.store.clone()),
+            &facts,
+            Action::PregeneratedMessageId,
+            Learned::Unsupported,
+        )
+        .await
+        .expect("learns");
+    h.fake
+        .answer_sends([refused(), refused(), refused(), refused()]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    let pk = h.message(temp).await.pk;
+    h.echo(CHAT, "3EB0ECHO", "Hi", "api", 0).await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+    let message = h.message(temp).await;
+    assert_eq!(message.pk, pk);
+    assert_eq!(message.message.ack, Some(Ack::Server));
+    assert_eq!(h.thread(CHAT).await.len(), 1);
+}
+
+/// Review M6: the echo of a send on its way is taken for it, not for an
+/// older send of the same text that WAHA refused for good.
+#[tokio::test]
+async fn an_echo_is_not_taken_for_a_send_waha_refused() {
+    let h = Harness::new().await;
+    let facts = h.facts().await;
+    h.caps
+        .learn(
+            &SettingsLearnedStore::new(h.store.clone()),
+            &facts,
+            Action::PregeneratedMessageId,
+            Learned::Unsupported,
+        )
+        .await
+        .expect("learns");
+    h.fake.answer_sends([
+        fails(|| ApiError::Rejected {
+            status: 400,
+            message: None,
+            trace_id: None,
+        }),
+        Answer::Id("3EB0ECHO"),
+    ]);
+    let refused = h.send("ok").await;
+    h.settled().await;
+    assert_eq!(h.entry(refused).await.state, OutboxState::Failed);
+    let (held, release) = h.fake.hold_next_send();
+    let sending = h.send("ok").await;
+    within("the send", held).await.expect("held");
+    let (refused_pk, sending_pk) = (h.message(refused).await.pk, h.message(sending).await.pk);
+
+    h.echo(CHAT, "3EB0ECHO", "ok", "api", 1).await;
+    assert_eq!(h.message(sending).await.message.id.bare(), "3EB0ECHO");
+    assert!(
+        h.message(refused)
+            .await
+            .message
+            .id
+            .bare()
+            .starts_with("sl-out-")
+    );
+    drop(release);
+    h.settled().await;
+    assert_eq!(h.message(sending).await.pk, sending_pk, "the same row");
+    assert_eq!(h.message(refused).await.pk, refused_pk);
+    assert_eq!(h.entry(sending).await.state, OutboxState::Sent);
+    assert_eq!(h.entry(refused).await.state, OutboxState::Failed);
+    assert_eq!(h.thread(CHAT).await.len(), 2);
 }

@@ -748,8 +748,9 @@ impl App {
     ///
     /// # Errors
     ///
-    /// [`OutboxError`]: the session isn't stored, a mention isn't one, or the
-    /// database failed. Nothing is stored then.
+    /// [`OutboxError`]: the session isn't stored, a mention isn't one, the
+    /// chat's id can't name a message, or the database failed. Nothing is
+    /// stored then.
     pub async fn send(&self, chat: ChatRef, draft: OutgoingDraft) -> Result<TempId, OutboxError> {
         self.outbox.send(chat, draft).await
     }

@@ -22,10 +22,10 @@ use switchloft_store::{StoreError, WriteConn};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 use waha_api::SendTextRequest;
-use waha_types::{Ack, ChatId, MessageId, SessionKey, SessionStatus, TempId, WaMessage};
+use waha_types::{Ack, ChatId, Engine, MessageId, SessionKey, SessionStatus, TempId, WaMessage};
 
 use super::state::{self, Failure, MAY_HAVE_BEEN_SENT, Next};
-use super::{Payload, Restriction, Shared, forget_last, parse_mention};
+use super::{Payload, Restriction, Shared, forget_last, is_temp_id, parse_mention};
 use crate::caps::{Action, Capability, Learned, ServerFacts, SessionFacts, SettingsLearnedStore};
 use crate::events::{ChatRef, UiEvent};
 use crate::sync::RemoteError;
@@ -141,7 +141,8 @@ impl Shared {
             .iter()
             .find(|entry| is_due(waits, &entry.temp_id, now, &mut next_try));
         if let Some(entry) = checked {
-            self.check(session, entry.clone(), waits).await?;
+            let lookup = can_look_up(&self.caps, &server, &session_facts);
+            self.check(session, entry.clone(), lookup, waits).await?;
             return Ok(Step::Again);
         }
         // A send still on its way, waiting to be checked, holds up its chat.
@@ -276,10 +277,13 @@ impl Shared {
     ) -> Result<(), StoreError> {
         let failure = Failure::of(error);
         let text = state::last_error(error);
+        // The kind and status only: never the server's words or the text.
+        tracing::debug!(error = %text, "a send failed");
         let network_tries = waits.get(&temp).map_or(0, |wait| wait.network_tries);
+        let drop_id = with_id && refuses_ids(error);
         let next = self
             .changes
-            .write(move |conn| fail(conn, temp, failure, text, network_tries))
+            .write(move |conn| fail(conn, temp, failure, text, network_tries, drop_id))
             .await?;
         match next {
             Some(Next::Retry { tries }) => {
@@ -301,7 +305,10 @@ impl Shared {
                 waits.remove(&temp);
             }
         }
-        if failure == Failure::Unsupported && with_id {
+        // A 501 to a send with an id: the server has no pre-generated ids
+        // (R8). A 404 names no missing route here, as every WAHA has
+        // `sendText`: it is about the session, the chat or the quote.
+        if with_id && refuses_ids(error) {
             self.learn_no_ids(session, server).await;
         }
         Ok(())
@@ -310,16 +317,21 @@ impl Shared {
     /// R11: asks whether a send the last run left on its way went out, by
     /// its pre-generated id. Found, it is `SENT`; not there (404), it goes
     /// back in the queue and out again with the same id. A server that
-    /// can't be asked now is asked again after a pause. Without an id, or
-    /// when the server can't look it up, it fails: it may have gone out.
+    /// can't be asked now is asked again after a pause. Without an id, on a
+    /// server that can't look it up (`lookup` is false), or when the lookup
+    /// fails otherwise, it fails: it may have gone out. A 404 from a server
+    /// that can't look it up would send it twice.
     async fn check(
         &self,
         session: &SessionKey,
         entry: OutboxEntry,
+        lookup: bool,
         waits: &mut HashMap<TempId, Wait>,
     ) -> Result<(), StoreError> {
         let temp = entry.temp_id;
-        let id = Payload::parse(&entry.payload_json).and_then(|payload| payload.id);
+        let id = Payload::parse(&entry.payload_json)
+            .and_then(|payload| payload.id)
+            .filter(|_| lookup);
         let Some(id) = id else {
             self.changes
                 .write(move |conn| interrupted(conn, temp))
@@ -392,6 +404,15 @@ impl Shared {
     }
 }
 
+/// Whether the server can look a message of a chat up by its bare id (R11):
+/// only GOWS and NOWEB take a bare id there (research sending §2.3), and
+/// only a session whose messages can be read (NOWEB needs its store:
+/// [`Action::ChatsApi`]).
+fn can_look_up(caps: &crate::caps::Caps, server: &ServerFacts, session: &SessionFacts) -> bool {
+    matches!(server.engine, Engine::Gows | Engine::Noweb)
+        && caps.can(server, Some(session), Action::ChatsApi) == Capability::Yes
+}
+
 /// Whether a send's next try is due at `now`. One that waits makes
 /// `next_try` no later than its own.
 fn is_due(
@@ -409,6 +430,15 @@ fn is_due(
     }
 }
 
+/// Whether an answer to a send with a pre-generated id says that the server
+/// has none: a 501.
+fn refuses_ids(error: &RemoteError) -> bool {
+    matches!(
+        error,
+        RemoteError::Api(waha_api::ApiError::Unsupported { .. })
+    )
+}
+
 /// The request of a send (R2).
 fn request(chat: ChatId, payload: Payload) -> SendTextRequest {
     let Payload { text, id, .. } = payload;
@@ -417,7 +447,8 @@ fn request(chat: ChatId, payload: Payload) -> SendTextRequest {
         text: text.body,
         reply_to: text
             .reply_to
-            .and_then(|reply_to| MessageId::parse(&reply_to).ok()),
+            .and_then(|reply_to| MessageId::parse(&reply_to).ok())
+            .filter(|quoted| !is_temp_id(quoted)),
         mentions: text
             .mentions
             .iter()
@@ -449,6 +480,25 @@ pub(super) fn patch(conn: &WriteConn<'_>, pk: MessagePk) -> Result<UiEvent, Stor
     })
 }
 
+/// Whether WhatsApp has the message, as far as the outbox knows: one that
+/// isn't a send of the outbox, or whose send went out (`SENT`; a send that
+/// went is forgotten at the next start). One with the app's own id has none
+/// WAHA knows.
+fn went_out(conn: &WriteConn<'_>, row: &StoredMessage) -> Result<bool, StoreError> {
+    if is_temp_id(&row.message.id) {
+        return Ok(false);
+    }
+    let send = row
+        .message
+        .temp_id
+        .as_deref()
+        .and_then(|temp| temp.parse::<TempId>().ok());
+    let Some(temp) = send else {
+        return Ok(true);
+    };
+    Ok(outbox::get(conn, &temp)?.is_none_or(|send| send.entry.state == OutboxState::Sent))
+}
+
 /// A send taken for its try: the chat it goes to, and what it holds.
 type Claimed = (ChatId, Payload);
 
@@ -471,6 +521,15 @@ fn claim(
         return Ok((None, Vec::new()));
     }
     let mut events = Vec::new();
+    // A quoted send of the outbox goes by the id WAHA gave it, once it went
+    // out; else the quote stays behind (review M1).
+    if let Some(pk) = payload.text.reply_pk {
+        payload.text.reply_to = match message_of(conn, pk)? {
+            Some(row) if went_out(conn, &row)? => Some(row.message.id.canonical_string()),
+            _ => None,
+        };
+        entry.payload_json = payload.to_json();
+    }
     if let Some(id) = minted.filter(|_| payload.id.is_none()) {
         if let Some(row) = message_of(conn, payload.message_pk)? {
             let named = MessageId::parse(&format!("true_{}_{id}", row.message.chat_id)).ok();
@@ -555,13 +614,15 @@ pub(super) fn confirm(
 
 /// Stores what a failed try means, and returns what comes next. `None` when
 /// the send is gone, or its echo confirmed it meanwhile: then the failure
-/// changes nothing.
+/// changes nothing. With `drop_id`, the send forgets its pre-generated id,
+/// which the server refused.
 fn fail(
     conn: &WriteConn<'_>,
     temp: TempId,
     failure: Failure,
     text: String,
     network_tries: u32,
+    drop_id: bool,
 ) -> Result<(Option<Next>, Vec<UiEvent>), StoreError> {
     let Some(stored) = outbox::get(conn, &temp)? else {
         return Ok((None, Vec::new()));
@@ -569,6 +630,11 @@ fn fail(
     let mut entry = stored.entry;
     if entry.state == OutboxState::Sent {
         return Ok((None, Vec::new()));
+    }
+    // The server refused the pre-generated id: a retry goes without it.
+    if drop_id && let Some(mut payload) = Payload::parse(&entry.payload_json) {
+        payload.id = None;
+        entry.payload_json = payload.to_json();
     }
     let (attempts, next) = state::after(failure, entry.attempts, network_tries);
     entry.attempts = attempts;
