@@ -41,7 +41,7 @@ use std::ops::Range;
 
 use switchloft_store::repo::messages::{self, MessageCursor};
 use switchloft_store::repo::sessions as sessions_repo;
-use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases, chats};
+use switchloft_store::repo::{MAX_PAGE_LIMIT, Scope, aliases, chats};
 use switchloft_store::search::{
     self as store_search, NormalizeOptions, SenderFilter, find_term, index_words,
     normalize_for_search, normalize_with_sources, query_terms,
@@ -200,7 +200,15 @@ pub(crate) fn page(
         .as_deref()
         .map(str::trim)
         .filter(|sender| !sender.is_empty())
-        .map(|sender| senders(conn, sender, &sessions, &options))
+        .map(|sender| {
+            // No sessions is a search of all of them.
+            let scope = if sessions.is_empty() {
+                Scope::All
+            } else {
+                Scope::Sessions(&sessions)
+            };
+            senders(conn, sender, scope, &options)
+        })
         .transpose()?;
     let max = u32::try_from(MAX_PAGE_LIMIT).unwrap_or(u32::MAX);
     let store_query = store_search::SearchQuery {
@@ -363,7 +371,7 @@ fn phone_number(text: &str) -> Option<String> {
 }
 
 /// Whom the sender filter `text` names (R1, R5; review H1, H2), in
-/// `sessions` (every session when empty):
+/// `scope`:
 ///
 /// - a WhatsApp id as typed (`…@c.us`, `…@lid`, `…@s.whatsapp.net`), or
 ///   the number the app shows for a person without a name: `+digits` for a
@@ -378,7 +386,7 @@ fn phone_number(text: &str) -> Option<String> {
 fn senders(
     conn: &ReadConn<'_>,
     text: &str,
-    sessions: &[SessionKey],
+    scope: Scope<'_>,
     options: &NormalizeOptions,
 ) -> Result<SenderFilter, StoreError> {
     let mut ids = HashSet::new();
@@ -401,26 +409,22 @@ fn senders(
     let terms = term_words(text, options);
     let mut own_in = Vec::new();
     if !terms.is_empty() {
-        for (_, id, name) in chats::named_people(conn, sessions)? {
+        for (_, id, name) in chats::named_people(conn, scope)? {
             if name_has(&name, &terms, options) {
                 ids.insert(id);
             }
         }
-        for (session, name) in sessions_repo::named_accounts(conn, sessions)? {
+        for (session, name) in sessions_repo::named_accounts(conn, scope)? {
             if name_has(&name, &terms, options) {
                 own_in.push(session);
             }
         }
     }
-    // The aliases are per session: those the search covers.
-    let scope = if sessions.is_empty() {
-        sessions_repo::keys(conn)?
-    } else {
-        sessions.to_vec()
-    };
+    // The aliases are per session: those the search covers, every one
+    // with aliases stored for a search of all (review 3, H1).
     let ids: Vec<ChatId> = ids.into_iter().collect();
     Ok(SenderFilter {
-        ids: aliases::linked(conn, &scope, &ids)?,
+        ids: aliases::linked(conn, scope, &ids)?,
         // Ingest indexes no sender names yet (#256): asking the index for
         // them would merge its doclists for nothing.
         name: String::new(),

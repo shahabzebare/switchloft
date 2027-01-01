@@ -199,7 +199,7 @@ fn a_cut_takes_a_bounded_number_of_marks() {
     for query in ["a", "zzz"] {
         let snippet = snip(&body, query);
         assert!(
-            snippet.text.chars().count() <= SNIPPET_CHARS + 32 + 2,
+            snippet.text.chars().count() <= SNIPPET_CHARS + MAX_JOINED + 2,
             "{query}: {} chars",
             snippet.text.chars().count()
         );
@@ -1137,6 +1137,53 @@ async fn the_sender_filter_leaves_indexed_sender_names_alone() {
         s.from("+1 555 000 4444").await,
         std::slice::from_ref(&s.zed)
     );
+}
+
+/// Review 3 H1: a search over every session links the aliases of a session
+/// whose row is gone while its cache is kept (a session removed from the
+/// server's list): its messages are still found, and so is their sender by
+/// any of their ids.
+#[tokio::test]
+async fn a_search_of_every_session_links_the_aliases_of_a_removed_session() {
+    let s = senders().await;
+    let gone = SessionKey {
+        server: corpus::server_id(1),
+        name: "gone".to_owned(),
+    };
+    let lid = ChatId::parse("111@lid").expect("valid");
+    let chat = ChatId::parse("120363000000000010@g.us").expect("valid");
+    let message = text(
+        &gone,
+        &chat,
+        "false_120363000000000010@g.us_G_111@lid",
+        Some(&lid),
+        -2,
+        "lunch at seven",
+    );
+    let id = message.id.clone();
+    {
+        let gone = gone.clone();
+        s.fixture
+            .store
+            .write(move |conn| {
+                sessions_repo::upsert(conn, &session(gone.clone()))?;
+                switchloft_store::repo::aliases::upsert(
+                    conn,
+                    &gone,
+                    &lid,
+                    &contact("15550002222"),
+                )?;
+                let pk = messages::upsert(conn, &message)?;
+                switchloft_store::search::index_body(conn, pk, message.body.as_deref())?;
+                sessions_repo::delete(conn, &gone).map(drop)
+            })
+            .await
+            .expect("stores");
+    }
+    let found = s.from("+1 555 000 2222").await;
+    assert!(found.contains(&id), "{found:?}");
+    assert!(found.contains(&s.layla), "and the rest of Layla's");
+    assert!(s.from("lay").await.contains(&id), "by her name too");
 }
 
 /// Review H2 (WAHA pitfall: `@lid` and `@c.us` are one person): a sender id
