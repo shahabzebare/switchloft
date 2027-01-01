@@ -382,3 +382,30 @@ fn every_media_error_has_its_code() {
         assert!(!error.message.contains("hunter2"), "{error:?}");
     }
 }
+
+/// Spec M4-01, L4: a temp id of no send, a send that can't do it now and a
+/// mention that isn't one are invalid input; a session that isn't stored is
+/// not found.
+#[test]
+fn outbox_errors_have_their_codes() {
+    use switchloft_core::outbox::{OutboxError, OutboxState};
+
+    for (error, code) in [
+        (OutboxError::UnknownSession, ErrorCode::NotFound),
+        (OutboxError::UnknownSend, ErrorCode::InvalidInput),
+        (
+            OutboxError::WrongState(OutboxState::Sending),
+            ErrorCode::InvalidInput,
+        ),
+        (OutboxError::InvalidMention, ErrorCode::InvalidInput),
+        (OutboxError::UnusableChat, ErrorCode::InvalidInput),
+        (OutboxError::Store(StoreError::WriterGone), ErrorCode::Store),
+    ] {
+        let text = error.to_string();
+        let bridged = BridgeError::from(error);
+        assert_eq!(bridged.code, code, "{text}");
+        assert_eq!(bridged.trace_id, None);
+    }
+    let wrong = BridgeError::from(OutboxError::WrongState(OutboxState::Sent));
+    assert_eq!(wrong.message, "the send can't do that now: it is sent");
+}

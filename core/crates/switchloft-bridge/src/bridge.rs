@@ -18,9 +18,9 @@ use crate::convert;
 use crate::dto::{
     AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, ChatRowDto, ClearResultDto,
     Cursor, Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessageDto,
-    MessagePage, MsgRef, ServerDto, ServerPatchInput, SessionActionDto, SessionDetailDto,
-    SessionDto, SessionFilter, SessionRef, SettingDto, StorageUsageDto, UiEvent, UiEventBatch,
-    UnreadSummaryDto,
+    MessagePage, MsgRef, OutgoingDraftDto, ServerDto, ServerPatchInput, SessionActionDto,
+    SessionDetailDto, SessionDto, SessionFilter, SessionRef, SettingDto, StorageUsageDto, UiEvent,
+    UiEventBatch, UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -343,6 +343,27 @@ impl Core {
     pub(crate) async fn refresh_avatar(&self, chat: ChatRef) -> Result<(), BridgeError> {
         let chat = convert::chat_ref(chat)?;
         Ok(self.app.refresh_avatar(chat).await?)
+    }
+
+    pub(crate) async fn send(
+        &self,
+        chat: ChatRef,
+        draft: OutgoingDraftDto,
+    ) -> Result<String, BridgeError> {
+        let chat = convert::chat_ref(chat)?;
+        let draft = convert::draft(draft, &chat)?;
+        let temp = self.app.send(chat, draft).await?;
+        Ok(temp.to_string())
+    }
+
+    pub(crate) async fn retry_send(&self, temp_id: String) -> Result<(), BridgeError> {
+        let temp = convert::temp_id(&temp_id)?;
+        Ok(self.app.retry_send(temp).await?)
+    }
+
+    pub(crate) async fn cancel_send(&self, temp_id: String) -> Result<(), BridgeError> {
+        let temp = convert::temp_id(&temp_id)?;
+        Ok(self.app.cancel_send(temp).await?)
     }
 
     pub(crate) async fn storage_usage(&self) -> Result<StorageUsageDto, BridgeError> {

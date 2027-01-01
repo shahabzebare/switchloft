@@ -3755,7 +3755,7 @@ extension UiEventPatterns on UiEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( UiEvent_ServerChanged value)?  serverChanged,TResult Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult Function( UiEvent_SessionStatus value)?  sessionStatus,TResult Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult Function( UiEvent_ProbeProgress value)?  probeProgress,TResult Function( UiEvent_MediaReady value)?  mediaReady,TResult Function( UiEvent_ChatChanged value)?  chatChanged,TResult Function( UiEvent_MessagesChanged value)?  messagesChanged,TResult Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult Function( UiEvent_Error value)?  error,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( UiEvent_ServerChanged value)?  serverChanged,TResult Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult Function( UiEvent_SessionStatus value)?  sessionStatus,TResult Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult Function( UiEvent_ProbeProgress value)?  probeProgress,TResult Function( UiEvent_MediaReady value)?  mediaReady,TResult Function( UiEvent_ChatChanged value)?  chatChanged,TResult Function( UiEvent_MessagesChanged value)?  messagesChanged,TResult Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult Function( UiEvent_SendRestricted value)?  sendRestricted,TResult Function( UiEvent_Error value)?  error,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
@@ -3767,7 +3767,8 @@ return probeProgress(_that);case UiEvent_MediaReady() when mediaReady != null:
 return mediaReady(_that);case UiEvent_ChatChanged() when chatChanged != null:
 return chatChanged(_that);case UiEvent_MessagesChanged() when messagesChanged != null:
 return messagesChanged(_that);case UiEvent_ChatRemoved() when chatRemoved != null:
-return chatRemoved(_that);case UiEvent_Error() when error != null:
+return chatRemoved(_that);case UiEvent_SendRestricted() when sendRestricted != null:
+return sendRestricted(_that);case UiEvent_Error() when error != null:
 return error(_that);case _:
   return orElse();
 
@@ -3786,7 +3787,7 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( UiEvent_ServerChanged value)  serverChanged,required TResult Function( UiEvent_SessionUpsert value)  sessionUpsert,required TResult Function( UiEvent_SessionStatus value)  sessionStatus,required TResult Function( UiEvent_SessionRemoved value)  sessionRemoved,required TResult Function( UiEvent_ProbeProgress value)  probeProgress,required TResult Function( UiEvent_MediaReady value)  mediaReady,required TResult Function( UiEvent_ChatChanged value)  chatChanged,required TResult Function( UiEvent_MessagesChanged value)  messagesChanged,required TResult Function( UiEvent_ChatRemoved value)  chatRemoved,required TResult Function( UiEvent_Error value)  error,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( UiEvent_ServerChanged value)  serverChanged,required TResult Function( UiEvent_SessionUpsert value)  sessionUpsert,required TResult Function( UiEvent_SessionStatus value)  sessionStatus,required TResult Function( UiEvent_SessionRemoved value)  sessionRemoved,required TResult Function( UiEvent_ProbeProgress value)  probeProgress,required TResult Function( UiEvent_MediaReady value)  mediaReady,required TResult Function( UiEvent_ChatChanged value)  chatChanged,required TResult Function( UiEvent_MessagesChanged value)  messagesChanged,required TResult Function( UiEvent_ChatRemoved value)  chatRemoved,required TResult Function( UiEvent_SendRestricted value)  sendRestricted,required TResult Function( UiEvent_Error value)  error,}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged():
@@ -3798,7 +3799,8 @@ return probeProgress(_that);case UiEvent_MediaReady():
 return mediaReady(_that);case UiEvent_ChatChanged():
 return chatChanged(_that);case UiEvent_MessagesChanged():
 return messagesChanged(_that);case UiEvent_ChatRemoved():
-return chatRemoved(_that);case UiEvent_Error():
+return chatRemoved(_that);case UiEvent_SendRestricted():
+return sendRestricted(_that);case UiEvent_Error():
 return error(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
@@ -3813,7 +3815,7 @@ return error(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( UiEvent_ServerChanged value)?  serverChanged,TResult? Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult? Function( UiEvent_SessionStatus value)?  sessionStatus,TResult? Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult? Function( UiEvent_ProbeProgress value)?  probeProgress,TResult? Function( UiEvent_MediaReady value)?  mediaReady,TResult? Function( UiEvent_ChatChanged value)?  chatChanged,TResult? Function( UiEvent_MessagesChanged value)?  messagesChanged,TResult? Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult? Function( UiEvent_Error value)?  error,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( UiEvent_ServerChanged value)?  serverChanged,TResult? Function( UiEvent_SessionUpsert value)?  sessionUpsert,TResult? Function( UiEvent_SessionStatus value)?  sessionStatus,TResult? Function( UiEvent_SessionRemoved value)?  sessionRemoved,TResult? Function( UiEvent_ProbeProgress value)?  probeProgress,TResult? Function( UiEvent_MediaReady value)?  mediaReady,TResult? Function( UiEvent_ChatChanged value)?  chatChanged,TResult? Function( UiEvent_MessagesChanged value)?  messagesChanged,TResult? Function( UiEvent_ChatRemoved value)?  chatRemoved,TResult? Function( UiEvent_SendRestricted value)?  sendRestricted,TResult? Function( UiEvent_Error value)?  error,}){
 final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
@@ -3825,7 +3827,8 @@ return probeProgress(_that);case UiEvent_MediaReady() when mediaReady != null:
 return mediaReady(_that);case UiEvent_ChatChanged() when chatChanged != null:
 return chatChanged(_that);case UiEvent_MessagesChanged() when messagesChanged != null:
 return messagesChanged(_that);case UiEvent_ChatRemoved() when chatRemoved != null:
-return chatRemoved(_that);case UiEvent_Error() when error != null:
+return chatRemoved(_that);case UiEvent_SendRestricted() when sendRestricted != null:
+return sendRestricted(_that);case UiEvent_Error() when error != null:
 return error(_that);case _:
   return null;
 
@@ -3843,7 +3846,7 @@ return error(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ServerDto field0)?  serverChanged,TResult Function( SessionDto field0)?  sessionUpsert,TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult Function( SessionRef field0)?  sessionRemoved,TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult Function( ChatRef chat,  Int64List pks)?  messagesChanged,TResult Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult Function( BridgeError field0)?  error,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( ServerDto field0)?  serverChanged,TResult Function( SessionDto field0)?  sessionUpsert,TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult Function( SessionRef field0)?  sessionRemoved,TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult Function( ChatRef chat,  Int64List pks)?  messagesChanged,TResult Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult Function( SessionRef session,  RestrictionDto restriction,  PlatformInt64? resetsAt)?  sendRestricted,TResult Function( BridgeError field0)?  error,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
 return serverChanged(_that.field0);case UiEvent_SessionUpsert() when sessionUpsert != null:
@@ -3854,7 +3857,8 @@ return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaR
 return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_ChatChanged() when chatChanged != null:
 return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_MessagesChanged() when messagesChanged != null:
 return messagesChanged(_that.chat,_that.pks);case UiEvent_ChatRemoved() when chatRemoved != null:
-return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_Error() when error != null:
+return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_SendRestricted() when sendRestricted != null:
+return sendRestricted(_that.session,_that.restriction,_that.resetsAt);case UiEvent_Error() when error != null:
 return error(_that.field0);case _:
   return orElse();
 
@@ -3873,7 +3877,7 @@ return error(_that.field0);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ServerDto field0)  serverChanged,required TResult Function( SessionDto field0)  sessionUpsert,required TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)  sessionStatus,required TResult Function( SessionRef field0)  sessionRemoved,required TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)  probeProgress,required TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)  mediaReady,required TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)  chatChanged,required TResult Function( ChatRef chat,  Int64List pks)  messagesChanged,required TResult Function( ChatRef chat,  ChatRef? mergedInto)  chatRemoved,required TResult Function( BridgeError field0)  error,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( ServerDto field0)  serverChanged,required TResult Function( SessionDto field0)  sessionUpsert,required TResult Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)  sessionStatus,required TResult Function( SessionRef field0)  sessionRemoved,required TResult Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)  probeProgress,required TResult Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)  mediaReady,required TResult Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)  chatChanged,required TResult Function( ChatRef chat,  Int64List pks)  messagesChanged,required TResult Function( ChatRef chat,  ChatRef? mergedInto)  chatRemoved,required TResult Function( SessionRef session,  RestrictionDto restriction,  PlatformInt64? resetsAt)  sendRestricted,required TResult Function( BridgeError field0)  error,}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged():
 return serverChanged(_that.field0);case UiEvent_SessionUpsert():
@@ -3884,7 +3888,8 @@ return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaR
 return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_ChatChanged():
 return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_MessagesChanged():
 return messagesChanged(_that.chat,_that.pks);case UiEvent_ChatRemoved():
-return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_Error():
+return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_SendRestricted():
+return sendRestricted(_that.session,_that.restriction,_that.resetsAt);case UiEvent_Error():
 return error(_that.field0);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -3899,7 +3904,7 @@ return error(_that.field0);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ServerDto field0)?  serverChanged,TResult? Function( SessionDto field0)?  sessionUpsert,TResult? Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult? Function( SessionRef field0)?  sessionRemoved,TResult? Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult? Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult? Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult? Function( ChatRef chat,  Int64List pks)?  messagesChanged,TResult? Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult? Function( BridgeError field0)?  error,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( ServerDto field0)?  serverChanged,TResult? Function( SessionDto field0)?  sessionUpsert,TResult? Function( SessionRef session,  SessionStatusDto status,  StatusDataDto statusData,  PlatformInt64? statusAt)?  sessionStatus,TResult? Function( SessionRef field0)?  sessionRemoved,TResult? Function( String requestId,  ProbeStepDto step,  ProbeStateDto state)?  probeProgress,TResult? Function( MsgRef msg,  MediaVariant variant,  String path,  int? width,  int? height)?  mediaReady,TResult? Function( ChatRef chat,  PlatformInt64 lastTs,  PlatformInt64 pk)?  chatChanged,TResult? Function( ChatRef chat,  Int64List pks)?  messagesChanged,TResult? Function( ChatRef chat,  ChatRef? mergedInto)?  chatRemoved,TResult? Function( SessionRef session,  RestrictionDto restriction,  PlatformInt64? resetsAt)?  sendRestricted,TResult? Function( BridgeError field0)?  error,}) {final _that = this;
 switch (_that) {
 case UiEvent_ServerChanged() when serverChanged != null:
 return serverChanged(_that.field0);case UiEvent_SessionUpsert() when sessionUpsert != null:
@@ -3910,7 +3915,8 @@ return probeProgress(_that.requestId,_that.step,_that.state);case UiEvent_MediaR
 return mediaReady(_that.msg,_that.variant,_that.path,_that.width,_that.height);case UiEvent_ChatChanged() when chatChanged != null:
 return chatChanged(_that.chat,_that.lastTs,_that.pk);case UiEvent_MessagesChanged() when messagesChanged != null:
 return messagesChanged(_that.chat,_that.pks);case UiEvent_ChatRemoved() when chatRemoved != null:
-return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_Error() when error != null:
+return chatRemoved(_that.chat,_that.mergedInto);case UiEvent_SendRestricted() when sendRestricted != null:
+return sendRestricted(_that.session,_that.restriction,_that.resetsAt);case UiEvent_Error() when error != null:
 return error(_that.field0);case _:
   return null;
 
@@ -4590,6 +4596,82 @@ class _$UiEvent_ChatRemovedCopyWithImpl<$Res>
 chat: null == chat ? _self.chat : chat // ignore: cast_nullable_to_non_nullable
 as ChatRef,mergedInto: freezed == mergedInto ? _self.mergedInto : mergedInto // ignore: cast_nullable_to_non_nullable
 as ChatRef?,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class UiEvent_SendRestricted extends UiEvent {
+  const UiEvent_SendRestricted({required this.session, required this.restriction, this.resetsAt}): super._();
+  
+
+/// The session that sent it.
+ final  SessionRef session;
+/// Which restriction.
+ final  RestrictionDto restriction;
+/// When it ends, in Unix seconds, when the session's stored
+/// restriction says.
+ final  PlatformInt64? resetsAt;
+
+/// Create a copy of UiEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$UiEvent_SendRestrictedCopyWith<UiEvent_SendRestricted> get copyWith => _$UiEvent_SendRestrictedCopyWithImpl<UiEvent_SendRestricted>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is UiEvent_SendRestricted&&(identical(other.session, session) || other.session == session)&&(identical(other.restriction, restriction) || other.restriction == restriction)&&(identical(other.resetsAt, resetsAt) || other.resetsAt == resetsAt));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,session,restriction,resetsAt);
+}
+
+@override
+String toString() {
+    return 'UiEvent.sendRestricted(session: $session, restriction: $restriction, resetsAt: $resetsAt)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $UiEvent_SendRestrictedCopyWith<$Res> implements $UiEventCopyWith<$Res> {
+  factory $UiEvent_SendRestrictedCopyWith(UiEvent_SendRestricted value, $Res Function(UiEvent_SendRestricted) _then) = _$UiEvent_SendRestrictedCopyWithImpl;
+@useResult
+$Res call({
+ SessionRef session, RestrictionDto restriction, PlatformInt64? resetsAt
+});
+
+
+
+
+}
+/// @nodoc
+class _$UiEvent_SendRestrictedCopyWithImpl<$Res>
+    implements $UiEvent_SendRestrictedCopyWith<$Res> {
+  _$UiEvent_SendRestrictedCopyWithImpl(this._self, this._then);
+
+  final UiEvent_SendRestricted _self;
+  final $Res Function(UiEvent_SendRestricted) _then;
+
+/// Create a copy of UiEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? session = null,Object? restriction = null,Object? resetsAt = freezed,}) {
+  return _then(UiEvent_SendRestricted(
+session: null == session ? _self.session : session // ignore: cast_nullable_to_non_nullable
+as SessionRef,restriction: null == restriction ? _self.restriction : restriction // ignore: cast_nullable_to_non_nullable
+as RestrictionDto,resetsAt: freezed == resetsAt ? _self.resetsAt : resetsAt // ignore: cast_nullable_to_non_nullable
+as PlatformInt64?,
   ));
 }
 

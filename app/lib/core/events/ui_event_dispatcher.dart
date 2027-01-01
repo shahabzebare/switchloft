@@ -36,6 +36,11 @@ enum UiEventType {
   /// chat's messages changed. The thread of that chat listens.
   messages,
 
+  /// [UiEvent_SendRestricted], by [SessionRef] (spec M4-01, R7): WhatsApp
+  /// refused a send of that session for a restriction. Nothing listens yet:
+  /// the banners come with #55.
+  restriction,
+
   /// [UiEvent_Error]. Errors have no id.
   error,
 }
@@ -75,6 +80,10 @@ final class UiEventKey {
     UiEvent_MessagesChanged(:final chat) => UiEventKey(
       UiEventType.messages,
       chat,
+    ),
+    UiEvent_SendRestricted(:final session) => UiEventKey(
+      UiEventType.restriction,
+      session,
     ),
     UiEvent_Error() => const UiEventKey(UiEventType.error),
   };

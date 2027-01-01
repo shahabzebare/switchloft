@@ -33,6 +33,8 @@
 //!   batch. It keeps the place where the chat's messages first changed. A
 //!   chat's messages are another thing than the chat's row: a `ChatChanged`
 //!   and a `ChatRemoved` don't touch them.
+//! - A send's restriction (spec M4-01, R7) is a thing of its session and
+//!   kind: the newest of each replaces the one that waits.
 //! - Two errors are two things, unless they say the same.
 //!
 //! **A removed server.** What the core had already said about it can still be
@@ -49,7 +51,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::convert::{self, told_messages};
-use crate::dto::{ChatRef, MediaVariant, MsgRef, SessionRef, UiEvent, UiEventBatch};
+use crate::dto::{
+    ChatRef, MediaVariant, MsgRef, RestrictionDto, SessionRef, UiEvent, UiEventBatch,
+};
 
 /// How long an event waits for others while the window is visible.
 pub(crate) const VISIBLE_INTERVAL: Duration = Duration::from_millis(16);
@@ -206,6 +210,8 @@ enum Key {
     Chat(ChatRef),
     /// The messages of one chat.
     Messages(ChatRef),
+    /// One restriction that refused a session's sends.
+    Restriction(SessionRef, RestrictionDto),
 }
 
 impl Key {
@@ -225,6 +231,11 @@ impl Key {
                 Self::Chat(chat.clone())
             }
             UiEvent::MessagesChanged { chat, .. } => Self::Messages(chat.clone()),
+            UiEvent::SendRestricted {
+                session,
+                restriction,
+                ..
+            } => Self::Restriction(session.clone(), *restriction),
             UiEvent::Error(_) => return None,
         })
     }
@@ -233,7 +244,7 @@ impl Key {
     fn server(&self) -> Option<&str> {
         match self {
             Self::Server(id) => Some(id),
-            Self::Session(session) => Some(&session.server_id),
+            Self::Session(session) | Self::Restriction(session, _) => Some(&session.server_id),
             Self::Media(msg, _) => Some(&msg.server_id),
             Self::Chat(chat) | Self::Messages(chat) => Some(&chat.server_id),
             Self::Call(_) => None,

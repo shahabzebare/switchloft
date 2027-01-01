@@ -15,6 +15,7 @@ use switchloft_core::avatars::AvatarError;
 use switchloft_core::caps::Reason;
 use switchloft_core::inbox::InboxError;
 use switchloft_core::media::MediaError;
+use switchloft_core::outbox::OutboxError;
 use switchloft_core::servers::{
     AddServerError, ApiError, NetworkKind, ProbeStep, ServersError, UpdateServerError,
 };
@@ -223,6 +224,24 @@ impl From<MediaError> for BridgeError {
             trace_id,
             ..Self::new(code, error)
         }
+    }
+}
+
+impl From<OutboxError> for BridgeError {
+    /// A temp id of no send, a send that can't do it now, and a mention
+    /// that isn't one are all the caller's input (spec M4-01, L4).
+    fn from(error: OutboxError) -> Self {
+        let code = match error {
+            OutboxError::UnknownSession => ErrorCode::NotFound,
+            OutboxError::UnknownSend
+            | OutboxError::WrongState(_)
+            | OutboxError::InvalidMention
+            | OutboxError::UnusableChat => ErrorCode::InvalidInput,
+            OutboxError::Store(error) => return store_error(&error),
+            // `OutboxError` can get more cases.
+            _ => ErrorCode::Internal,
+        };
+        Self::new(code, error)
     }
 }
 

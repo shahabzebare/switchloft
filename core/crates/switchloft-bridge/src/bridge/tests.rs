@@ -1777,3 +1777,80 @@ async fn media_reaches_dart_as_local_files() {
         .expect_err("not an id");
     assert_eq!(error.code, ErrorCode::InvalidInput);
 }
+
+/// Spec M4-01, L4: a send through the bridge gives its temp id at once, and
+/// Dart hears the chat's messages change. What isn't a send, a chat or a
+/// quote of the session is refused as invalid input, and a session that
+/// isn't stored as not found.
+#[tokio::test]
+async fn a_send_gives_its_temp_id_and_refuses_what_is_not_one() {
+    use switchloft_core::outbox::TempId;
+    use waha_mock::seed::ENGLISH_CHAT;
+
+    use crate::dto::OutgoingDraftDto;
+
+    let dir = TempDir::new();
+    let mock = mock().await;
+    let (bridge, mut stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let chat = |id: &str| ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: id.to_owned(),
+    };
+    let text = |reply_to: Option<MsgRef>, mentions: Vec<String>| OutgoingDraftDto {
+        body: "Hi from the bridge".to_owned(),
+        reply_to,
+        mentions,
+        link_preview: false,
+    };
+    let sent = within(
+        "the send",
+        core.send(chat(ENGLISH_CHAT), text(None, Vec::new())),
+    )
+    .await
+    .expect("queues");
+    sent.parse::<TempId>().expect("a temp id");
+    let english = chat(ENGLISH_CHAT);
+    stream
+        .first("the chat's messages", |event| {
+            matches!(event, UiEvent::MessagesChanged { chat: told, .. } if *told == english)
+        })
+        .await;
+
+    fn code<T: std::fmt::Debug>(result: Result<T, BridgeError>) -> ErrorCode {
+        result.expect_err("refused").code
+    }
+    let elsewhere = MsgRef {
+        server_id: session.server_id.clone(),
+        session: "sales".to_owned(),
+        msg_id: format!("false_{ENGLISH_CHAT}_3EB0QUOTED"),
+    };
+    let refused = [
+        core.send(chat("not a chat"), text(None, Vec::new())).await,
+        core.send(chat(ENGLISH_CHAT), text(Some(elsewhere), Vec::new()))
+            .await,
+        core.send(chat(ENGLISH_CHAT), text(None, vec!["all@g.us".to_owned()]))
+            .await,
+    ];
+    for result in refused {
+        assert_eq!(code(result), ErrorCode::InvalidInput);
+    }
+    let nobody = ChatRef {
+        session: "nobody".to_owned(),
+        ..chat(ENGLISH_CHAT)
+    };
+    let refused = core.send(nobody, text(None, Vec::new())).await;
+    assert_eq!(code(refused), ErrorCode::NotFound);
+    let unknown = TempId::new().to_string();
+    for result in [
+        core.retry_send("tmp-1".to_owned()).await,
+        core.cancel_send("tmp-1".to_owned()).await,
+        core.retry_send(unknown.clone()).await,
+        core.cancel_send(unknown).await,
+        // It didn't fail: it waits, is on its way or went.
+        core.retry_send(sent).await,
+    ] {
+        assert_eq!(code(result), ErrorCode::InvalidInput);
+    }
+}
