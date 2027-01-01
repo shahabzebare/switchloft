@@ -1162,6 +1162,279 @@ async fn group_events_name_the_chat_and_write_one_system_row_each() {
     );
 }
 
+// ---- Spec M3-22, AC2 (R4): the group cache ------------------------------------
+
+/// The account's `@lid` in these tests.
+const ME_LID: &str = "100000000000001@lid";
+
+mod cache {
+    //! The group events of spec M3-22 (R4, R8): each sequence ends in the
+    //! expected cache, with the group's chat told.
+    use switchloft_store::repo::aliases;
+    use switchloft_store::repo::groups as stored;
+    use waha_mock::builders::{self, GroupInfo, Participant, ParticipantsChange, Role};
+    use waha_ws::{GroupJoin, GroupLeave, GroupUpdate};
+
+    use super::*;
+
+    const ENGINE: waha_mock::Engine = waha_mock::Engine::Gows;
+
+    fn member(id: &str, pn: Option<&str>, role: Role) -> Participant {
+        Participant {
+            id: id.to_owned(),
+            pn: pn.map(str::to_owned),
+            role,
+        }
+    }
+
+    fn me() -> Participant {
+        member(ME_LID, Some(ME), Role::Superadmin)
+    }
+
+    fn info() -> GroupInfo {
+        GroupInfo {
+            id: GROUP.to_owned(),
+            subject: "Team".to_owned(),
+            description: "Plans".to_owned(),
+            invite: Some("https://chat.whatsapp.com/X".to_owned()),
+            members_can_add_new_member: false,
+            members_can_send_messages: true,
+            new_members_approval_required: true,
+            participants: vec![
+                me(),
+                member("100000000000044@lid", Some("44444444444@c.us"), Role::Admin),
+            ],
+        }
+    }
+
+    fn join(at: i64) -> Event {
+        group_event(
+            builders::group_v2_join(ENGINE, &info(), at),
+            |join: GroupJoin| Event::GroupJoin(Box::new(join)),
+        )
+    }
+
+    fn leave(at: i64) -> Event {
+        group_event(
+            builders::group_v2_leave(ENGINE, GROUP, at),
+            Event::GroupLeave as fn(GroupLeave) -> Event,
+        )
+    }
+
+    fn update(changes: Value, at: i64) -> Event {
+        let changes = changes.as_object().expect("an object").clone();
+        group_event(
+            builders::group_v2_update(ENGINE, GROUP, &changes, at),
+            |update: GroupUpdate| Event::GroupUpdate(Box::new(update)),
+        )
+    }
+
+    fn members(change: ParticipantsChange, who: &[Participant], at: i64) -> Event {
+        group_event(
+            builders::group_v2_participants(ENGINE, GROUP, change, who, at),
+            Event::GroupParticipants,
+        )
+    }
+
+    impl Harness {
+        /// The session's row, with its account's two ids.
+        async fn with_account(self) -> Self {
+            let mut row = Session {
+                key: self.session(),
+                ..sessions_repo_session(self.session())
+            };
+            row.me_id = Some(chat_id(ME));
+            row.me_lid = Some(chat_id(ME_LID));
+            self.store
+                .write(move |conn| sessions_repo::upsert(conn, &row))
+                .await
+                .expect("stores the session");
+            self
+        }
+
+        /// The group's cache as text: its row, then each member.
+        async fn group_cache(&self) -> String {
+            let (session, id) = (self.session(), chat_id(GROUP));
+            let (group, members) = self
+                .read(move |conn| {
+                    Ok((
+                        stored::get(conn, &session, &id)?,
+                        stored::participants(conn, &session, &id)?,
+                    ))
+                })
+                .await;
+            let mut text = format!("{group:#?}\n");
+            for member in members {
+                let _ = writeln!(
+                    text,
+                    "{} pn={:?} role={:?}",
+                    member.id, member.pn, member.role
+                );
+            }
+            text
+        }
+
+        /// Whether the events so far told the group's chat.
+        fn told_the_group(&mut self) -> bool {
+            self.events().iter().any(|event| {
+                matches!(event, UiEvent::ChatsUpsert { chats }
+                    if chats.iter().any(|stored| stored.chat.chat_id.to_string() == GROUP))
+            })
+        }
+    }
+
+    /// A session row with only its key.
+    fn sessions_repo_session(key: SessionKey) -> Session {
+        Session {
+            key,
+            status: SessionStatus::Working,
+            status_data_json: None,
+            status_at: None,
+            me_id: None,
+            me_lid: None,
+            me_pushname: None,
+            metadata_json: None,
+            config_json: None,
+            config_hash: None,
+            color: None,
+            last_activity_at: None,
+            me_jid: None,
+            assigned_worker: None,
+            me_restrictions_json: None,
+        }
+    }
+
+    /// AC2: a join stores the whole group; members join, are promoted,
+    /// demoted and leave, each event twice, and the cache ends as if each
+    /// came once. The group's chat is told, and the members' pairs are
+    /// learned.
+    #[tokio::test]
+    async fn a_join_then_member_changes_end_in_the_expected_cache() {
+        let mut h = Harness::new().await.with_account().await;
+        h.live(join(1_767_225_650)).await;
+        h.settle().await;
+        assert!(h.told_the_group());
+        let (session, lid) = (h.session(), chat_id("100000000000044@lid"));
+        let learned = h
+            .read(move |conn| aliases::canonical(conn, &session, &lid))
+            .await;
+        assert_eq!(learned.to_string(), "44444444444@c.us");
+
+        let newcomer = member(
+            "100000000000055@lid",
+            Some("55555555555@c.us"),
+            Role::Participant,
+        );
+        let mut plain = newcomer.clone();
+        plain.role = Role::Participant;
+        for (change, at) in [
+            (ParticipantsChange::Join, 1_767_225_700),
+            (ParticipantsChange::Promote, 1_767_225_800),
+            (ParticipantsChange::Demote, 1_767_225_900),
+        ] {
+            for _ in 0..2 {
+                h.live(members(change, std::slice::from_ref(&plain), at))
+                    .await;
+            }
+        }
+        h.settle().await;
+        assert!(h.told_the_group());
+        insta::assert_snapshot!(
+            "group_cache_after_join_promote_demote",
+            h.group_cache().await
+        );
+
+        for _ in 0..2 {
+            h.live(members(
+                ParticipantsChange::Leave,
+                std::slice::from_ref(&newcomer),
+                1_767_226_000,
+            ))
+            .await;
+        }
+        h.settle().await;
+        insta::assert_snapshot!("group_cache_after_the_member_left", h.group_cache().await);
+    }
+
+    /// AC2, R8, gotcha 13: the account's own leave, sent twice in
+    /// `group.v2.participants`, sets `left_at` once and drops it from the
+    /// members; its own join, twice, clears it and adds it back.
+    #[tokio::test]
+    async fn a_repeated_own_join_and_leave_is_applied_once() {
+        let mut h = Harness::new().await.with_account().await;
+        h.live(join(1_767_225_650)).await;
+        let own = member(ME_LID, None, Role::Participant);
+        for _ in 0..2 {
+            h.live(members(
+                ParticipantsChange::Leave,
+                std::slice::from_ref(&own),
+                1_767_226_100,
+            ))
+            .await;
+        }
+        h.settle().await;
+        assert!(h.told_the_group());
+        insta::assert_snapshot!(
+            "group_cache_after_an_own_leave_twice",
+            h.group_cache().await
+        );
+        for _ in 0..2 {
+            h.live(members(
+                ParticipantsChange::Join,
+                std::slice::from_ref(&own),
+                1_767_226_200,
+            ))
+            .await;
+        }
+        h.settle().await;
+        insta::assert_snapshot!("group_cache_after_an_own_join_twice", h.group_cache().await);
+    }
+
+    /// AC2, gotcha 13: an update that carries only the description keeps
+    /// the subject and the settings; one that carries a setting changes only
+    /// that one. Each tells the group's chat.
+    #[tokio::test]
+    async fn a_partial_update_changes_only_what_it_carries() {
+        let mut h = Harness::new().await.with_account().await;
+        h.live(join(1_767_225_650)).await;
+        h.settle().await;
+        h.events();
+        h.live(update(json!({ "description": "New plans" }), 1_767_225_700))
+            .await;
+        h.settle().await;
+        assert!(h.told_the_group(), "a description-only update is told");
+        h.live(update(
+            json!({ "membersCanSendMessages": false }),
+            1_767_225_800,
+        ))
+        .await;
+        h.settle().await;
+        insta::assert_snapshot!("group_cache_after_partial_updates", h.group_cache().await);
+        assert_eq!(
+            h.chat(GROUP).await.expect("the group").chat.name.as_deref(),
+            Some("Team"),
+            "the chat keeps its name"
+        );
+    }
+
+    /// AC2, R8: `group.v2.leave` sets `left_at` to its time and tells the
+    /// group's chat; a join clears it.
+    #[tokio::test]
+    async fn an_own_leave_is_stored_and_a_join_clears_it() {
+        let mut h = Harness::new().await.with_account().await;
+        h.live(join(1_767_225_650)).await;
+        h.settle().await;
+        h.events();
+        h.live(leave(1_767_226_300)).await;
+        h.settle().await;
+        assert!(h.told_the_group());
+        insta::assert_snapshot!("group_cache_after_group_v2_leave", h.group_cache().await);
+        h.live(join(1_767_226_400)).await;
+        h.settle().await;
+        insta::assert_snapshot!("group_cache_after_joining_again", h.group_cache().await);
+    }
+}
+
 // ---- AC4 (R7, R8): hooks and signals ---------------------------------------
 
 /// One call of a hook: which hook, the message's bare id, `inserted` and the

@@ -1,0 +1,35 @@
+---
+source: crates/switchloft-core/src/sync/ingest/tests.rs
+expression: h.group_cache().await
+---
+Some(
+    StoredGroup {
+        fields: GroupFields {
+            subject: Some(
+                "Team",
+            ),
+            description: Some(
+                "Plans",
+            ),
+            owner: None,
+            invite: Some(
+                "https://chat.whatsapp.com/X",
+            ),
+            settings: GroupSettings {
+                members_can_send_messages: Some(
+                    true,
+                ),
+                members_can_add_new_member: Some(
+                    false,
+                ),
+                new_members_approval_required: Some(
+                    true,
+                ),
+            },
+        },
+        fetched_at: None,
+        left_at: None,
+    },
+)
+100000000000001@lid pn=Some("11111111111@c.us") role=Some("superadmin")
+100000000000044@lid pn=Some("44444444444@c.us") role=Some("admin")

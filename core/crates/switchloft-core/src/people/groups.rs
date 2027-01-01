@@ -470,6 +470,22 @@ pub(crate) fn pairs(members: &[GroupParticipant]) -> Vec<(ChatId, ChatId)> {
         .collect()
 }
 
+/// Whether the member with this id and phone id is the session's own
+/// account, by `me.id` or `me.lid`, as sent or as the store files them
+/// (R6, R8).
+///
+/// # Errors
+///
+/// Any [`StoreError`].
+pub(crate) fn is_own(
+    conn: &ReadConn<'_>,
+    session: &SessionKey,
+    id: &str,
+    pn: Option<&str>,
+) -> Result<bool, StoreError> {
+    Me::of(conn, session)?.is(conn, session, id, pn)
+}
+
 /// Why a request for the group failed (R9).
 fn unavailable(error: &ApiError) -> GroupsUnavailable {
     match error {
