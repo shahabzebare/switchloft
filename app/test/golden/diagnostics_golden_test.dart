@@ -21,9 +21,9 @@ import 'golden_harness.dart';
 // three buttons and the preview of a report with two servers and two
 // sessions, at the size the Settings screen has in a new window, light and
 // dark, English left to right and Arabic right to left. The report itself
-// is English, left to right, in every variant. Save as file is off: this
-// build has no file dialog yet. Made and compared on Linux only: CI's Linux
-// job compares them, and CI's manual run with update_goldens makes them.
+// is English, left to right, in every variant. Made and compared on Linux
+// only: CI's Linux job compares them, and CI's manual run with
+// update_goldens makes them.
 
 /// The size of the shell's content in a new window.
 final _contentSize = Size(
