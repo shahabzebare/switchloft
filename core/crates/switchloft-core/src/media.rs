@@ -1579,6 +1579,17 @@ impl Pictures {
         self.0.client(server).await
     }
 
+    /// Whether the cache's file with this hash is there (spec M3-17, review
+    /// N3).
+    pub(crate) async fn exists(&self, hash: &str) -> bool {
+        let Some(hash) = ContentHash::parse(hash) else {
+            return false;
+        };
+        tokio::fs::try_exists(self.0.lookup.cache.path(&hash))
+            .await
+            .unwrap_or(false)
+    }
+
     /// Downloads the picture at `link` with `client`, at most
     /// [`PICTURE_MAX_BYTES`], into the cache, and stores its row: the most
     /// recently used. `turn` is one of the server's turns: it goes once the

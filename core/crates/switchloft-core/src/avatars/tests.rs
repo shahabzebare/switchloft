@@ -762,3 +762,100 @@ async fn avatars_wait_for_the_servers_download_turns() {
     );
     assert_eq!(h.picture_asks(ENGLISH_CHAT), ["false"]);
 }
+
+/// Review N1: a fetch that no server answered, as for a server that isn't
+/// connected (at start, before its link is up), isn't a failure that waits:
+/// the next scroll stop asks again.
+#[tokio::test]
+async fn a_server_that_isnt_connected_makes_nothing_wait() {
+    use switchloft_store::repo::servers;
+    use waha_types::{Engine, ServerId, Tier};
+
+    let mut h = Harness::start().await;
+    let offline = ChatRef {
+        session: SessionKey {
+            server: ServerId::new(),
+            name: SESSION.to_owned(),
+        },
+        chat_id: ChatId::parse(ENGLISH_CHAT).expect("an id"),
+    };
+    let chat = offline.clone();
+    h.app
+        .store()
+        .write(move |conn| {
+            servers::insert(
+                conn,
+                &servers::Server {
+                    id: chat.session.server,
+                    name: "Offline".to_owned(),
+                    base_url: "http://127.0.0.1:9".to_owned(),
+                    engine: Engine::Unknown,
+                    version: None,
+                    tier: Tier::Unknown,
+                    worker_id: None,
+                    key_ref: None,
+                    key_scope: None,
+                    tls_mode: None,
+                    insecure_http: false,
+                    ssh_profile_id: None,
+                    last_seen_at: None,
+                },
+            )?;
+            chats::upsert(
+                conn,
+                &chats::Chat {
+                    session: chat.session.clone(),
+                    chat_id: chat.chat_id.clone(),
+                    name: None,
+                    avatar_media: None,
+                    last_msg_pk: None,
+                    last_ts: 1,
+                    unread: 0,
+                    unread_mentions: 0,
+                    archived: false,
+                    pinned: false,
+                    muted_until: None,
+                    draft: None,
+                    raw_json: None,
+                },
+            )
+            .map(|_| ())
+        })
+        .await
+        .expect("stores the server and its chat");
+
+    h.app.ensure_avatars(vec![offline.clone()]);
+    assert_eq!(
+        h.ended(std::slice::from_ref(&offline)).await,
+        [Outcome::Failed]
+    );
+    h.app.ensure_avatars(vec![offline.clone()]);
+    assert_eq!(
+        h.ended(std::slice::from_ref(&offline)).await,
+        [Outcome::Failed],
+        "it asks again, without waiting"
+    );
+}
+
+/// Review N3: an avatar whose file was deleted behind the cache's back, as
+/// an OS purge of cache folders does, is fetched again at once.
+#[tokio::test]
+async fn an_avatar_deleted_behind_the_caches_back_is_fetched_again() {
+    let mut h = Harness::start().await;
+    let english = h.chat(ENGLISH_CHAT);
+    h.app.ensure_avatars(vec![english.clone()]);
+    assert_eq!(
+        h.ended(std::slice::from_ref(&english)).await,
+        [Outcome::Picture]
+    );
+    let path = h.avatar_path(&english).await.expect("a file");
+    std::fs::remove_file(&path).expect("deletes");
+
+    h.app.ensure_avatars(vec![english.clone()]);
+
+    assert_eq!(
+        h.ended(std::slice::from_ref(&english)).await,
+        [Outcome::Picture]
+    );
+    assert!(Path::new(&path).exists(), "it came back");
+}
