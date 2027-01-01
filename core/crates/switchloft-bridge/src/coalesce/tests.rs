@@ -1195,3 +1195,46 @@ async fn a_chats_change_or_removal_leaves_its_messages_list_in_place() {
         )]
     );
 }
+
+/// Spec M3-22, D7: each session's people with new avatars are one event in
+/// a batch, with each id once, in the order they first came; another
+/// session's are another event. A removed server's are dropped.
+#[tokio::test(start_paused = true)]
+async fn contact_avatars_of_a_session_are_one_event() {
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let avatars = |server: u64, name: &str, ids: &[&str]| CoreEvent::ContactAvatars {
+        session: session_key(server, name),
+        ids: ids.iter().map(|id| id.parse().expect("an id")).collect(),
+    };
+    let dto = |server: u64, name: &str, ids: &[&str]| UiEvent::ContactAvatars {
+        session: session_ref(server, name),
+        ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+    };
+    let (one, two, three) = ("1@lid", "15550002222@c.us", "3@lid");
+    harness.core(avatars(1, "default", &[one])).await;
+    harness.core(avatars(1, "other", &[three])).await;
+    harness.core(avatars(1, "default", &[two, one])).await;
+    harness.core(avatars(2, "default", &[one])).await;
+    sleep(HOUR).await;
+    assert_eq!(
+        so_far(&mut batches),
+        [(
+            16,
+            vec![
+                dto(1, "default", &[one, two]),
+                dto(1, "other", &[three]),
+                dto(2, "default", &[one]),
+            ]
+        )]
+    );
+
+    harness.core(avatars(2, "default", &[three])).await;
+    harness
+        .events
+        .server_removed(server_id(2).to_string())
+        .await;
+    harness.core(avatars(2, "default", &[one])).await;
+    sleep(HOUR).await;
+    assert_eq!(so_far(&mut batches), []);
+}

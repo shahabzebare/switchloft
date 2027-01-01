@@ -623,6 +623,7 @@ ChatRowDto fakeChat({
   int unreadMentions = 0,
   bool archived = false,
   bool muted = false,
+  bool leftGroup = false,
 }) => ChatRowDto(
   chat: ChatRef(
     serverId: serverId,
@@ -645,6 +646,7 @@ ChatRowDto fakeChat({
   unreadMentions: unreadMentions,
   archived: archived,
   muted: muted,
+  leftGroup: leftGroup,
 );
 
 /// A session for a test: it works, and has nothing unread.

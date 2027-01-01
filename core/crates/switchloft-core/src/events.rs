@@ -162,6 +162,16 @@ pub enum UiEvent {
         /// that shows the old one switches to it.
         merged_into: Option<ChatRef>,
     },
+    /// These people, who have no chat row in this session, have a new
+    /// avatar file (spec M3-22, D7): a group's members, whose avatars the
+    /// drawer shows. A chat's avatar comes as [`UiEvent::ChatsUpsert`]
+    /// instead.
+    ContactAvatars {
+        /// The session.
+        session: SessionKey,
+        /// Each one, by the id the store files them under.
+        ids: Vec<ChatId>,
+    },
     /// This chat's messages changed in a way no other event tells: a merge
     /// moved another thread's messages into it, folded copies into its
     /// messages, or filed reactions or receipts in it under another id (spec

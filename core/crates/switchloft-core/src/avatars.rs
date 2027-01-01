@@ -19,7 +19,8 @@
 //! 24 h. Its hash goes into `avatar_media`, with the time in
 //! `avatar_fetched_at`; a null link stores no file with the time. A chat
 //! whose avatar file changed is told as [`UiEvent::ChatsUpsert`], whose row
-//! has the file's path.
+//! has the file's path, and someone without a chat row as
+//! [`UiEvent::ContactAvatars`] (spec M3-22, D7).
 //!
 //! **How many at once** (R6). A fetch holds one of its server's
 //! [`DOWNLOADS_PER_SERVER`] turns, which downloads use too, and one of its
@@ -710,6 +711,14 @@ impl Inner {
                     Whose::Contact if sessions::is_deleted(conn, &session)? => false,
                     Whose::Contact => {
                         stored::set_contact(conn, &session, &id, hash.as_deref(), now)?;
+                        // No chat row tells it: a group's drawer hears the
+                        // person instead (spec M3-22, D7).
+                        if changed {
+                            events.push(UiEvent::ContactAvatars {
+                                session: session.clone(),
+                                ids: vec![id],
+                            });
+                        }
                         true
                     }
                 };

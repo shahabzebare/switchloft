@@ -97,6 +97,7 @@ final _chats = ChatPage(
         unreadMentions: n ~/ 2,
         archived: n.isOdd,
         muted: n.isEven,
+        leftGroup: n == 1,
       ),
   ],
   next: const Cursor(value: 'c1:1767139196:4'),
@@ -194,6 +195,7 @@ void main() {
     expect(row.lastTs, 1767139199);
     expect((row.unread, row.unreadMentions), (1, 0));
     expect((row.archived, row.muted), (true, false));
+    expect(row.leftGroup, isTrue, reason: 'spec M3-22, R8');
     final preview = row.preview!;
     expect(preview.kind, MessageKindDto.image);
     expect(preview.text, 'last 1');

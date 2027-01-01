@@ -110,6 +110,13 @@ void main() {
       for (final event in [chatChanged, chatRemoved]) {
         expect(UiEventKey.of(event), const UiEventKey(UiEventType.chat, _chat));
       }
+      expect(
+        UiEventKey.of(
+          const UiEvent.contactAvatars(session: _office, ids: ['1@lid']),
+        ),
+        const UiEventKey(UiEventType.contactAvatars, _office),
+        reason: 'spec M3-22, D7: by session',
+      );
     });
 
     test('is equal to a key with the same type and id', () {

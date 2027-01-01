@@ -14,6 +14,10 @@ use switchloft_core::inbox::{
     MessageView, Person, Preview, Quoted, ReactionCount,
 };
 use switchloft_core::media;
+use switchloft_core::people::groups::{
+    GroupFields, GroupInfoView, GroupSettings, GroupsUnavailable, MemberPage, MemberRole,
+    MemberView,
+};
 use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
@@ -30,12 +34,13 @@ use crate::dto::{
     AckDto, ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatKindDto,
     ChatPage, ChatRef, ChatRowDto, ClearResultDto, ConnectionDto, Cursor, Direction,
     DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto,
-    InboxQuery, KeyProblemDto, KeyScopeDto, MeDto, MediaDto, MediaFileDto, MediaStateDto,
-    MediaVariant, MessageCappingDto, MessageDto, MessageKindDto, MessagePage, MsgRef, PersonDto,
-    PreviewDto, ProbeStateDto, ProbeStepDto, QuotedDto, ReachoutTimelockDto, ReactionDto,
-    ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef, SessionStatusDto,
-    SessionUnreadDto, StatusChangeDto, StatusDataDto, StorageUsageDto, SupportDto, TierDto,
-    TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
+    GroupInfoDto, GroupRoleDto, GroupUnavailableDto, InboxQuery, KeyProblemDto, KeyScopeDto, MeDto,
+    MediaDto, MediaFileDto, MediaStateDto, MediaVariant, MessageCappingDto, MessageDto,
+    MessageKindDto, MessagePage, MsgRef, ParticipantDto, ParticipantPageDto, PersonDto, PreviewDto,
+    ProbeStateDto, ProbeStepDto, QuotedDto, ReachoutTimelockDto, ReactionDto, ServerDto,
+    SessionActionDto, SessionDetailDto, SessionDto, SessionRef, SessionStatusDto, SessionUnreadDto,
+    StatusChangeDto, StatusDataDto, StorageUsageDto, SupportDto, TierDto, TimelockDto, UiEvent,
+    UnreadSummaryDto, UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -298,6 +303,7 @@ pub(crate) fn chat_row(row: ChatRow) -> ChatRowDto {
         unread_mentions,
         archived,
         muted,
+        left_group,
     } = row;
     let chat = chat_ref_dto(chat);
     ChatRowDto {
@@ -314,6 +320,7 @@ pub(crate) fn chat_row(row: ChatRow) -> ChatRowDto {
         unread_mentions,
         archived,
         muted,
+        left_group,
     }
 }
 
@@ -577,6 +584,119 @@ pub(crate) fn cleared(cleared: storage::Cleared) -> ClearResultDto {
     }
 }
 
+// ---- Groups (spec M3-22) -------------------------------------------------------
+
+/// What a group members cursor starts with: an offset into the sorted,
+/// filtered members, of its chat.
+const PARTICIPANT_CURSOR: &str = "p1";
+
+/// A group's drawer details.
+pub(crate) fn group_info(view: GroupInfoView, chat: core::ChatRef) -> GroupInfoDto {
+    let GroupInfoView {
+        fields,
+        member_count,
+        is_member,
+        me_is_admin,
+        loading,
+        unavailable,
+    } = view;
+    let GroupFields {
+        subject,
+        description,
+        owner,
+        invite,
+        settings,
+    } = fields;
+    let GroupSettings {
+        members_can_send_messages,
+        members_can_add_new_member,
+        new_members_approval_required,
+    } = settings;
+    GroupInfoDto {
+        chat: chat_ref_dto(chat),
+        subject,
+        description,
+        owner,
+        invite,
+        members_can_send_messages,
+        members_can_add_new_member,
+        new_members_approval_required,
+        member_count,
+        is_member,
+        me_is_admin,
+        loading,
+        unavailable: unavailable.map(group_unavailable),
+    }
+}
+
+fn group_unavailable(reason: GroupsUnavailable) -> GroupUnavailableDto {
+    match reason {
+        GroupsUnavailable::NotSupported => GroupUnavailableDto::NotSupported,
+        GroupsUnavailable::Network => GroupUnavailableDto::Network,
+        GroupsUnavailable::Server { status } => GroupUnavailableDto::Server { status },
+    }
+}
+
+/// A page of a group's members, with where the next one starts.
+pub(crate) fn participant_page(page: MemberPage, chat: &core::ChatRef) -> ParticipantPageDto {
+    let MemberPage {
+        items,
+        next,
+        total,
+        total_matching,
+    } = page;
+    ParticipantPageDto {
+        items: items.into_iter().map(participant).collect(),
+        next: next.map(|offset| {
+            cursor_text(
+                PARTICIPANT_CURSOR,
+                [i64::from(offset)],
+                Some(&chat_scope(chat)),
+            )
+        }),
+        total,
+        total_matching,
+    }
+}
+
+fn participant(member: MemberView) -> ParticipantDto {
+    let MemberView {
+        id,
+        pn,
+        name,
+        pushname,
+        role,
+        is_me,
+        direct_chat,
+        avatar_path,
+    } = member;
+    ParticipantDto {
+        id,
+        pn,
+        name,
+        pushname,
+        role: match role {
+            MemberRole::SuperAdmin => GroupRoleDto::SuperAdmin,
+            MemberRole::Admin => GroupRoleDto::Admin,
+            MemberRole::Participant => GroupRoleDto::Participant,
+        },
+        is_me,
+        direct_chat: direct_chat.map(chat_ref_dto),
+        avatar_path,
+    }
+}
+
+/// The offset in a members cursor that Dart sends back with `chat`. One of
+/// another chat, or of another list, is `InvalidInput`.
+pub(crate) fn participant_cursor(cursor: Cursor, chat: &core::ChatRef) -> Result<u32, BridgeError> {
+    let ([offset], scope) = cursor_parts(PARTICIPANT_CURSOR, &cursor)?;
+    // The error doesn't repeat either chat: their ids can be phone numbers.
+    if scope != Some(chat_scope(chat).as_str()) {
+        return Err(not_a_cursor());
+    }
+    u32::try_from(offset).map_err(|_| not_a_cursor())
+}
+
 // ---- Events --------------------------------------------------------------------
 
 /// The events for Dart: none for one that no screen shows yet.
@@ -616,6 +736,10 @@ pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
             return chat_removed(chat, merged_into);
         }
         core::UiEvent::ThreadChanged { chat } => return thread_changed(chat),
+        core::UiEvent::ContactAvatars { session, ids } => UiEvent::ContactAvatars {
+            session: session_ref(session),
+            ids: ids.iter().map(ToString::to_string).collect(),
+        },
         core::UiEvent::MediaReady {
             msg,
             variant,

@@ -811,6 +811,7 @@ fn chat_row() -> ChatRow {
         unread_mentions: 1,
         archived: true,
         muted: true,
+        left_group: true,
     }
 }
 
@@ -911,6 +912,7 @@ fn an_inbox_row_keeps_every_field() {
             unread_mentions: 1,
             archived: true,
             muted: true,
+            left_group: true,
         }]
     );
     let next = page.next.expect("a cursor");
@@ -1677,5 +1679,171 @@ fn a_message_from_dart_is_the_cores_or_invalid_input() {
         let error = message_ref(bad).expect_err("not a message");
         assert_eq!(error.code, ErrorCode::InvalidInput);
         assert!(!error.message.contains("15550001111"), "{error:?}");
+    }
+}
+
+// ---- Groups (spec M3-22) --------------------------------------------------------
+
+mod groups {
+    use switchloft_core::people::groups::{
+        GroupInfoView, GroupsUnavailable, MemberPage, MemberRole, MemberView,
+    };
+
+    use super::*;
+    use crate::dto::{GroupInfoDto, GroupRoleDto, GroupUnavailableDto, ParticipantDto};
+
+    const GROUP: &str = "120363000000000001@g.us";
+
+    /// R5, R8, R9: a group's details reach Dart with every field, the
+    /// settings by `GroupInfo`'s names, as stored.
+    #[test]
+    fn group_details_keep_every_field() {
+        let mut view = GroupInfoView {
+            member_count: 4,
+            is_member: false,
+            me_is_admin: true,
+            loading: true,
+            unavailable: Some(GroupsUnavailable::Server { status: Some(500) }),
+            ..GroupInfoView::default()
+        };
+        view.fields.subject = Some("Team".to_owned());
+        view.fields.description = Some("Plans".to_owned());
+        view.fields.owner = Some("15550001111@c.us".to_owned());
+        view.fields.invite = Some("https://chat.whatsapp.com/X".to_owned());
+        view.fields.settings.members_can_send_messages = Some(false);
+        view.fields.settings.members_can_add_new_member = Some(true);
+        view.fields.settings.new_members_approval_required = None;
+        assert_eq!(
+            group_info(view, chat_of(GROUP)),
+            GroupInfoDto {
+                chat: chat_dto(GROUP),
+                subject: Some("Team".to_owned()),
+                description: Some("Plans".to_owned()),
+                owner: Some("15550001111@c.us".to_owned()),
+                invite: Some("https://chat.whatsapp.com/X".to_owned()),
+                members_can_send_messages: Some(false),
+                members_can_add_new_member: Some(true),
+                new_members_approval_required: None,
+                member_count: 4,
+                is_member: false,
+                me_is_admin: true,
+                loading: true,
+                unavailable: Some(GroupUnavailableDto::Server { status: Some(500) }),
+            }
+        );
+        for (reason, dto) in [
+            (
+                GroupsUnavailable::NotSupported,
+                GroupUnavailableDto::NotSupported,
+            ),
+            (GroupsUnavailable::Network, GroupUnavailableDto::Network),
+            (
+                GroupsUnavailable::Server { status: None },
+                GroupUnavailableDto::Server { status: None },
+            ),
+        ] {
+            let view = GroupInfoView {
+                unavailable: Some(reason),
+                ..GroupInfoView::default()
+            };
+            assert_eq!(group_info(view, chat_of(GROUP)).unavailable, Some(dto));
+        }
+    }
+
+    fn member(id: &str, role: MemberRole) -> MemberView {
+        MemberView {
+            id: id.to_owned(),
+            pn: Some("15550002222@c.us".to_owned()),
+            name: Some("Sara".to_owned()),
+            pushname: Some("S".to_owned()),
+            role,
+            is_me: true,
+            direct_chat: Some(chat_of("15550002222@c.us")),
+            avatar_path: Some("/cache/media/ab/abcdef".to_owned()),
+        }
+    }
+
+    /// R6, R7: a member reaches Dart with every field and their role; the
+    /// next page's cursor comes back as its offset, for the same chat only.
+    #[test]
+    fn a_members_page_keeps_every_field_and_its_cursor() {
+        let page = MemberPage {
+            items: vec![
+                member("100000000000022@lid", MemberRole::SuperAdmin),
+                member("2@lid", MemberRole::Admin),
+                member("3@lid", MemberRole::Participant),
+            ],
+            next: Some(3),
+            total: 9,
+            total_matching: 5,
+        };
+        let dto = participant_page(page, &chat_of(GROUP));
+        assert_eq!(
+            dto.items[0],
+            ParticipantDto {
+                id: "100000000000022@lid".to_owned(),
+                pn: Some("15550002222@c.us".to_owned()),
+                name: Some("Sara".to_owned()),
+                pushname: Some("S".to_owned()),
+                role: GroupRoleDto::SuperAdmin,
+                is_me: true,
+                direct_chat: Some(chat_dto("15550002222@c.us")),
+                avatar_path: Some("/cache/media/ab/abcdef".to_owned()),
+            }
+        );
+        let roles: Vec<_> = dto.items.iter().map(|item| item.role).collect();
+        assert_eq!(
+            roles,
+            [
+                GroupRoleDto::SuperAdmin,
+                GroupRoleDto::Admin,
+                GroupRoleDto::Participant
+            ]
+        );
+        assert_eq!((dto.total, dto.total_matching), (9, 5));
+        let next = dto.next.expect("a cursor");
+        assert_eq!(participant_cursor(next.clone(), &chat_of(GROUP)), Ok(3));
+        let other = chat_of("120363000000000002@g.us");
+        let wrong = participant_cursor(next, &other).expect_err("another chat");
+        assert_eq!(wrong.code, ErrorCode::InvalidInput);
+        let inbox = chat_cursor_dto(ChatCursor {
+            last_ts: 1,
+            pk: switchloft_core::inbox::ChatPk::new(2),
+        });
+        let wrong = participant_cursor(inbox, &chat_of(GROUP)).expect_err("another list");
+        assert_eq!(wrong.code, ErrorCode::InvalidInput);
+        let last = participant_page(
+            MemberPage {
+                next: None,
+                ..MemberPage::default()
+            },
+            &chat_of(GROUP),
+        );
+        assert_eq!(last.next, None);
+    }
+
+    /// D7: people's new avatars reach Dart by session, with their ids.
+    #[test]
+    fn contact_avatars_reach_dart_by_session() {
+        let told = event(core::UiEvent::ContactAvatars {
+            session: key(),
+            ids: vec![
+                "100000000000044@lid".parse().expect("an id"),
+                "15550002222@c.us".parse().expect("an id"),
+            ],
+        });
+        assert_eq!(
+            told,
+            [UiEvent::ContactAvatars {
+                session: SessionRef {
+                    server_id: SERVER.to_owned(),
+                    name: "default".to_owned(),
+                },
+                ids: vec![
+                    "100000000000044@lid".to_owned(),
+                    "15550002222@c.us".to_owned()
+                ],
+            }]
+        );
     }
 }

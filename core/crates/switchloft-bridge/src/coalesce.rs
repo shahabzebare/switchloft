@@ -33,6 +33,9 @@
 //!   batch. It keeps the place where the chat's messages first changed. A
 //!   chat's messages are another thing than the chat's row: a `ChatChanged`
 //!   and a `ChatRemoved` don't touch them.
+//! - The people of a session whose avatars changed (spec M3-22) are one
+//!   thing: two of their events become one, with the ids of both, each
+//!   once, in the order they first came.
 //! - Two errors are two things, unless they say the same.
 //!
 //! **A removed server.** What the core had already said about it can still be
@@ -206,6 +209,8 @@ enum Key {
     Chat(ChatRef),
     /// The messages of one chat.
     Messages(ChatRef),
+    /// The avatars of people without a chat, of one session.
+    ContactAvatars(SessionRef),
 }
 
 impl Key {
@@ -225,6 +230,7 @@ impl Key {
                 Self::Chat(chat.clone())
             }
             UiEvent::MessagesChanged { chat, .. } => Self::Messages(chat.clone()),
+            UiEvent::ContactAvatars { session, .. } => Self::ContactAvatars(session.clone()),
             UiEvent::Error(_) => return None,
         })
     }
@@ -233,7 +239,7 @@ impl Key {
     fn server(&self) -> Option<&str> {
         match self {
             Self::Server(id) => Some(id),
-            Self::Session(session) => Some(&session.server_id),
+            Self::Session(session) | Self::ContactAvatars(session) => Some(&session.server_id),
             Self::Media(msg, _) => Some(&msg.server_id),
             Self::Chat(chat) | Self::Messages(chat) => Some(&chat.server_id),
             Self::Call(_) => None,
@@ -345,6 +351,15 @@ fn merge(before: &mut UiEvent, event: UiEvent) -> Option<UiEvent> {
                 } else {
                     told_messages([std::mem::take(pks), more].concat())
                 };
+            }
+            None
+        }
+        // Everyone whose avatar changed, each once (spec M3-22).
+        (UiEvent::ContactAvatars { ids, .. }, UiEvent::ContactAvatars { ids: more, .. }) => {
+            for id in more {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
             }
             None
         }

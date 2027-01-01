@@ -2711,6 +2711,7 @@ name = "switchloft-bridge"
 version = "0.0.0"
 dependencies = [
  "flutter_rust_bridge",
+ "insta",
  "proptest",
  "rusqlite",
  "serde",

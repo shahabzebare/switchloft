@@ -8,6 +8,7 @@ import 'api/caps.dart';
 import 'api/inbox.dart';
 import 'api/lifecycle.dart';
 import 'api/media.dart';
+import 'api/people.dart';
 import 'api/servers.dart';
 import 'api/sessions.dart';
 import 'api/settings.dart';
@@ -64,6 +65,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AddServerInput dco_decode_box_autoadd_add_server_input(dynamic raw);
 
   @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw);
+
+  @protected
   BridgeError dco_decode_box_autoadd_bridge_error(dynamic raw);
 
   @protected
@@ -83,6 +87,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FailureDto dco_decode_box_autoadd_failure_dto(dynamic raw);
+
+  @protected
+  GroupUnavailableDto dco_decode_box_autoadd_group_unavailable_dto(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
@@ -157,6 +164,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TimelockDto dco_decode_box_autoadd_timelock_dto(dynamic raw);
 
   @protected
+  int dco_decode_box_autoadd_u_16(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -228,6 +238,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FailureDto dco_decode_failure_dto(dynamic raw);
 
   @protected
+  GroupInfoDto dco_decode_group_info_dto(dynamic raw);
+
+  @protected
+  GroupRoleDto dco_decode_group_role_dto(dynamic raw);
+
+  @protected
+  GroupUnavailableDto dco_decode_group_unavailable_dto(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
@@ -259,6 +278,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MessageDto> dco_decode_list_message_dto(dynamic raw);
+
+  @protected
+  List<ParticipantDto> dco_decode_list_participant_dto(dynamic raw);
 
   @protected
   List<PersonDto> dco_decode_list_person_dto(dynamic raw);
@@ -333,6 +355,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AckDto? dco_decode_opt_box_autoadd_ack_dto(dynamic raw);
 
   @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
   CappingDto? dco_decode_opt_box_autoadd_capping_dto(dynamic raw);
 
   @protected
@@ -346,6 +371,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FailureDto? dco_decode_opt_box_autoadd_failure_dto(dynamic raw);
+
+  @protected
+  GroupUnavailableDto? dco_decode_opt_box_autoadd_group_unavailable_dto(
+    dynamic raw,
+  );
 
   @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
@@ -394,6 +424,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TimelockDto? dco_decode_opt_box_autoadd_timelock_dto(dynamic raw);
 
   @protected
+  int? dco_decode_opt_box_autoadd_u_16(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -401,6 +434,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
+  ParticipantDto dco_decode_participant_dto(dynamic raw);
+
+  @protected
+  ParticipantPageDto dco_decode_participant_page_dto(dynamic raw);
 
   @protected
   PersonDto dco_decode_person_dto(dynamic raw);
@@ -536,6 +575,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
   BridgeError sse_decode_box_autoadd_bridge_error(SseDeserializer deserializer);
 
   @protected
@@ -559,6 +601,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FailureDto sse_decode_box_autoadd_failure_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupUnavailableDto sse_decode_box_autoadd_group_unavailable_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
@@ -649,6 +696,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TimelockDto sse_decode_box_autoadd_timelock_dto(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_box_autoadd_u_16(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -722,6 +772,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FailureDto sse_decode_failure_dto(SseDeserializer deserializer);
 
   @protected
+  GroupInfoDto sse_decode_group_info_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupRoleDto sse_decode_group_role_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupUnavailableDto sse_decode_group_unavailable_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
@@ -755,6 +816,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MessageDto> sse_decode_list_message_dto(SseDeserializer deserializer);
+
+  @protected
+  List<ParticipantDto> sse_decode_list_participant_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<PersonDto> sse_decode_list_person_dto(SseDeserializer deserializer);
@@ -835,6 +901,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AckDto? sse_decode_opt_box_autoadd_ack_dto(SseDeserializer deserializer);
 
   @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
   CappingDto? sse_decode_opt_box_autoadd_capping_dto(
     SseDeserializer deserializer,
   );
@@ -852,6 +921,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FailureDto? sse_decode_opt_box_autoadd_failure_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupUnavailableDto? sse_decode_opt_box_autoadd_group_unavailable_dto(
     SseDeserializer deserializer,
   );
 
@@ -916,6 +990,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  int? sse_decode_opt_box_autoadd_u_16(SseDeserializer deserializer);
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -923,6 +1000,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
+  ParticipantDto sse_decode_participant_dto(SseDeserializer deserializer);
+
+  @protected
+  ParticipantPageDto sse_decode_participant_page_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PersonDto sse_decode_person_dto(SseDeserializer deserializer);
@@ -1070,6 +1155,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_bridge_error(
     BridgeError self,
     SseSerializer serializer,
@@ -1102,6 +1190,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_failure_dto(
     FailureDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_group_unavailable_dto(
+    GroupUnavailableDto self,
     SseSerializer serializer,
   );
 
@@ -1241,6 +1335,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_u_16(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
@@ -1328,6 +1425,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_failure_dto(FailureDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_group_info_dto(GroupInfoDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_group_role_dto(GroupRoleDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_group_unavailable_dto(
+    GroupUnavailableDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -1366,6 +1475,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_message_dto(
     List<MessageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_participant_dto(
+    List<ParticipantDto> self,
     SseSerializer serializer,
   );
 
@@ -1481,6 +1596,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_capping_dto(
     CappingDto? self,
     SseSerializer serializer,
@@ -1507,6 +1625,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_failure_dto(
     FailureDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_group_unavailable_dto(
+    GroupUnavailableDto? self,
     SseSerializer serializer,
   );
 
@@ -1592,6 +1716,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_u_16(int? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
@@ -1599,6 +1726,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_participant_dto(
+    ParticipantDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_participant_page_dto(
+    ParticipantPageDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_person_dto(PersonDto self, SseSerializer serializer);

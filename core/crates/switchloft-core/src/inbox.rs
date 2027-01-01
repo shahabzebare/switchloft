@@ -51,7 +51,9 @@ use switchloft_media::cache::{ContentHash, Variant};
 use switchloft_store::repo::chats::{self, Chat, HeadCursor, InboxFilter, StoredChat};
 use switchloft_store::repo::media as media_repo;
 use switchloft_store::repo::messages::{self, Message, StoredMessage};
-use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases, reactions, servers, sessions, settings};
+use switchloft_store::repo::{
+    MAX_PAGE_LIMIT, aliases, groups, reactions, servers, sessions, settings,
+};
 use switchloft_store::{ReadConn, StoreError};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -176,6 +178,9 @@ pub struct ChatRow {
     pub archived: bool,
     /// Muted now.
     pub muted: bool,
+    /// A group the account is no longer a member of (spec M3-22, R8). Always
+    /// `false` for other chats.
+    pub left_group: bool,
 }
 
 /// A chat's last message, as the inbox row shows it (R6).
@@ -1476,6 +1481,7 @@ impl<'r, 'c> Names<'r, 'c> {
             None => self.overview_preview(&session, group, raw_json.as_deref())?,
         };
         let session_color = self.account(&session)?.and_then(|account| account.color);
+        let left_group = group && groups::left_at(self.conn, &session, &chat_id)?.is_some();
         Ok(ChatRow {
             display_name: display_name(&chat_id, name.as_deref()),
             chat: ChatRef { session, chat_id },
@@ -1489,6 +1495,7 @@ impl<'r, 'c> Names<'r, 'c> {
             unread_mentions,
             archived,
             muted: muted_until.is_some_and(|until| until > now),
+            left_group,
         })
     }
 

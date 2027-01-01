@@ -41,6 +41,10 @@ switchloft-core = { workspace = true, features = ["test-util"] }
 waha-mock = { path = "../waha-mock" }
 # The thread cursor's text, as a parser (spec M3-08b, R2).
 proptest.workspace = true
-# A second connection to store.db, to damage it.
+# A second connection to store.db, to damage it, and to read what a group's
+# refresh learned (spec M3-22, AC1).
 rusqlite.workspace = true
+# The group details each engine's adapter gives, as snapshots (spec M3-22,
+# AC1).
+insta.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "test-util"] }

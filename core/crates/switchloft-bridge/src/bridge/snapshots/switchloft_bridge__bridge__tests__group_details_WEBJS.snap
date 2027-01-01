@@ -1,0 +1,76 @@
+---
+source: crates/switchloft-bridge/src/bridge/tests.rs
+expression: text
+---
+{
+  "info": {
+    "chat": {
+      "chat_id": "120363000000000001@g.us",
+      "server_id": "<server>",
+      "session": "default"
+    },
+    "description": "Planning and updates for the team.",
+    "invite": "https://chat.whatsapp.com/MOCKINVITE0001",
+    "is_member": true,
+    "loading": false,
+    "me_is_admin": true,
+    "member_count": 4,
+    "members_can_add_new_member": false,
+    "members_can_send_messages": true,
+    "new_members_approval_required": false,
+    "owner": null,
+    "subject": "Switchloft Team",
+    "unavailable": null
+  },
+  "members": {
+    "items": [
+      {
+        "avatar_path": null,
+        "direct_chat": null,
+        "id": "100000000000001@lid",
+        "is_me": true,
+        "name": null,
+        "pn": "11111111111@c.us",
+        "pushname": "Switchloft Mock",
+        "role": "SuperAdmin"
+      },
+      {
+        "avatar_path": null,
+        "direct_chat": {
+          "chat_id": "22222222222@c.us",
+          "server_id": "<server>",
+          "session": "default"
+        },
+        "id": "100000000000022@lid",
+        "is_me": false,
+        "name": "Alex Rivera",
+        "pn": "22222222222@c.us",
+        "pushname": null,
+        "role": "Admin"
+      },
+      {
+        "avatar_path": null,
+        "direct_chat": null,
+        "id": "100000000000044@lid",
+        "is_me": false,
+        "name": null,
+        "pn": "44444444444@c.us",
+        "pushname": null,
+        "role": "Participant"
+      },
+      {
+        "avatar_path": null,
+        "direct_chat": null,
+        "id": "100000000000099@lid",
+        "is_me": false,
+        "name": null,
+        "pn": null,
+        "pushname": null,
+        "role": "Participant"
+      }
+    ],
+    "next": null,
+    "total": 4,
+    "total_matching": 4
+  }
+}

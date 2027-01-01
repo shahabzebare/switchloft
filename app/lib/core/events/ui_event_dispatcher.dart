@@ -36,6 +36,11 @@ enum UiEventType {
   /// chat's messages changed. The thread of that chat listens.
   messages,
 
+  /// [UiEvent_ContactAvatars], by [SessionRef] (spec M3-22, D7): people
+  /// without a chat whose avatars changed. A group's drawer listens to its
+  /// session.
+  contactAvatars,
+
   /// [UiEvent_Error]. Errors have no id.
   error,
 }
@@ -76,6 +81,10 @@ final class UiEventKey {
       UiEventType.messages,
       chat,
     ),
+    UiEvent_ContactAvatars(:final session) => UiEventKey(
+      UiEventType.contactAvatars,
+      session,
+    ),
     UiEvent_Error() => const UiEventKey(UiEventType.error),
   };
 
@@ -83,8 +92,9 @@ final class UiEventKey {
   final UiEventType type;
 
   /// The thing they are about: a server id ([String]), a [SessionRef], a
-  /// request id ([String]), a [MsgRef] or a [ChatRef] (of a chat or of its
-  /// messages). Null for all of them.
+  /// request id ([String]), a [MsgRef], a [ChatRef] (of a chat or of its
+  /// messages) or, for contact avatars, a [SessionRef]. Null for all of
+  /// them.
   final Object? id;
 
   @override

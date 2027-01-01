@@ -299,6 +299,17 @@ impl MockHandle {
         self.state.add_contacts(session, contacts)
     }
 
+    /// Gives these ids of a session a profile picture: its picture routes
+    /// then answer with a link to one, for tests of people without a chat
+    /// (spec M3-22).
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::UnknownSession`] if no session has this name.
+    pub fn add_pictures(&self, session: &str, ids: &[&str]) -> Result<(), MockError> {
+        self.state.add_pictures(session, ids)
+    }
+
     /// Adds `(lid, pn)` pairs to a session, for tests that page `/lids`.
     ///
     /// # Errors

@@ -456,6 +456,17 @@ impl State {
         Ok(())
     }
 
+    /// Gives these ids of a session a profile picture (a test hook).
+    pub(crate) fn add_pictures(&self, session: &str, ids: &[&str]) -> Result<(), MockError> {
+        let mut sessions = self.write_sessions();
+        let found = sessions
+            .iter_mut()
+            .find(|candidate| candidate.name == session)
+            .ok_or_else(|| MockError::UnknownSession(session.to_owned()))?;
+        found.pictures.extend(ids.iter().map(|id| (*id).to_owned()));
+        Ok(())
+    }
+
     /// Adds `(lid, pn)` pairs to a session (a test hook).
     pub(crate) fn add_lid_pairs(
         &self,

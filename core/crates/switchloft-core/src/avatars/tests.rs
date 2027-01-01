@@ -404,6 +404,47 @@ async fn groups_and_contacts_have_their_own_endpoints() {
     assert!(contact.fetched_at.is_some());
 }
 
+/// Spec M3-22, D7: a picture stored for someone without a chat row, as a
+/// group's member, is told as `ContactAvatars` with the id the store files
+/// them under; their fetch that finds the same picture again tells nothing.
+#[tokio::test]
+async fn a_contacts_new_picture_is_told_by_its_id() {
+    let mut h = Harness::start().await;
+    let member = h.chat("15550009999@c.us");
+    h.mock
+        .add_pictures(SESSION, &["15550009999@c.us"])
+        .expect("adds a picture");
+
+    h.app.ensure_avatars(vec![member.clone()]);
+    assert_eq!(
+        h.ended(std::slice::from_ref(&member)).await,
+        [Outcome::Picture]
+    );
+    let told = within("the contact's event", async {
+        loop {
+            let event = h.events.recv().await.expect("the core runs");
+            if let UiEvent::ContactAvatars { session, ids } = event {
+                return (session, ids);
+            }
+        }
+    })
+    .await;
+    assert_eq!(told, (h.session.clone(), vec![member.chat_id.clone()]));
+
+    h.clock.move_by(AVATAR_TTL);
+    h.app.ensure_avatars(vec![member.clone()]);
+    assert_eq!(
+        h.ended(std::slice::from_ref(&member)).await,
+        [Outcome::Picture]
+    );
+    while let Ok(event) = h.events.try_recv() {
+        assert!(
+            !matches!(event, UiEvent::ContactAvatars { .. }),
+            "the same picture again: {event:?}"
+        );
+    }
+}
+
 // ---- AC2 (R6) ---------------------------------------------------------------
 
 /// The 100 chats of AC2, stored in the session.

@@ -41,7 +41,7 @@ use std::time::Duration;
 
 use switchloft_media::cache::ContentHash;
 use switchloft_store::repo::groups::{
-    self as stored, GroupFields, Participant, ROLE_ADMIN, ROLE_SUPERADMIN, StoredParticipant,
+    self as stored, Participant, ROLE_ADMIN, ROLE_SUPERADMIN, StoredParticipant,
 };
 use switchloft_store::repo::media as media_repo;
 use switchloft_store::repo::{aliases, chats, contacts, servers, sessions};
@@ -56,6 +56,12 @@ use crate::media::MediaLookup;
 use crate::normalize::{self, AliasSource, lid_pair, without_device};
 use crate::servers::WeakServers;
 use crate::sleep::{Clock, unix_ms};
+
+/// A group's subject, description, owner, invite link and settings, as
+/// [`GroupInfoView::fields`] has them.
+pub use switchloft_store::repo::groups::GroupFields;
+/// A group's settings, by `GroupInfo`'s names.
+pub use switchloft_store::repo::groups::GroupSettings;
 
 /// How long a group's fetched details stay as they are before the drawer
 /// fetches them again (R2). The spec proposes it.
