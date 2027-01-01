@@ -14,9 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 
 use serde_json::{Value, json};
-use switchloft_store::repo::{chats, messages};
+use switchloft_store::repo::{aliases, chats, messages, sessions, sync_state};
 use tokio::sync::mpsc;
-use waha_mock::seed::{ENGLISH_CHAT, ME, SESSION, STOPPED_SESSION};
+use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, LID_CHAT, ME, SESSION, STOPPED_SESSION};
 use waha_mock::{DEFAULT_API_KEY, Fault, MockConfig, MockHandle, MockServer};
 use waha_types::{MessageId, ServerId, SessionKey};
 
@@ -107,6 +107,10 @@ fn seens(mock: &MockHandle) -> Vec<(Option<Value>, Option<u16>)> {
         .collect()
 }
 
+fn chat_id(id: &str) -> ChatId {
+    ChatId::parse(id).expect("a chat id")
+}
+
 /// The path of a `messages/read` of the English chat of `session`.
 fn read_path(session: &str) -> String {
     format!("/api/{session}/chats/22222222222%40c.us/messages/read")
@@ -128,11 +132,16 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Self {
+        Self::with(MockConfig::default()).await
+    }
+
+    /// The core with a mock set up by `config`.
+    async fn with(config: MockConfig) -> Self {
         let dir = TempDir::new();
         let started = spin("the core starts", App::start(&dir.0, Keys::in_memory())).await;
         let (app, events) = started.expect("starts");
         drain(events);
-        let mock = spin("the mock", MockServer::start(MockConfig::default()))
+        let mock = spin("the mock", MockServer::start(config))
             .await
             .expect("the mock starts");
         let add = AddServer::new(
@@ -152,11 +161,28 @@ impl Harness {
             server,
             _dir: dir,
         };
-        // The first sync stored the English chat.
+        // The first sync is over: its row is there, so messages from the
+        // socket count (spec M3-07b), and it stored the English chat. Ingest
+        // gathers what comes for 16 ms before it stores it, so the clock
+        // moves on meanwhile, 1 ms at a time.
         let english = harness.english();
+        let key = harness.key(SESSION);
         spin("the first sync", async {
-            while harness.unread(&english).await.is_none() {
-                tokio::task::yield_now().await;
+            loop {
+                let key = key.clone();
+                let synced = harness
+                    .app
+                    .store()
+                    .read(move |conn| sync_state::get(conn, &key))
+                    .await
+                    .expect("reads");
+                if synced.is_some() && harness.unread(&english).await.is_some() {
+                    return;
+                }
+                for _ in 0..32 {
+                    tokio::task::yield_now().await;
+                }
+                tokio::time::advance(Duration::from_millis(1)).await;
             }
         })
         .await;
@@ -202,6 +228,47 @@ impl Harness {
             .store()
             .write(move |conn| chats::set_unread(conn, &session, &chat_id, count, 0));
         spin("the count", stored).await.expect("stored");
+    }
+
+    /// The window shows `chat`'s thread, or no thread, visible or not.
+    fn show(&self, chat: Option<&ChatRef>, visible: bool) {
+        self.app.set_window(WindowState {
+            visible,
+            focused_chat: chat.cloned(),
+        });
+    }
+
+    /// Sets the session's status in the store, as its events would.
+    async fn set_status(&self, session: &str, status: SessionStatus) {
+        let key = self.key(session);
+        let stored = self.app.store().write(move |conn| {
+            let mut row = sessions::get(conn, &key)?.expect("stored");
+            row.status = status;
+            sessions::upsert(conn, &row)
+        });
+        spin("the status", stored).await.expect("stored");
+    }
+
+    /// Files `alias` under `chat` in the session's alias table.
+    async fn alias(&self, alias: &str, chat: &str) {
+        let key = self.key(SESSION);
+        let (alias, chat) = (chat_id(alias), chat_id(chat));
+        let stored = self
+            .app
+            .store()
+            .write(move |conn| aliases::upsert(conn, &key, &alias, &chat));
+        spin("the alias", stored).await.expect("stored");
+    }
+
+    /// What the capability registry says of `messages/read` for `default`.
+    async fn can_read_messages(&self) -> Option<Capability> {
+        let caps = spin("the caps", self.app.capabilities(self.key(SESSION)))
+            .await
+            .expect("reads")
+            .expect("a session");
+        caps.into_iter()
+            .find(|(action, _)| *action == Action::ReadMessages)
+            .map(|(_, can)| can)
     }
 
     async fn set(&self, key: &str, value: Value) {
@@ -274,7 +341,8 @@ impl Harness {
 
 /// R3: the first read of a chat goes at once; what is asked in the 5 s after
 /// it waits for their end and goes as one read (the trailing edge); a gap
-/// counts from the last read that went; each chat has its own turns.
+/// counts from the last read that went, and a read that waited and didn't go
+/// starts none; each chat has its own turns.
 #[tokio::test(start_paused = true)]
 async fn a_chat_is_read_at_most_once_in_five_seconds_the_last_ask_at_the_gaps_end() {
     let chat = |id: &str| ChatRef {
@@ -303,6 +371,9 @@ async fn a_chat_is_read_at_most_once_in_five_seconds_the_last_ask_at_the_gaps_en
         "a chat read a gap ago is forgotten: {:?}",
         turns.chats
     );
+    assert_eq!(turns.ask(&english, at(16_000)), Asked::At(at(20_000)));
+    turns.dropped(&english);
+    assert_eq!(turns.ask(&english, at(20_000)), Asked::Now, "none went");
 }
 
 // ---- AC2 (R2, R3) ---------------------------------------------------------------
@@ -355,6 +426,7 @@ async fn ten_messages_in_four_seconds_into_a_shown_chat_make_two_reads() {
 async fn a_waiting_read_goes_only_if_the_setting_is_still_on() {
     let h = Harness::new().await;
     let english = h.english();
+    h.show(Some(&english), true);
     h.mark_read(&english).await;
     h.mark_read(&english).await;
     assert_eq!(reads(&h.mock).len(), 1);
@@ -362,6 +434,101 @@ async fn a_waiting_read_goes_only_if_the_setting_is_still_on() {
     h.advance(GAP).await;
     assert_eq!(reads(&h.mock).len(), 1, "the setting went off meanwhile");
     assert_eq!(seens(&h.mock), []);
+}
+
+/// R3, R7: a read that waits for its turn goes only if the session is still
+/// WORKING when the turn comes.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_read_is_dropped_when_the_session_stops_meanwhile() {
+    let h = Harness::new().await;
+    let english = h.english();
+    h.show(Some(&english), true);
+    h.mark_read(&english).await;
+    h.mark_read(&english).await;
+    h.set_status(SESSION, SessionStatus::Stopped).await;
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 1, "the session stopped meanwhile");
+    assert_eq!(seens(&h.mock), []);
+}
+
+/// How the English chat leaves the user's view while its read waits.
+#[derive(Debug, Clone, Copy)]
+enum Leave {
+    /// Another chat's thread shows.
+    AnotherChat,
+    /// The window is hidden.
+    Hidden,
+    /// The window loses the focus.
+    Blurred,
+}
+
+/// R2, R3: a read that waits for its turn goes only if the chat still shows
+/// in a visible window that has the focus when the turn comes: otherwise
+/// `messages/read` would mark read what came meanwhile, which the user
+/// never saw. Once the chat is back in view, the app's next mark goes at
+/// once: the read that didn't go started no gap.
+async fn a_waiting_read_is_dropped_when(leave: Leave) {
+    let h = Harness::new().await;
+    let english = h.english();
+    h.show(Some(&english), true);
+    h.mark_read(&english).await;
+    h.mark_read(&english).await;
+    match leave {
+        Leave::AnotherChat => h.show(Some(&h.chat(SESSION, ARABIC_CHAT)), true),
+        Leave::Hidden => h.show(Some(&english), false),
+        Leave::Blurred => h.app.set_window_focus(false),
+    }
+    h.message_comes(1).await;
+    h.advance(GAP).await;
+    assert_eq!(reads(&h.mock).len(), 1, "{leave:?}");
+    // The counts go by what a visible window shows, focused or not (spec
+    // M3-07, R2): in a blurred window the message doesn't count.
+    let counted = u32::from(!matches!(leave, Leave::Blurred));
+    assert_eq!(h.unread(&english).await, Some(counted), "{leave:?}");
+
+    h.show(Some(&english), true);
+    h.app.set_window_focus(true);
+    h.mark_read(&english).await;
+    assert_eq!(reads(&h.mock).len(), 2, "{leave:?}: back in view, at once");
+    assert_eq!(h.unread(&english).await, Some(0), "{leave:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_read_is_dropped_when_another_chat_shows_meanwhile() {
+    a_waiting_read_is_dropped_when(Leave::AnotherChat).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_read_is_dropped_when_the_window_is_hidden_meanwhile() {
+    a_waiting_read_is_dropped_when(Leave::Hidden).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_read_is_dropped_when_the_window_is_blurred_meanwhile() {
+    a_waiting_read_is_dropped_when(Leave::Blurred).await;
+}
+
+/// R3: a person's `@lid` chat and phone chat are one chat once the alias is
+/// known: they share one turn, and the read goes to the phone chat.
+#[tokio::test(start_paused = true)]
+async fn a_persons_lid_and_phone_chats_share_one_turn() {
+    let h = Harness::new().await;
+    h.alias(LID_CHAT, ENGLISH_CHAT).await;
+    let (english, lid) = (h.english(), h.chat(SESSION, LID_CHAT));
+    h.show(Some(&lid), true);
+    h.mark_read(&english).await;
+    h.mark_read(&lid).await;
+    assert_eq!(
+        reads(&h.mock).len(),
+        1,
+        "the lid waits for the phone's turn"
+    );
+    h.advance(GAP).await;
+    let path = read_path(SESSION);
+    assert_eq!(
+        reads(&h.mock),
+        [(path.clone(), Some(201)), (path, Some(201))]
+    );
 }
 
 // ---- AC3 (R1, R4) ---------------------------------------------------------------
@@ -419,11 +586,17 @@ async fn after_a_501_for_messages_read_the_reads_go_to_send_seen() {
     assert_eq!(seens(&h.mock).len(), 3);
 }
 
-/// R5: a 404 from `messages/read` falls back to `sendSeen` too, and once
-/// `sendSeen` answered, the registry learns it.
+/// R5: on a server whose version isn't known, a 404 from `messages/read`
+/// falls back to `sendSeen` too, and once `sendSeen` answered, the registry
+/// learns it: the route is missing (research apps §8.2, item 3).
 #[tokio::test(start_paused = true)]
 async fn after_a_404_for_messages_read_the_reads_go_to_send_seen() {
-    let h = Harness::new().await;
+    let h = Harness::with(MockConfig {
+        version: "latest".to_owned(),
+        ..MockConfig::default()
+    })
+    .await;
+    assert_eq!(h.can_read_messages().await, Some(Capability::Unknown));
     let english = h.english();
     h.mock
         .fault(READ_ROUTE, Fault::status(404).method("POST"))
@@ -432,10 +605,43 @@ async fn after_a_404_for_messages_read_the_reads_go_to_send_seen() {
     assert_eq!(reads(&h.mock), [(read_path(SESSION), Some(404))]);
     assert_eq!(seens(&h.mock), [(seen_body(SESSION), Some(201))]);
 
+    assert_eq!(
+        h.can_read_messages().await,
+        Some(Capability::No(Reason::LearnedUnsupported))
+    );
     h.advance(GAP).await;
     h.mark_read(&english).await;
     assert_eq!(reads(&h.mock).len(), 1, "never again");
     assert_eq!(seens(&h.mock).len(), 2);
+}
+
+/// R5 (lead decision, 2027-01-01): on a server whose version is known to
+/// have `messages/read` (2025.4.2 and later), a 404 is about the chat, not
+/// the route. That read falls back to `sendSeen`, and nothing is learned:
+/// the next read asks `messages/read` again.
+#[tokio::test(start_paused = true)]
+async fn on_a_server_known_to_have_messages_read_a_404_teaches_nothing() {
+    let h = Harness::new().await;
+    assert_eq!(h.can_read_messages().await, Some(Capability::Yes));
+    let english = h.english();
+    h.mock
+        .fault(READ_ROUTE, Fault::status(404).method("POST"))
+        .expect("a fault");
+    h.mark_read(&english).await;
+    assert_eq!(reads(&h.mock), [(read_path(SESSION), Some(404))]);
+    assert_eq!(seens(&h.mock), [(seen_body(SESSION), Some(201))]);
+    assert_eq!(h.can_read_messages().await, Some(Capability::Yes));
+
+    h.advance(GAP).await;
+    h.mark_read(&english).await;
+    assert_eq!(
+        reads(&h.mock),
+        [
+            (read_path(SESSION), Some(404)),
+            (read_path(SESSION), Some(201))
+        ]
+    );
+    assert_eq!(seens(&h.mock).len(), 1);
 }
 
 /// R5: a 404 from `messages/read` and from `sendSeen` too says nothing about

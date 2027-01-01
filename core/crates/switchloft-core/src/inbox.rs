@@ -65,7 +65,7 @@ use crate::caps::{Caps, ServerFacts};
 use crate::events::{Changes, ChatRef};
 use crate::media::MediaLookup;
 use crate::normalize::without_device;
-use crate::read_receipts::{ReadError, ReadReceipts};
+use crate::read_receipts::{ReadError, ReadReceipts, Screen};
 use crate::sleep::{Clock, unix_ms};
 use crate::sync::SyncError;
 use crate::sync::engine::SyncEngine;
@@ -369,6 +369,15 @@ pub enum InboxError {
     TooManyMessages,
 }
 
+impl From<ReadError> for InboxError {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::Store(error) => error.into(),
+            ReadError::Remote(error) => error.into(),
+        }
+    }
+}
+
 /// The name the UI shows for `id` (R6, R7): `name`, a stored name, when
 /// there is one, then the phone number of a `@c.us` id with a `+`, then the
 /// user part of any other id, which is the short form of a LID.
@@ -585,7 +594,8 @@ impl Drop for Inbox {
 
 impl Inbox {
     /// Reads through `changes`, pages history through `sync`, asks `caps`
-    /// how a session marks a chat read and `remote` to do it, tells by
+    /// how a session marks a chat read and `remote` to do it, and `screen`
+    /// whether a chat is in view when its read waited (spec M3-18), tells by
     /// `clock` whether a chat is muted, and reads each message's media state
     /// through `media`.
     pub(crate) fn new(
@@ -593,10 +603,11 @@ impl Inbox {
         sync: SyncEngine,
         caps: Arc<Caps>,
         remote: Arc<dyn Remote>,
+        screen: Screen,
         clock: Arc<dyn Clock>,
         media: MediaLookup,
     ) -> Self {
-        let receipts = ReadReceipts::new(changes.store.clone(), caps, remote);
+        let receipts = ReadReceipts::new(changes.store.clone(), caps, remote, screen);
         Self {
             changes,
             sync,
@@ -864,14 +875,10 @@ impl Inbox {
 
     /// Tells WAHA that the chat was read, whatever the user's setting says
     /// (spec M3-18, R4): see [`ReadReceipts::mark_on_phone`]. Returns whether
-    /// a read went: none goes for a session that isn't `WORKING`, or a status
-    /// or a channel (R7).
+    /// a read went: none goes for a session that isn't `WORKING`, a status or
+    /// a channel (R7), or a session or server that isn't stored.
     pub(crate) async fn mark_read_on_phone(&self, chat: ChatRef) -> Result<bool, InboxError> {
-        match self.receipts.mark_on_phone(chat).await {
-            Ok(went) => Ok(went),
-            Err(ReadError::Store(error)) => Err(error.into()),
-            Err(ReadError::Remote(error)) => Err(error.into()),
-        }
+        Ok(self.receipts.mark_on_phone(chat).await?)
     }
 
     /// What WAHA hears when a chat is marked read.

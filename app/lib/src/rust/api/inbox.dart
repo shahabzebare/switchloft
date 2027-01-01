@@ -38,7 +38,10 @@ Future<List<ChatRowDto>> chatRows({
 /// ones come (spec M3-18, R2, R3). When the `privacy.send_read_receipts`
 /// setting is on, as it is when it was never set, and the session is
 /// working, the server sends read receipts too, at most once in 5 s per
-/// chat. Receipts that fail are logged, and the next call tries again.
+/// chat. Receipts held back for the 5 s go only if the chat still shows in
+/// a visible, focused window then, as `set_window_state` and
+/// `set_window_focus` last said. Receipts that fail are logged, and the
+/// next call tries again.
 ///
 /// # Errors
 /// `InvalidInput` for a chat that isn't one, and `Store` when the database
@@ -48,8 +51,8 @@ Future<void> markRead({required ChatRef chat}) =>
 
 /// "Mark as read on phone" (spec M3-18, R4): the server sends read receipts
 /// for the chat now, whatever the `privacy.send_read_receipts` setting says.
-/// Returns `false` when none can go: the session isn't working, or the chat
-/// is a status or a channel.
+/// Returns `false` when none can go: the session isn't working, the chat is
+/// a status or a channel, or the session or its server isn't known here.
 ///
 /// # Errors
 /// `InvalidInput` for a chat that isn't one, `Store`, or what the server

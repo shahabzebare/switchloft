@@ -361,7 +361,12 @@ impl Harness {
             switchloft_media::cache::MediaCache::new(dir.0.join("cache")),
             Arc::clone(&caps),
         );
-        let inbox = Inbox::new(changes, sync.clone(), caps, remote, clock, media);
+        // A visible window without a thread, and with the focus.
+        let screen = crate::read_receipts::Screen::new(
+            watch::channel(crate::app::WindowState::default()).1,
+            watch::channel(true).1,
+        );
+        let inbox = Inbox::new(changes, sync.clone(), caps, remote, screen, clock, media);
         Self {
             mock,
             store,

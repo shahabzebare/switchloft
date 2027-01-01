@@ -46,6 +46,7 @@ use crate::media::{
 };
 use crate::normalize::Normalizer;
 use crate::presence::{PresencePolicy, Signals};
+use crate::read_receipts::Screen;
 use crate::servers::{ServerOutput, Servers, Taps};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
@@ -205,6 +206,9 @@ pub struct App {
     servers: Servers,
     caps: Arc<Caps>,
     window: watch::Sender<WindowState>,
+    /// Whether the window has the keyboard focus, as the app last said:
+    /// for the read receipts (spec M3-18). The presence policy keeps its own.
+    focused: watch::Sender<bool>,
     presence: PresencePolicy,
     sync: SyncEngine,
     inbox: Inbox,
@@ -345,11 +349,15 @@ impl App {
             Arc::clone(&remote),
             Arc::new(SystemClock),
         );
+        // Focused until the app says otherwise, as the presence policy starts.
+        let focused = watch::Sender::new(true);
+        let screen = Screen::new(window.subscribe(), focused.subscribe());
         let inbox = Inbox::new(
             changes.clone(),
             sync.clone(),
             Arc::clone(&caps),
             remote,
+            screen,
             Arc::new(SystemClock),
             media_lookup,
         );
@@ -366,6 +374,7 @@ impl App {
             servers,
             caps,
             window,
+            focused,
             presence,
             sync,
             inbox,
@@ -702,9 +711,9 @@ impl App {
     }
 
     /// The user's "Mark as read on phone" (spec M3-18, R4): read receipts go
-    /// to WhatsApp now, whatever the user's setting says, unless the session
-    /// isn't `WORKING` or the chat is a status or a channel (R7). Returns
-    /// whether they went.
+    /// to WhatsApp now, whatever the user's setting says. Returns whether
+    /// they went: `false` when the session isn't `WORKING`, the chat is a
+    /// status or a channel (R7), or the session or its server isn't stored.
     ///
     /// # Errors
     ///
@@ -766,8 +775,10 @@ impl App {
     }
 
     /// Says that the window got (`true`) or lost the keyboard focus, for the
-    /// presence policy (spec M3-19, R1).
+    /// presence policy (spec M3-19, R1) and the read receipts (spec M3-18: a
+    /// read that waited goes only for a chat in view).
     pub fn set_window_focus(&self, focused: bool) {
+        self.focused.send_replace(focused);
         self.presence.focus(focused);
     }
 

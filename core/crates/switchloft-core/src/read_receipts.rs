@@ -15,19 +15,33 @@
 //!   the user's phone meanwhile (research receiving, gotcha 19), so `mark`
 //!   reads a chat at most once in [`GAP`]: the first read at once, and what
 //!   is asked in the [`GAP`] after it as one read when the gap ends (the
-//!   trailing edge), as the setting and the session are then. A chat has a
-//!   timer only while a read waits; nothing polls. `mark_on_phone` goes at
-//!   once.
+//!   trailing edge). A chat has a timer only while a read waits; nothing
+//!   polls. `mark_on_phone` goes at once.
+//! - **A read that waited** goes only if, when its turn comes, the setting is
+//!   on, the session is WORKING, and the chat still shows in a visible
+//!   window that has the keyboard focus ([`Screen`]; R2, R3):
+//!   `messages/read` marks read whatever came meanwhile, and the user may
+//!   not have seen it. One that doesn't go starts no gap: once the chat is
+//!   back in view, the app's next `mark` goes at once. A `mark` that comes
+//!   while the one that waited looks at the store joins it, and goes or not
+//!   with it.
 //! - **How** (R5). `POST /api/{session}/chats/{chat}/messages/read`. Where
 //!   the capability registry says that the server can't
 //!   ([`Action::ReadMessages`]), `POST /api/sendSeen` with the session and
-//!   chat instead. A 501 or a 404 from `messages/read` does the same, and
-//!   the registry learns it, so later reads go straight to `sendSeen`: after
-//!   a 501 at once, after a 404 once `sendSeen` answered, which shows that
-//!   the session is there and the 404 was the route's.
+//!   chat instead. A 501 from `messages/read` does the same, and the
+//!   registry learns it at once, so later reads go straight to `sendSeen`.
+//!   A 404 does the same for that read. The registry learns from it only
+//!   where it didn't know whether the server has the route (its version
+//!   isn't known), and once `sendSeen` answered, which shows that the
+//!   session is there: then the 404 was the route's (research apps §8.2).
+//!   On a server known to have the route, the 404 was the chat's (lead
+//!   decision, 2027-01-01).
 //! - **Failures** (R6). A read of `mark` that fails is logged, without an id,
 //!   and the counts stay at 0: the next `mark` tries again, in its turn.
 //!   `mark_on_phone` returns its error.
+//! - **Quitting.** A read that still waits for its turn when the app quits
+//!   is lost; one already on its way ends with its request, by the REST
+//!   client's own timeout at the latest.
 //!
 //! The clock is tokio's: tests pause it.
 //!
@@ -37,6 +51,7 @@
 mod tests;
 
 use std::collections::HashMap;
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -44,12 +59,14 @@ use std::time::Duration;
 use serde_json::Value;
 use switchloft_store::repo::{aliases, servers, sessions, settings};
 use switchloft_store::{Store, StoreError};
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 use tracing::Instrument;
 use waha_api::ApiError;
 use waha_types::{ChatId, SessionStatus};
 
+use crate::app::WindowState;
 use crate::caps::{
     Action, Capability, Caps, Learned, ServerFacts, SessionFacts, SettingsLearnedStore,
 };
@@ -60,6 +77,37 @@ use crate::sync::remote::{Remote, RemoteError};
 /// The least time between two reads of a chat that [`ReadReceipts::mark`]
 /// sends (R3).
 pub(crate) const GAP: Duration = Duration::from_secs(5);
+
+/// What the user can see (R2, R3): the window, as the app last said, and
+/// whether it has the keyboard focus (#82's signal). A read that waited for
+/// its turn goes only for the chat in view.
+pub(crate) struct Screen {
+    window: watch::Receiver<WindowState>,
+    focused: watch::Receiver<bool>,
+}
+
+impl Screen {
+    /// What `window` and `focused` say.
+    pub(crate) fn new(
+        window: watch::Receiver<WindowState>,
+        focused: watch::Receiver<bool>,
+    ) -> Self {
+        Self { window, focused }
+    }
+
+    /// The chat whose thread shows in a visible window that has the focus,
+    /// by the id the app gave.
+    fn chat_in_view(&self) -> Option<ChatRef> {
+        if !*self.focused.borrow() {
+            return None;
+        }
+        let window = self.window.borrow();
+        window
+            .visible
+            .then(|| window.focused_chat.clone())
+            .flatten()
+    }
+}
 
 /// Sends read receipts for the chats the user reads. See the module docs.
 pub(crate) struct ReadReceipts {
@@ -79,9 +127,11 @@ struct Shared {
     store: Store,
     caps: Arc<Caps>,
     remote: Arc<dyn Remote>,
+    screen: Screen,
     state: Mutex<State>,
     /// How many reads that waited for their turn are on their way, for
     /// tests.
+    #[cfg(test)]
     running: AtomicUsize,
 }
 
@@ -149,6 +199,12 @@ impl Turns {
         }
     }
 
+    /// The read of `chat` that waited didn't go: the chat's next read goes
+    /// at once.
+    fn dropped(&mut self, chat: &ChatRef) {
+        self.chats.remove(chat);
+    }
+
     /// The read of `chat` that waited goes at `now`.
     fn went(&mut self, chat: &ChatRef, now: Instant) {
         let turn = Turn {
@@ -170,21 +226,33 @@ struct Target {
 /// Which read it is: the app's, as the user reads, or the user's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reader {
-    /// [`ReadReceipts::mark`]: only with the setting on.
+    /// [`ReadReceipts::mark`], at once: only with the setting on. The app
+    /// asks only for the chat in view.
     App,
+    /// [`ReadReceipts::mark`], after it waited for its turn: only with the
+    /// setting on, and for the chat in view now.
+    Waited,
     /// [`ReadReceipts::mark_on_phone`]: whatever the setting says.
     User,
 }
 
 impl ReadReceipts {
     /// Reads the setting and the session from `store`, asks `caps` which call
-    /// the server takes and teaches it, and calls WAHA through `remote`.
-    pub(crate) fn new(store: Store, caps: Arc<Caps>, remote: Arc<dyn Remote>) -> Self {
+    /// the server takes and teaches it, calls WAHA through `remote`, and
+    /// asks `screen` whether a read that waited is still wanted.
+    pub(crate) fn new(
+        store: Store,
+        caps: Arc<Caps>,
+        remote: Arc<dyn Remote>,
+        screen: Screen,
+    ) -> Self {
         let shared = Shared {
             store,
             caps,
             remote,
+            screen,
             state: Mutex::default(),
+            #[cfg(test)]
             running: AtomicUsize::new(0),
         };
         Self {
@@ -194,8 +262,8 @@ impl ReadReceipts {
 
     /// The user read `chat` (R2, R3): with the setting on, a WORKING session
     /// and a chat that isn't a status or a channel, WAHA hears of it now, or
-    /// when the chat's turn comes. A read that goes now is done when this
-    /// returns; one that fails is logged (R6).
+    /// when the chat's turn comes, if the chat is in view then. A read that
+    /// goes now is done when this returns; one that fails is logged (R6).
     ///
     /// # Errors
     ///
@@ -230,9 +298,9 @@ impl ReadReceipts {
     }
 
     /// The user's "Mark as read on phone" (R4): WAHA hears that `chat` was
-    /// read now, whatever the setting says, unless the session isn't
-    /// WORKING or the chat is a status or a channel (R7). Returns whether a
-    /// read went.
+    /// read now, whatever the setting says. Returns whether a read went:
+    /// `false` when the session isn't WORKING, the chat is a status or a
+    /// channel (R7), or the session or its server isn't stored.
     ///
     /// # Errors
     ///
@@ -269,10 +337,12 @@ pub(crate) enum ReadError {
 }
 
 /// Counts a read that waited while it is on its way, also when it is
-/// aborted. Made while the state is locked, so a read is always either
-/// waiting or counted.
+/// aborted, for tests. Made while the state is locked, so a read is always
+/// either waiting or counted.
+#[cfg(test)]
 struct Running<'a>(&'a AtomicUsize);
 
+#[cfg(test)]
 impl<'a> Running<'a> {
     fn start(count: &'a AtomicUsize) -> Self {
         count.fetch_add(1, Ordering::SeqCst);
@@ -280,6 +350,7 @@ impl<'a> Running<'a> {
     }
 }
 
+#[cfg(test)]
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
@@ -292,34 +363,61 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for `chat`'s turn at `at`, then sends its read, as the setting
-    /// and the session are then.
+    /// Waits for `chat`'s turn at `at`, then sends its read, if it may go
+    /// then ([`Reader::Waited`]). The turn counts only if the read goes.
     async fn wait_and_send(self: Arc<Self>, chat: ChatRef, at: Instant) {
         tokio::time::sleep_until(at).await;
-        let _running = {
+        #[cfg(test)]
+        let _running;
+        {
             let mut state = self.state();
             state.waiting.remove(&chat);
-            state.turns.went(&chat, Instant::now());
-            Running::start(&self.running)
-        };
-        let server = chat.session.server;
-        match self.target(chat, Reader::App).await {
-            Ok(Some(target)) => self.send_logged(&target).await,
-            Ok(None) => {}
-            Err(error) => tracing::warn!(%server, %error, "the read receipts were not sent"),
+            #[cfg(test)]
+            {
+                _running = Running::start(&self.running);
+            }
         }
+        let server = chat.session.server;
+        let target = self.target(chat.clone(), Reader::Waited).await;
+        let target = {
+            let mut state = self.state();
+            match target {
+                Ok(Some(target)) => {
+                    state.turns.went(&chat, Instant::now());
+                    target
+                }
+                Ok(None) => {
+                    state.turns.dropped(&chat);
+                    return;
+                }
+                Err(error) => {
+                    state.turns.dropped(&chat);
+                    drop(state);
+                    tracing::warn!(%server, %error, "the read receipts were not sent");
+                    return;
+                }
+            }
+        };
+        self.send_logged(&target).await;
     }
 
     /// What a read of `chat` goes with, or `None` when none may go (R7;
-    /// R1 for the app's).
+    /// R1 for the app's; R2 and R3 for one that waited).
     async fn target(&self, chat: ChatRef, reader: Reader) -> Result<Option<Target>, StoreError> {
         if chat.chat_id == ChatId::Status || matches!(chat.chat_id, ChatId::Newsletter(_)) {
             return Ok(None);
         }
+        let in_view = match reader {
+            Reader::Waited => match self.screen.chat_in_view() {
+                Some(shown) if shown.session == chat.session => Some(shown.chat_id),
+                _ => return Ok(None),
+            },
+            Reader::App | Reader::User => None,
+        };
         self.store
             .read(move |conn| {
                 let ChatRef { session, chat_id } = chat;
-                if reader == Reader::App
+                if reader != Reader::User
                     && !sends_receipts(settings::get(conn, SEND_READ_RECEIPTS)?.as_ref())
                 {
                     return Ok(None);
@@ -334,6 +432,13 @@ impl Shared {
                     return Ok(None);
                 };
                 let chat_id = aliases::canonical(conn, &session, &chat_id)?;
+                // By the ids as the store keeps them, as the unread counts
+                // tell what is in view.
+                if let Some(shown) = in_view
+                    && aliases::canonical(conn, &session, &shown)? != chat_id
+                {
+                    return Ok(None);
+                }
                 Ok(Some(Target {
                     chat: ChatRef { session, chat_id },
                     server: ServerFacts::of(&server),
@@ -374,8 +479,12 @@ impl Shared {
                 Err(RemoteError::Api(ApiError::NotFound { .. })) => {
                     tracing::debug!(server = %session.server, "messages/read not found: sendSeen");
                     self.remote.send_seen(session, chat_id).await?;
-                    // The session is there: the 404 was the route's.
-                    self.learn_unsupported(server).await;
+                    // Where the server is known to have the route, the 404
+                    // was the chat's. Where that isn't known, the session is
+                    // there (it answered), so the 404 was the route's.
+                    if can == Capability::Unknown {
+                        self.learn_unsupported(server).await;
+                    }
                     return Ok(());
                 }
                 Err(error) => return Err(error),
