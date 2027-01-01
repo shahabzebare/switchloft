@@ -50,11 +50,6 @@ fn page(limit: u32, offset: u32) -> [Param; 2] {
     [("limit", limit.to_string()), ("offset", offset.to_string())]
 }
 
-/// Contacts, LIDs, groups and pictures.
-///
-/// On NOWEB, contacts and LIDs need the session's store to be enabled. Every
-/// request that reaches WhatsApp marks the session online for 90 s by default,
-/// which silences the user's phone. Callers must not poll.
 /// A picture request with `refresh=true` makes WAHA ask WhatsApp, which
 /// can answer `rate-overlimit`: it is sent once and never retried (spec
 /// M3-17, R7). Without it, the `GET` is retried as usual.
@@ -66,6 +61,11 @@ fn refreshing(call: Call<'_>, refresh: bool) -> Call<'_> {
     }
 }
 
+/// Contacts, LIDs, groups and pictures.
+///
+/// On NOWEB, contacts and LIDs need the session's store to be enabled. Every
+/// request that reaches WhatsApp marks the session online for 90 s by default,
+/// which silences the user's phone. Callers must not poll.
 impl WahaClient {
     /// Whether a phone number is on WhatsApp, and which chat id to message:
     /// `GET /api/contacts/check-exists`.
