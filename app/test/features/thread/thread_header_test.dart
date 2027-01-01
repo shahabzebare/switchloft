@@ -1,7 +1,10 @@
 // The thread header's menu (spec M3-18, R4, AC3): while "Send read
 // receipts" is off, it offers "Mark as read on phone", which asks the core
 // for one read, whatever the setting says; while it is on, there is no
-// menu. It is reachable by keyboard, and says when the read didn't go.
+// menu. It is reachable by keyboard, says when the read didn't go, and
+// asks nothing more while one is on its way.
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -141,6 +144,30 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(core.markReadOnPhoneCalls, [row.chat]);
+  });
+
+  testWidgets('while a read is on its way, the item is off: a second tap '
+      'asks nothing', (tester) async {
+    final (:core, :row) = _core();
+    await _open(tester, core, row, sendReadReceipts: false);
+    final hold = core.holdMarkReadOnPhone = Completer<void>();
+    await _pick(tester);
+    expect(core.markReadOnPhoneCalls, [row.chat]);
+    await tester.tap(_menu);
+    await tester.pumpAndSettle();
+    expect(tester.widget<PopupMenuItem<Object?>>(_item).enabled, isFalse);
+    await tester.tap(_item, warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(core.markReadOnPhoneCalls, [row.chat], reason: 'one on its way');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    hold.complete();
+    core.holdMarkReadOnPhone = null;
+    await tester.pumpAndSettle();
+    await _pick(tester);
+    expect(core.markReadOnPhoneCalls, [row.chat, row.chat]);
+    expect(find.text(_en.threadMarkReadOnPhoneFailed), findsNothing);
   });
 
   testWidgets('a read that fails, or that could not go, says so', (

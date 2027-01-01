@@ -170,6 +170,10 @@ class FakeCoreApi implements CoreApi {
   /// What [markReadOnPhone] returns: whether a read went.
   bool markReadOnPhoneResult = true;
 
+  /// What [markReadOnPhone] waits for before it answers, while it is set.
+  /// The call is recorded first.
+  Completer<void>? holdMarkReadOnPhone;
+
   /// What [setWindowState] was told, in order.
   final List<({bool visible, ChatRef? focusedChat})> windowStates = [];
 
@@ -550,6 +554,8 @@ class FakeCoreApi implements CoreApi {
   Future<bool> markReadOnPhone(ChatRef chat) async {
     _failOnce();
     markReadOnPhoneCalls.add(chat);
+    final hold = holdMarkReadOnPhone;
+    if (hold != null) await hold.future;
     return markReadOnPhoneResult;
   }
 
