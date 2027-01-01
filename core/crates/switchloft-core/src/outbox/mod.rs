@@ -21,11 +21,13 @@
 //!
 //! **A try that may have reached WhatsApp** (a timeout, a connection that
 //! broke after the request, a server error) never goes again blindly:
-//! `sendText` isn't idempotent (review 2, H1). The send stays `SENDING`.
-//! With a pre-generated id, on a server that can look a message up by it
-//! (GOWS, NOWEB with its store), it is looked up after the pause, and goes
-//! again only when WAHA doesn't have it. Else it waits a minute for its
-//! echo, then fails as "may have been sent", and the user decides.
+//! `sendText` isn't idempotent (review 2, H1). The send stays `SENDING`,
+//! and waits a minute (the grace) for its echo. With a pre-generated id, on
+//! a server that can look a message up by it (GOWS, NOWEB with its store),
+//! it is then looked up, and goes again only when WAHA doesn't have it; a
+//! lookup that fails is tried again for two more minutes at most (review 3,
+//! M-1, M-2). When nothing settled it by its deadline, it fails as "may have
+//! been sent", also while the socket is down, and the user decides.
 //!
 //! **Reconciliation** (`reconcile`, R4): ingest hands each of the account's
 //! own messages from the API to `adopt` before it stores it. The send's
@@ -133,8 +135,9 @@ pub enum OutboxError {
     /// The text is empty, or only blanks.
     #[error("there is no text to send")]
     EmptyText,
-    /// The chat is a status or a channel, which sends of their own reach,
-    /// or its id can't name a message.
+    /// The chat is a status or a channel, which a text send can't go to
+    /// (status updates and channel posts have endpoints of their own), or
+    /// its id can't name a message.
     #[error("the chat can't be sent to")]
     UnusableChat,
     /// The database failed.
@@ -425,6 +428,14 @@ impl Outbox {
         lock(&self.shared.workers).contains_key(session)
     }
 
+    /// Whether the session has a worker whose task runs.
+    #[cfg(test)]
+    pub(crate) fn worker_runs(&self, session: &SessionKey) -> bool {
+        lock(&self.shared.workers)
+            .get(session)
+            .is_some_and(|handle| !handle.task.is_finished())
+    }
+
     /// Stops the session's worker, as a panic would.
     #[cfg(test)]
     pub(crate) fn abort_worker(&self, session: &SessionKey) {
@@ -435,16 +446,25 @@ impl Outbox {
 }
 
 impl Shared {
-    /// Forgets the session's worker, the task `task`, which is ending: its
-    /// session is gone. A worker started since stays.
-    fn forget_worker(&self, session: &SessionKey, task: tokio::task::Id) {
+    /// Forgets the session's worker, the task `task`, which read that its
+    /// session is gone, having dealt with `seen` wake-ups. Returns whether it
+    /// ends: not when it was woken since (review 3, L-1), which may be a send
+    /// of the session, back meanwhile. Under the lock that every wake-up
+    /// takes, so none is lost. A worker started since stays, and this one
+    /// ends.
+    fn forget_worker(&self, session: &SessionKey, task: tokio::task::Id, seen: u64) -> bool {
         let mut workers = lock(&self.workers);
-        if workers
+        let Some(handle) = workers
             .get(session)
-            .is_some_and(|handle| handle.task.id() == task)
-        {
-            workers.remove(session);
+            .filter(|handle| handle.task.id() == task)
+        else {
+            return true;
+        };
+        if handle.wanted.load(Ordering::Acquire) != seen {
+            return false;
         }
+        workers.remove(session);
+        true
     }
 
     /// How long a send in doubt that can't be looked up waits for its echo
@@ -457,11 +477,12 @@ impl Shared {
         state::GRACE
     }
 
-    /// Wakes the session's worker, if it has one.
+    /// Wakes the session's worker, if it has one, and starts it again if
+    /// it ended (review 3, L-2).
     fn wake_running(this: &Arc<Self>, session: &SessionKey) {
-        if let Some(handle) = lock(&this.workers).get(session) {
-            handle.wanted.fetch_add(1, Ordering::AcqRel);
-            handle.wake.notify_one();
+        let has = lock(&this.workers).contains_key(session);
+        if has {
+            Self::wake(this, session);
         }
     }
 

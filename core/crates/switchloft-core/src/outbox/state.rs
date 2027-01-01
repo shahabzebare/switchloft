@@ -26,6 +26,11 @@ pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// leaves room for a slow socket.
 pub(crate) const GRACE: Duration = Duration::from_secs(60);
 
+/// How long, after the grace, a send in doubt that can be looked up is
+/// looked up again when a lookup fails, before it fails as "may have been
+/// sent" (review 3, M-1).
+pub(crate) const LOOKUPS: Duration = Duration::from_secs(120);
+
 /// What a failed try means. `sendText` is no idempotent request: a try that
 /// may have reached WhatsApp never goes again blindly (review 2, H1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,13 +65,15 @@ pub(crate) enum Failure {
 impl Failure {
     /// What `error` means for a send.
     pub(crate) fn of(error: &RemoteError) -> Self {
-        let RemoteError::Api(error) = error else {
+        let error = match error {
             // Not connected, or the app is shutting down: nothing went.
-            return Failure::NotSent;
+            RemoteError::NotConnected => return Failure::NotSent,
+            RemoteError::Api(error) => error,
         };
         match error {
             ApiError::Network { kind, .. } => match kind {
-                // The request never left this computer.
+                // The request never left this computer: `waha-api` says TLS
+                // only for a connect that failed (review 3, H-1).
                 NetworkKind::Connect | NetworkKind::Dns | NetworkKind::Tls => Failure::NotSent,
                 // It went, and no whole answer came.
                 NetworkKind::Timeout | NetworkKind::Other => Failure::MaybeSent,
@@ -89,10 +96,10 @@ impl Failure {
 /// connection: for `new-message-id`, a `GET` without side effects, whatever
 /// the network kind.
 pub(crate) fn is_network(error: &RemoteError) -> bool {
-    matches!(
-        error,
-        RemoteError::NotConnected | RemoteError::Api(ApiError::Network { .. })
-    )
+    match error {
+        RemoteError::NotConnected => true,
+        RemoteError::Api(error) => matches!(error, ApiError::Network { .. }),
+    }
 }
 
 /// What happens to a send after a failed try.
@@ -146,6 +153,16 @@ pub(crate) fn after(failure: Failure, attempts: u32, network_tries: u32) -> (u32
     }
 }
 
+/// How many database errors in a row a worker tries again after a pause;
+/// after that it waits for the next wake-up (review 3, L-3).
+pub(crate) const MAX_STORE_FAILURES: u32 = 5;
+
+/// Whether a worker tries a step again by itself after `failures` database
+/// errors in a row.
+pub(crate) fn retries_store_error(failures: u32) -> bool {
+    failures <= MAX_STORE_FAILURES
+}
+
 /// Whether a send that a lookup didn't find may go again: its attempts,
 /// each a try that may have gone out, are at most [`MAX_RETRIES`] (R6).
 pub(crate) fn may_go_again(attempts: u32) -> bool {
@@ -177,8 +194,9 @@ pub(crate) fn jitter() -> f64 {
 /// trace id of its `traceparent`. Never the server's message, which can
 /// repeat the body, nor the key.
 pub(crate) fn last_error(error: &RemoteError) -> String {
-    let RemoteError::Api(error) = error else {
-        return "kind=not_connected".to_owned();
+    let error = match error {
+        RemoteError::NotConnected => return "kind=not_connected".to_owned(),
+        RemoteError::Api(error) => error,
     };
     let kind = match error {
         ApiError::Unauthorized { .. } => "unauthorized",
@@ -396,6 +414,15 @@ mod tests {
         });
         assert!(is_network(&timeout));
         assert!(!is_network(&RemoteError::Api(server(500))));
+    }
+
+    /// Review 3, L-3: a worker tries a failed step again by itself a few
+    /// times, then waits for the next wake-up.
+    #[test]
+    fn store_errors_are_tried_again_a_few_times() {
+        assert!(retries_store_error(1));
+        assert!(retries_store_error(MAX_STORE_FAILURES));
+        assert!(!retries_store_error(MAX_STORE_FAILURES + 1));
     }
 
     /// R5: 1 s to 30 s, doubling, with jitter that never leaves that range.

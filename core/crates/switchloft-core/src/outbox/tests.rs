@@ -151,6 +151,9 @@ struct Fake {
     log: Log,
     /// Every send, in order.
     sent: Mutex<Vec<SendTextRequest>>,
+    /// When each send and each lookup came, on Tokio's clock.
+    sent_at: Mutex<Vec<tokio::time::Instant>>,
+    looked_up_at: Mutex<Vec<tokio::time::Instant>>,
     /// How many ids were asked for.
     ids_asked: AtomicUsize,
     /// Every lookup: chat and bare id.
@@ -249,6 +252,7 @@ impl Transport for Fake {
     }
 
     fn send_text(&self, _session: &SessionKey, request: SendTextRequest) -> Call<WaMessage> {
+        lock(&self.sent_at).push(tokio::time::Instant::now());
         let count = {
             let mut sent = lock(&self.sent);
             sent.push(request.clone());
@@ -279,12 +283,14 @@ impl Transport for Fake {
 
     fn message(&self, _session: &SessionKey, chat: &ChatId, bare: &str) -> Call<WaMessage> {
         lock(&self.looked_up).push((Some(chat.clone()), bare.to_owned()));
+        lock(&self.looked_up_at).push(tokio::time::Instant::now());
         self.called(format!("lookup:{bare}"));
         self.found(chat, bare)
     }
 
     fn message_anywhere(&self, _session: &SessionKey, bare: &str) -> Call<WaMessage> {
         lock(&self.looked_up).push((None, bare.to_owned()));
+        lock(&self.looked_up_at).push(tokio::time::Instant::now());
         self.called(format!("lookup-all:{bare}"));
         self.found(&chat_id(CHAT), bare)
     }
@@ -2008,4 +2014,188 @@ async fn a_send_without_text_or_to_a_status_or_channel_is_refused() {
     }
     assert!(h.fake.sent().is_empty());
     assert!(h.thread(CHAT).await.is_empty());
+}
+
+// ---- Review 3 ----------------------------------------------------------------
+//
+// The paused-clock tests never wrap a wait in `within`: while the runtime
+// waits for the store's writer thread, the clock jumps to the next timer,
+// which could be a guard's. Time passes only at the worker's own timers.
+
+/// Moves the paused clock a second at a time until `done` holds, at most
+/// `limit` long, and says how long that took. Before each look, the worker
+/// has dealt with every wake-up, its timers' too.
+async fn until_paused(
+    h: &Harness,
+    limit: Duration,
+    mut done: impl AsyncFnMut() -> bool,
+) -> Option<Duration> {
+    let start = tokio::time::Instant::now();
+    while start.elapsed() <= limit {
+        h.outbox.settled(&h.session).await;
+        if done().await {
+            return Some(start.elapsed());
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    None
+}
+
+/// M-2: after a try that may have gone out (a timeout), the first lookup
+/// waits the grace: WAHA stores the message once it went, which can be
+/// after the client gave up.
+#[tokio::test(start_paused = true)]
+async fn the_first_lookup_after_a_timeout_waits_for_the_grace() {
+    let h = Harness::new().await;
+    h.outbox.set_grace(state::GRACE);
+    h.fake.answer_sends([timed_out()]);
+    h.fake.answer_lookups([Answer::Ok]);
+    let temp = h
+        .outbox
+        .send(h.chat(CHAT), Harness::text("Hi"))
+        .await
+        .expect("queues");
+    let sent = until_paused(&h, Duration::from_secs(600), async || {
+        h.entry(temp).await.state == OutboxState::Sent
+    })
+    .await;
+    assert!(sent.is_some(), "the lookup found it");
+    let sent_at = lock(&h.fake.sent_at)[0];
+    let looked_up_at = lock(&h.fake.looked_up_at)[0];
+    assert!(
+        looked_up_at.duration_since(sent_at) >= state::GRACE,
+        "{:?}",
+        looked_up_at.duration_since(sent_at)
+    );
+    assert_eq!(h.fake.sent().len(), 1);
+}
+
+/// M-1: a lookup that keeps failing doesn't keep the send on its way for
+/// ever: at its deadline it fails as "may have been sent".
+#[tokio::test(start_paused = true)]
+async fn a_lookup_that_keeps_failing_ends_the_doubt() {
+    let h = Harness::new().await;
+    h.outbox.set_grace(state::GRACE);
+    h.outbox.set_backoff(Duration::from_secs(5));
+    h.fake.answer_sends([server_error(500)]);
+    h.fake
+        .answer_lookups(std::iter::repeat_with(|| server_error(500)).take(1000));
+    let temp = h
+        .outbox
+        .send(h.chat(CHAT), Harness::text("Hi"))
+        .await
+        .expect("queues");
+    let limit = state::GRACE + state::LOOKUPS + Duration::from_secs(5);
+    let failed = until_paused(&h, Duration::from_secs(900), async || {
+        h.entry(temp).await.state == OutboxState::Failed
+    })
+    .await
+    .expect("the doubt ends");
+    assert!(failed <= limit, "{failed:?}");
+    let entry = h.entry(temp).await;
+    assert_eq!(entry.last_error.as_deref(), Some(state::MAY_HAVE_BEEN_SENT));
+    assert_eq!(h.fake.sent().len(), 1, "never sent again");
+    assert!(lock(&h.fake.looked_up).len() > 1, "it kept asking");
+}
+
+/// M-1: a send in doubt fails at its deadline also while the socket is
+/// down: that takes only a write to the store.
+#[tokio::test(start_paused = true)]
+async fn a_doubt_ends_at_its_deadline_while_the_socket_is_down() {
+    let h = Harness::new().await;
+    without_ids(&h).await;
+    h.outbox.set_grace(state::GRACE);
+    h.fake.answer_sends([server_error(502)]);
+    let temp = h
+        .outbox
+        .send(h.chat(CHAT), Harness::text("Hi"))
+        .await
+        .expect("queues");
+    h.outbox.settled(&h.session).await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sending);
+    h.fake.connected.store(false, Ordering::SeqCst);
+    h.set_status_event(SessionStatus::Working);
+    let failed = until_paused(&h, Duration::from_secs(300), async || {
+        h.entry(temp).await.state == OutboxState::Failed
+    })
+    .await
+    .expect("the doubt ends without the socket");
+    assert!(
+        failed <= state::GRACE + Duration::from_secs(2),
+        "{failed:?}"
+    );
+    assert_eq!(
+        h.entry(temp).await.last_error.as_deref(),
+        Some(state::MAY_HAVE_BEEN_SENT)
+    );
+}
+
+/// L-1: a worker that found its session gone, but was woken meanwhile,
+/// stays: the wake-up may be a send of the session, which came back.
+#[tokio::test]
+async fn a_worker_woken_as_it_ends_stays() {
+    let h = Harness::new().await;
+    h.fake.connected.store(false, Ordering::SeqCst);
+    h.send("Hi").await;
+    h.settled().await;
+    let (task, seen) = {
+        let workers = lock(&h.outbox.shared.workers);
+        let handle = workers.get(&h.session).expect("a worker");
+        (handle.task.id(), handle.wanted.load(Ordering::Acquire))
+    };
+    Shared::wake_running(&h.outbox.shared, &h.session);
+    assert!(
+        !h.outbox.shared.forget_worker(&h.session, task, seen),
+        "woken since"
+    );
+    assert!(h.outbox.has_worker(&h.session));
+    let seen = seen + 1;
+    assert!(h.outbox.shared.forget_worker(&h.session, task, seen));
+    assert!(!h.outbox.has_worker(&h.session));
+}
+
+/// L-2: a session that becomes WORKING starts its worker again when the
+/// worker ended.
+#[tokio::test]
+async fn a_working_status_starts_a_worker_that_ended() {
+    let h = Harness::new().await;
+    h.fake.connected.store(false, Ordering::SeqCst);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    h.outbox.abort_worker(&h.session);
+    within("the abort", async {
+        while h.outbox.worker_runs(&h.session) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    h.fake.connected.store(true, Ordering::SeqCst);
+    h.set_status_event(SessionStatus::Working);
+    assert!(h.outbox.worker_runs(&h.session));
+    h.settled().await;
+    assert_eq!(h.entry(temp).await.state, OutboxState::Sent);
+}
+
+/// L-7: a 5xx or 429 from `new-message-id` doesn't make the send go
+/// without an id, which could never be sent again safely: it waits, and
+/// asks again.
+#[tokio::test]
+async fn a_transient_error_of_the_id_request_asks_again() {
+    let h = Harness::new().await;
+    h.fake.answer_ids([
+        server_error(503),
+        fails(|| ApiError::RateLimited {
+            message: None,
+            trace_id: None,
+        }),
+    ]);
+    let temp = h.send("Hi").await;
+    h.settled().await;
+    assert_eq!(h.fake.ids_asked.load(Ordering::SeqCst), 3);
+    let sent = h.fake.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].id.as_deref(), Some("3EB0PRE3"));
+    let entry = h.entry(temp).await;
+    assert_eq!(entry.state, OutboxState::Sent);
+    assert_eq!(entry.attempts, 0);
 }

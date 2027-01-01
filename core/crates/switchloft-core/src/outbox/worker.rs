@@ -9,9 +9,10 @@
 //! (review 2, H1). Else it sends the first queued send of a chat whose turn
 //! it is: each chat's sends go in queue order, and a send that waits for its
 //! next try, or is in doubt, holds up its own chat only. The worker's only
-//! timers are the pause of such a send, the grace of a send in doubt for
-//! its echo, and the pause after a database error. A worker whose session is
-//! gone ends.
+//! timers are the pause of such a send, the grace and the deadline of a send
+//! in doubt (which ends at its deadline also while the session can't send),
+//! and the pause after a database error, a few times in a row at most. A
+//! worker whose session is gone ends.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -48,12 +49,16 @@ pub(super) enum Step {
     Gone,
 }
 
-/// A send that waits for its next try.
+/// A send that waits for its next try, or for a lookup.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Wait {
     until: Instant,
     /// How many network errors in a row it had (R5).
     network_tries: u32,
+    /// For a send in doubt: when it fails as "may have been sent", if
+    /// nothing settled it by then (review 3, M-1). Set once, when the doubt
+    /// starts; lookups that fail never move it.
+    doubt_until: Option<Instant>,
 }
 
 /// The worker of `session`, until the outbox is gone. `settled` says which
@@ -79,10 +84,14 @@ pub(super) async fn run(
         match step {
             Step::Again => {}
             Step::Gone => {
-                if let Some(shared) = shared.upgrade() {
-                    shared.forget_worker(&session, tokio::task::id());
+                // A wake-up since the step's read may be a send of the
+                // session, which came back: then it goes on (review 3, L-1).
+                let ended = shared
+                    .upgrade()
+                    .is_none_or(|shared| shared.forget_worker(&session, tokio::task::id(), seen));
+                if ended {
+                    return;
                 }
-                return;
             }
             Step::Idle => {
                 settled.send_replace(seen);
@@ -92,7 +101,11 @@ pub(super) async fn run(
                 settled.send_replace(seen);
                 tokio::select! {
                     () = wake.notified() => {}
-                    () = tokio::time::sleep_until(at) => {}
+                    // A timer is a wake-up too, which the next step deals
+                    // with.
+                    () = tokio::time::sleep_until(at) => {
+                        wanted.fetch_add(1, Ordering::AcqRel);
+                    }
                 }
             }
         }
@@ -113,10 +126,9 @@ struct Facts {
 enum Read {
     /// The session or its server is gone.
     Gone,
-    /// The session can't send now: it isn't `WORKING`.
-    NotNow,
-    /// It can.
-    Ready(Facts),
+    /// Its sends, and whether it can send now: it is `WORKING`, and its
+    /// server's socket is open (R9).
+    Sends { facts: Facts, ready: bool },
 }
 
 impl Shared {
@@ -138,7 +150,13 @@ impl Shared {
                 *failures = failures.saturating_add(1);
                 let server = session.server;
                 tracing::warn!(%server, %error, "the outbox couldn't go on");
-                Step::Until(Instant::now() + self.backoff(*failures))
+                // A few times by itself, then at the next wake-up (review 3,
+                // L-3).
+                if state::retries_store_error(*failures) {
+                    Step::Until(Instant::now() + self.backoff(*failures))
+                } else {
+                    Step::Idle
+                }
             }
         }
     }
@@ -148,10 +166,9 @@ impl Shared {
         session: &SessionKey,
         waits: &mut HashMap<TempId, Wait>,
     ) -> Result<Step, StoreError> {
-        let facts = match self.facts(session).await? {
+        let (facts, ready) = match self.facts(session).await? {
             Read::Gone => return Ok(Step::Gone),
-            Read::NotNow => return Ok(Step::Idle),
-            Read::Ready(facts) => facts,
+            Read::Sends { facts, ready } => (facts, ready),
         };
         let Facts {
             server,
@@ -166,6 +183,26 @@ impl Shared {
                 .any(|entry| entry.temp_id == *temp)
         });
         let now = Instant::now();
+        // A doubt past its deadline ends, also while the session can't send:
+        // that is a write to the store (review 3, M-1).
+        let expired = sending.iter().find(|entry| {
+            waits
+                .get(&entry.temp_id)
+                .and_then(|wait| wait.doubt_until)
+                .is_some_and(|deadline| deadline <= now)
+        });
+        if let Some(entry) = expired {
+            let temp = entry.temp_id;
+            waits.remove(&temp);
+            self.changes
+                .write(move |conn| interrupted(conn, temp))
+                .await?;
+            return Ok(Step::Again);
+        }
+        if !ready {
+            let deadline = waits.values().filter_map(|wait| wait.doubt_until).min();
+            return Ok(deadline.map_or(Step::Idle, Step::Until));
+        }
         let mut next_try: Option<Instant> = None;
         // R11: what the last run left on its way goes first.
         let checked = sending
@@ -209,9 +246,7 @@ impl Shared {
             let (Some(row), Some(server)) = (row, server) else {
                 return Ok(Read::Gone);
             };
-            if row.status != SessionStatus::Working {
-                return Ok(Read::NotNow);
-            }
+            let working = row.status == SessionStatus::Working;
             let entries = |state| {
                 outbox::of_session_in_state(conn, &key, state).map(|stored| {
                     stored
@@ -220,18 +255,25 @@ impl Shared {
                         .collect::<Vec<_>>()
                 })
             };
-            Ok(Read::Ready(Facts {
+            let facts = Facts {
                 server: ServerFacts::of(&server),
                 session: SessionFacts::from_config_json(row.config_json.as_deref()),
                 sending: entries(OutboxState::Sending)?,
                 queued: entries(OutboxState::Queued)?,
-            }))
+            };
+            Ok(Read::Sends {
+                facts,
+                ready: working,
+            })
         });
         let read = read.await?;
-        if matches!(read, Read::Ready(_)) && !self.transport.connected(session.server) {
-            return Ok(Read::NotNow);
-        }
-        Ok(read)
+        Ok(match read {
+            Read::Sends { facts, ready } => Read::Sends {
+                facts,
+                ready: ready && self.transport.connected(session.server),
+            },
+            gone @ Read::Gone => gone,
+        })
     }
 
     /// Sends one queued send: first its pre-generated id when it needs one
@@ -264,9 +306,11 @@ impl Shared {
         if wants_id {
             match self.transport.new_message_id(session).await {
                 Ok(id) => minted = Some(id),
-                // R5: the server can't be reached. A `GET` changes nothing:
-                // the send didn't go, and waits.
-                Err(error) if state::is_network(&error) => {
+                // R5: the server can't be reached, or has trouble for now
+                // (5xx, 429). A `GET` changes nothing: the send didn't go,
+                // and waits to ask again. Without an id it could never go
+                // again safely (review 3, L-7).
+                Err(error) if state::is_network(&error) || is_transient(&error) => {
                     let tried = Tried {
                         failure: Failure::NotSent,
                         with_id: false,
@@ -351,18 +395,25 @@ impl Shared {
                     Wait {
                         until,
                         network_tries,
+                        doubt_until: None,
                     },
                 );
             }
-            Some(Next::Doubt { tries }) => {
-                let pause = if with_id && on.lookup {
-                    self.backoff(tries)
+            // The first lookup waits the grace too: WAHA has the message
+            // only once it went, which can be after this client gave up
+            // (review 3, M-2). Lookups that fail go on until the deadline.
+            Some(Next::Doubt { .. }) => {
+                let now = Instant::now();
+                let grace = self.grace();
+                let lookups = if with_id && on.lookup {
+                    state::LOOKUPS
                 } else {
-                    self.grace()
+                    Duration::ZERO
                 };
                 let wait = Wait {
-                    until: Instant::now() + pause,
+                    until: now + grace,
                     network_tries: 0,
+                    doubt_until: Some(now + grace + lookups),
                 };
                 waits.insert(temp, wait);
             }
@@ -424,17 +475,25 @@ impl Shared {
                         .write(move |conn| not_there(conn, temp))
                         .await?;
                 }
+                // Asked again after a pause, until the doubt's deadline:
+                // one the last run left has its deadline from its first
+                // lookup (review 3, M-1).
                 (_, Failure::NotSent | Failure::MaybeSent | Failure::RateLimited) => {
-                    let tries = waits
-                        .get(&temp)
+                    let now = Instant::now();
+                    let before = waits.get(&temp).copied();
+                    let tries = before
                         .map_or(0, |wait| wait.network_tries)
                         .saturating_add(1);
-                    let until = Instant::now() + self.backoff(tries);
+                    let deadline = before
+                        .and_then(|wait| wait.doubt_until)
+                        .unwrap_or(now + state::LOOKUPS);
+                    let until = (now + self.backoff(tries)).min(deadline);
                     waits.insert(
                         temp,
                         Wait {
                             until,
                             network_tries: tries,
+                            doubt_until: Some(deadline),
                         },
                     );
                 }
@@ -519,6 +578,15 @@ struct On<'a> {
 struct Tried {
     failure: Failure,
     with_id: bool,
+}
+
+/// Whether a failed `new-message-id` is trouble for now: a server error or
+/// 429. The id is asked for again.
+fn is_transient(error: &RemoteError) -> bool {
+    matches!(
+        Failure::of(error),
+        Failure::MaybeSent | Failure::RateLimited
+    )
 }
 
 /// Whether a lookup said "no such message".

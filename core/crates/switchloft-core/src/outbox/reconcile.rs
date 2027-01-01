@@ -115,8 +115,8 @@ fn by_id(conn: &WriteConn<'_>, new: &Message) -> Result<Option<StoredMessage>, S
 /// The message of the oldest send of `new`'s chat that may have gone out,
 /// that WAHA hasn't named, and that has `new`'s kind and text. A send on
 /// its way comes first, then one that went without a name, and a failed
-/// one last: that is the likeliest order of what an echo is. A send WAHA refused for good never went out, and is
-/// never taken (review M6).
+/// one last: that is the likeliest order of what an echo is. A send WAHA
+/// refused for good never went out, and is never taken (review M6).
 fn by_text(conn: &WriteConn<'_>, new: &Message) -> Result<Option<StoredMessage>, StoreError> {
     let mut sends: Vec<OutboxEntry> =
         outbox::unconfirmed_in_chat(conn, &new.session, &new.chat_id)?
@@ -124,12 +124,12 @@ fn by_text(conn: &WriteConn<'_>, new: &Message) -> Result<Option<StoredMessage>,
             .map(|stored| stored.entry)
             .filter(|entry| entry.kind == new.kind && went_out(entry))
             .collect();
-    // Stable: each state's sends stay oldest first.
+    // Stable: each state's sends stay oldest first. `went_out` leaves the
+    // queued ones out.
     sends.sort_by_key(|entry| match entry.state {
         OutboxState::Sending => 0,
-        OutboxState::Queued => 1,
-        OutboxState::Sent => 2,
-        OutboxState::Failed => 3,
+        OutboxState::Sent => 1,
+        OutboxState::Failed | OutboxState::Queued => 2,
     });
     for entry in sends {
         let Some(payload) = Payload::parse(&entry.payload_json) else {
