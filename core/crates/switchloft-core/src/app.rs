@@ -12,13 +12,16 @@
 //! media service downloads what ingest stores into the cache, and hands out
 //! local files (spec M3-12); Settings › Storage counts and clears it (spec
 //! M3-13). The avatars fetch the profile pictures the UI shows into the same
-//! cache (spec M3-17). It returns the one channel that says what changed
-//! ([`UiEvent`]).
+//! cache (spec M3-17). The outbox sends messages optimistically, and hears
+//! from the sockets when a session can send again (spec M4-01). It returns
+//! the one channel that says what changed ([`UiEvent`]).
 //!
 //! **Secrets.** [`Keys`] says where the API keys are kept, and nothing here
 //! gives one back. A session's stored config, which can hold a proxy password,
 //! is only read for its flags ([`App::capabilities`]).
 
+#[cfg(test)]
+mod outbox_tests;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +47,8 @@ use crate::media::{
     CACHE_MAX_BYTES, Media, MediaError, MediaFile, MediaLookup, MediaVariant, cache_max,
 };
 use crate::normalize::Normalizer;
+use crate::outbox::Outbox;
+use crate::outbox::{OutboxError, OutgoingDraft, ServersTransport, TempId, Transport};
 use crate::servers::{ServerOutput, Servers};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
@@ -207,11 +212,13 @@ pub struct App {
     inbox: Inbox,
     media: Media,
     avatars: Avatars,
+    outbox: Outbox,
 }
 
 impl Drop for App {
     fn drop(&mut self) {
         self.sync.stop();
+        self.outbox.stop();
     }
 }
 
@@ -323,7 +330,16 @@ impl App {
             ingest.subscribe(),
         )
         .await;
-        let avatars = Avatars::new(changes.clone(), media.pictures(), clock);
+        let avatars = Avatars::new(changes.clone(), media.pictures(), Arc::clone(&clock));
+        // The outbox sends through the servers' sockets, and hears when a
+        // session can send again (spec M4-01, R9). Its sends of the last run
+        // are checked before any socket connects (R11).
+        let transport: Arc<dyn Transport> = Arc::new(ServersTransport::new(servers.downgrade()));
+        let outbox = Outbox::new(changes.clone(), Arc::clone(&caps), transport, clock);
+        outbox.listen(servers.resynced());
+        if let Err(error) = outbox.recover().await {
+            tracing::warn!(%error, "the sends of the last run were not checked");
+        }
         let remote: Arc<dyn Remote> = Arc::new(ServersRemote::new(servers.downgrade()));
         let sync = SyncEngine::start(
             changes.clone(),
@@ -343,7 +359,7 @@ impl App {
         // Set once: nothing else sets it.
         let _ = sync_slot.set(sync.downgrade());
         tokio::spawn(sync.clone().listen(servers.resynced()).in_current_span());
-        tokio::spawn(feed(outputs, ingest, sync.clone()).in_current_span());
+        tokio::spawn(feed(outputs, ingest, sync.clone(), outbox.clone()).in_current_span());
         servers.load_caps().await;
         let app = Self {
             store,
@@ -356,6 +372,7 @@ impl App {
             inbox,
             media,
             avatars,
+            outbox,
         };
         Ok((app, events))
     }
@@ -723,6 +740,40 @@ impl App {
         self.avatars.refresh(chat).await
     }
 
+    /// Sends a message to `chat` (spec M4-01, R1): it is stored at once, as
+    /// `PENDING`, and the UI hears it before anything goes to WAHA. It goes
+    /// out when its session can send, and its ticks follow as WAHA confirms
+    /// it. Returns the send's temp id, for [`Self::retry_send`] and
+    /// [`Self::cancel_send`].
+    ///
+    /// # Errors
+    ///
+    /// [`OutboxError`]: the session isn't stored, a mention isn't one, or the
+    /// database failed. Nothing is stored then.
+    pub async fn send(&self, chat: ChatRef, draft: OutgoingDraft) -> Result<TempId, OutboxError> {
+        self.outbox.send(chat, draft).await
+    }
+
+    /// Sends a failed send again (spec M4-01, R10).
+    ///
+    /// # Errors
+    ///
+    /// [`OutboxError::UnknownSend`], or [`OutboxError::WrongState`] when it
+    /// isn't `FAILED`.
+    pub async fn retry_send(&self, temp: TempId) -> Result<(), OutboxError> {
+        self.outbox.retry(temp).await
+    }
+
+    /// Drops a send that waits or failed, with its message (spec M4-01, R10).
+    ///
+    /// # Errors
+    ///
+    /// [`OutboxError::UnknownSend`], or [`OutboxError::WrongState`] when it
+    /// is being sent or went out.
+    pub async fn cancel_send(&self, temp: TempId) -> Result<(), OutboxError> {
+        self.outbox.cancel(temp).await
+    }
+
     /// Says what the window shows now.
     pub fn set_window(&self, state: WindowState) {
         self.window.send_replace(state);
@@ -756,15 +807,28 @@ impl App {
     pub(crate) fn store(&self) -> &Store {
         &self.store
     }
+
+    /// The outbox.
+    #[cfg(test)]
+    pub(crate) fn outbox(&self) -> &Outbox {
+        &self.outbox
+    }
 }
 
 /// Hands what every socket sends to sync, then its events to ingest, in
 /// order (spec M3-04, R1). Sync opens the gaps of a socket that opened or
 /// dropped before the next event is queued (spec M3-06, R5). Ingest takes
-/// the events it stores and ignores the rest. It ends with the sockets.
-async fn feed(mut outputs: mpsc::Receiver<ServerOutput>, ingest: Ingest, sync: SyncEngine) {
+/// the events it stores and ignores the rest. The outbox hears each session
+/// that becomes `WORKING` (spec M4-01, R9). It ends with the sockets.
+async fn feed(
+    mut outputs: mpsc::Receiver<ServerOutput>,
+    ingest: Ingest,
+    sync: SyncEngine,
+    outbox: Outbox,
+) {
     while let Some(ServerOutput { server, output }) = outputs.recv().await {
         sync.on_output(server, &output).await;
+        outbox.on_output(server, &output);
         if let WsOutput::Event(envelope) = output {
             ingest.event(server, *envelope).await;
         }
