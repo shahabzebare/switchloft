@@ -1107,8 +1107,9 @@ pub struct ReactionDto {
     pub count: u32,
     /// Whether the account is one of them.
     pub mine: bool,
-    /// The others who reacted with it, oldest first: never the account
-    /// when its ids are known, which is [`Self::mine`].
+    /// The others who reacted with it, oldest first; those WAHA gave no
+    /// time come first. Never the account when its ids are known: that is
+    /// [`Self::mine`].
     pub people: Vec<PersonDto>,
 }
 

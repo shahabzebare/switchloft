@@ -303,8 +303,8 @@ pub struct ReactionCount {
     /// Whether the account is one of them.
     pub mine: bool,
     /// The others who reacted with it, with the names the thread shows
-    /// (spec M3-11, R7): oldest first, and first of all those WAHA gave no
-    /// time. Never the account when its ids are known: that is [`mine`].
+    /// (spec M3-11, R7): oldest first; those WAHA gave no time come first.
+    /// Never the account when its ids are known: that is [`mine`].
     /// A session without them lists the account here too.
     ///
     /// [`mine`]: Self::mine
