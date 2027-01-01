@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::json;
-use switchloft_store::repo::{avatars as stored, chats};
+use switchloft_store::repo::{aliases, avatars as stored, chats};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::timeout;
 use waha_mock::seed::{ARABIC_CHAT, ENGLISH_CHAT, GROUP_CHAT, SESSION};
@@ -17,6 +17,7 @@ use waha_types::ChatId;
 use super::*;
 use crate::app::{App, Keys};
 use crate::inbox::InboxQuery;
+use crate::media::CACHE_MAX_BYTES;
 use crate::servers::{AddServer, ServerState};
 use crate::sleep::tests::FakeClock;
 use crate::sync::SyncPhase;
@@ -445,8 +446,9 @@ async fn hundred_chats(h: &Harness) -> Vec<ChatRef> {
 /// than 2 picture requests at once. It lets the first 10 through in pairs,
 /// so fewer at once would never finish; the rest run as they come.
 ///
-/// It takes about 20 s: `waha-api` sends at most 5 requests a second per
-/// session after a burst of 10, so 100 picture requests can't go faster.
+/// The core's clients send as many requests as they like here (see
+/// `App::start_with_clock`): with `waha-api`'s default of 5 a second, 100
+/// requests take 20 s (review M7).
 #[tokio::test]
 async fn a_session_fetches_two_avatars_at_a_time() {
     let mut h = Harness::start().await;
@@ -459,7 +461,7 @@ async fn a_session_fetches_two_avatars_at_a_time() {
         .expect("the fault applies");
 
     h.app.ensure_avatars(shown.clone());
-    let outcomes = h.ended_within(&shown, Duration::from_secs(60)).await;
+    let outcomes = h.ended(&shown).await;
 
     assert!(
         outcomes
@@ -563,4 +565,200 @@ async fn the_status_chat_has_no_avatar() {
         h.app.refresh_avatar(status).await,
         Err(AvatarError::NoAvatar)
     ));
+}
+
+// ---- Review fixes -----------------------------------------------------------
+
+/// Review H1 (spec M3-13, R6): after the media cache is cleared, an avatar
+/// loads again at once, not a day later.
+#[tokio::test]
+async fn after_the_cache_is_cleared_an_avatar_loads_again() {
+    let mut h = Harness::start().await;
+    let english = h.chat(ENGLISH_CHAT);
+    h.app.ensure_avatars(vec![english.clone()]);
+    assert_eq!(
+        h.ended(std::slice::from_ref(&english)).await,
+        [Outcome::Picture]
+    );
+
+    h.app.clear_media_cache().await.expect("clears");
+    h.app.ensure_avatars(vec![english.clone()]);
+
+    assert_eq!(
+        h.ended(std::slice::from_ref(&english)).await,
+        [Outcome::Picture]
+    );
+    assert_eq!(h.picture_asks(ENGLISH_CHAT), ["false", "false"]);
+    assert!(h.avatar_path(&english).await.is_some());
+}
+
+/// Review M1: an avatar whose file the cache evicted is fetched again at
+/// once, and the UI hears of it, also when the picture is the same.
+#[tokio::test]
+async fn an_evicted_avatar_is_fetched_again_and_told() {
+    let mut h = Harness::start().await;
+    let english = h.chat(ENGLISH_CHAT);
+    h.app.ensure_avatars(vec![english.clone()]);
+    assert_eq!(
+        h.ended(std::slice::from_ref(&english)).await,
+        [Outcome::Picture]
+    );
+    let first = h.upserted(&english).await.chat.avatar_media;
+    h.app
+        .set_setting(CACHE_MAX_BYTES.to_owned(), json!(1))
+        .await
+        .expect("evicts");
+    assert_eq!(h.avatar_path(&english).await, None, "its file went");
+    h.app
+        .set_setting(CACHE_MAX_BYTES.to_owned(), json!(1_000_000))
+        .await
+        .expect("stores");
+
+    h.app.ensure_avatars(vec![english.clone()]);
+
+    assert_eq!(
+        h.ended(std::slice::from_ref(&english)).await,
+        [Outcome::Picture]
+    );
+    let again = h.upserted(&english).await.chat.avatar_media;
+    assert_eq!(again, first, "the same picture, told again");
+    assert!(h.avatar_path(&english).await.is_some());
+}
+
+/// Review H2: a chat asked for by its `@lid` alias is the person's chat:
+/// its avatar is the chat's, fetched from the chat's endpoint, and no
+/// contact is added.
+#[tokio::test]
+async fn an_alias_fetches_its_chats_avatar() {
+    let mut h = Harness::start().await;
+    let english = h.chat(ENGLISH_CHAT);
+    let alias = h.chat("100000000000099@lid");
+    let (session, lid, chat) = (
+        h.session.clone(),
+        alias.chat_id.clone(),
+        english.chat_id.clone(),
+    );
+    h.app
+        .store()
+        .write(move |conn| aliases::upsert(conn, &session, &lid, &chat))
+        .await
+        .expect("stores the alias");
+
+    h.app.ensure_avatars(vec![alias.clone()]);
+
+    assert_eq!(
+        h.ended(std::slice::from_ref(&alias)).await,
+        [Outcome::Picture]
+    );
+    assert_eq!(h.picture_asks(ENGLISH_CHAT), ["false"]);
+    assert_eq!(h.picture_asks("100000000000099@lid"), Vec::<String>::new());
+    assert!(h.avatar(&english).await.and_then(|a| a.media).is_some());
+    let (session, lid) = (alias.session.clone(), alias.chat_id.clone());
+    let contact = h
+        .app
+        .store()
+        .read(move |conn| stored::contact(conn, &session, &lid))
+        .await
+        .expect("reads");
+    assert_eq!(contact, None, "no contact was added");
+}
+
+/// Review M2: a refresh that asked nothing, as one for a chat the store
+/// doesn't have yet, starts no cooldown.
+#[tokio::test]
+async fn a_refresh_that_asked_nothing_starts_no_cooldown() {
+    let h = Harness::start().await;
+    let group = h.chat("120363000000000099@g.us");
+    assert!(matches!(
+        h.app.refresh_avatar(group.clone()).await,
+        Err(AvatarError::NoAvatar)
+    ));
+    let (session, id) = (group.session.clone(), group.chat_id.clone());
+    h.app
+        .store()
+        .write(move |conn| {
+            chats::upsert(
+                conn,
+                &chats::Chat {
+                    session,
+                    chat_id: id,
+                    name: None,
+                    avatar_media: None,
+                    last_msg_pk: None,
+                    last_ts: 1,
+                    unread: 0,
+                    unread_mentions: 0,
+                    archived: false,
+                    pinned: false,
+                    muted_until: None,
+                    draft: None,
+                    raw_json: None,
+                },
+            )
+            .map(|_| ())
+        })
+        .await
+        .expect("stores the group");
+
+    within("the refresh", h.app.refresh_avatar(group.clone()))
+        .await
+        .expect("asks now");
+    assert_eq!(h.picture_asks("120363000000000099@g.us"), ["true"]);
+}
+
+/// Review M4: a fetch that failed isn't asked for again at the next scroll
+/// stop: it waits [`FAILURE_BACKOFF`] first.
+#[tokio::test]
+async fn a_failed_fetch_waits_before_it_asks_again() {
+    let mut h = Harness::start().await;
+    let english = h.chat(ENGLISH_CHAT);
+    h.mock
+        .fault("/api/{session}/chats/{chat_id}/picture", Fault::status(404))
+        .expect("the fault applies");
+    h.app.ensure_avatars(vec![english.clone()]);
+    assert_eq!(
+        h.ended(std::slice::from_ref(&english)).await,
+        [Outcome::Failed]
+    );
+
+    h.app.ensure_avatars(vec![english.clone()]);
+    assert_eq!(
+        h.ended(std::slice::from_ref(&english)).await,
+        [Outcome::BackedOff]
+    );
+    assert_eq!(h.picture_asks(ENGLISH_CHAT), ["false"], "nothing asked");
+
+    h.clock.move_by(FAILURE_BACKOFF + Duration::from_secs(1));
+    h.app.ensure_avatars(vec![english.clone()]);
+    assert_eq!(
+        h.ended(std::slice::from_ref(&english)).await,
+        [Outcome::Picture]
+    );
+    assert_eq!(h.picture_asks(ENGLISH_CHAT), ["false", "false"]);
+}
+
+/// Review M5 (R6): avatars share the server's download turns: while every
+/// one of them is held, no picture is asked for.
+#[tokio::test]
+async fn avatars_wait_for_the_servers_download_turns() {
+    let mut h = Harness::start().await;
+    let english = h.chat(ENGLISH_CHAT);
+    let held = h.app.media().hold_turns(h.session.server).await;
+    let mut waiting = h.app.avatars().waiting_for_turns();
+
+    h.app.ensure_avatars(vec![english.clone()]);
+    within(
+        "the fetch waits for a turn",
+        waiting.wait_for(|count| *count > 0),
+    )
+    .await
+    .expect("the avatars run");
+    assert_eq!(h.picture_asks(ENGLISH_CHAT), Vec::<String>::new());
+
+    drop(held);
+    assert_eq!(
+        h.ended(std::slice::from_ref(&english)).await,
+        [Outcome::Picture]
+    );
+    assert_eq!(h.picture_asks(ENGLISH_CHAT), ["false"]);
 }

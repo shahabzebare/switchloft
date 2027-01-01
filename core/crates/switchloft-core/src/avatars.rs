@@ -42,8 +42,10 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 use switchloft_store::StoreError;
-use switchloft_store::repo::{avatars as stored, chats};
+use switchloft_store::repo::media as media_repo;
+use switchloft_store::repo::{aliases, avatars as stored, chats};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinSet;
 use tracing::Instrument;
 use waha_api::ApiError;
 use waha_types::{ChatId, SessionKey};
@@ -61,6 +63,18 @@ pub const AVATARS_PER_SESSION: usize = 2;
 
 /// How often the user may ask WAHA for a chat's new picture (R7).
 pub const REFRESH_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+
+/// How long a chat whose fetch failed waits before it is fetched again; it
+/// doubles with each failure in a row, up to [`FAILURE_BACKOFF_MAX`]. WAHA
+/// answers `rate-overlimit` to a client that keeps asking (research
+/// contacts §8.1).
+pub const FAILURE_BACKOFF: Duration = Duration::from_secs(5 * 60);
+
+/// The longest wait after failures in a row.
+pub const FAILURE_BACKOFF_MAX: Duration = Duration::from_secs(60 * 60);
+
+/// The most chats one [`Avatars::ensure`] takes: more than any list shows.
+pub const MAX_ENSURE: usize = 200;
 
 /// Why an avatar wasn't fetched.
 #[derive(Debug, thiserror::Error)]
@@ -107,6 +121,8 @@ pub(crate) enum Outcome {
     NoPicture,
     /// It failed: see the log.
     Failed,
+    /// It failed a moment ago, and waits before it is asked again.
+    BackedOff,
 }
 
 /// Whose picture a chat's avatar is, which says which endpoint has it.
@@ -122,15 +138,48 @@ enum Whose {
 
 /// What the store knows of an avatar before it is fetched.
 struct Known {
+    /// The chat's id as the store files it: an `@lid` that is an alias is
+    /// its person's chat (review H2).
+    id: ChatId,
     whose: Whose,
     avatar: stored::Avatar,
+    /// Whether the cache still has the avatar's file: a row for its hash.
+    has_file: bool,
     /// The overview's `picture` link.
     overview: Option<String>,
 }
 
-/// The avatar service. See the module docs.
+impl Known {
+    /// Whether it was fetched less than [`AVATAR_TTL`] before `now`, and
+    /// what it found is still here: no picture, or a file the cache has
+    /// (review M1). A fetch time ahead of `now`, as after the clock went
+    /// back, isn't fresh.
+    fn is_fresh(&self, now: i64) -> bool {
+        let ttl = i64::try_from(AVATAR_TTL.as_secs()).unwrap_or(i64::MAX);
+        let here = self.avatar.media.is_none() || self.has_file;
+        here && self
+            .avatar
+            .fetched_at
+            .is_some_and(|at| (0..ttl).contains(&now.saturating_sub(at)))
+    }
+}
+
+/// The failures in a row of one chat's fetch (review M4).
+#[derive(Debug, Clone, Copy)]
+struct Failures {
+    /// How many.
+    count: u32,
+    /// When it may be fetched again.
+    until: SystemTime,
+}
+
+/// The avatar service. See the module docs. Dropping it stops its fetches.
 pub(crate) struct Avatars {
     inner: Arc<Inner>,
+    /// The fetches it started: they stop with it.
+    tasks: Mutex<JoinSet<()>>,
+    /// The runtime they run on.
+    runtime: tokio::runtime::Handle,
 }
 
 struct Inner {
@@ -144,18 +193,27 @@ struct Inner {
     /// Each session's fetches now, and the most at once, for the tests.
     #[cfg(test)]
     in_flight: Mutex<HashMap<SessionKey, (usize, usize)>>,
+    /// How many fetches wait for a server turn, for the tests.
+    #[cfg(test)]
+    waiting: tokio::sync::watch::Sender<usize>,
 }
 
 #[derive(Default)]
 struct State {
     /// The chats of the last [`Avatars::ensure`] call (R6).
     wanted: HashSet<ChatRef>,
-    /// The chats whose fetch is waiting or running.
-    busy: HashSet<ChatRef>,
+    /// The chats whose fetch is waiting or running, each with its fetch's
+    /// number.
+    busy: HashMap<ChatRef, u64>,
+    /// The number of the next fetch.
+    next: u64,
     /// Each session's [`AVATARS_PER_SESSION`] turns.
     sessions: HashMap<SessionKey, Arc<Semaphore>>,
-    /// When the user last refreshed each chat's picture (R7).
+    /// When the user last refreshed each chat's picture (R7), by the chat
+    /// the store files it under.
     refreshed: HashMap<ChatRef, SystemTime>,
+    /// The chats whose fetches failed in a row (review M4).
+    failed: HashMap<ChatRef, Failures>,
 }
 
 /// A poisoned lock is recovered: every change is a few map writes.
@@ -165,7 +223,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Avatars {
     /// The service: it writes through `changes`, fetches through `pictures`,
-    /// and reads the time from `clock`.
+    /// and reads the time from `clock`. Its fetches run on the runtime it is
+    /// made on.
     pub(crate) fn new(changes: Changes, pictures: Pictures, clock: Arc<dyn Clock>) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -177,24 +236,42 @@ impl Avatars {
                 outcomes: tokio::sync::broadcast::channel(1024).0,
                 #[cfg(test)]
                 in_flight: Mutex::default(),
+                #[cfg(test)]
+                waiting: tokio::sync::watch::channel(0).0,
             }),
+            tasks: Mutex::default(),
+            runtime: tokio::runtime::Handle::current(),
         }
     }
 
     /// Fetches the avatars of `chats`, what a list shows now, that aren't
-    /// fresh, in the background (R1 to R6). The chats of an earlier call
-    /// that are still waiting for their session's turn, and aren't in
-    /// `chats`, are dropped. A chat whose fetch is under way isn't fetched
-    /// twice.
-    pub(crate) fn ensure(&self, chats: Vec<ChatRef>) {
+    /// fresh, in the background (R1 to R6); at most [`MAX_ENSURE`] of them.
+    /// The chats of an earlier call that are still waiting for a turn, and
+    /// aren't in `chats`, are dropped. A chat whose fetch is under way isn't
+    /// fetched twice; one whose fetch failed a moment ago waits.
+    pub(crate) fn ensure(&self, mut chats: Vec<ChatRef>) {
+        chats.truncate(MAX_ENSURE);
+        let mut tasks = lock(&self.tasks);
+        while tasks.try_join_next().is_some() {}
         let mut state = lock(&self.inner.state);
         state.wanted = chats.iter().cloned().collect();
         for chat in chats {
-            if state.busy.insert(chat.clone()) {
-                let inner = Arc::clone(&self.inner);
-                let span = tracing::debug_span!("avatar", server = %chat.session.server);
-                tokio::spawn(inner.ensure_one(chat).instrument(span));
+            if state.busy.contains_key(&chat) {
+                continue;
             }
+            let number = state.next;
+            state.next += 1;
+            state.busy.insert(chat.clone(), number);
+            let inner = Arc::clone(&self.inner);
+            let span = tracing::debug_span!(
+                "avatar",
+                server = %chat.session.server,
+                session = %chat.session.name
+            );
+            tasks.spawn_on(
+                inner.ensure_one(chat, number).instrument(span),
+                &self.runtime,
+            );
         }
     }
 
@@ -203,32 +280,46 @@ impl Avatars {
     ///
     /// # Errors
     ///
-    /// [`AvatarError::Cooldown`] when the last refresh of this chat was less
-    /// than [`REFRESH_COOLDOWN`] ago: nothing is asked then. Otherwise
-    /// [`AvatarError::NoAvatar`] or the fetch's own error.
+    /// [`AvatarError::Cooldown`] when the last refresh of this chat that
+    /// asked WAHA was less than [`REFRESH_COOLDOWN`] ago: nothing is asked
+    /// then. Otherwise [`AvatarError::NoAvatar`] or the fetch's own error. A
+    /// refresh that failed before it asked anything, as for a server that
+    /// isn't connected, starts no cooldown (review M2).
     pub(crate) async fn refresh(&self, chat: ChatRef) -> Result<(), AvatarError> {
-        let now = self.inner.clock.now();
-        {
-            let mut state = lock(&self.inner.state);
-            if let Some(last) = state.refreshed.get(&chat) {
-                let since = now.duration_since(*last).unwrap_or_default();
-                if since < REFRESH_COOLDOWN {
+        let span = tracing::debug_span!(
+            "avatar",
+            server = %chat.session.server,
+            session = %chat.session.name
+        );
+        async {
+            // What can fail before WAHA is asked fails before the cooldown.
+            let known = self.inner.known(&chat).await?;
+            self.inner.pictures.client(chat.session.server).await?;
+            let filed = ChatRef {
+                session: chat.session.clone(),
+                chat_id: known.id.clone(),
+            };
+            let now = self.inner.clock.now();
+            {
+                let mut state = lock(&self.inner.state);
+                let since = |at: &SystemTime| {
+                    now.duration_since(*at)
+                        .ok()
+                        .filter(|since| *since < REFRESH_COOLDOWN)
+                };
+                if let Some(since) = state.refreshed.get(&filed).and_then(since) {
                     return Err(AvatarError::Cooldown {
                         retry_after: REFRESH_COOLDOWN - since,
                     });
                 }
+                // Only the chats whose cooldown runs are kept.
+                state.refreshed.retain(|_, at| since(at).is_some());
+                state.refreshed.insert(filed, now);
             }
-            // Only the chats whose cooldown runs are kept.
-            state.refreshed.retain(|_, at| {
-                now.duration_since(*at)
-                    .is_ok_and(|since| since < REFRESH_COOLDOWN)
-            });
-            state.refreshed.insert(chat.clone(), now);
-        }
-        let span = tracing::debug_span!("avatar", server = %chat.session.server);
-        async {
             let _turn = self.inner.session_turn(&chat.session).await;
-            self.inner.fetch(&chat, true).await.map(|_| ())
+            self.inner.fetch(&chat, true).await?;
+            lock(&self.inner.state).failed.remove(&chat);
+            Ok(())
         }
         .instrument(span)
         .await
@@ -249,6 +340,12 @@ impl Avatars {
             held.extend(self.inner.session_turn(session).await);
         }
         held
+    }
+
+    /// How many fetches wait for one of their server's download turns.
+    #[cfg(test)]
+    pub(crate) fn waiting_for_turns(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.inner.waiting.subscribe()
     }
 
     /// The most fetches of `session` that ran at once so far.
@@ -276,10 +373,41 @@ fn link_failed(error: &MediaError) -> bool {
     matches!(error, MediaError::Api(_) | MediaError::BadLink)
 }
 
+/// How long a chat waits after `count` failures in a row: [`FAILURE_BACKOFF`],
+/// doubled for each one after the first, at most [`FAILURE_BACKOFF_MAX`].
+fn backoff(count: u32) -> Duration {
+    let doublings = count.saturating_sub(1).min(16);
+    FAILURE_BACKOFF
+        .saturating_mul(1 << doublings)
+        .min(FAILURE_BACKOFF_MAX)
+}
+
+/// Takes a chat off the busy list when its fetch ends, also when it panics
+/// (review L1), unless a later fetch of it has taken its place.
+struct Busy<'a> {
+    state: &'a Mutex<State>,
+    chat: ChatRef,
+    number: u64,
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(self.state);
+        if state.busy.get(&self.chat) == Some(&self.number) {
+            state.busy.remove(&self.chat);
+        }
+    }
+}
+
 impl Inner {
     /// The time now, in Unix seconds.
     fn now(&self) -> i64 {
         unix_ms(self.clock.now()) / 1000
+    }
+
+    /// Whether the last [`Avatars::ensure`] call has `chat`.
+    fn wanted(&self, chat: &ChatRef) -> bool {
+        lock(&self.state).wanted.contains(chat)
     }
 
     /// Waits for one of the session's [`AVATARS_PER_SESSION`] turns (R6).
@@ -294,58 +422,114 @@ impl Inner {
         turns.acquire_owned().await.ok()
     }
 
+    /// Waits for one of the server's download turns, which downloads use
+    /// too (R6).
+    async fn server_turn(&self, chat: &ChatRef) -> Result<OwnedSemaphorePermit, MediaError> {
+        #[cfg(test)]
+        self.waiting.send_modify(|count| *count += 1);
+        let turn = self.pictures.turn(chat.session.server).await;
+        #[cfg(test)]
+        self.waiting.send_modify(|count| *count -= 1);
+        turn
+    }
+
     /// One fetch that [`Avatars::ensure`] started: after its session's
-    /// turn, only while the chat is still shown.
-    async fn ensure_one(self: Arc<Self>, chat: ChatRef) {
+    /// turn, only while the chat is still shown, and not while it waits
+    /// after a failure.
+    async fn ensure_one(self: Arc<Self>, chat: ChatRef, number: u64) {
+        let busy = Busy {
+            state: &self.state,
+            chat: chat.clone(),
+            number,
+        };
         let outcome = async {
+            let now = self.clock.now();
+            let waits = lock(&self.state)
+                .failed
+                .get(&chat)
+                .is_some_and(|failures| failures.until > now);
+            if waits {
+                return Outcome::BackedOff;
+            }
             let _turn = self.session_turn(&chat.session).await;
-            // No longer shown while it waited (R6).
-            if !lock(&self.state).wanted.contains(&chat) {
-                return Outcome::Dropped;
+            {
+                // No longer shown while it waited (R6). Off the busy list in
+                // the same breath, so the next call can start it again
+                // (review L2).
+                let mut state = lock(&self.state);
+                if !state.wanted.contains(&chat) {
+                    if state.busy.get(&chat) == Some(&number) {
+                        state.busy.remove(&chat);
+                    }
+                    return Outcome::Dropped;
+                }
             }
             #[cfg(test)]
             let _flight = InFlight::enter(&self, &chat.session);
             match self.fetch(&chat, false).await {
-                Ok(outcome) => outcome,
+                Ok(outcome) => {
+                    if matches!(outcome, Outcome::Picture | Outcome::NoPicture) {
+                        lock(&self.state).failed.remove(&chat);
+                    }
+                    outcome
+                }
                 Err(error) => {
                     tracing::debug!(%error, "an avatar wasn't fetched");
+                    let mut state = lock(&self.state);
+                    let count = state.failed.get(&chat).map_or(0, |f| f.count) + 1;
+                    let until = self.clock.now() + backoff(count);
+                    state.failed.insert(chat.clone(), Failures { count, until });
                     Outcome::Failed
                 }
             }
         }
         .await;
-        lock(&self.state).busy.remove(&chat);
+        drop(busy);
         tracing::debug!(?outcome, "an avatar fetch ended");
         #[cfg(test)]
         let _ = self.outcomes.send((chat, outcome));
     }
 
-    /// What the store knows of the chat's avatar.
+    /// What the store knows of the chat's avatar, under the id the store
+    /// files the chat under.
     async fn known(&self, chat: &ChatRef) -> Result<Known, AvatarError> {
-        let (session, id) = (chat.session.clone(), chat.chat_id.clone());
+        if !matches!(
+            chat.chat_id,
+            ChatId::Contact(_) | ChatId::Lid(_) | ChatId::Group(_)
+        ) {
+            return Err(AvatarError::NoAvatar);
+        }
+        let (session, asked) = (chat.session.clone(), chat.chat_id.clone());
         let read = self.changes.store.read(move |conn| {
-            if let Some(row) = chats::get(conn, &session, &id)? {
+            let id = aliases::canonical(conn, &session, &asked)?;
+            let (whose, avatar, overview) = if let Some(row) = chats::get(conn, &session, &id)? {
                 let whose = if matches!(id, ChatId::Group(_)) {
                     Whose::Group
                 } else {
                     Whose::Chat
                 };
                 let avatar = stored::chat(conn, &session, &id)?.unwrap_or_default();
-                let overview = overview_picture(row.chat.raw_json.as_deref());
-                return Ok(Some(Known {
+                (
                     whose,
                     avatar,
-                    overview,
-                }));
-            }
-            if !matches!(id, ChatId::Contact(_) | ChatId::Lid(_)) {
+                    overview_picture(row.chat.raw_json.as_deref()),
+                )
+            } else if matches!(id, ChatId::Contact(_) | ChatId::Lid(_)) {
+                let avatar = stored::contact(conn, &session, &id)?.unwrap_or_default();
+                (Whose::Contact, avatar, None)
+            } else {
                 return Ok(None);
-            }
-            let avatar = stored::contact(conn, &session, &id)?.unwrap_or_default();
+            };
+            let has_file = match avatar.media.as_deref() {
+                Some(hash) => media_repo::get(conn, hash)?.is_some(),
+                None => false,
+            };
             Ok(Some(Known {
-                whose: Whose::Contact,
+                id,
+                whose,
                 avatar,
-                overview: None,
+                has_file,
+                overview,
             }))
         });
         read.await?.ok_or(AvatarError::NoAvatar)
@@ -353,30 +537,27 @@ impl Inner {
 
     /// Fetches the chat's avatar (R3 to R5), with `refresh=true` when
     /// `refresh`, which skips the overview's link and the time it was last
-    /// fetched. The caller holds the session's turn.
+    /// fetched. The caller holds the session's turn. A fetch that nobody
+    /// asked for stops when its chat is no longer shown once it has its
+    /// server's turn.
     async fn fetch(&self, chat: &ChatRef, refresh: bool) -> Result<Outcome, AvatarError> {
-        if !matches!(
-            chat.chat_id,
-            ChatId::Contact(_) | ChatId::Lid(_) | ChatId::Group(_)
-        ) {
-            return Err(AvatarError::NoAvatar);
-        }
         let known = self.known(chat).await?;
         let now = self.now();
-        let ttl = i64::try_from(AVATAR_TTL.as_secs()).unwrap_or(i64::MAX);
-        if !refresh
-            && known
-                .avatar
-                .fetched_at
-                .is_some_and(|at| now.saturating_sub(at) < ttl)
-        {
+        if !refresh && known.is_fresh(now) {
             return Ok(Outcome::Fresh);
         }
-        let server = chat.session.server;
-        let _turn = self.pictures.turn(server).await?;
-        let client = self.pictures.client(server).await?;
-        if !refresh && let Some(link) = known.overview.as_deref() {
-            match self.pictures.download(&client, link).await {
+        let turn = self.server_turn(chat).await?;
+        // It can wait a while behind downloads (review L11).
+        if !refresh && !self.wanted(chat) {
+            return Ok(Outcome::Dropped);
+        }
+        let client = self.pictures.client(chat.session.server).await?;
+        let mut turn = Some(turn);
+        if !refresh
+            && let Some(link) = known.overview.as_deref()
+            && let Some(held) = turn.take()
+        {
+            match self.pictures.download(&client, link, held).await {
                 Ok(hash) => return self.store(chat, &known, Some(hash), now).await,
                 Err(error) if link_failed(&error) => {
                     tracing::debug!(%error, "the overview's picture link failed: asking for one");
@@ -384,7 +565,11 @@ impl Inner {
                 Err(error) => return Err(error.into()),
             }
         }
-        let (name, id) = (&chat.session.name, &chat.chat_id);
+        let turn = match turn {
+            Some(turn) => turn,
+            None => self.server_turn(chat).await?,
+        };
+        let (name, id) = (&chat.session.name, &known.id);
         let link = match known.whose {
             Whose::Chat => client.chat_picture(name, id, refresh).await?.url,
             Whose::Group => client.group_picture(name, id, refresh).await?.url,
@@ -394,14 +579,20 @@ impl Inner {
                 .and_then(|picture| picture.profile_picture_url),
         };
         let hash = match link {
-            Some(link) => Some(self.pictures.download(&client, &link).await?),
+            Some(link) => Some(self.pictures.download(&client, &link, turn).await?),
             None => None,
         };
         self.store(chat, &known, hash, now).await
     }
 
-    /// Stores what a fetch found at `now` (R4, R5), and tells the UI of a
-    /// chat whose avatar file changed.
+    /// Stores what a fetch found at `now` (R4, R5), under the id the store
+    /// files the chat under at that moment, and tells the UI of a chat whose
+    /// avatar file changed or came back (review M1).
+    ///
+    /// # Errors
+    ///
+    /// [`AvatarError::NoAvatar`] for a chat that went meanwhile, as in a
+    /// merge (review L9), and any store error.
     async fn store(
         &self,
         chat: &ChatRef,
@@ -414,28 +605,37 @@ impl Inner {
         } else {
             Outcome::NoPicture
         };
-        let changed = known.avatar.media != hash;
-        let (session, id, whose) = (chat.session.clone(), chat.chat_id.clone(), known.whose);
-        self.changes
+        let changed = known.avatar.media != hash || (hash.is_some() && !known.has_file);
+        let (session, id, whose) = (chat.session.clone(), known.id.clone(), known.whose);
+        let stored = self
+            .changes
             .write(move |conn| {
+                // Filed again in the write: a merge can have run since.
+                let id = aliases::canonical(conn, &session, &id)?;
                 let mut events = Vec::new();
-                match whose {
+                let stored = match whose {
                     Whose::Chat | Whose::Group => {
                         let stored = stored::set_chat(conn, &session, &id, hash.as_deref(), now)?;
-                        if let Some(stored) = stored.filter(|_| changed) {
+                        if let Some(stored) = stored.clone().filter(|_| changed) {
                             events.push(UiEvent::ChatsUpsert {
                                 chats: vec![stored],
                             });
                         }
+                        stored.is_some()
                     }
                     Whose::Contact => {
                         stored::set_contact(conn, &session, &id, hash.as_deref(), now)?;
+                        true
                     }
-                }
-                Ok(((), events))
+                };
+                Ok((stored, events))
             })
             .await?;
-        Ok(outcome)
+        if stored {
+            Ok(outcome)
+        } else {
+            Err(AvatarError::NoAvatar)
+        }
     }
 }
 

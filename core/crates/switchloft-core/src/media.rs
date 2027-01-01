@@ -587,6 +587,17 @@ impl Media {
         (is_held, release)
     }
 
+    /// Takes every one of the server's download turns, so its downloads and
+    /// avatars wait until the permits are dropped.
+    #[cfg(test)]
+    pub(crate) async fn hold_turns(&self, server: ServerId) -> Vec<OwnedSemaphorePermit> {
+        let mut held = Vec::new();
+        for _ in 0..DOWNLOADS_PER_SERVER {
+            held.extend(self.inner.turn(server).await.ok());
+        }
+        held
+    }
+
     /// The most downloads `server` ran at once so far.
     #[cfg(test)]
     pub(crate) fn peak_in_flight(&self, server: ServerId) -> usize {
@@ -1570,15 +1581,18 @@ impl Pictures {
 
     /// Downloads the picture at `link` with `client`, at most
     /// [`PICTURE_MAX_BYTES`], into the cache, and stores its row: the most
-    /// recently used. The caller holds one of the server's turns. Returns
-    /// its hash. The cache then evicts to its limit, as after any download.
+    /// recently used. `turn` is one of the server's turns: it goes once the
+    /// bytes are here, as storing them takes none (review L4). Returns its
+    /// hash. The cache then evicts to its limit, as after any download.
     pub(crate) async fn download(
         &self,
         client: &WahaClient,
         link: &str,
+        turn: OwnedSemaphorePermit,
     ) -> Result<String, MediaError> {
-        let fetched = self.0.download(client, link, PICTURE_MAX_BYTES).await?;
-        self.0.store_picture(fetched).await
+        let fetched = self.0.download(client, link, PICTURE_MAX_BYTES).await;
+        drop(turn);
+        self.0.store_picture(fetched?).await
     }
 }
 

@@ -50,7 +50,7 @@ const DELETE: &str = "DELETE FROM media WHERE hash = ?1";
 const USAGE: &str = "SELECT count(*), COALESCE(SUM(bytes), 0) FROM media";
 
 /// One scan of `chats`, with a lookup of `media` by its key for each avatar.
-const FORGET_CHAT_AVATARS: &str = "UPDATE chats SET avatar_media = NULL \
+const FORGET_CHAT_AVATARS: &str = "UPDATE chats SET avatar_media = NULL, avatar_fetched_at = NULL \
      WHERE avatar_media IS NOT NULL \
      AND NOT EXISTS (SELECT 1 FROM media WHERE media.hash = chats.avatar_media) \
      RETURNING server_id, session, chat_id";
@@ -232,8 +232,8 @@ pub fn usage(conn: &ReadConn<'_>) -> Result<MediaUsage, StoreError> {
 }
 
 /// Forgets every avatar whose file has no row any more (spec M3-13, R6), so
-/// it loads again: a chat's `avatar_media`, and a contact's `avatar_media`
-/// with its `avatar_fetched_at`. An avatar whose row stays, as a file the OS
+/// it loads again at once: a chat's or a contact's `avatar_media` with its
+/// `avatar_fetched_at` (spec M3-17). An avatar whose row stays, as a file the OS
 /// wouldn't delete, stays too. Returns the chats whose avatar it forgot, but
 /// for one whose key doesn't decode: it can't be named to the UI.
 ///
@@ -556,8 +556,26 @@ mod tests {
         )
         .expect("stores a chat with a bad id");
 
+        conn.execute(
+            "UPDATE chats SET avatar_fetched_at = 70 WHERE avatar_media IS NOT NULL",
+            [],
+        )
+        .expect("the chats' avatars were fetched");
+
         let forgot = forget_lost_avatars(&WriteConn::new(&conn)).expect("forgets");
         assert_eq!(forgot, [(key.clone(), gone.clone())]);
+        // Review H1 (M3-17): the chat's fetch time goes too, so it loads
+        // again at once; the kept one keeps its time.
+        let fetched = |chat: &ChatId| -> Option<i64> {
+            conn.query_row(
+                "SELECT avatar_fetched_at FROM chats WHERE chat_id = ?1",
+                [chat.to_string()],
+                |row| row.get(0),
+            )
+            .expect("reads")
+        };
+        assert_eq!(fetched(&gone), None);
+        assert_eq!(fetched(&kept), Some(70));
         let bad: Option<String> = conn
             .query_row(
                 "SELECT avatar_media FROM chats WHERE chat_id = 'not a chat'",

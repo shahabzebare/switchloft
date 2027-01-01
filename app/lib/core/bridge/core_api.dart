@@ -106,10 +106,11 @@ abstract class CoreApi {
   /// Every setting that was stored.
   Future<List<SettingDto>> getSettings();
 
-  /// Fetches, in the background, the avatars of [chats], what a list shows
-  /// once scrolling has stopped (spec M3-17, R1, R2). Each chat whose
-  /// picture changed comes as a `ChatChanged`. Throws `InvalidInput` for a
-  /// chat that isn't one.
+  /// Fetches, in the background, the avatars of [chats], what the lists
+  /// show once scrolling has stopped (spec M3-17, R1, R2). Each call
+  /// replaces the one before: when two lists show at once, pass the rows of
+  /// both. Each chat whose picture changed comes as a `ChatChanged`. Throws
+  /// `InvalidInput` for a chat that isn't one.
   Future<void> ensureAvatars(List<ChatRef> chats);
 
   /// Asks for [chat]'s new picture, when the user asks for it (spec M3-17,

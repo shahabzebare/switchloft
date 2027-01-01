@@ -249,7 +249,8 @@ impl App {
     }
 
     /// [`App::start_with`], with the media service and the avatars reading
-    /// the time from `clock`.
+    /// the time from `clock`, and REST clients that send as many requests as
+    /// they like.
     #[cfg(test)]
     pub(crate) async fn start_with_clock(
         data_dir: &Path,
@@ -257,7 +258,9 @@ impl App {
         keys: Keys,
         clock: Arc<dyn Clock>,
     ) -> Result<(Self, mpsc::Receiver<UiEvent>), StoreError> {
-        Self::start_inner(data_dir, cache_dir, keys, clock).await
+        let started = Self::start_inner(data_dir, cache_dir, keys, clock).await?;
+        started.0.servers.unlimited_rest();
+        Ok(started)
     }
 
     /// See [`App::start_with`]. The media service and the avatars read the

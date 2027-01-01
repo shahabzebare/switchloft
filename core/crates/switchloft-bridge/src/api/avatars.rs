@@ -5,11 +5,14 @@
 use crate::bridge::BRIDGE;
 use crate::dto::{BridgeError, ChatRef};
 
-/// Fetches, in the background, the avatars of `chats`, what a list shows
-/// now, once scrolling has stopped. One fetched in the last 24 h, also one
-/// that found no picture, isn't asked for again. The chats of an earlier call
-/// that haven't started and aren't in `chats` are dropped. Each chat whose
-/// picture changed comes as `ChatChanged`: read its row with `chat_rows`.
+/// Fetches, in the background, the avatars of `chats`, what the lists show
+/// now, once scrolling has stopped; at most 200. One fetched in the last
+/// 24 h, also one that found no picture, isn't asked for again, nor one
+/// whose fetch failed a moment ago. Each call replaces the one before: the
+/// chats of an earlier call that haven't started and aren't in `chats` are
+/// dropped, so when two lists show at once, pass the rows of both. Each chat
+/// whose picture changed comes as `ChatChanged`: read its row with
+/// `chat_rows`.
 ///
 /// # Errors
 /// `InvalidInput` when one of `chats` isn't a chat: nothing is fetched then.

@@ -379,6 +379,10 @@ struct Inner {
     updates: Arc<tokio::sync::Mutex<()>>,
     /// The last action started on each session (spec M2-02, R9).
     started: ActionLog,
+    /// The REST clients' rate limit, for tests that send many requests:
+    /// `None` keeps the client's default.
+    #[cfg(test)]
+    rest_rate: std::sync::Mutex<Option<waha_api::RateLimit>>,
 }
 
 type Links = HashMap<ServerId, Link>;
@@ -512,8 +516,24 @@ impl Servers {
             links: Arc::default(),
             updates: Arc::default(),
             started: ActionLog::default(),
+            #[cfg(test)]
+            rest_rate: std::sync::Mutex::default(),
         });
         (Self { inner }, receiver)
+    }
+
+    /// Lets the REST clients of the servers connected from now on send as
+    /// many requests as they like, for tests that send many: `waha-api`'s
+    /// default is 5 a second per session.
+    #[cfg(test)]
+    pub(crate) fn unlimited_rest(&self) {
+        let lots = std::num::NonZeroU32::new(100_000).unwrap_or(std::num::NonZeroU32::MIN);
+        *self
+            .inner
+            .rest_rate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(waha_api::RateLimit::new(lots, lots));
     }
 
     /// Adds a server: probes it, stores its key and row, and starts its
@@ -1240,6 +1260,15 @@ impl Inner {
             .map_err(|reason| ServersError::HttpClient(ConfigError::BaseUrl(reason)))?;
         let mut rest = ClientConfig::new(base.url().clone());
         rest.api_key = Some(waha_api::ApiKey::new(key.expose()));
+        #[cfg(test)]
+        if let Some(rate) = *self
+            .rest_rate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            rest.session_rate = rate;
+            rest.server_rate = rate;
+        }
         let client = WahaClient::new(rest).map_err(ServersError::HttpClient)?;
         let key = ApiKey::new(key.expose());
         let mut config = WsConfig::new(id, base_url, key, scope.socket_scope());
