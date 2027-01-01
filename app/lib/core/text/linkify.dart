@@ -51,8 +51,8 @@ final class LinkMatch {
 ///   ([isLinkTld]), with a letter in a label before it, at the start of
 ///   the text or after whitespace or
 ///   punctuation other than what joins a URL (`/`, `:`, `@`, `.`, `-` and
-///   the like), so a domain inside another scheme's URL or an email address
-///   stays text. A port and a path may follow, as in a link.
+///   the like, and `_` inside a word), so a domain inside another scheme's
+///   URL, an email address or an identifier stays text. A port and a path may follow, as in a link.
 /// - A mention is `@` followed by digits, at the start of the text or after
 ///   whitespace.
 ///
@@ -211,6 +211,12 @@ LinkMatch? _bareDomainAt(String text, int at, int stop) {
         isWhitespaceUnit(before) ||
         (isPunctuationUnit(before) && !_joiners.contains(before));
     if (!opens) return null;
+    // An underscore inside a word joins the domain to it, as in
+    // "foo_example.com"; one that opens italics doesn't.
+    if (before == _underscore && at > 1) {
+      final word = text.codeUnitAt(at - 2);
+      if (!isWhitespaceUnit(word) && !isPunctuationUnit(word)) return null;
+    }
   }
   // The labels: letters, digits and inner hyphens, joined by single dots.
   var j = at;
@@ -300,6 +306,7 @@ bool _isLabelUnit(int c) =>
     c == _hyphen;
 
 const _hyphen = 0x2D;
+const _underscore = 0x5F;
 const _dot = 0x2E;
 const _colon = 0x3A;
 

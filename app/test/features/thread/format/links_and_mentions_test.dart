@@ -100,6 +100,11 @@ void main() {
         'example.com:8080/x',
         [link('https://example.com:8080/x', 'example.com:8080/x')],
       ),
+      (
+        'in italics',
+        '_example.com_',
+        [link('https://example.com', 'example.com')],
+      ),
     ];
     for (final (name, input, expected) in cases) {
       test(name, () => expect(linksIn(parseWhatsApp(input)), expected));
@@ -117,6 +122,7 @@ void main() {
       'example.community',
       'write to sara@example.com',
       'a-.com',
+      'foo_example.com',
       'الملف report.pdf جاهز',
     ]) {
       test('"$input"', () => expect(linksIn(parseWhatsApp(input)), isEmpty));

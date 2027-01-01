@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
@@ -402,7 +403,8 @@ class _TextBodyState extends State<TextBody> {
     }
     if (oldWidget.text != widget.text ||
         oldWidget.nodes != widget.nodes ||
-        oldWidget.mentions != widget.mentions ||
+        // Each update from the core is a new list: compare the people.
+        !listEquals(oldWidget.mentions, widget.mentions) ||
         oldWidget.launchLink != widget.launchLink) {
       _span = null;
     }

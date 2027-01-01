@@ -169,6 +169,40 @@ void main() {
     });
   });
 
+  testWidgets('an update that changes only the ticks keeps the text\'s '
+      'span and its link recognizers (spec M3-11)', (tester) async {
+    // Each bridge update is a new MessageDto with new lists, equal ones.
+    MessageDto message(AckDto ack) => fakeMessage(
+      pk: 1,
+      fromMe: true,
+      ack: ack,
+      body: 'see https://example.com @15550000003',
+      mentions: [const PersonDto(id: '15550000003@c.us', displayName: 'Omar')],
+    );
+    // One host: only the message changes, as in the thread.
+    final shown = ValueNotifier(message(AckDto.device));
+    addTearDown(shown.dispose);
+    await tester.pumpWidget(
+      _host(
+        ValueListenableBuilder<MessageDto>(
+          valueListenable: shown,
+          builder: (_, m, _) => TextBubble(message: m, maxWidth: 400),
+        ),
+      ),
+    );
+    // Text.rich wraps the span anew each build: the recognizers show
+    // whether the span itself was kept.
+    final links = _links(tester, 1);
+    expect(links, hasLength(1));
+    final live = LinkTapRecognizer.debugLiveCount;
+    shown.value = message(AckDto.read);
+    await tester.pump();
+    await tester.pump();
+    expect(find.byIcon(Icons.done_all), findsOneWidget);
+    expect(identical(_links(tester, 1).single, links.single), isTrue);
+    expect(LinkTapRecognizer.debugLiveCount, live);
+  });
+
   for (final direction in TextDirection.values) {
     final rtl = direction == TextDirection.rtl;
     testWidgets('own bubbles sit at the end and others at the start, with '
