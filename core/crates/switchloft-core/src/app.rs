@@ -428,6 +428,7 @@ impl App {
                     .flatten()
                     .map(|id| id.to_string())
                     .collect(),
+                name: view.key.name.clone(),
                 key: view.key,
                 status: view.status,
                 capabilities: capabilities.unwrap_or_default(),

@@ -49,6 +49,7 @@ fn session(server: u64, name: &str, capabilities: Vec<(Action, Capability)>) -> 
             server: id(server),
             name: name.to_owned(),
         },
+        name: name.to_owned(),
         status: SessionStatus::Working,
         me_ids: vec![
             "491701234567@c.us".to_owned(),
@@ -410,5 +411,190 @@ fn a_short_known_value_leaves_names_alone() {
         with.lines()
             .any(|l| l == "session-1 \"team 1\" on server-1"),
         "{with}"
+    );
+}
+
+// ---- Review: the name cleaner (names on) -----------------------------------
+
+/// How the report shows a server named `name` with names on, next to the
+/// servers and sessions of [`input`].
+fn shown(name: &str) -> String {
+    let mut input = input();
+    input.servers[0].name = name.to_owned();
+    shown_in(&input, "server-1 ")
+}
+
+/// The name shown on the line of `input`'s report with names on that
+/// starts with `label`.
+fn shown_in(input: &ReportInput, label: &str) -> String {
+    let with = render(input, true);
+    let line = with
+        .lines()
+        .find(|line| line.starts_with(label))
+        .unwrap_or_else(|| panic!("{label}\n{with}"));
+    let name = line.strip_prefix(label).unwrap_or_default();
+    let name = name.split(" on server-").next().unwrap_or_default();
+    name.strip_prefix('"')
+        .and_then(|name| name.strip_suffix('"'))
+        .unwrap_or_else(|| panic!("{line}"))
+        .to_owned()
+}
+
+/// HIGH-1 (R5): a phone number goes in any script of digits, and with any
+/// separator between its groups: dashes, underscores, commas, minus signs
+/// and the invisible marks of bidirectional text.
+#[test]
+fn numbers_go_in_any_script_and_with_any_separator() {
+    for (name, expected) in [
+        ("مكتب ٠٧٧٠١٢٣٤٥٦٧", "مكتب <number>"),
+        ("۰۷۵۰ ۱۲۳ ۴۵۶۷", "<number>"),
+        ("＋９６４ ７７０ １２３ ４５６７", "<number>"),
+        ("Office 0770–123–4567", "Office <number>"),
+        ("964_770_123_4567", "<number>"),
+        ("0770\u{200E} 123\u{200E} 4567", "<number>"),
+        ("0770\u{2066}123\u{2069}4567", "<number>"),
+        ("0770 \u{2212}123,4567", "<number>"),
+        ("call 0770\u{FEFF}1234567", "call <number>"),
+    ] {
+        assert_eq!(shown(name), expected, "{name:?}");
+    }
+}
+
+/// HIGH-1 (R5): a number at the end of a long name goes before the name
+/// is cut, so no part of it is left.
+#[test]
+fn a_number_at_the_cut_goes_whole() {
+    let name = format!("{} 07701234567", "a".repeat(115));
+    let shown = shown(&name);
+    assert!(!shown.chars().any(char::is_numeric), "{shown}");
+    assert_eq!(shown.chars().count(), 120, "{shown}");
+}
+
+/// What may stand between the digits of a phone number.
+const SEPARATORS: &[&str] = &[
+    "", " ", "-", ".", "/", "(", ")", "_", ",", "\u{a0}", "\u{2009}", "\u{2010}", "\u{2011}",
+    "\u{2012}", "\u{2013}", "\u{2014}", "\u{2015}", "\u{2212}", "\u{200b}", "\u{200c}", "\u{200d}",
+    "\u{200e}", "\u{200f}", "\u{202a}", "\u{202b}", "\u{202c}", "\u{202d}", "\u{202e}", "\u{2066}",
+    "\u{2067}", "\u{2068}", "\u{2069}", "\u{feff}",
+];
+
+/// The zero of each script of digits: ASCII, Arabic-Indic, Extended
+/// Arabic-Indic and full-width.
+const ZEROS: [char; 4] = ['0', '\u{660}', '\u{6f0}', '\u{ff10}'];
+
+proptest::proptest! {
+    /// HIGH-1 (R5): a name with a phone number of 6 to 15 digits, in any
+    /// of four scripts, with any separators, inside any text, keeps none
+    /// of its digits.
+    #[test]
+    fn a_name_keeps_no_digit_of_a_phone_number(
+        prefix in "[a-zA-Z ]{0,20}",
+        plus in proptest::option::of(proptest::sample::select(vec!["+", "\u{ff0b}"])),
+        digits in proptest::collection::vec(0u32..10, 6..=15),
+        script in 0usize..ZEROS.len(),
+        separators in proptest::collection::vec(proptest::sample::select(SEPARATORS), 15),
+        suffix in "[a-zA-Z ]{0,20}",
+    ) {
+        let zero = u32::from(ZEROS[script]);
+        let mut number = plus.unwrap_or_default().to_owned();
+        for (at, digit) in digits.iter().enumerate() {
+            if at > 0 {
+                number.push_str(separators[at]);
+            }
+            number.extend(char::from_u32(zero + digit));
+        }
+        let name = format!("{prefix}{number}{suffix}");
+        let shown = shown(&name);
+        let kept = shown.chars().filter(|c| c.is_numeric()).count();
+        proptest::prop_assert_eq!(kept, 0, "{:?} shows as {:?}", name, shown);
+    }
+}
+
+/// MEDIUM-1 (R5): a host goes however it is written: with a dot or colon
+/// after it, a path, brackets or a bar around it, an IPv6 zone or prefix
+/// length, or in letters other than ASCII.
+#[test]
+fn hosts_go_however_they_are_written() {
+    for (name, expected) in [
+        ("Backup of waha.acme.io.", "Backup of <host>."),
+        ("host waha.acme.io:", "host <host>:"),
+        ("Prod (waha.acme.io/dashboard)", "Prod (<host>/dashboard)"),
+        ("lab 10.0.0.5/waha", "lab <host>/waha"),
+        ("fe80::1%en0", "<host>"),
+        ("2001:db8::1/64", "<host>"),
+        ("[::1]:8080", "<host>"),
+        ("<waha.acme.io>", "<<host>>"),
+        ("prod|waha.acme.io", "prod|<host>"),
+        ("münchen-waha.de", "<host>"),
+        ("واحة.مثال.شبكة", "<host>"),
+    ] {
+        assert_eq!(shown(name), expected, "{name:?}");
+    }
+}
+
+/// MEDIUM-1 (R5): the server's own host goes in its Unicode form too, also
+/// one no rule would take for a host.
+#[test]
+fn the_servers_own_host_goes_in_unicode_too() {
+    let mut input = input();
+    input.servers[0].base_url = "http://xn--bro-hoa:3000".to_owned();
+    input.servers[0].name = "the büro box".to_owned();
+    assert_eq!(shown_in(&input, "server-1 "), "the <host> box");
+}
+
+/// LOW-8 (R5): a known value goes only as a whole word: the host `nas`
+/// takes nothing out of `jonas`.
+#[test]
+fn a_known_value_goes_only_as_a_whole_word() {
+    let mut input = input();
+    input.servers[0].base_url = "http://nas:5000".to_owned();
+    input.servers[0].name = "nas backup".to_owned();
+    input.sessions[0].name = "jonas".to_owned();
+    input.sessions[0].key.name = "jonas".to_owned();
+    assert_eq!(shown_in(&input, "server-1 "), "<host> backup");
+    assert_eq!(shown_in(&input, "session-1 "), "jonas");
+}
+
+/// LOW-5 (R5): an `x-api-key=` value in a name goes.
+#[test]
+fn a_key_in_a_name_goes() {
+    assert_eq!(shown("prod x-api-key=abc123"), "prod x-api-key=***");
+}
+
+/// LOW-5 (R5): the report shows a session by the name it was given to
+/// show, which the core has already taken the keys out of, not by its key.
+#[test]
+fn a_session_shows_its_name_to_show() {
+    let mut input = input();
+    input.sessions[0].name = "sales ***".to_owned();
+    assert_eq!(shown_in(&input, "session-1 "), "sales ***");
+}
+
+/// LOW-4 (R5): what the UI's side says keeps only plain characters, and
+/// loses an `x-api-key=` value.
+#[test]
+fn the_uis_facts_keep_only_plain_characters() {
+    let mut input = input();
+    input.env.os_version = "15.2 x-api-key=SECRET ٠٧٧٠ café\u{202e} PREEMPT_DYNAMIC".to_owned();
+    let report = render(&input, false);
+    assert!(
+        report
+            .lines()
+            .any(|line| line == "OS: macos 15.2 x-api-key???? ???? caf?? PREEMPT_DYNAMIC"),
+        "{report}"
+    );
+}
+
+/// LOW-4 (R5): an unknown status that starts with a digit isn't a status
+/// name: a phone number would show.
+#[test]
+fn an_unknown_status_must_start_with_a_letter() {
+    let mut input = input();
+    input.sessions[0].status = SessionStatus::Unknown("9647701234567".to_owned());
+    let report = render(&input, false);
+    assert!(!report.contains("9647701234567"), "{report}");
+    assert!(
+        report.lines().any(|l| l.trim() == "Status: unknown"),
+        "{report}"
     );
 }

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use waha_api::Url;
+use waha_types::redact::scrub;
 use waha_types::{Engine, ServerId, SessionKey, SessionStatus, Tier, WahaVersion};
 use waha_ws::DisconnectReason;
 
@@ -62,9 +63,12 @@ pub struct ReportServer {
 /// One session, as the report needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportSession {
-    /// The server and the session's name. The name is printed only with
-    /// names on, like a server's.
+    /// The server and the session's name, which errors name it by. Never
+    /// printed: see [`ReportSession::name`].
     pub key: SessionKey,
+    /// The session's name as the report may show it with names on, like a
+    /// server's: without any key the app holds.
+    pub name: String,
     /// The last status WAHA reported.
     pub status: SessionStatus,
     /// The account's ids (`@c.us`, `@lid`, the JID). Never printed: only
@@ -101,8 +105,8 @@ pub fn render(input: &ReportInput, include_names: bool) -> String {
 
     let env = &input.env;
     section(&mut out, "Versions");
-    push_line(&mut out, "App", &one_line(&env.app_version));
-    push_line(&mut out, "Git commit", &one_line(&env.git_commit));
+    push_line(&mut out, "App", &plain(&env.app_version));
+    push_line(&mut out, "Git commit", &plain(&env.git_commit));
     // #60 and #58 bring these; until then there is nothing to say.
     push_line(
         &mut out,
@@ -110,19 +114,19 @@ pub fn render(input: &ReportInput, include_names: bool) -> String {
         "none (this build has no updater)",
     );
     push_line(&mut out, "Package", "development build (not packaged)");
-    push_line(&mut out, "Flutter", &one_line(&env.flutter_version));
-    push_line(&mut out, "Dart", &one_line(&env.dart_version));
+    push_line(&mut out, "Flutter", &plain(&env.flutter_version));
+    push_line(&mut out, "Dart", &plain(&env.dart_version));
     push_line(&mut out, "Rust core", crate::VERSION);
-    push_line(&mut out, "flutter_rust_bridge", &one_line(&env.frb_version));
+    push_line(&mut out, "flutter_rust_bridge", &plain(&env.frb_version));
     let schema = switchloft_store::SCHEMA_VERSION.to_string();
     push_line(&mut out, "Database schema", &schema);
 
     section(&mut out, "Environment");
-    let os = format!("{} {}", one_line(&env.os), one_line(&env.os_version));
+    let os = format!("{} {}", plain(&env.os), plain(&env.os_version));
     push_line(&mut out, "OS", &os);
-    push_line(&mut out, "CPU architecture", &one_line(&env.cpu_arch));
-    push_line(&mut out, "UI language", &one_line(&env.ui_language));
-    push_line(&mut out, "UI direction", &one_line(&env.ui_direction));
+    push_line(&mut out, "CPU architecture", &plain(&env.cpu_arch));
+    push_line(&mut out, "UI language", &plain(&env.ui_language));
+    push_line(&mut out, "UI direction", &plain(&env.ui_direction));
 
     section(&mut out, &format!("Servers ({})", input.servers.len()));
     if input.servers.is_empty() {
@@ -155,7 +159,7 @@ pub fn render(input: &ReportInput, include_names: bool) -> String {
     for session in &input.sessions {
         out.push_str(&labels.session(&session.key.server, &session.key.name));
         if include_names {
-            push_name(&mut out, &known.shown(&session.key.name));
+            push_name(&mut out, &known.shown(&session.name));
         }
         out.push_str(" on ");
         out.push_str(&labels.server(session.key.server));
@@ -249,8 +253,9 @@ impl Labels {
 }
 
 /// What the report must never show, as the input knows it: each server's
-/// URL and host, and each account's ids. Names lose them, and then
-/// whatever looks like a URL, host, id or phone number (R5).
+/// URL and host, the host in Unicode too, and each account's ids. Names
+/// lose them, and then whatever looks like a URL, host, id or phone number
+/// (R5).
 struct Known {
     /// Each value with what stands in for it, longest first.
     values: Vec<(String, &'static str)>,
@@ -268,10 +273,16 @@ impl Known {
             if let Ok(parsed) = Url::parse(url)
                 && let Some(host) = parsed.host_str()
             {
-                if let Some(port) = parsed.port() {
-                    values.push((format!("{host}:{port}"), HOST));
+                // A host stored as punycode (`xn--…`) may be typed in its
+                // own letters.
+                let (unicode, valid) = idna::domain_to_unicode(host);
+                let unicode = (valid.is_ok() && unicode != host).then_some(unicode);
+                for host in std::iter::once(host.to_owned()).chain(unicode) {
+                    if let Some(port) = parsed.port() {
+                        values.push((format!("{host}:{port}"), HOST));
+                    }
+                    values.push((host, HOST));
                 }
-                values.push((host.to_owned(), HOST));
             }
         }
         for session in &input.sessions {
@@ -293,14 +304,21 @@ impl Known {
         Self { values }
     }
 
-    /// `name` as the report shows it with names on.
+    /// `name` as the report shows it with names on: scrubbed of
+    /// `x-api-key=` values, on one line, without the known values (as
+    /// whole words), URLs, ids, hosts, phone numbers and invisible marks,
+    /// and then cut at [`MAX_TEXT_CHARS`].
     fn shown(&self, name: &str) -> String {
-        let mut shown = one_line(name);
+        let mut shown = spaced(&scrub(name));
         for (value, stand_in) in &self.values {
-            shown = replace_ignoring_ascii_case(&shown, value, stand_in);
+            shown = replace_whole_words(&shown, value, stand_in);
         }
-        let shown = shown.split(' ').map(token).collect::<Vec<_>>().join(" ");
-        numbers(&shown)
+        let shown = shown.split(' ').map(word).collect::<Vec<_>>().join(" ");
+        let shown: String = numbers(&hosts(&shown))
+            .chars()
+            .filter(|c| !is_invisible_mark(*c))
+            .collect();
+        cut(&shown)
     }
 }
 
@@ -313,76 +331,188 @@ const NUMBER: &str = "<number>";
 /// How many digits make a number that a name loses.
 const MIN_DIGITS: usize = 6;
 
-/// How long a line of free text from the UI's side may be.
+/// How long a line of free text may be.
 const MAX_TEXT_CHARS: usize = 120;
 
-/// One word of a name: a URL, an id or a host goes, with the punctuation
-/// around it kept.
-fn token(word: &str) -> String {
-    let core = word.trim_matches(|c: char| "\"'()[]{},;!?".contains(c));
-    if core.is_empty() || matches!(core, URL | HOST | ID | NUMBER) {
-        return word.to_owned();
-    }
+/// One word of a name: a URL or an id goes, with the punctuation around it
+/// kept. Hosts go in [`hosts`].
+fn word(word: &str) -> String {
+    let core = word.trim_matches(|c: char| "\"'()[]{},;!?<>|".contains(c));
     let stand_in = if core.contains("://") {
         URL
     } else if core.contains('@') {
         ID
-    } else if is_host(core) {
-        HOST
     } else {
         return word.to_owned();
     };
     word.replacen(core, stand_in, 1)
 }
 
-/// Whether `word` looks like a host: DNS labels with a top-level domain of
-/// letters, an IPv4 address or an IPv6 one, with or without a port.
-fn is_host(word: &str) -> bool {
-    let colons = word.matches(':').count();
-    if colons >= 2 {
-        return word
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || ":.[]".contains(c));
+/// `text` with every host in it as [`HOST`]: each run of the characters a
+/// host is written with (letters, digits, `-`, `.`, `:`, `%` and IPv6's
+/// brackets) that [`host_kind`] takes for one, less a dot or colon after
+/// it. An IP's prefix length (`/64`) goes with it.
+fn hosts(text: &str) -> String {
+    let is_host_char = |c: char| c.is_alphanumeric() || "-.:%[]".contains(c);
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < chars.len() {
+        if !is_host_char(chars[at]) {
+            out.push(chars[at]);
+            at += 1;
+            continue;
+        }
+        let mut end = at;
+        while end < chars.len() && is_host_char(chars[end]) {
+            end += 1;
+        }
+        // A dot or colon after a host ends a sentence or a label.
+        let mut last = end;
+        while last > at && matches!(chars[last - 1], '.' | ':') {
+            last -= 1;
+        }
+        let run: String = chars[at..last].iter().collect();
+        match host_kind(&run) {
+            Some(kind) => {
+                out.push_str(HOST);
+                // The dot or colon after it.
+                out.extend(&chars[last..end]);
+                at = end;
+                if kind == HostKind::Ip
+                    && last == end
+                    && let Some(after) = prefix_length_end(&chars, end)
+                {
+                    at = after;
+                }
+            }
+            None => {
+                out.extend(&chars[at..end]);
+                at = end;
+            }
+        }
     }
-    let host = match word.split_once(':') {
-        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
-        Some(_) => return false,
-        None => word,
+    out
+}
+
+/// Where the prefix length after an IP at `at` ends: `/` and one to three
+/// ASCII digits, then no more letters or digits.
+fn prefix_length_end(chars: &[char], at: usize) -> Option<usize> {
+    if chars.get(at) != Some(&'/') {
+        return None;
+    }
+    let digits = chars[at + 1..]
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    let end = at + 1 + digits;
+    let ends_there = chars.get(end).is_none_or(|c| !c.is_alphanumeric());
+    ((1..=3).contains(&digits) && ends_there).then_some(end)
+}
+
+/// What kind of host a run is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostKind {
+    /// A name: DNS labels with a top-level domain.
+    Name,
+    /// An IPv4 or IPv6 address.
+    Ip,
+}
+
+/// Whether `run` looks like a host, and which kind: DNS labels of letters
+/// and digits in any script with a top-level domain of letters (or
+/// punycode), an IPv4 address, or an IPv6 one with or without its zone and
+/// brackets; each with or without a port.
+fn host_kind(run: &str) -> Option<HostKind> {
+    let is_port = |port: &str| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+    // `[v6]`, `[v6]:port`.
+    let run = match run.strip_prefix('[') {
+        Some(rest) => {
+            let (inner, after) = rest.split_once(']')?;
+            let port_ok = after.is_empty() || after.strip_prefix(':').is_some_and(is_port);
+            if !port_ok {
+                return None;
+            }
+            inner
+        }
+        None => run,
     };
+    if run.contains(['[', ']']) {
+        return None;
+    }
+    if run.matches(':').count() >= 2 {
+        return is_ipv6(run).then_some(HostKind::Ip);
+    }
+    let host = match run.split_once(':') {
+        Some((host, port)) if is_port(port) => host,
+        Some(_) => return None,
+        None => run,
+    };
+    let host = without_zone(host)?;
     let labels: Vec<&str> = host.split('.').collect();
     if labels.len() < 2
         || labels.iter().any(|label| {
-            label.is_empty() || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            label.is_empty() || !label.chars().all(|c| c.is_alphanumeric() || c == '-')
         })
     {
-        return false;
+        return None;
     }
     let is_ipv4 = labels.len() == 4
         && labels
             .iter()
-            .all(|label| label.chars().all(|c| c.is_ascii_digit()));
+            .all(|label| label.len() <= 3 && label.chars().all(|c| c.is_ascii_digit()));
+    if is_ipv4 {
+        return Some(HostKind::Ip);
+    }
     let tld = labels.last().copied().unwrap_or_default();
-    is_ipv4 || (tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()))
+    let letters = tld.chars().count() >= 2 && tld.chars().all(char::is_alphabetic);
+    let punycode = tld.len() > 4 && tld.starts_with("xn--");
+    (letters || punycode).then_some(HostKind::Name)
 }
 
-/// `text` with each run of six or more digits, which may have spaces,
-/// dashes, dots, slashes, brackets or a leading `+` between them, as
-/// [`NUMBER`]: a phone number, however it is written.
+/// `host` without its `%zone`, or `None` when the zone is empty or isn't
+/// one.
+fn without_zone(host: &str) -> Option<&str> {
+    match host.split_once('%') {
+        None => Some(host),
+        Some((host, zone))
+            if !zone.is_empty() && zone.chars().all(|c| c.is_alphanumeric() || c == '.') =>
+        {
+            Some(host)
+        }
+        Some(_) => None,
+    }
+}
+
+/// Whether `run` is an IPv6 address, with or without its zone: hex digits,
+/// colons and the dots of an IPv4 tail.
+fn is_ipv6(run: &str) -> bool {
+    without_zone(run).is_some_and(|address| {
+        address.chars().any(|c| c.is_ascii_hexdigit())
+            && address
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+    })
+}
+
+/// `text` with each run of six or more digits, of any script, as
+/// [`NUMBER`]: a phone number, however it is written. A `+` may start it,
+/// and [`is_number_separator`] characters may stand between its digits.
 fn numbers(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while at < chars.len() {
-        let starts = chars[at].is_ascii_digit()
-            || (chars[at] == '+' && chars.get(at + 1).is_some_and(char::is_ascii_digit));
+        let starts = chars[at].is_numeric()
+            || (is_plus(chars[at]) && chars.get(at + 1).is_some_and(|c| c.is_numeric()));
         if !starts {
             out.push(chars[at]);
             at += 1;
             continue;
         }
         let (mut end, mut last_digit, mut digits) = (at, at, 0);
-        while end < chars.len() && (chars[end].is_ascii_digit() || " -./()+".contains(chars[end])) {
-            if chars[end].is_ascii_digit() {
+        while end < chars.len() && (chars[end].is_numeric() || is_number_separator(chars[end])) {
+            if chars[end].is_numeric() {
                 digits += 1;
                 last_digit = end;
             }
@@ -398,27 +528,68 @@ fn numbers(text: &str) -> String {
     out
 }
 
-/// `text` with every copy of `value`, in any ASCII case, as `with`.
-fn replace_ignoring_ascii_case(text: &str, value: &str, with: &str) -> String {
-    // ASCII lowercasing keeps every byte where it is.
-    let lower = text.to_ascii_lowercase();
-    let value = value.to_ascii_lowercase();
+/// A plus sign, ASCII or full-width.
+fn is_plus(c: char) -> bool {
+    matches!(c, '+' | '\u{ff0b}')
+}
+
+/// What may stand between the digits of a phone number: spaces, the usual
+/// punctuation (in ASCII and full-width), dashes, the minus sign and the
+/// invisible marks of bidirectional text.
+fn is_number_separator(c: char) -> bool {
+    c.is_whitespace()
+        || is_plus(c)
+        || " -./()_,".contains(c)
+        || matches!(c, '\u{ff08}' | '\u{ff09}' | '\u{ff0c}'..='\u{ff0f}')
+        || matches!(c, '\u{2010}'..='\u{2015}' | '\u{2212}')
+        || is_invisible_mark(c)
+}
+
+/// The invisible marks of bidirectional text, and the zero-width ones.
+fn is_invisible_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+    )
+}
+
+/// Whether `c` is part of a word, for [`replace_whole_words`].
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
+}
+
+/// `text` with every copy of `value` that is a whole word, in any case, as
+/// `with`: where `value` starts or ends with a word character, the
+/// character next to it must not be one.
+fn replace_whole_words(text: &str, value: &str, with: &str) -> String {
+    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    let text: Vec<char> = text.chars().collect();
+    let value: Vec<char> = value.chars().collect();
+    let (Some(&first), Some(&last)) = (value.first(), value.last()) else {
+        return text.into_iter().collect();
+    };
     let mut out = String::with_capacity(text.len());
-    let mut from = 0;
-    while let Some(found) = lower[from..].find(&value) {
-        let start = from + found;
-        out.push_str(&text[from..start]);
-        out.push_str(with);
-        from = start + value.len();
+    let mut at = 0;
+    while at < text.len() {
+        let end = at + value.len();
+        let fits = end <= text.len()
+            && text[at..end].iter().zip(&value).all(|(a, b)| same(*a, *b))
+            && !(is_word_char(first) && at > 0 && is_word_char(text[at - 1]))
+            && !(is_word_char(last) && text.get(end).is_some_and(|c| is_word_char(*c)));
+        if fits {
+            out.push_str(with);
+            at = end;
+        } else {
+            out.push(text[at]);
+            at += 1;
+        }
     }
-    out.push_str(&text[from..]);
     out
 }
 
 /// Free text on one line: line breaks and other control characters are
-/// spaces, runs of spaces one, and it is cut at [`MAX_TEXT_CHARS`].
-/// `unknown` when nothing is left.
-fn one_line(text: &str) -> String {
+/// spaces, and runs of spaces one.
+fn spaced(text: &str) -> String {
     let spaced: String = text
         .chars()
         .map(|c| {
@@ -429,8 +600,30 @@ fn one_line(text: &str) -> String {
             }
         })
         .collect();
-    let words: Vec<&str> = spaced.split_whitespace().collect();
-    let line: String = words.join(" ").chars().take(MAX_TEXT_CHARS).collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `text` cut at [`MAX_TEXT_CHARS`].
+fn cut(text: &str) -> String {
+    text.chars().take(MAX_TEXT_CHARS).collect()
+}
+
+/// What the UI's side or the build says, on one line: scrubbed of
+/// `x-api-key=` values, with only letters and digits of ASCII, spaces and
+/// `._()+#:,"-` kept (anything else is `?`), cut at [`MAX_TEXT_CHARS`].
+/// `unknown` when nothing is left.
+fn plain(text: &str) -> String {
+    let kept: String = spaced(&scrub(text))
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || " ._()+#:,\"-".contains(c) {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect();
+    let line = cut(&kept);
     if line.is_empty() {
         "unknown".to_owned()
     } else {
@@ -519,6 +712,7 @@ fn drop_reason(reason: &DisconnectReason) -> String {
 fn status(status: &SessionStatus) -> String {
     let name = status.as_str();
     let looks_like_one = (1..=40).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_uppercase())
         && name
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');

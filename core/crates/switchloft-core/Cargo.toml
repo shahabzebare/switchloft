@@ -23,6 +23,9 @@ switchloft-store.workspace = true
 switchloft-media.workspace = true
 switchloft-voice.workspace = true
 switchloft-sys.workspace = true
+# diagnostics: a server's host in Unicode, to take it out of names (spec
+# M5-05, R5).
+idna.workspace = true
 # caps: reads session config_json (SessionFacts) and encodes learned
 # capabilities for the settings table.
 serde_json.workspace = true
