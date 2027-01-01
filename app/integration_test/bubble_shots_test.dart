@@ -140,45 +140,105 @@ void main() {
     final history = _history();
     await openSampleThread(tester, history, chat: _group);
 
-    // AC5 (R11): copy through Flutter's clipboard channel, intercepted.
-    final copied = <String>[];
-    final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') {
-        copied.add((call.arguments as Map)['text'] as String);
+    // The screenshots, before any selection: the newest messages, then
+    // the oldest. The thread is taller than the window.
+    final providers = container(tester);
+    final shots = <String, String>{};
+    Future<void> shoot(String where) async {
+      for (final language in [AppLanguage.en, AppLanguage.ar]) {
+        for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+          providers.read(localeProvider.notifier).set(language);
+          providers.read(themeModeProvider.notifier).set(mode);
+          await pumpFor(tester);
+          shots['m3-11-bubbles-$where-${mode.name}-${language.name}'] =
+              await _capture(tester);
+        }
       }
-      if (call.method == 'Clipboard.hasStrings') return {'value': false};
-      return null;
-    });
-    Future<void> pressCopy() async {
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      providers.read(localeProvider.notifier).set(AppLanguage.en);
+      providers.read(themeModeProvider.notifier).set(ThemeMode.light);
       await pumpFor(tester);
     }
 
-    final selectable = history[1].pk;
-    Finder body(int pk) => find.byKey(ValueKey('body-$pk'));
-    Rect bubble(int pk) => tester.getRect(
-      find.ancestor(of: body(pk), matching: find.byType(DecoratedBox)).first,
-    );
+    await shoot('newest');
+    final position = threadPosition(tester);
+    position.jumpTo(position.maxScrollExtent);
+    await pumpFor(tester);
+    await shoot('oldest');
 
-    // 1. A drag from the first of three bubbles over the next two selects
-    //    within the first only.
-    final from = bubble(selectable).topLeft + const Offset(3, 3);
-    final to = bubble(history[3].pk).bottomRight - const Offset(3, 3);
+    // AC5 (R11): copy through Flutter's clipboard channel, intercepted.
+    final copied = <String>[];
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        if (call.method == 'Clipboard.hasStrings') return {'value': false};
+        return null;
+      },
+    );
+    // The physical keys are given, as P0-12 found for profile builds.
+    Future<void> pressCopy() async {
+      const meta = LogicalKeyboardKey.metaLeft;
+      await tester.sendKeyDownEvent(
+        meta,
+        physicalKey: PhysicalKeyboardKey.metaLeft,
+      );
+      await tester.sendKeyEvent(
+        LogicalKeyboardKey.keyC,
+        physicalKey: PhysicalKeyboardKey.keyC,
+      );
+      await tester.sendKeyUpEvent(
+        meta,
+        physicalKey: PhysicalKeyboardKey.metaLeft,
+      );
+      await pumpFor(tester, const Duration(milliseconds: 300));
+    }
+
+    String focus() => '${FocusManager.instance.primaryFocus}';
+    Finder body(int pk) => find.byKey(ValueKey('body-$pk'));
+    final selectable = history[1].pk;
+    final other = history[2];
+    final results = <String, List<String>>{};
+
+    // The three bubbles are the chat's oldest: bring them into view.
+    final viewport = tester.getRect(
+      find.byKey(const ValueKey('thread-scroll')),
+    );
+    debugPrint(
+      'AC5 viewport $viewport, bubble ${tester.getRect(body(selectable))}',
+    );
+    await tester.ensureVisible(body(selectable));
+    await pumpFor(tester, const Duration(milliseconds: 500));
+    for (final pk in [selectable, other.pk, history[3].pk]) {
+      final rect = tester.getRect(body(pk));
+      debugPrint('AC5 bubble $pk at $rect');
+      expect(
+        viewport.contains(rect.topLeft) && viewport.contains(rect.bottomLeft),
+        isTrue,
+        reason: 'message $pk is in view',
+      );
+    }
+
+    // 1. A drag from the start of the first of three bubbles' text to the
+    //    end of the third's, in a hand's steps, selects within the first
+    //    only.
+    final from = tester.getRect(body(selectable)).topLeft + const Offset(1, 2);
+    final to =
+        tester.getRect(body(history[3].pk)).bottomLeft + const Offset(1, -2);
     final gesture = await tester.startGesture(
       from,
       kind: PointerDeviceKind.mouse,
     );
-    for (var step = 1; step <= 10; step++) {
-      await gesture.moveTo(Offset.lerp(from, to, step / 10)!);
-      await tester.pump(const Duration(milliseconds: 16));
+    for (var step = 1; step <= 12; step++) {
+      await gesture.moveTo(Offset.lerp(from, to, step / 12)!);
+      await pumpFor(tester, const Duration(milliseconds: 40));
     }
     await gesture.up();
-    await pumpFor(tester);
+    await pumpFor(tester, const Duration(milliseconds: 300));
+    debugPrint('AC5 after the drag, focus: ${focus()}');
     await pressCopy();
-    expect(copied, ['Hi @Omar Khalil, the new plan is on example.com/plan']);
+    results['drag, Cmd+C'] = List.of(copied);
 
     // 2. Right-click, Copy: the whole message, as sent.
     copied.clear();
@@ -187,37 +247,37 @@ void main() {
       buttons: kSecondaryMouseButton,
       kind: PointerDeviceKind.mouse,
     );
-    await pumpFor(tester);
-    await tester.tap(find.text('Copy'));
-    await pumpFor(tester);
-    expect(copied, [_selectable]);
+    await pumpFor(tester, const Duration(milliseconds: 300));
+    final copy = find.text('Copy');
+    if (copy.evaluate().isNotEmpty) {
+      await tester.tap(copy.first);
+      await pumpFor(tester, const Duration(milliseconds: 300));
+    }
+    results['right-click, Copy'] = List.of(copied);
 
     // 3. A click, then Cmd+C: the whole message.
     copied.clear();
-    final other = history[2];
     await tester.tapAt(
       tester.getCenter(body(other.pk)),
       kind: PointerDeviceKind.mouse,
     );
-    await pumpFor(tester);
+    await pumpFor(tester, const Duration(milliseconds: 300));
+    debugPrint('AC5 after the click, focus: ${focus()}');
     await pressCopy();
-    expect(copied, [other.body]);
-    messenger.setMockMethodCallHandler(SystemChannels.platform, null);
-    debugPrint('AC5 (R11): drag, right-click Copy and Cmd+C all passed');
-
-    // The screenshots.
-    final providers = container(tester);
-    final shots = <String, String>{};
-    for (final language in [AppLanguage.en, AppLanguage.ar]) {
-      for (final mode in [ThemeMode.light, ThemeMode.dark]) {
-        providers.read(localeProvider.notifier).set(language);
-        providers.read(themeModeProvider.notifier).set(mode);
-        await pumpFor(tester);
-        shots['m3-11-bubbles-${mode.name}-${language.name}'] = await _capture(
-          tester,
-        );
-      }
+    results['click, Cmd+C'] = List.of(copied);
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    );
+    for (final MapEntry(:key, :value) in results.entries) {
+      debugPrint('AC5 $key: $value');
     }
+    expect(results, {
+      'drag, Cmd+C': ['Hi @Omar Khalil, the new plan is on example.com/plan'],
+      'right-click, Copy': [_selectable],
+      'click, Cmd+C': [other.body],
+    });
+
     binding.reportData = {'screenshots': shots};
   });
 }

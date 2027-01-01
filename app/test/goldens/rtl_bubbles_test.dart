@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:switchloft/core/bridge/core_api.dart';
+import 'package:switchloft/core/l10n/l10n.dart';
 import 'package:switchloft/core/theme/theme.dart';
 import 'package:switchloft/core/theme/tokens.dart';
 import 'package:switchloft/features/thread/ui/bubbles/text_bubble.dart';
@@ -148,6 +149,9 @@ void main() {
             MaterialApp(
               debugShowCheckedModeBanner: false,
               theme: switchloftTheme(brightness),
+              // The bubbles' strings ("Edited", their Semantics labels).
+              localizationsDelegates: appLocalizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
               home: Directionality(
                 textDirection: direction,
                 // A Material, as around the thread: without one, Text gets
