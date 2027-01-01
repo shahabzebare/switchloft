@@ -47,8 +47,9 @@ async fn an_injected_error_can_carry_its_own_body() {
         let (status, answer) = call(&mock, "POST", "/api/sendText", Some(&send)).await;
         assert_eq!((status.as_u16(), &answer), (500, &body));
     }
+    // The count is used up: the route answers (spec M4-01 added it).
     let (status, _) = call(&mock, "POST", "/api/sendText", Some(&send)).await;
-    assert_eq!(status, 404, "the count is used up");
+    assert_eq!(status, 201, "the count is used up");
 }
 
 #[tokio::test]
