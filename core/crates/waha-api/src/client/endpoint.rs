@@ -50,16 +50,17 @@ pub struct EndpointSpec {
 /// gotcha 19). A [`WhatsAppTap`](crate::WhatsAppTap) hears about each of
 /// them (spec M3-19, R3).
 ///
-/// A read that WAHA answers from what it has stored doesn't count (spec
-/// M3-19, open question).
+/// A read that WAHA always answers from what it has stored doesn't count
+/// (spec M3-19, open question). One that it may answer either way, such as a
+/// picture behind WAHA's 24 h cache, counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReachesWhatsApp {
     /// No request does.
     Never,
     /// Every request does.
     Always,
-    /// Only a request whose query sets `param` to `value`, such as a picture
-    /// with `refresh=true`.
+    /// Only a request whose query sets `param` to `value`, such as a message
+    /// with `downloadMedia=true`.
     WithQuery {
         /// The query param.
         param: &'static str,
