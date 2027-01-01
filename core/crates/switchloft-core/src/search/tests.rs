@@ -251,28 +251,78 @@ const PIECES: &[&str] = &[
     "٣",
 ];
 
+/// The pieces of a body with few spaces, such as a long link: for the cut
+/// to characters.
+const DENSE: &[&str] = &[
+    "a", "é", "ا", "\u{064E}", "/", "-", "😀", "\u{200D}", "1", "ﻻ",
+];
+
+/// Whether the folded words of `part` start with `term`'s, the last a
+/// prefix, as the index matches.
+fn starts_with_term(part: &str, term: &[String]) -> bool {
+    let words: Vec<String> = switchloft_store::search::index_words(
+        &switchloft_store::search::normalize_for_search(part, &OPTIONS),
+    )
+    .into_iter()
+    .map(|word| word.folded)
+    .collect();
+    match term.split_last() {
+        Some((last, whole)) => {
+            words.len() >= term.len()
+                && words.iter().zip(whole).all(|(word, term)| word == term)
+                && words[term.len() - 1].starts_with(last.as_str())
+        }
+        None => false,
+    }
+}
+
 proptest::proptest! {
-    /// R4: for any body and query, the snippet's highlights are in order,
-    /// apart, not empty and within its text, and each cuts it at characters
-    /// (no half of a surrogate pair).
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+
+    /// R4 (review M2): for any body and query, long or with few spaces, the
+    /// snippet is the body's text, each white space run one space, with
+    /// `…` where it was cut; its highlights are in order, apart, not empty
+    /// and within its text, each cuts it at characters (no half of a
+    /// surrogate pair), and each one that the window didn't cut starts
+    /// with a query term, as the index folds them.
     #[test]
     fn prop_snippet_highlights_are_ordered_and_within_the_text(
-        body in proptest::collection::vec(proptest::sample::select(PIECES), 0..80),
+        body in proptest::prop_oneof![
+            proptest::collection::vec(proptest::sample::select(PIECES), 0..400),
+            proptest::collection::vec(proptest::sample::select(DENSE), 150..400),
+        ],
         query in proptest::collection::vec(proptest::sample::select(PIECES), 0..6),
     ) {
         let body = body.concat();
-        let snippet = snip(&body, &query.concat());
+        let query = query.concat();
+        let snippet = snip(&body, &query);
         let units: Vec<u16> = snippet.text.encode_utf16().collect();
+        let cut_before = snippet.text.starts_with('…');
+        let cut_after = snippet.text.ends_with('…') && snippet.text.chars().count() > 1;
+        let terms = term_words(&query, &OPTIONS);
         let mut last_end = 0;
         for h in &snippet.highlights {
             proptest::prop_assert!(h.start < h.end);
             proptest::prop_assert!(h.start >= last_end);
             proptest::prop_assert!((h.end as usize) <= units.len());
-            let part = &units[h.start as usize..h.end as usize];
-            proptest::prop_assert!(String::from_utf16(part).is_ok());
+            let part = String::from_utf16(&units[h.start as usize..h.end as usize]);
+            proptest::prop_assert!(part.is_ok());
+            let part = part.unwrap_or_default();
+            let at_a_cut = (cut_before && h.start == 1)
+                || (cut_after && h.end as usize == units.len() - 1);
+            if !at_a_cut {
+                proptest::prop_assert!(
+                    terms.iter().any(|term| starts_with_term(&part, term)),
+                    "{part:?} starts with none of {terms:?}"
+                );
+            }
             last_end = h.end;
         }
-        proptest::prop_assert!(snippet.text.chars().count() <= SNIPPET_CHARS.max(body.chars().count()) + 2);
+        let collapsed = body.split_whitespace().collect::<Vec<_>>().join(" ");
+        let inner = snippet.text.strip_prefix('…').unwrap_or(&snippet.text);
+        let inner = if cut_after { inner.strip_suffix('…').unwrap_or(inner) } else { inner };
+        proptest::prop_assert!(collapsed.contains(inner), "{inner:?} isn't of the body");
+        proptest::prop_assert!(snippet.text.chars().count() <= SNIPPET_CHARS.max(collapsed.chars().count()) + 2);
     }
 }
 
@@ -854,6 +904,165 @@ async fn the_store_options_normalize_the_query_and_the_highlights() {
             assert!(found.items.is_empty());
         }
     }
+}
+
+/// A group where Layla (a named direct chat, and once by her `@lid` before
+/// the alias was known), Omar (no name) and the account (Sam) each said
+/// "lunch", stored as ingest stores them: bodies indexed, no sender names.
+struct Senders {
+    fixture: Fixture,
+    layla: MessageId,
+    layla_lid: MessageId,
+    omar: MessageId,
+    own: MessageId,
+}
+
+async fn senders() -> Senders {
+    let fixture = Fixture::new().await;
+    let key = SessionKey {
+        server: corpus::server_id(1),
+        name: "default".to_owned(),
+    };
+    let group = ChatId::parse("120363000000000009@g.us").expect("valid");
+    let layla = contact("15550002222");
+    let layla_lid = ChatId::parse("99887766@lid").expect("valid");
+    let omar = contact("15550003333");
+    let me = contact("15559999999");
+    let rows = [
+        text(
+            &key,
+            &group,
+            "false_120363000000000009@g.us_A_15550002222@c.us",
+            Some(&layla),
+            4,
+            "lunch at one",
+        ),
+        text(
+            &key,
+            &group,
+            "false_120363000000000009@g.us_B_99887766@lid",
+            Some(&layla_lid),
+            3,
+            "lunch at two",
+        ),
+        text(
+            &key,
+            &group,
+            "false_120363000000000009@g.us_C_15550003333@c.us",
+            Some(&omar),
+            2,
+            "lunch at three",
+        ),
+        text(
+            &key,
+            &group,
+            "true_120363000000000009@g.us_D",
+            Some(&me),
+            1,
+            "lunch at four",
+        ),
+    ];
+    let ids = rows.clone().map(|row| row.id);
+    {
+        let (key, layla, layla_lid) = (key.clone(), layla.clone(), layla_lid.clone());
+        fixture
+            .store
+            .write(move |conn| {
+                servers_repo::insert(conn, &server(1))?;
+                sessions_repo::upsert(
+                    conn,
+                    &Session {
+                        me_id: Some(me.clone()),
+                        me_pushname: Some("Sam".to_owned()),
+                        ..session(key.clone())
+                    },
+                )?;
+                chats_repo::upsert(conn, &chat_row(&key, &layla, "Layla Hassan"))?;
+                for row in &rows {
+                    let pk = messages::upsert(conn, row)?;
+                    switchloft_store::search::index_body(conn, pk, row.body.as_deref())?;
+                }
+                switchloft_store::repo::aliases::upsert(conn, &key, &layla_lid, &layla)
+            })
+            .await
+            .expect("stores");
+    }
+    let [layla, layla_lid, omar, own] = ids;
+    Senders {
+        fixture,
+        layla,
+        layla_lid,
+        omar,
+        own,
+    }
+}
+
+impl Senders {
+    /// The messages "lunch" finds from `sender`, newest first.
+    async fn from(&self, sender: &str) -> Vec<MessageId> {
+        let page = self
+            .fixture
+            .page(SearchQuery {
+                sender: Some(sender.to_owned()),
+                ..query("lunch", 10)
+            })
+            .await;
+        page.items.into_iter().map(|hit| hit.msg.id).collect()
+    }
+}
+
+/// R5, review H1: the sender filter finds a person by the name the app
+/// shows for them (their direct chat's name, the account's own name), by
+/// words that start it, with no sender name indexed, as ingest stores
+/// messages; and by their phone number as typed.
+#[tokio::test]
+async fn the_sender_filter_finds_people_by_the_name_the_app_shows() {
+    let s = senders().await;
+    assert_eq!(s.from("lay").await, [s.layla.clone(), s.layla_lid.clone()]);
+    assert_eq!(
+        s.from("HASSAN").await,
+        [s.layla.clone(), s.layla_lid.clone()]
+    );
+    assert_eq!(
+        s.from("layla hass").await,
+        [s.layla.clone(), s.layla_lid.clone()]
+    );
+    assert_eq!(
+        s.from("sam").await,
+        std::slice::from_ref(&s.own),
+        "the account's own"
+    );
+    assert_eq!(
+        s.from("+1 555 000-3333").await,
+        std::slice::from_ref(&s.omar),
+        "a phone number"
+    );
+    assert_eq!(s.from("15550003333").await, std::slice::from_ref(&s.omar));
+    assert_eq!(s.from("nobody").await, Vec::<MessageId>::new());
+    let all = [
+        s.layla.clone(),
+        s.layla_lid.clone(),
+        s.omar.clone(),
+        s.own.clone(),
+    ];
+    assert_eq!(s.from("  ").await, all, "an empty sender is no filter");
+    assert_eq!(s.from("layla omar").await, Vec::<MessageId>::new());
+}
+
+/// Review H2 (WAHA pitfall: `@lid` and `@c.us` are one person): a sender id
+/// finds the messages stored under either of the person's ids, whichever
+/// is typed, in any of its forms.
+#[tokio::test]
+async fn the_sender_filter_by_id_follows_the_lid_alias() {
+    let s = senders().await;
+    let both = [s.layla.clone(), s.layla_lid.clone()];
+    assert_eq!(s.from("15550002222@c.us").await, both);
+    assert_eq!(s.from("15550002222@s.whatsapp.net").await, both);
+    assert_eq!(s.from("99887766@lid").await, both);
+    assert_eq!(
+        s.from("15550003333@c.us").await,
+        std::slice::from_ref(&s.omar)
+    );
 }
 
 /// AC4 (R2) through `App::search`: query text with FTS5's syntax finds

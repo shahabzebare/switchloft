@@ -5,9 +5,16 @@
 //! [`SearchQuery`]'s text is normalized with the store's options, the ones
 //! the index was built with, and each of its words finds the messages with
 //! a word that starts with it, in the body or the sender's indexed name
-//! (see [`switchloft_store::search`]). Hits come newest first, by `(ts,
-//! ord, pk)`, a page at a time. The first page also counts them, up to
-//! [`TOTAL_CAP`].
+//! (see [`switchloft_store::search`]). Every word is a prefix, as #31's
+//! index search has it, not only the last as spec M3-21's R2 says. Hits
+//! come newest first, by `(ts, ord, pk)`, a page at a time. The first page
+//! also counts them, up to [`TOTAL_CAP`].
+//!
+//! **The sender filter** finds people by what the app shows for them (R5;
+//! review H1, H2): their id or phone number, or words of their name (a
+//! direct chat's name, or the account's own name for its own messages),
+//! each person by all their ids, `@lid` and `@c.us`. Ingest indexes no
+//! sender names, so the names come from the chats and the sessions.
 //!
 //! **Snippets** show what the sender wrote, never the normalized text the
 //! index holds (R4): up to [`SNIPPET_WORDS`] words of the body around the
@@ -31,12 +38,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use switchloft_store::repo::messages::{self, MessageCursor};
+use switchloft_store::repo::sessions as sessions_repo;
 use switchloft_store::repo::{MAX_PAGE_LIMIT, aliases, chats};
 use switchloft_store::search::{
-    self as store_search, NormalizeOptions, normalize_with_sources, query_terms,
+    self as store_search, NormalizeOptions, SenderFilter, find_term, index_words,
+    normalize_for_search, normalize_with_sources,
 };
 use switchloft_store::{ReadConn, StoreError};
-use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 use waha_types::{ChatId, SessionKey};
 
@@ -77,8 +85,10 @@ pub struct SearchQuery {
     /// by the id the store keeps it under. With `sessions` set, the chat's
     /// session must be one of them, or nothing is found.
     pub chat: Option<ChatRef>,
-    /// Only messages from this sender: their exact id, or words that start
-    /// the words of their indexed name.
+    /// Only messages from this sender: a person's WhatsApp id or phone
+    /// number, or words that start the words of their name as the app shows
+    /// it (a direct chat's name; the account's own name for its own
+    /// messages), each person by all their ids. Empty is no filter.
     pub sender: Option<String>,
     /// Only messages sent at or after this time, in Unix seconds.
     pub from_ts: Option<i64>,
@@ -170,13 +180,22 @@ pub(crate) fn page(
         }
         None => (query.sessions.clone(), None),
     };
+    let options = conn.search_options();
+    // An empty sender is no filter, not a filter that keeps nothing.
+    let sender = query
+        .sender
+        .as_deref()
+        .map(str::trim)
+        .filter(|sender| !sender.is_empty())
+        .map(|sender| senders(conn, sender, &sessions, &options))
+        .transpose()?;
     let max = u32::try_from(MAX_PAGE_LIMIT).unwrap_or(u32::MAX);
     let store_query = store_search::SearchQuery {
         text: query.text.clone(),
         server: None,
         sessions,
         chat: chat_id,
-        sender: query.sender.clone(),
+        sender,
         from_ts: query.from_ts,
         to_ts: query.to_ts,
         limit: usize::try_from(query.limit.clamp(1, max)).unwrap_or(1),
@@ -191,14 +210,14 @@ pub(crate) fn page(
         None
     };
 
-    let options = conn.search_options();
     let terms = term_words(&query.text, &options);
     let mut names = Names::new(conn, media);
     let mut chat_names: HashMap<(SessionKey, ChatId), String> = HashMap::new();
     let mut items = Vec::with_capacity(found.items.len());
     for hit in found.items {
-        // Gone since the search read it: it is left out.
+        // Gone or revoked since the search read it: it is left out (R3).
         let message = match messages::get_by_pk(conn, hit.pk) {
+            Ok(row) if row.message.revoked => continue,
             Ok(row) => row.message,
             Err(StoreError::NotFound) => continue,
             Err(error) => return Err(error),
@@ -252,115 +271,31 @@ pub(crate) fn page(
     })
 }
 
-/// A word as FTS5's `unicode61` tokenizer, with `remove_diacritics 2`,
-/// makes it of normalized text: its characters, and its folded form.
-struct Word {
-    /// The characters of the normalized text it is, by index.
-    chars: Range<usize>,
-    /// What the index holds for it.
-    folded: String,
-}
-
-/// Whether the tokenizer counts `c` as part of a word: a letter, a digit or
-/// a private-use character. A combining mark is none of them, though
-/// Unicode calls some alphabetic: the tokenizer splits words at it (see
-/// [`switchloft_store::search`]).
-fn is_word_char(c: char) -> bool {
-    (c.is_alphabetic() && !is_combining_mark(c))
-        || c.is_numeric()
-        || matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
-}
-
-/// Whether the tokenizer keeps `c` inside a word and drops it: the
-/// combining accents it removes (SQLite's `sqlite3Fts5UnicodeIsdiacritic`).
-fn is_diacritic(c: char) -> bool {
-    const MASK0: u32 = 0x0802_9FDF;
-    const MASK1: u32 = 0x0003_61F8;
-    match u32::from(c) {
-        code @ 768..=799 => MASK0 & (1 << (code - 768)) != 0,
-        code @ 800..=817 => MASK1 & (1 << (code - 800)) != 0,
-        _ => false,
-    }
-}
-
-/// What the tokenizer folds a word's character into: a Latin letter with
-/// accents into its base letter, as `remove_diacritics` does, anything else
-/// into itself. The text is lowercase already.
-fn fold_word_char(c: char) -> char {
-    if c.is_ascii() {
-        return c;
-    }
-    let mut decomposed = c.nfd();
-    match (decomposed.next(), decomposed.next()) {
-        (Some(base), Some(_)) if base.is_ascii_alphabetic() => base,
-        _ => c,
-    }
-}
-
-/// The words of normalized text, as the index has them.
-fn words(normalized: &str) -> Vec<Word> {
-    let mut words = Vec::new();
-    let mut current: Option<Word> = None;
-    for (n, c) in normalized.chars().enumerate() {
-        match current.as_mut() {
-            Some(word) if is_word_char(c) || is_diacritic(c) => {
-                word.chars.end = n + 1;
-                if !is_diacritic(c) {
-                    word.folded.push(fold_word_char(c));
-                }
-            }
-            _ => {
-                words.extend(current.take());
-                if is_word_char(c) {
-                    current = Some(Word {
-                        chars: n..n + 1,
-                        folded: fold_word_char(c).to_string(),
-                    });
-                }
-            }
-        }
-    }
-    words.extend(current);
-    words
-}
-
 /// The terms of a query as the highlights look for them: each the folded
 /// words the index finds in a row, the last of which as a prefix (spec
-/// M3-21, D2). FTS5 reads a term with punctuation inside, such as
-/// `555-12`, as such a run.
+/// M3-21, D2). See [`store_search::term_words`].
 pub(crate) fn term_words(text: &str, options: &NormalizeOptions) -> Vec<Vec<String>> {
-    query_terms(text, options)
-        .iter()
-        .map(|term| words(term).into_iter().map(|word| word.folded).collect())
-        .filter(|term: &Vec<String>| !term.is_empty())
-        .collect()
+    store_search::term_words(text, options)
 }
 
 /// Where each term matches `body`: byte ranges of the original text, from
 /// the first matched word's start to the last one's end and the marks and
-/// tatweel right after it, sorted and apart.
+/// tatweel right after it, sorted and apart. The words are the index's
+/// ([`index_words`]), found in the normalized body and mapped back through
+/// [`normalize_with_sources`].
 fn matches(body: &str, terms: &[Vec<String>], options: &NormalizeOptions) -> Vec<Range<usize>> {
     let normalized = normalize_with_sources(body, options);
-    let words = words(&normalized.text);
+    let words = index_words(&normalized.text);
     let mut found: Vec<Range<usize>> = Vec::new();
     for term in terms {
-        let Some((last, whole)) = term.split_last() else {
-            continue;
-        };
-        for at in words.windows(term.len()) {
-            let Some((last_word, whole_words)) = at.split_last() else {
+        for at in find_term(&words, term) {
+            let (Some(first_word), Some(last_word)) =
+                (words.get(at.start), words.get(at.end.saturating_sub(1)))
+            else {
                 continue;
             };
-            let same = whole_words
-                .iter()
-                .zip(whole)
-                .all(|(word, term)| word.folded == *term);
-            if !same || !last_word.folded.starts_with(last.as_str()) {
-                continue;
-            }
-            let first_char = at.first().map_or(0, |word| word.chars.start);
             let (Some(first), Some(last)) = (
-                normalized.sources.get(first_char),
+                normalized.sources.get(first_word.chars.start),
                 normalized
                     .sources
                     .get(last_word.chars.end.saturating_sub(1)),
@@ -388,6 +323,75 @@ fn matches(body: &str, terms: &[Vec<String>], options: &NormalizeOptions) -> Vec
         }
     }
     merged
+}
+
+/// Whether every term of `terms` is in `name`, as the index finds a term in
+/// a text: each a run of words that start with its words.
+fn name_has(name: &str, terms: &[Vec<String>], options: &NormalizeOptions) -> bool {
+    let words = index_words(&normalize_for_search(name, options));
+    terms.iter().all(|term| !find_term(&words, term).is_empty())
+}
+
+/// A phone number as typed: digits, with spaces, dashes, dots or brackets
+/// between them and a `+` before them, as the app shows a person without a
+/// name (`+15550001111`). At least 5 digits.
+fn phone_number(text: &str) -> Option<String> {
+    let text = text.strip_prefix('+').unwrap_or(text);
+    let mut digits = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '0'..='9' => digits.push(c),
+            ' ' | '-' | '.' | '(' | ')' => {}
+            _ => return None,
+        }
+    }
+    (digits.len() >= 5).then_some(digits)
+}
+
+/// Whom the sender filter `text` names (R1, R5; review H1, H2), in
+/// `sessions` (every session when empty):
+///
+/// - a WhatsApp id as typed (`…@c.us`, `…@lid`, `…@s.whatsapp.net`), or a
+///   phone number, which the app shows for a person without a name;
+/// - the people whose name, as the app shows it, has a word starting with
+///   each word of the text, normalized: a direct chat's stored name;
+/// - the account, by its own name: its own messages.
+///
+/// Each person's every id goes in, `@lid` and `@c.us` alike. The text also
+/// matches the sender names the index holds.
+fn senders(
+    conn: &ReadConn<'_>,
+    text: &str,
+    sessions: &[SessionKey],
+    options: &NormalizeOptions,
+) -> Result<SenderFilter, StoreError> {
+    let mut ids = Vec::new();
+    if let Ok(id) = ChatId::parse(text) {
+        ids.push(id);
+    } else if let Some(number) = phone_number(text)
+        && let Ok(id) = ChatId::parse(&format!("{number}@c.us"))
+    {
+        ids.push(id);
+    }
+    let terms = term_words(text, options);
+    let mut own_in = Vec::new();
+    if !terms.is_empty() {
+        for (_, id, name) in chats::named_people(conn, sessions)? {
+            if name_has(&name, &terms, options) && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        for (session, name) in sessions_repo::named_accounts(conn, sessions)? {
+            if name_has(&name, &terms, options) {
+                own_in.push(session);
+            }
+        }
+    }
+    Ok(SenderFilter {
+        ids: aliases::linked(conn, &ids)?,
+        name: text.to_owned(),
+        own_in,
+    })
 }
 
 /// Whether a cut before `c` would split it from what comes before it: a

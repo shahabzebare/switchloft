@@ -51,6 +51,9 @@ const QUERIES: &[(&str, bool)] = &[
 const PAGE: u32 = 50;
 
 fn percentile(sorted: &[Duration], p: f64) -> Duration {
+    if sorted.is_empty() {
+        return Duration::ZERO;
+    }
     // Nearest rank: the smallest value with at least p of them at or below.
     let rank = (p * sorted.len() as f64).ceil() as usize;
     sorted[rank.clamp(1, sorted.len()) - 1]
