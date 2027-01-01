@@ -78,7 +78,9 @@ impl Oracle {
 
     /// The word `c` alone is, folded, or `None` when it is none. When
     /// SQLite can't be asked, Rust's tables guess, unfolded, and the guess
-    /// isn't kept: the next call asks again.
+    /// isn't kept. A connection whose statements fail, as when memory is
+    /// short, is dropped at its first failure: from then on every character
+    /// is guessed, without running SQL under the lock (review 3, L4).
     fn ask(&mut self, c: char) -> Option<char> {
         if let Some(answer) = self.known.get(&c) {
             return *answer;
@@ -87,18 +89,19 @@ impl Oracle {
         match asked {
             Some(Ok(answer)) => {
                 self.known.insert(c, answer);
-                answer
+                return answer;
             }
-            Some(Err(_)) | None => {
-                static WARNED: AtomicBool = AtomicBool::new(false);
-                if !WARNED.swap(true, Ordering::Relaxed) {
-                    tracing::warn!(
-                        "search highlights guess words: SQLite's tokenizer can't be asked"
-                    );
-                }
-                Self::guess(c)
-            }
+            Some(Err(_)) => self.conn = None,
+            None => {}
         }
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        if !WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "search guesses words by Rust's tables: SQLite's tokenizer can't be asked \
+                 (which query words are searched, and the highlights)"
+            );
+        }
+        Self::guess(c)
     }
 
     fn tokenize(conn: &Connection, c: char) -> rusqlite::Result<Option<char>> {
@@ -281,6 +284,22 @@ mod tests {
         let mut asked = Oracle::new();
         assert_eq!(asked.ask('é'), Some('e'), "SQLite folds it");
         assert_eq!(asked.known.get(&'é'), Some(&Some('e')));
+    }
+
+    /// Review 3 L4: a connection whose statements fail is dropped after the
+    /// first failure: the calls after it guess without running SQL.
+    #[test]
+    fn a_failing_tokenizer_is_dropped_after_its_first_failure() {
+        let mut oracle = Oracle {
+            // No tables: every statement fails.
+            conn: Connection::open_in_memory().ok(),
+            known: HashMap::new(),
+        };
+        assert!(oracle.conn.is_some());
+        assert_eq!(oracle.ask('é'), Some('é'), "guessed");
+        assert!(oracle.conn.is_none(), "dropped");
+        assert_eq!(oracle.ask('ا'), Some('ا'));
+        assert!(oracle.known.is_empty());
     }
 
     /// Spec M3-21 (D2): a term's words match in a row, the last a prefix.

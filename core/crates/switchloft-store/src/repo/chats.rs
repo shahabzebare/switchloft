@@ -6,7 +6,7 @@ use waha_types::{ChatId, SessionKey};
 
 use crate::repo::accounts::of_a_current_account;
 use crate::repo::messages::MessagePk;
-use crate::repo::{Page, corrupt, fetch_limit, into_page, page_limit};
+use crate::repo::{Page, Scope, corrupt, fetch_limit, into_page, page_limit};
 use crate::{ReadConn, StoreError, WriteConn};
 
 pub use crate::repo::merge::{Merged, merge_into};
@@ -993,18 +993,17 @@ const NAMED_PEOPLE_ALL: &str = concat!(
     of_a_current_account!("session")
 );
 
-/// The people the app names by their direct chat's name, in `sessions`
-/// (every session when empty): each with their session, id and name, in
-/// no order (spec M3-21, review H1). A row whose key doesn't decode is left
-/// out. It reads the chats of the sessions, through an index when they are
-/// given, every chat when not.
+/// The people the app names by their direct chat's name, in `scope`: each
+/// with their session, id and name, in no order (spec M3-21, review H1). A
+/// row whose key doesn't decode is left out. It reads the chats of the
+/// sessions through an index, or every chat for [`Scope::All`].
 ///
 /// # Errors
 ///
 /// Any SQLite error.
 pub fn named_people(
     conn: &ReadConn<'_>,
-    sessions: &[SessionKey],
+    scope: Scope<'_>,
 ) -> Result<Vec<(SessionKey, ChatId, String)>, StoreError> {
     let row = |row: &Row<'_>| {
         Ok((
@@ -1014,20 +1013,17 @@ pub fn named_people(
             row.get::<_, String>(3)?,
         ))
     };
-    let rows = if sessions.is_empty() {
-        conn.inner
+    let rows = match scope.pairs() {
+        None => conn
+            .inner
             .prepare_cached(NAMED_PEOPLE_ALL)?
             .query_map([], row)?
-            .collect::<Result<Vec<_>, _>>()?
-    } else {
-        let pairs: Vec<[String; 2]> = sessions
-            .iter()
-            .map(|key| [key.server.to_string(), key.name.clone()])
-            .collect();
-        conn.inner
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(pairs) => conn
+            .inner
             .prepare_cached(NAMED_PEOPLE_IN)?
-            .query_map([serde_json::Value::from(pairs).to_string()], row)?
-            .collect::<Result<Vec<_>, _>>()?
+            .query_map([pairs], row)?
+            .collect::<Result<Vec<_>, _>>()?,
     };
     Ok(rows
         .into_iter()
@@ -2145,7 +2141,7 @@ mod tests {
             people
         };
         assert_eq!(
-            sorted(named_people(&read, &[]).expect("reads")),
+            sorted(named_people(&read, Scope::All).expect("reads")),
             [
                 (key.clone(), layla.clone(), "Layla".to_owned()),
                 (work.clone(), layla.clone(), "Layla W".to_owned()),
@@ -2153,7 +2149,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            named_people(&read, std::slice::from_ref(&work)).expect("reads"),
+            named_people(&read, Scope::Sessions(std::slice::from_ref(&work))).expect("reads"),
             [(work, layla, "Layla W".to_owned())]
         );
     }
