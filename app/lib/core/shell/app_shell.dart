@@ -1,6 +1,7 @@
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../features/servers/ui/server_dots.dart';
 import '../l10n/l10n.dart';
 import '../theme/theme.dart';
 import 'core_status.dart';
@@ -53,6 +54,8 @@ class _AppShellState extends State<AppShell> {
             AppRail(
               selected: selected,
               focusNodes: _railFocus,
+              // One connection dot per server (spec M1-20, R9).
+              bottomSlot: const ServerDots(),
               // Choosing the open item again goes back to its first screen.
               onSelected: (destination) => shell.goBranch(
                 destination.index,
@@ -138,7 +141,7 @@ class AppRail extends StatelessWidget {
   /// own.
   final Map<AppDestination, FocusNode> focusNodes;
 
-  /// Shown above Settings. #40 puts the servers' connection dots here.
+  /// Shown above Settings: the servers' connection dots (spec M1-20, R9).
   final Widget? bottomSlot;
 
   @override

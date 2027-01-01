@@ -3,7 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../theme/theme.dart';
 
 /// What a screen shows while it has nothing yet: an icon, a heading and a
-/// line of text, in the middle.
+/// line of text, in the middle, and below them what to do about it, if
+/// anything.
 class EmptyState extends StatelessWidget {
   /// An empty state.
   const EmptyState({
@@ -11,6 +12,7 @@ class EmptyState extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.message,
+    this.action,
   });
 
   /// Its icon.
@@ -21,6 +23,9 @@ class EmptyState extends StatelessWidget {
 
   /// What will show here.
   final String message;
+
+  /// A button that fills the screen, such as "Add server".
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
@@ -54,6 +59,10 @@ class EmptyState extends StatelessWidget {
               textAlign: TextAlign.center,
               style: text.bodyLarge?.copyWith(color: colors.ink2),
             ),
+            if (action case final action?) ...[
+              const SizedBox(height: 20),
+              action,
+            ],
           ],
         ),
       ),

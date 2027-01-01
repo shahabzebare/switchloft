@@ -233,7 +233,15 @@ void main() {
       final state = tester.widget<EmptyState>(find.byType(EmptyState));
       expect(find.text(state.title), findsOneWidget);
       expect(find.text(state.message), findsOneWidget);
-      expect(find.byIcon(state.icon), findsOneWidget);
+      // Its own icon: the rail may show the same one (M1-20's call to action
+      // has the Servers item's icon).
+      expect(
+        find.descendant(
+          of: find.byType(EmptyState),
+          matching: find.byIcon(state.icon),
+        ),
+        findsOneWidget,
+      );
       final heading = tester.widget<Text>(find.text(state.title));
       final context = tester.element(find.text(state.title));
       expect(
