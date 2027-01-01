@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:file_selector/file_selector.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'report_saver.g.dart';
@@ -10,10 +13,30 @@ typedef ReportSaver = Future<String?> Function({
   required String text,
 });
 
-/// How this build saves a report as a file, or null when it can't.
-///
-/// The spec saves through `file_selector` (plan §5.1), which isn't a
-/// dependency yet: until it is, there is no saver, and "Save as file" is
-/// off. Tests put one in.
+/// How this build saves a report as a file: the system's save dialog
+/// through `file_selector` (plan §5.1), as plain UTF-8 text. Tests put
+/// another one in.
 @Riverpod(keepAlive: true)
-ReportSaver? reportSaver(Ref ref) => null;
+ReportSaver? reportSaver(Ref ref) => saveWithDialog;
+
+/// Asks where to save [text] in the system's save dialog, then writes it
+/// there. Null when the user cancelled.
+Future<String?> saveWithDialog({
+  required String suggestedName,
+  required String text,
+}) async {
+  final location = await getSaveLocation(
+    suggestedName: suggestedName,
+    acceptedTypeGroups: const [
+      XTypeGroup(label: 'Text', extensions: ['txt']),
+    ],
+  );
+  if (location == null) return null;
+  final file = XFile.fromData(
+    utf8.encode(text),
+    mimeType: 'text/plain',
+    name: suggestedName,
+  );
+  await file.saveTo(location.path);
+  return location.path;
+}

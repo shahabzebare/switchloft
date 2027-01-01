@@ -23,6 +23,8 @@ dependencies:
   window_manager: 0.7.1
   # Opens links tapped in message bubbles (plan §5.1; first used by the P0-10 spike).
   url_launcher: 6.3.3
+  # Save dialogs, such as Diagnostics' "Save as file" (plan §5.1, spec M5-05, R6).
+  file_selector: 1.1.0
   flutter_rust_bridge: 2.13.0
   # flutter_rust_bridge turns a Rust enum that carries data, such as UiEvent,
   # into a freezed class (spec M1-16).

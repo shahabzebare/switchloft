@@ -25,6 +25,7 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | material_ui (Dart) | 1.11.1 | BSD-3-Clause | linked | https://github.com/flutter/packages/tree/main/packages/material_ui |
 | cupertino_ui (Dart, via material_ui) | 1.1.7 | BSD-3-Clause | linked | https://github.com/flutter/packages |
 | window_manager (Dart + native plugin) | 0.7.1 | MIT | linked | https://github.com/leanflutter/window_manager |
+| file_selector (Dart + native plugins: file_selector_macos 0.9.5+2, file_selector_windows 0.9.3+6, file_selector_linux 0.9.4+1; with file_selector_platform_interface 2.7.0, cross_file 0.3.5+5 and http 1.7.0) | 1.1.0 | BSD-3-Clause | linked | https://github.com/flutter/packages/tree/main/packages/file_selector |
 | url_launcher (Dart + native plugins: url_launcher_macos 3.2.6, url_launcher_windows 3.1.6, url_launcher_linux 3.2.3; with url_launcher_platform_interface 2.3.2 and plugin_platform_interface 2.1.8) | 6.3.3 | BSD-3-Clause | linked | https://github.com/flutter/packages/tree/main/packages/url_launcher |
 | nativeapi, nativeapi_flutter, cnativeapi (Dart + native C++ library, via window_manager) | 0.6.2 | MIT | linked | https://github.com/libnativeapi/nativeapi |
 | flutter_rust_bridge (Rust crate and Dart package) | 2.13.0 | MIT | linked | https://github.com/fzyzcjy/flutter_rust_bridge |
