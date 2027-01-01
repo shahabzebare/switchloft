@@ -10,6 +10,11 @@
 //! `message.reaction`, `message.edited` and `message.revoked`), which
 //! `sync::patches` reads and applies (spec M3-05).
 //!
+//! **The account's own messages from the API** (`source: "api"`) may be a
+//! send of the app's outbox that is stored already under the app's own id:
+//! before such a message is stored, the outbox's row of it takes its id in
+//! place (spec M4-01, R4), and the message updates that row.
+//!
 //! **A message** is filed under the chat its full id names (`fromMe ? to :
 //! from` when the id is only the bare id), and in a group under the sender
 //! that `participant`, else `author`, else the id names. An incoming message
@@ -109,6 +114,7 @@ use super::patches::{self, Fetch, Outcome, Patch, Route};
 use super::pending::Pending;
 use crate::events::{Changes, ChatRef, StoredMessage, UiEvent};
 use crate::normalize::{AliasSource, Normalizer, sender_lid_pair, without_device};
+use crate::outbox;
 use crate::sessions::is_current_account;
 use crate::sleep::Clock;
 #[cfg(test)]
@@ -691,7 +697,7 @@ fn chat_writes_alone(chat: &ChatId) -> bool {
 
 /// The message's full id. When `id` is only the bare id, the chat is `to` for
 /// one's own message and `from` otherwise (R2).
-pub(super) fn full_id(message: &WaMessage) -> Option<MessageId> {
+pub(crate) fn full_id(message: &WaMessage) -> Option<MessageId> {
     if let Ok(id) = MessageId::parse(&message.id) {
         return Some(id);
     }
@@ -1262,14 +1268,36 @@ struct Arrival {
 /// its place.
 fn store_message(
     conn: &WriteConn<'_>,
-    new: Message,
+    mut new: Message,
     at: Arrival,
     pending: &Pending,
     hooks: &[Arc<dyn TxHook>],
     touched: &mut Touched,
 ) -> Result<Option<Ingested>, StoreError> {
     let Arrival { origin, place } = at;
-    let stored = messages::get(conn, &new.session, &new.id)?;
+    // Whether the outbox changed the stored row for this message: the UI
+    // hears it then, also when the message itself changes nothing more.
+    let mut confirmed = false;
+    let stored = match messages::get(conn, &new.session, &new.id)? {
+        Some(stored) => match outbox::echoed(conn, &stored, &new)? {
+            Some(echoed) => {
+                confirmed = true;
+                Some(echoed)
+            }
+            None => Some(stored),
+        },
+        // The account's own message, sent from the app: the outbox's row of
+        // it takes its id, so it is never stored twice (spec M4-01, R4).
+        None => {
+            let adopted = outbox::adopt(conn, &new)?;
+            if let Some(adopted) = &adopted {
+                // It stays in the chat the user sent it in.
+                new.chat_id = adopted.message.chat_id.clone();
+                confirmed = true;
+            }
+            adopted
+        }
+    };
     let (row, inserted, changed) = match stored {
         None => {
             let MessageCursor { pk, ord, .. } = messages::upsert_at(conn, &new, place)?;
@@ -1288,7 +1316,7 @@ fn store_message(
             // its engine data can differ. The payload stored first stays.
             let payload = std::mem::replace(&mut merged.raw_json, stored.message.raw_json.clone());
             if merged == stored.message {
-                (stored, false, false)
+                (stored, false, confirmed)
             } else {
                 merged.raw_json = payload;
                 let pk = messages::upsert(conn, &merged)?;

@@ -167,6 +167,29 @@ impl WahaClient {
         self.one_message([session, ALL_CHATS, bare_id], false).await
     }
 
+    /// One message of a chat by its bare id (`3EB0…`), such as the id a send
+    /// took from [`Self::new_message_id`]:
+    /// `GET /api/{session}/chats/{chat}/messages/{id}`, without its media.
+    /// The outbox asks it after a restart, to learn whether a send that was
+    /// on its way went out (spec M4-01, R11).
+    ///
+    /// **NOWEB and GOWS only** take a bare id there (research sending §2.3).
+    ///
+    /// # Errors
+    ///
+    /// Any [`ApiError`], such as `NotFound` when there is no such message.
+    /// `InvalidRequest`, with nothing sent, when `bare_id` is empty, `.` or
+    /// `..`.
+    pub async fn message_in_chat_by_bare_id(
+        &self,
+        session: &str,
+        chat: &ChatId,
+        bare_id: &str,
+    ) -> Result<WaMessage, ApiError> {
+        let chat = chat.to_string();
+        self.one_message([session, &chat, bare_id], false).await
+    }
+
     /// Marks the chat's unread messages as read, which sends read receipts:
     /// `POST /api/{session}/chats/{chat}/messages/read`.
     ///

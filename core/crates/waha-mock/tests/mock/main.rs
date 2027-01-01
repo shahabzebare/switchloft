@@ -26,6 +26,7 @@ mod request_log;
 mod scenarios;
 mod scoped_actions;
 mod scoped_key;
+mod send;
 mod server;
 mod sessions;
 mod tenk;

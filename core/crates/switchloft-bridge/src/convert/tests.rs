@@ -1679,3 +1679,102 @@ fn a_message_from_dart_is_the_cores_or_invalid_input() {
         assert!(!error.message.contains("15550001111"), "{error:?}");
     }
 }
+
+// ---- Sending (spec M4-01) ------------------------------------------------------
+
+/// R7, design notes (the banner): a refused send reaches Dart with its session, its restriction and
+/// the time it ends.
+#[test]
+fn a_refused_send_reaches_dart_with_its_reset_time() {
+    use switchloft_core::outbox::Restriction;
+
+    for (restriction, dto, resets_at) in [
+        (
+            Restriction::ReachoutTimelock,
+            RestrictionDto::ReachoutTimelock,
+            Some(1_784_477_333),
+        ),
+        (
+            Restriction::MessageCapping,
+            RestrictionDto::MessageCapping,
+            None,
+        ),
+    ] {
+        let told = event(core::UiEvent::SendRestricted {
+            session: key(),
+            restriction,
+            resets_at,
+        });
+        assert_eq!(
+            told,
+            [UiEvent::SendRestricted {
+                session: SessionRef {
+                    server_id: SERVER.to_owned(),
+                    name: "default".to_owned(),
+                },
+                restriction: dto,
+                resets_at,
+            }]
+        );
+    }
+}
+
+/// R10: a cancelled send's message is gone: Dart reads again what it shows
+/// of the chat. A chat the inbox doesn't list tells nothing.
+#[test]
+fn a_cancelled_send_reaches_dart_as_its_chats_messages() {
+    let phone = "15550001111@c.us";
+    let pk = switchloft_core::events::MessagePk::new(7);
+    assert_eq!(
+        event(core::UiEvent::MessageRemoved {
+            chat: chat_of(phone),
+            pk,
+        }),
+        [UiEvent::MessagesChanged {
+            chat: chat_dto(phone),
+            pks: Vec::new(),
+        }]
+    );
+    let unlisted = event(core::UiEvent::MessageRemoved {
+        chat: chat_of("status@broadcast"),
+        pk,
+    });
+    assert_eq!(unlisted, []);
+}
+
+/// Design notes (bridge): a draft keeps what Dart gave; its quote must be of the chat's
+/// session, and a temp id must be one.
+#[test]
+fn a_draft_keeps_its_quote_of_the_same_session_and_temp_ids_parse() {
+    use switchloft_core::outbox::{OutgoingDraft, TempId};
+
+    let chat = chat_of("15550001111@c.us");
+    let quoted = "false_15550001111@c.us_3EB0QUOTED";
+    let msg = |session: &str| MsgRef {
+        server_id: SERVER.to_owned(),
+        session: session.to_owned(),
+        msg_id: quoted.to_owned(),
+    };
+    let dto = |reply_to| OutgoingDraftDto {
+        body: "Hi @15550002222".to_owned(),
+        reply_to,
+        mentions: vec!["15550002222@c.us".to_owned()],
+        link_preview: true,
+    };
+    let converted = draft(dto(Some(msg("default"))), &chat).expect("converts");
+    assert_eq!(
+        converted,
+        OutgoingDraft::Text {
+            body: "Hi @15550002222".to_owned(),
+            reply_to: Some(MessageId::parse(quoted).expect("an id")),
+            mentions: vec!["15550002222@c.us".to_owned()],
+            link_preview: true,
+        }
+    );
+    let error = draft(dto(Some(msg("work"))), &chat).expect_err("another session");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    let temp = TempId::new();
+    assert_eq!(temp_id(&temp.to_string()).expect("parses"), temp);
+    let error = temp_id("tmp-1").expect_err("not a ULID");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+}

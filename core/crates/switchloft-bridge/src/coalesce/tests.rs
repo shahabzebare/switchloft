@@ -1195,3 +1195,42 @@ async fn a_chats_change_or_removal_leaves_its_messages_list_in_place() {
         )]
     );
 }
+
+/// Spec M4-01, R7: a send's restriction is a thing of its session and kind.
+/// The newest of each stays; a removed server's are dropped.
+#[tokio::test(start_paused = true)]
+async fn restrictions_keep_the_newest_of_each_session_and_kind() {
+    use crate::dto::RestrictionDto;
+
+    let harness = Harness::new();
+    let (_dart, mut batches) = harness.listen();
+    let refused = |server, restriction, resets_at| UiEvent::SendRestricted {
+        session: session_ref(server, "default"),
+        restriction,
+        resets_at,
+    };
+    let timelock = RestrictionDto::ReachoutTimelock;
+    let capping = RestrictionDto::MessageCapping;
+    for event in [
+        refused(1, timelock, None),
+        refused(1, capping, Some(5)),
+        refused(1, timelock, Some(7)),
+        refused(2, timelock, None),
+    ] {
+        harness.events.push(event);
+    }
+    harness
+        .events
+        .server_removed(server_id(2).to_string())
+        .await;
+    harness.events.push(refused(2, capping, None));
+    sleep(HOUR).await;
+    let batches: Vec<_> = so_far(&mut batches).into_iter().map(|(_, b)| b).collect();
+    assert_eq!(
+        batches,
+        [vec![
+            refused(1, timelock, Some(7)),
+            refused(1, capping, Some(5))
+        ]]
+    );
+}

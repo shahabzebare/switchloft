@@ -110,6 +110,16 @@ void main() {
       for (final event in [chatChanged, chatRemoved]) {
         expect(UiEventKey.of(event), const UiEventKey(UiEventType.chat, _chat));
       }
+      expect(
+        UiEventKey.of(
+          const UiEvent.sendRestricted(
+            session: _office,
+            restriction: RestrictionDto.reachoutTimelock,
+            resetsAt: 1784477333,
+          ),
+        ),
+        const UiEventKey(UiEventType.restriction, _office),
+      );
     });
 
     test('is equal to a key with the same type and id', () {

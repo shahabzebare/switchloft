@@ -33,7 +33,7 @@ mod session;
 mod wire;
 
 pub use ack::Ack;
-pub use ids::{ChatId, IdError, MessageId, ServerId, SessionKey, UserPart};
+pub use ids::{ChatId, IdError, MessageId, ServerId, SessionKey, TempId, UserPart};
 pub use message::{GroupParticipant, GroupRole, WaLocation, WaMedia, WaMessage, WaReplyTo};
 pub use server::{Engine, Tier, VersionError, WahaEnvironment, WahaVersion, WorkerInfo};
 pub use session::{

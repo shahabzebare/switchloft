@@ -722,11 +722,13 @@ async fn connect_timeout_applies_before_the_request_timeout() {
         .expect("the client's own timeout fires first")
         .expect_err("times out");
     let elapsed = start.elapsed();
+    // A connect that timed out sent nothing: it is a failed connect, not a
+    // request that may have gone (spec M4-01, review 4, L-C).
     assert!(
         matches!(
             err,
             ApiError::Network {
-                kind: NetworkKind::Timeout,
+                kind: NetworkKind::Connect,
                 trace_id: None,
             }
         ),
@@ -1155,6 +1157,10 @@ async fn chats_endpoints_draw_from_their_session_bucket() {
         client.message("a", &chat, &id, false).await.map(drop),
         client.all_messages("a", 0, 10, 0).await.map(drop),
         client.message_by_bare_id("a", "A").await.map(drop),
+        client
+            .message_in_chat_by_bare_id("a", &chat, "A")
+            .await
+            .map(drop),
         client.read_chat("a", &chat, None, None).await.map(drop),
     ];
     for result in results {
@@ -1164,7 +1170,7 @@ async fn chats_endpoints_draw_from_their_session_bucket() {
         );
     }
     let limiters = &client.inner.limiters;
-    assert_eq!(limiters.grants(&Scope::Session("a".to_owned())), 6);
+    assert_eq!(limiters.grants(&Scope::Session("a".to_owned())), 7);
     assert_eq!(limiters.grants(&Scope::Server), 0);
 }
 

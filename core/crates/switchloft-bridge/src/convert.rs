@@ -14,6 +14,7 @@ use switchloft_core::inbox::{
     MessageView, Person, Preview, Quoted, ReactionCount,
 };
 use switchloft_core::media;
+use switchloft_core::outbox::{OutgoingDraft, Restriction, TempId};
 use switchloft_core::servers::{
     DisconnectReason, KeyProblem, KeyScope, ProbeStep, ServerState, StepState,
 };
@@ -31,11 +32,12 @@ use crate::dto::{
     ChatPage, ChatRef, ChatRowDto, ClearResultDto, ConnectionDto, Cursor, Direction,
     DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto,
     InboxQuery, KeyProblemDto, KeyScopeDto, MeDto, MediaDto, MediaFileDto, MediaStateDto,
-    MediaVariant, MessageCappingDto, MessageDto, MessageKindDto, MessagePage, MsgRef, PersonDto,
-    PreviewDto, ProbeStateDto, ProbeStepDto, QuotedDto, ReachoutTimelockDto, ReactionDto,
-    ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef, SessionStatusDto,
-    SessionUnreadDto, StatusChangeDto, StatusDataDto, StorageUsageDto, SupportDto, TierDto,
-    TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
+    MediaVariant, MessageCappingDto, MessageDto, MessageKindDto, MessagePage, MsgRef,
+    OutgoingDraftDto, PersonDto, PreviewDto, ProbeStateDto, ProbeStepDto, QuotedDto,
+    ReachoutTimelockDto, ReactionDto, RestrictionDto, ServerDto, SessionActionDto,
+    SessionDetailDto, SessionDto, SessionRef, SessionStatusDto, SessionUnreadDto, StatusChangeDto,
+    StatusDataDto, StorageUsageDto, SupportDto, TierDto, TimelockDto, UiEvent, UnreadSummaryDto,
+    UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -507,6 +509,39 @@ pub(crate) fn message_ref(msg: MsgRef) -> Result<MessageRef, BridgeError> {
     Ok(MessageRef { session, id })
 }
 
+/// A send's temp id.
+pub(crate) fn temp_id(text: &str) -> Result<TempId, BridgeError> {
+    text.parse()
+        .map_err(|_| BridgeError::new(ErrorCode::InvalidInput, "not a temp id"))
+}
+
+/// What to send to `chat`. A quoted message must be of the chat's session.
+pub(crate) fn draft(
+    draft: OutgoingDraftDto,
+    chat: &core::ChatRef,
+) -> Result<OutgoingDraft, BridgeError> {
+    let OutgoingDraftDto {
+        body,
+        reply_to,
+        mentions,
+        link_preview,
+    } = draft;
+    Ok(OutgoingDraft::Text {
+        body,
+        reply_to: reply_to.map(|msg| message_id(msg, chat)).transpose()?,
+        mentions,
+        link_preview,
+    })
+}
+
+/// A restriction, for Dart.
+fn restriction(restriction: Restriction) -> RestrictionDto {
+    match restriction {
+        Restriction::ReachoutTimelock => RestrictionDto::ReachoutTimelock,
+        Restriction::MessageCapping => RestrictionDto::MessageCapping,
+    }
+}
+
 /// The core's variant for the one Dart names.
 pub(crate) fn media_variant(variant: MediaVariant) -> media::MediaVariant {
     match variant {
@@ -616,6 +651,19 @@ pub(crate) fn event(event: core::UiEvent) -> Vec<UiEvent> {
             return chat_removed(chat, merged_into);
         }
         core::UiEvent::ThreadChanged { chat } => return thread_changed(chat),
+        // A cancelled send's message is gone (spec M4-01, R10). Dart reads
+        // again what it shows of the chat, which no longer has it:
+        // `message_rows` leaves out a row that is gone.
+        core::UiEvent::MessageRemoved { chat, pk: _ } => return thread_changed(chat),
+        core::UiEvent::SendRestricted {
+            session,
+            restriction,
+            resets_at,
+        } => UiEvent::SendRestricted {
+            session: session_ref(session),
+            restriction: self::restriction(restriction),
+            resets_at,
+        },
         core::UiEvent::MediaReady {
             msg,
             variant,

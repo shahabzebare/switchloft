@@ -8,6 +8,7 @@ import 'api/caps.dart';
 import 'api/inbox.dart';
 import 'api/lifecycle.dart';
 import 'api/media.dart';
+import 'api/send.dart';
 import 'api/servers.dart';
 import 'api/sessions.dart';
 import 'api/settings.dart';
@@ -110,6 +111,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MsgRef dco_decode_box_autoadd_msg_ref(dynamic raw);
+
+  @protected
+  OutgoingDraftDto dco_decode_box_autoadd_outgoing_draft_dto(dynamic raw);
 
   @protected
   PersonDto dco_decode_box_autoadd_person_dto(dynamic raw);
@@ -403,6 +407,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String>? dco_decode_opt_list_String(dynamic raw);
 
   @protected
+  OutgoingDraftDto dco_decode_outgoing_draft_dto(dynamic raw);
+
+  @protected
   PersonDto dco_decode_person_dto(dynamic raw);
 
   @protected
@@ -425,6 +432,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReactionDto dco_decode_reaction_dto(dynamic raw);
+
+  @protected
+  RestrictionDto dco_decode_restriction_dto(dynamic raw);
 
   @protected
   ServerDto dco_decode_server_dto(dynamic raw);
@@ -590,6 +600,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MsgRef sse_decode_box_autoadd_msg_ref(SseDeserializer deserializer);
+
+  @protected
+  OutgoingDraftDto sse_decode_box_autoadd_outgoing_draft_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PersonDto sse_decode_box_autoadd_person_dto(SseDeserializer deserializer);
@@ -925,6 +940,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
 
   @protected
+  OutgoingDraftDto sse_decode_outgoing_draft_dto(SseDeserializer deserializer);
+
+  @protected
   PersonDto sse_decode_person_dto(SseDeserializer deserializer);
 
   @protected
@@ -949,6 +967,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReactionDto sse_decode_reaction_dto(SseDeserializer deserializer);
+
+  @protected
+  RestrictionDto sse_decode_restriction_dto(SseDeserializer deserializer);
 
   @protected
   ServerDto sse_decode_server_dto(SseDeserializer deserializer);
@@ -1152,6 +1173,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_msg_ref(MsgRef self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_outgoing_draft_dto(
+    OutgoingDraftDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_person_dto(
@@ -1601,6 +1628,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_outgoing_draft_dto(
+    OutgoingDraftDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_person_dto(PersonDto self, SseSerializer serializer);
 
   @protected
@@ -1626,6 +1659,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_reaction_dto(ReactionDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_restriction_dto(
+    RestrictionDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_server_dto(ServerDto self, SseSerializer serializer);

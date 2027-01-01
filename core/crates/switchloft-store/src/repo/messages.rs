@@ -214,6 +214,8 @@ const ACK_BY_PK: &str = "SELECT ack FROM messages WHERE pk = ?1";
 
 const SET_ACK: &str = "UPDATE messages SET ack = ?2 WHERE pk = ?1";
 
+const SET_ID: &str = "UPDATE messages SET msg_id = ?2, short_id = ?3 WHERE pk = ?1";
+
 const GET: &str = concat!(
     "SELECT ",
     message_columns!(),
@@ -522,10 +524,65 @@ pub fn chats_with_file(
         .collect())
 }
 
-/// Deletes the message, with its reactions, receipts and search row.
-pub(crate) fn delete(conn: &WriteConn<'_>, pk: MessagePk) -> Result<(), StoreError> {
+/// Deletes the message, with its reactions, receipts and search row. A
+/// chat whose last message it was still names it: the caller sets another.
+///
+/// # Errors
+///
+/// Any SQLite error.
+pub fn delete(conn: &WriteConn<'_>, pk: MessagePk) -> Result<(), StoreError> {
     conn.inner.prepare_cached(DELETE)?.execute([pk.get()])?;
     Ok(())
+}
+
+/// Gives the message with this row id another full id, and with it the
+/// bare id, in place: it keeps its row id, place and every other column.
+/// For an optimistic send, whose id is the app's own until WAHA names the
+/// message (spec M4-01, R2 to R4).
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when no message has `pk`, a constraint violation
+/// when another message of the session has `id`, or any SQLite error.
+pub fn set_id(conn: &WriteConn<'_>, pk: MessagePk, id: &MessageId) -> Result<(), StoreError> {
+    let changed = conn
+        .inner
+        .prepare_cached(SET_ID)?
+        .execute(rusqlite::params![
+            pk.get(),
+            id.canonical_string(),
+            id.bare()
+        ])?;
+    match changed {
+        0 => Err(StoreError::NotFound),
+        _ => Ok(()),
+    }
+}
+
+/// Writes `ack` as it is, also when it is lower than the stored one, unlike
+/// [`set_ack`]. Only for the outbox's own messages before WAHA confirms
+/// them: a failed send that is retried goes back to `Pending` (spec M4-01,
+/// R10). Returns whether it changed.
+///
+/// # Errors
+///
+/// [`StoreError::NotFound`] when no message has `pk`,
+/// [`StoreError::Corrupt`] when the stored ack doesn't decode, or any SQLite
+/// error.
+pub fn replace_ack(conn: &WriteConn<'_>, pk: MessagePk, ack: Ack) -> Result<bool, StoreError> {
+    let stored: Option<i64> = conn
+        .inner
+        .prepare_cached(ACK_BY_PK)?
+        .query_row([pk.get()], |row| row.get(0))
+        .optional()?
+        .ok_or(StoreError::NotFound)?;
+    if ack_from_column(stored, "messages")? == Some(ack) {
+        return Ok(false);
+    }
+    conn.inner
+        .prepare_cached(SET_ACK)?
+        .execute(rusqlite::params![pk.get(), ack.code()])?;
+    Ok(true)
 }
 
 /// Every message in the session with this bare id, oldest row first. Bare
@@ -1809,6 +1866,85 @@ mod tests {
             }),
             "linked to the outbox, and the ack stays at Server"
         );
+    }
+
+    /// Spec M4-01, R2 to R4: an optimistic send's row takes the id WAHA
+    /// gives it in place, with its bare id, and keeps its row id and the
+    /// rest. Another message's id is refused.
+    #[test]
+    fn set_id_gives_a_row_another_id_in_place() {
+        let dir = TempDir::new("message-set-id");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("15550001111");
+        let temp = Message {
+            id: MessageId::parse(&format!("true_{chat}_sl-out-1")).expect("valid"),
+            temp_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            ..support::message(&key, &chat, "unused", 10)
+        };
+        let write = WriteConn::new(&conn);
+        let pk = upsert(&write, &temp).expect("inserts");
+        let other =
+            upsert(&write, &support::message(&key, &chat, "3EB0OTHER", 11)).expect("inserts");
+
+        let named = MessageId::parse(&format!("true_{chat}_3EB0SENT")).expect("valid");
+        set_id(&write, pk, &named).expect("renames");
+        let read = ReadConn::new(&conn);
+        assert_eq!(get(&read, &key, &temp.id).expect("reads"), None);
+        let got = get(&read, &key, &named).expect("reads").expect("is there");
+        assert_eq!(got.pk, pk);
+        assert_eq!(
+            got.message,
+            Message {
+                id: named.clone(),
+                ..temp
+            }
+        );
+        let by_bare = find_keys_by_short_id(&read, &key, "3EB0SENT").expect("reads");
+        assert_eq!(by_bare.len(), 1, "the bare id moved with it");
+
+        let taken = MessageId::parse(&format!("false_{chat}_3EB0OTHER")).expect("valid");
+        let error = set_id(&write, pk, &taken).expect_err("another message has it");
+        assert_eq!(
+            error.sqlite_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+        let missing = MessagePk::new(other.get() + 100);
+        let error = set_id(&write, missing, &named).expect_err("no such row");
+        assert!(matches!(error, StoreError::NotFound), "{error:?}");
+    }
+
+    /// Spec M4-01, R10: a retried send's ack goes back from Error to
+    /// Pending, which a merge never does.
+    #[test]
+    fn replace_ack_can_lower_the_ack() {
+        let dir = TempDir::new("message-replace-ack");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let chat = support::chat_id("15550001111");
+        let failed = Message {
+            ack: Some(Ack::Error),
+            ..support::message(&key, &chat, "AAAA", 10)
+        };
+        let write = WriteConn::new(&conn);
+        let pk = upsert(&write, &failed).expect("inserts");
+        assert!(
+            !set_ack(&write, pk, Ack::Pending).expect("merges"),
+            "a merge keeps Error"
+        );
+        assert!(replace_ack(&write, pk, Ack::Pending).expect("replaces"));
+        assert!(
+            !replace_ack(&write, pk, Ack::Pending).expect("replaces"),
+            "no change"
+        );
+        let read = ReadConn::new(&conn);
+        assert_eq!(
+            get_by_pk(&read, pk).expect("reads").message.ack,
+            Some(Ack::Pending)
+        );
+        let missing = MessagePk::new(pk.get() + 1);
+        let error = replace_ack(&write, missing, Ack::Pending).expect_err("no such row");
+        assert!(matches!(error, StoreError::NotFound), "{error:?}");
     }
 
     /// Each setter changes its own column of one message in one session,

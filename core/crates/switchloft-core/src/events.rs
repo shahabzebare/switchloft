@@ -28,12 +28,15 @@ pub use switchloft_store::repo::chats::Chat;
 pub use switchloft_store::repo::chats::StoredChat;
 /// A message's stored row, as [`StoredMessage::message`] has it.
 pub use switchloft_store::repo::messages::Message;
+/// A message's row id, as [`UiEvent::MessageRemoved`] has it.
+pub use switchloft_store::repo::messages::MessagePk;
 pub use switchloft_store::repo::messages::StoredMessage;
 pub use switchloft_store::repo::reactions::Reaction;
 pub use switchloft_store::repo::servers::Server;
 
 use crate::inbox::MessageRef;
 use crate::media::MediaVariant;
+use crate::outbox::Restriction;
 use crate::servers::ServerState;
 use crate::sync::SyncPhase;
 
@@ -161,6 +164,30 @@ pub enum UiEvent {
         /// The chat of the same person that its messages are in now. A view
         /// that shows the old one switches to it.
         merged_into: Option<ChatRef>,
+    },
+    /// This message is gone (spec M4-01): the user cancelled its send
+    /// before it went out (R10), or it was a send's row whose message WAHA's
+    /// answer named as one stored already, which stays (R4). A view drops
+    /// its row.
+    MessageRemoved {
+        /// The chat it was in.
+        chat: ChatRef,
+        /// Its row id.
+        pk: MessagePk,
+    },
+    /// WhatsApp refused a send for one of the account's restrictions (spec
+    /// M4-01, R7): one event per refused send, which is `FAILED` and is not
+    /// sent again by itself. A banner says so, and never suggests a restart
+    /// or a logout (Plan §6.5).
+    SendRestricted {
+        /// The session that sent it.
+        session: SessionKey,
+        /// Which restriction.
+        restriction: Restriction,
+        /// When it ends, in Unix seconds, when the session's stored
+        /// restriction says: `timeEnforcementEnds` of the timelock,
+        /// `cycleEnd` of the capping. `None` otherwise.
+        resets_at: Option<i64>,
     },
     /// This chat's messages changed in a way no other event tells: a merge
     /// moved another thread's messages into it, folded copies into its

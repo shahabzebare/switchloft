@@ -667,6 +667,21 @@ fn data_json(status: &SessionStatus, data: StatusData, me: Option<&MeInfo>) -> O
     data.to_json().map(|json| json.to_string())
 }
 
+/// The restrictions stored for a session: those of its `WORKING` data, and
+/// from what is stored of `me`'s the ones that data doesn't give (spec
+/// M4-01, R7).
+pub(crate) fn stored_restrictions(
+    row: &Session,
+) -> (Option<ReachoutTimelock>, Option<MessageCapping>) {
+    let data = row
+        .status_data_json
+        .as_deref()
+        .filter(|_| row.status == SessionStatus::Working);
+    let (timelock, capping) = restrictions_in(data);
+    let (me_timelock, me_capping) = restrictions_in(row.me_restrictions_json.as_deref());
+    (timelock.or(me_timelock), capping.or(me_capping))
+}
+
 /// The restrictions in stored `WORKING` data, or in what is stored of `me`'s.
 /// Text that isn't JSON has none.
 pub(super) fn restrictions_in(

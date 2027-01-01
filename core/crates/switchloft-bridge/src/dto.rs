@@ -1244,6 +1244,38 @@ pub struct SystemDto {
     pub participants: Vec<PersonDto>,
 }
 
+// ---- Sending (spec M4-01) ----------------------------------------------------------------
+
+/// What to send: a text. Media comes with #92.
+///
+/// A struct, not an enum with one variant as the core's `OutgoingDraft`:
+/// freezed makes a union of one case that doesn't compile.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub struct OutgoingDraftDto {
+    /// The text.
+    pub body: String,
+    /// The message it answers: one of the chat's session.
+    pub reply_to: Option<MsgRef>,
+    /// Whom it mentions: `all`, or a user's `@c.us` or `@lid` id. The text
+    /// holds `@<number>` for each user too.
+    pub mentions: Vec<String>,
+    /// Whether the server adds a link preview.
+    pub link_preview: bool,
+}
+
+/// Which of WhatsApp's restrictions refused a send.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(Debug, serde::Serialize))]
+pub enum RestrictionDto {
+    /// The reach-out timelock (error 463): no messages to new contacts for
+    /// now.
+    ReachoutTimelock,
+    /// Message capping (error 475): the quota for new contacts is used up
+    /// until the cycle ends.
+    MessageCapping,
+}
+
 // ---- Settings -------------------------------------------------------------------------
 
 /// A setting of the user.
@@ -1380,6 +1412,20 @@ pub enum UiEvent {
         /// The chat of the same person that its messages are in now. A view
         /// that shows the old one switches to it.
         merged_into: Option<ChatRef>,
+    },
+    /// WhatsApp refused a send for one of the account's restrictions (spec
+    /// M4-01, R7): the send failed, and nothing sends it again by itself. A
+    /// banner says so, with the time it ends when that is known, and never
+    /// suggests a restart or a logout. One comes for each refused send; a
+    /// batch has the newest of each session and restriction.
+    SendRestricted {
+        /// The session that sent it.
+        session: SessionRef,
+        /// Which restriction.
+        restriction: RestrictionDto,
+        /// When it ends, in Unix seconds, when the session's stored
+        /// restriction says.
+        resets_at: Option<i64>,
     },
     /// Something went wrong in the background, or `init` hasn't finished yet.
     Error(BridgeError),

@@ -12,7 +12,9 @@
 //! takes a second key that reaches one session only ([`ScopedKey`]). For
 //! sessions and pairing (spec M2-01) it serves the session lifecycle and
 //! pairing routes, and plays named [`Scenario`]s on its clock
-//! ([`MockHandle::start_scenario`]).
+//! ([`MockHandle::start_scenario`]). For the outbox (spec M4-01) it sends
+//! texts (`POST /api/sendText`, echoed as `message.any` from the API) and
+//! pre-generates their ids (`GET /api/{session}/new-message-id`).
 //!
 //! ```no_run
 //! # async fn demo() -> std::io::Result<()> {
