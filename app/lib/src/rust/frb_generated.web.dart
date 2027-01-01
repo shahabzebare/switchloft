@@ -11,6 +11,7 @@ import 'api/caps.dart';
 import 'api/inbox.dart';
 import 'api/lifecycle.dart';
 import 'api/media.dart';
+import 'api/search.dart';
 import 'api/servers.dart';
 import 'api/sessions.dart';
 import 'api/settings.dart';
@@ -129,6 +130,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReachoutTimelockDto dco_decode_box_autoadd_reachout_timelock_dto(dynamic raw);
 
   @protected
+  SearchQueryDto dco_decode_box_autoadd_search_query_dto(dynamic raw);
+
+  @protected
   ServerDto dco_decode_box_autoadd_server_dto(dynamic raw);
 
   @protected
@@ -230,6 +234,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FailureDto dco_decode_failure_dto(dynamic raw);
 
   @protected
+  HighlightDto dco_decode_highlight_dto(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
@@ -260,6 +267,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChatRowDto> dco_decode_list_chat_row_dto(dynamic raw);
 
   @protected
+  List<HighlightDto> dco_decode_list_highlight_dto(dynamic raw);
+
+  @protected
   List<MessageDto> dco_decode_list_message_dto(dynamic raw);
 
   @protected
@@ -273,6 +283,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ReactionDto> dco_decode_list_reaction_dto(dynamic raw);
+
+  @protected
+  List<SearchHitDto> dco_decode_list_search_hit_dto(dynamic raw);
 
   @protected
   List<ServerDto> dco_decode_list_server_dto(dynamic raw);
@@ -429,6 +442,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReactionDto dco_decode_reaction_dto(dynamic raw);
 
   @protected
+  SearchHitDto dco_decode_search_hit_dto(dynamic raw);
+
+  @protected
+  SearchPageDto dco_decode_search_page_dto(dynamic raw);
+
+  @protected
+  SearchQueryDto dco_decode_search_query_dto(dynamic raw);
+
+  @protected
   ServerDto dco_decode_server_dto(dynamic raw);
 
   @protected
@@ -457,6 +479,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SettingDto dco_decode_setting_dto(dynamic raw);
+
+  @protected
+  SnippetDto dco_decode_snippet_dto(dynamic raw);
 
   @protected
   StatusChangeDto dco_decode_status_change_dto(dynamic raw);
@@ -611,6 +636,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SearchQueryDto sse_decode_box_autoadd_search_query_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ServerDto sse_decode_box_autoadd_server_dto(SseDeserializer deserializer);
 
   @protected
@@ -724,6 +754,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FailureDto sse_decode_failure_dto(SseDeserializer deserializer);
 
   @protected
+  HighlightDto sse_decode_highlight_dto(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
@@ -756,6 +789,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChatRowDto> sse_decode_list_chat_row_dto(SseDeserializer deserializer);
 
   @protected
+  List<HighlightDto> sse_decode_list_highlight_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MessageDto> sse_decode_list_message_dto(SseDeserializer deserializer);
 
   @protected
@@ -769,6 +807,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ReactionDto> sse_decode_list_reaction_dto(SseDeserializer deserializer);
+
+  @protected
+  List<SearchHitDto> sse_decode_list_search_hit_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<ServerDto> sse_decode_list_server_dto(SseDeserializer deserializer);
@@ -953,6 +996,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReactionDto sse_decode_reaction_dto(SseDeserializer deserializer);
 
   @protected
+  SearchHitDto sse_decode_search_hit_dto(SseDeserializer deserializer);
+
+  @protected
+  SearchPageDto sse_decode_search_page_dto(SseDeserializer deserializer);
+
+  @protected
+  SearchQueryDto sse_decode_search_query_dto(SseDeserializer deserializer);
+
+  @protected
   ServerDto sse_decode_server_dto(SseDeserializer deserializer);
 
   @protected
@@ -981,6 +1033,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SettingDto sse_decode_setting_dto(SseDeserializer deserializer);
+
+  @protected
+  SnippetDto sse_decode_snippet_dto(SseDeserializer deserializer);
 
   @protected
   StatusChangeDto sse_decode_status_change_dto(SseDeserializer deserializer);
@@ -1183,6 +1238,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_search_query_dto(
+    SearchQueryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_server_dto(
     ServerDto self,
     SseSerializer serializer,
@@ -1330,6 +1391,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_failure_dto(FailureDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_highlight_dto(HighlightDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -1366,6 +1430,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_highlight_dto(
+    List<HighlightDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_message_dto(
     List<MessageDto> self,
     SseSerializer serializer,
@@ -1392,6 +1462,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_reaction_dto(
     List<ReactionDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_search_hit_dto(
+    List<SearchHitDto> self,
     SseSerializer serializer,
   );
 
@@ -1630,6 +1706,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_reaction_dto(ReactionDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_search_hit_dto(SearchHitDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_page_dto(SearchPageDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_query_dto(
+    SearchQueryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_server_dto(ServerDto self, SseSerializer serializer);
 
   @protected
@@ -1673,6 +1761,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_setting_dto(SettingDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_snippet_dto(SnippetDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_status_change_dto(

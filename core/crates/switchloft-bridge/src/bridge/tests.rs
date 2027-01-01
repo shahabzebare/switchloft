@@ -1777,3 +1777,103 @@ async fn media_reaches_dart_as_local_files() {
         .expect_err("not an id");
     assert_eq!(error.code, ErrorCode::InvalidInput);
 }
+
+/// Spec M3-21 (R1, R3, R4, AC4): search through the bridge finds what the
+/// sync stored from the mock, pages by its cursor, each hit once, refuses
+/// a cursor with another query, and takes FTS5's syntax as text. Nothing it
+/// returns holds the API key or the server's URL.
+#[tokio::test]
+async fn search_pages_what_is_stored_and_its_cursor_is_for_its_query() {
+    use waha_mock::seed::ENGLISH_CHAT;
+
+    let mock = mock().await;
+    let dir = TempDir::new();
+    let (bridge, _stream, session) = with_mock(&dir, &mock).await;
+    let core = bridge.core().expect("runs");
+    let chat = ChatRef {
+        server_id: session.server_id.clone(),
+        session: session.name.clone(),
+        chat_id: ENGLISH_CHAT.to_owned(),
+    };
+    // The chat's newest page is stored once it is read.
+    let newest = within(
+        "the newest page",
+        core.messages(chat.clone(), None, Direction::Older, 50),
+    )
+    .await
+    .expect("a page");
+    // The letter that starts a word of the most stored messages.
+    let starts = |letter: char| {
+        newest
+            .items
+            .iter()
+            .filter(|item| {
+                item.body.as_deref().is_some_and(|body| {
+                    body.split(|c: char| !c.is_alphanumeric())
+                        .any(|word| word.to_lowercase().starts_with(letter))
+                })
+            })
+            .count()
+    };
+    let (stored, letter) = ('a'..='z')
+        .map(|letter| (starts(letter), letter))
+        .max()
+        .expect("26 letters");
+    assert!(stored >= 2, "the seed has words");
+    let letter = letter.to_string();
+
+    let query = |text: &str, cursor: Option<Cursor>| SearchQueryDto {
+        text: text.to_owned(),
+        sessions: vec![session.clone()],
+        chat: Some(chat.clone()),
+        sender: None,
+        from_ts: None,
+        to_ts: None,
+        cursor,
+        limit: 1,
+    };
+    let first = within("a search", core.search(query(&letter, None)))
+        .await
+        .expect("a page");
+    let total = first.total.expect("the first page counts");
+    assert!(total >= u32::try_from(stored).expect("fits"));
+    let mut seen = Vec::new();
+    let mut told = vec![json_of(&first)];
+    let mut page = first;
+    loop {
+        assert!(page.items.len() <= 1);
+        seen.extend(page.items.iter().map(|hit| hit.msg.msg_id.clone()));
+        let Some(next) = page.next.clone() else {
+            break;
+        };
+        // The cursor is this query's only.
+        let error = core
+            .search(query("another", Some(next.clone())))
+            .await
+            .expect_err("another query");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        page = within("the next page", core.search(query(&letter, Some(next))))
+            .await
+            .expect("a page");
+        assert_eq!(page.total, None, "only the first page counts");
+        told.push(json_of(&page));
+    }
+    let once: HashSet<&String> = seen.iter().collect();
+    assert_eq!(once.len(), seen.len(), "each hit once");
+    assert_eq!(seen.len(), usize::try_from(total).expect("fits"));
+
+    for text in [
+        "\"", "*", "-", "NEAR", "NEAR(e", "(e", "e)", "\"e", "AND", "e OR",
+    ] {
+        let page = within(text, core.search(query(text, None)))
+            .await
+            .unwrap_or_else(|error| panic!("{text}: {}", error.message));
+        told.push(json_of(&page));
+    }
+
+    let text = serde_json::to_string(&told).expect("serializes");
+    let host = mock.addr().to_string();
+    for secret in [DEFAULT_API_KEY, mock.base_url(), host.as_str(), "x-api-key"] {
+        assert!(!text.contains(secret), "{secret} reached Dart");
+    }
+}
