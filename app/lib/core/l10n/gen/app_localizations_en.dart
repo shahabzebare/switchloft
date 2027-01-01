@@ -420,4 +420,68 @@ class AppLocalizationsEn extends AppLocalizations {
   String byteSizeGigabytes(String size) {
     return '$size GB';
   }
+
+  @override
+  String get threadEdited => 'Edited';
+
+  @override
+  String get threadYou => 'You';
+
+  @override
+  String get threadNamesSeparator => ', ';
+
+  @override
+  String threadSystemJoined(String names) {
+    return '$names joined';
+  }
+
+  @override
+  String threadSystemLeft(String names) {
+    return '$names left';
+  }
+
+  @override
+  String threadSystemPromoted(int count, String names) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$names are now admins',
+      one: '$names is now an admin',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String threadSystemDemoted(int count, String names) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$names are no longer admins',
+      one: '$names is no longer an admin',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get threadStatusPending => 'Sending';
+
+  @override
+  String get threadStatusSent => 'Sent';
+
+  @override
+  String get threadStatusDelivered => 'Delivered';
+
+  @override
+  String get threadStatusRead => 'Read';
+
+  @override
+  String get threadStatusPlayed => 'Played';
+
+  @override
+  String get threadStatusFailed => 'Not sent';
+
+  @override
+  String threadReactionsSummary(String list) {
+    return 'Reactions: $list';
+  }
 }

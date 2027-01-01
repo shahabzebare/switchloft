@@ -6,7 +6,9 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/bridge/core_api.dart';
 import '../../../core/events/ui_event_dispatcher.dart';
+import '../../../core/text/whatsapp_format.dart';
 import '../data/thread_repository.dart';
+import '../format/parsed_text.dart';
 import 'message_window.dart';
 
 part 'thread_controller.g.dart';
@@ -211,6 +213,9 @@ class ThreadController extends _$ThreadController {
   late ThreadRepository _repository;
   late MessageWindow _window;
 
+  /// The window's messages' parsed text, next to the window (spec M3-11).
+  late ParsedTextCache _parsed;
+
   /// Goes up with each window that replaces the last (a jump, back to the
   /// newest, a retry): answers for an older one are dropped.
   int _generation = 0;
@@ -263,7 +268,9 @@ class ThreadController extends _$ThreadController {
   @override
   ThreadState build(ChatRef chat) {
     _repository = ref.watch(threadRepositoryProvider);
-    _window = MessageWindow(cap: ref.watch(threadWindowCapProvider));
+    final cap = ref.watch(threadWindowCapProvider);
+    _window = MessageWindow(cap: cap);
+    _parsed = ParsedTextCache(capacity: cap);
     final dispatcher = ref.watch(uiEventDispatcherProvider);
     final listener = dispatcher.listen(
       UiEventKey(UiEventType.messages, chat),
@@ -276,6 +283,11 @@ class ThreadController extends _$ThreadController {
     unawaited(_open(++_generation));
     return ThreadState(window: _window, layout: _window.layout);
   }
+
+  /// The parsed text of [message] (spec M3-11): parsed once per message and
+  /// text, so scrolling back to a bubble never parses it again.
+  List<FormatNode> parsedText(MessageDto message) =>
+      _parsed.of(message.pk, message.body ?? '');
 
   // ---- Pages (R2) ----------------------------------------------------------
 

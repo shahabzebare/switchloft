@@ -38,9 +38,7 @@ MessageDto _message(int pk, MessageKindDto kind, AckDto ack) => MessageDto(
   edited: pk.isOdd,
   revoked: false,
   quoted: QuotedDto(msg: _msg, senderName: 'Sara', body: 'quoted', kind: kind),
-  reactions: const [
-    ReactionDto(emoji: '👍', count: 2, mine: true, people: []),
-  ],
+  reactions: const [ReactionDto(emoji: '👍', count: 2, mine: true, people: [])],
   media: MediaDto(
     mime: 'image/jpeg',
     filename: 'plan.jpg',

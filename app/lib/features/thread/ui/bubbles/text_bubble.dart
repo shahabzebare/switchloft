@@ -8,15 +8,23 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/bridge/core_api.dart';
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/text/format_spans.dart';
-import '../../../../core/text/text_direction.dart';
 import '../../../../core/text/whatsapp_format.dart';
-import '../../../../core/theme/emoji_font.dart';
-import '../../../../core/theme/theme.dart';
 import '../../../../core/theme/tokens.dart';
+import '../../../../core/widgets/message_kind.dart';
+import '../../format/mentions.dart';
+import 'ack_ticks.dart';
+import 'bubble_layout.dart';
+import 'bubble_selection.dart';
+import 'bubble_style.dart';
+import 'quote_block.dart';
+import 'reaction_chips.dart';
+import 'sender_name.dart';
 
-// The thread's simple text bubble (spec M3-10, design notes): the P0-10
-// spike's bubble, on a MessageDto, with colors from the theme's tokens.
-// #74 owns the real bubble set: media, tappable quotes and real ticks.
+export 'bubble_style.dart' show bubbleTextStyle;
+
+// A message's bubble (spec M3-11): its sender in a group, the message it
+// answers, its formatted text or the deleted placeholder, "Edited", its
+// time and ticks, and its reactions under it. Media bubbles are #77's.
 
 /// Opens a link outside the app.
 typedef LinkLauncher = Future<bool> Function(Uri uri);
@@ -25,30 +33,74 @@ typedef LinkLauncher = Future<bool> Function(Uri uri);
 Future<bool> launchLinkExternally(Uri uri) =>
     launchUrl(uri, mode: LaunchMode.externalApplication);
 
-/// The text style of message bodies: Inter, with Noto Sans Arabic for
-/// Arabic letters, and the flags font on Windows (P0-13 R4).
-TextStyle bubbleTextStyle(BuildContext context) => TextStyle(
-  fontFamily: SwitchloftFonts.ui,
-  fontFamilyFallback: [SwitchloftFonts.arabic, ...emojiFontFallback()],
-  fontSize: 14.5,
-  height: 1.35,
-  color: Theme.of(context).colorScheme.onSurface,
+/// The local `HH:mm` of [ts], in Unix seconds.
+String bubbleTime(int ts) {
+  final time = DateTime.fromMillisecondsSinceEpoch(ts * 1000);
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(time.hour)}:${two(time.minute)}';
+}
+
+/// Directional isolates (U+2066 to U+2069), which steer layout only.
+final RegExp _isolates = RegExp('[\u2066-\u2069]');
+
+/// Styles for text that is only read, never drawn.
+const _plainStyles = FormatStyles(
+  bold: TextStyle(),
+  italic: TextStyle(),
+  strike: TextStyle(),
+  code: TextStyle(),
+  codeBlock: TextStyle(),
+  quote: TextStyle(),
+  link: TextStyle(),
+  mention: TextStyle(),
 );
 
-/// [text]'s own direction, from its first strong letter; [fallback] when
-/// it has none.
-TextDirection _directionOf(String text, TextDirection fallback) =>
-    switch (firstStrongDirection(text)) {
-      StrongDirection.rtl => TextDirection.rtl,
-      StrongDirection.ltr => TextDirection.ltr,
-      null => fallback,
-    };
+/// What a screen reader says of [message] (spec M3-11, R10): its sender
+/// ("You" for the account's own), a summary of its content, its time,
+/// "Edited", its ticks' status and its reactions. [nodes] is its parsed
+/// text, when the caller has it.
+String bubbleSemanticsLabel(
+  MessageDto message,
+  AppLocalizations l10n, {
+  List<FormatNode>? nodes,
+}) {
+  final separator = l10n.threadNamesSeparator;
+  final body = message.body ?? '';
+  final text = body.isEmpty
+      ? ''
+      : buildFormattedSpan(
+          nodes ?? parseWhatsApp(body),
+          _plainStyles,
+          mentionName: mentionNamer(message.mentions),
+        ).toPlainText().replaceAll(_isolates, '');
+  final content = message.revoked
+      ? (message.fromMe ? l10n.previewDeletedByYou : l10n.previewDeleted)
+      : message.kind == MessageKindDto.text
+      ? text
+      : [
+          messageKindName(message.kind, l10n),
+          if (text.isNotEmpty) text,
+        ].join(separator);
+  final ticks = message.revoked ? null : tickStateOf(message);
+  final reactions = message.revoked ? const <ReactionDto>[] : message.reactions;
+  return [
+    if (message.fromMe)
+      l10n.threadYou
+    else if (message.sender case final sender?)
+      sender.displayName,
+    if (content.isNotEmpty) content,
+    bubbleTime(message.ts),
+    if (message.edited && !message.revoked) l10n.threadEdited,
+    if (ticks != null) tickStatus(ticks, l10n),
+    if (reactions.isNotEmpty)
+      l10n.threadReactionsSummary(
+        reactions.map((r) => '${r.emoji} ${r.count}').join(separator),
+      ),
+  ].join(separator);
+}
 
-/// One text message: its sender, the message it answers, its text and its
-/// time, at the end for own messages and at the start for others.
-///
-/// The time is the local `HH:mm`. Own messages show two ticks once the
-/// message reached the other device; until #74, nothing before that.
+/// One message's bubble, at the end for own messages and at the start for
+/// others, with its reactions under it.
 class TextBubble extends StatelessWidget {
   /// The bubble of [message], at most [maxWidth] wide inside.
   const TextBubble({
@@ -57,6 +109,8 @@ class TextBubble extends StatelessWidget {
     required this.maxWidth,
     this.showSender = true,
     this.launchLink = launchLinkExternally,
+    this.onQuoteTap,
+    this.nodes,
   });
 
   /// The message.
@@ -71,8 +125,15 @@ class TextBubble extends StatelessWidget {
   /// Opens a tapped link.
   final LinkLauncher launchLink;
 
+  /// Jumps to a quoted message that is stored (R4).
+  final ValueChanged<MsgRef>? onQuoteTap;
+
+  /// The message's parsed text, from the thread's cache; parsed here when
+  /// null.
+  final List<FormatNode>? nodes;
+
   static const double _padding = 8;
-  static const double _timeHeight = 14;
+  static const double _metaHeight = 17;
 
   /// The bubbles built so far, in debug builds: a test counts rebuilds with
   /// it (spec M3-10, R8).
@@ -85,25 +146,112 @@ class TextBubble extends StatelessWidget {
       debugBuilds++;
       return true;
     }());
-    final colors = context.colors;
+    final l10n = context.l10n;
+    final brightness = Theme.of(context).brightness;
     final m = message;
+    final ink = SwitchloftBubbleColors.of(brightness, outgoing: m.fromMe);
+    final revoked = m.revoked;
     final sender = m.sender;
-    final quoted = m.quoted;
-    final body = m.body ?? '';
+    final quoted = revoked ? null : m.quoted;
+    final body = revoked ? '' : (m.body ?? '');
+    final ticks = revoked ? null : tickStateOf(m);
+    final reactions = revoked ? const <ReactionDto>[] : m.reactions;
+    final metaStyle = bubbleMetaStyle(ink.meta);
+
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
+        // Only the text is selectable (R11): the sender, quote and
+        // placeholder aren't.
         if (!m.fromMe && showSender && sender != null)
-          _SenderLabel(name: sender.displayName),
-        if (quoted != null) _QuotePreview(quoted: quoted),
-        if (body.isNotEmpty)
+          SelectionContainer.disabled(
+            child: SenderName(
+              name: sender.displayName,
+              color: senderNameColor(sender.id, brightness),
+            ),
+          ),
+        if (quoted != null)
+          SelectionContainer.disabled(
+            child: QuoteBlock(
+              key: ValueKey('quote-${m.pk}'),
+              quoted: quoted,
+              ink: ink,
+              onTap: onQuoteTap,
+            ),
+          ),
+        if (revoked)
+          SelectionContainer.disabled(
+            child: _Deleted(
+              key: ValueKey('deleted-${m.pk}'),
+              own: m.fromMe,
+              ink: ink,
+            ),
+          )
+        else if (body.isNotEmpty)
           TextBody(
             key: ValueKey('body-${m.pk}'),
             text: body,
+            nodes: nodes,
+            mentions: m.mentions,
+            ink: ink,
             launchLink: launchLink,
           ),
       ],
+    );
+    // One height with ticks or without, so a bubble's height doesn't change
+    // with its ticks.
+    final meta = SelectionContainer.disabled(
+      child: Container(
+        height: _metaHeight,
+        padding: const EdgeInsetsDirectional.only(start: 8, top: 2),
+        child: Row(
+          key: ValueKey('meta-${m.pk}'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (m.edited && !revoked) ...[
+              Text(l10n.threadEdited, style: metaStyle),
+              const SizedBox(width: 4),
+            ],
+            Text(
+              bubbleTime(m.ts),
+              key: ValueKey('time-${m.pk}'),
+              style: metaStyle,
+            ),
+            if (ticks != null) ...[
+              const SizedBox(width: 3),
+              AckTicks(
+                key: ValueKey('ticks-${m.pk}'),
+                state: ticks,
+                kind: m.kind,
+                ink: ink,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    final layout = BubbleLayout(content: content, meta: meta);
+    final bubble = ConstrainedBox(
+      constraints: BoxConstraints(
+        minWidth: 64,
+        maxWidth: maxWidth + 2 * _padding,
+      ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: ink.bubble,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Padding(
+          padding: const EdgeInsetsDirectional.fromSTEB(
+            _padding,
+            6,
+            _padding,
+            4,
+          ),
+          child: layout,
+        ),
+      ),
     );
     return Padding(
       padding: const EdgeInsetsDirectional.symmetric(
@@ -114,45 +262,31 @@ class TextBubble extends StatelessWidget {
         alignment: m.fromMe
             ? AlignmentDirectional.centerEnd
             : AlignmentDirectional.centerStart,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            minWidth: 64,
-            maxWidth: maxWidth + 2 * _padding,
-          ),
-          child: Semantics(
-            container: true,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: m.fromMe ? colors.bubbleOut : colors.bubbleIn,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(
-                  _padding,
-                  6,
-                  _padding,
-                  4,
+        child: Semantics(
+          container: true,
+          excludeSemantics: true,
+          label: bubbleSemanticsLabel(m, l10n, nodes: nodes),
+          child: Column(
+            crossAxisAlignment: m.fromMe
+                ? CrossAxisAlignment.end
+                : CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // A drag from anywhere in the bubble selects its text.
+              if (revoked || body.isEmpty)
+                bubble
+              else
+                BubbleSelection(text: body, child: bubble),
+              if (reactions.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(
+                    top: 2,
+                    start: 6,
+                    end: 6,
+                  ),
+                  child: ReactionChips(pk: m.pk, reactions: reactions),
                 ),
-                // The time sits in its own row at the bottom end. A Stack
-                // keeps the bubble as wide as its content, without
-                // intrinsic layout.
-                child: Stack(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsetsDirectional.only(
-                        bottom: _timeHeight,
-                      ),
-                      child: content,
-                    ),
-                    PositionedDirectional(
-                      end: 0,
-                      bottom: 0,
-                      child: _TimeLabel(message: m),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            ],
           ),
         ),
       ),
@@ -160,122 +294,30 @@ class TextBubble extends StatelessWidget {
   }
 }
 
-/// Who sent a received message, in the direction of its first strong
-/// letter: a number reads left to right, even in an RTL app.
-class _SenderLabel extends StatelessWidget {
-  const _SenderLabel({required this.name});
+/// The placeholder of a message deleted for everyone (R5).
+class _Deleted extends StatelessWidget {
+  const _Deleted({super.key, required this.own, required this.ink});
 
-  final String name;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsetsDirectional.only(bottom: 2),
-    child: Text(
-      name,
-      textDirection: _directionOf(name, TextDirection.ltr),
-      style: TextStyle(
-        fontFamily: SwitchloftFonts.ui,
-        fontSize: 12.5,
-        fontWeight: FontWeight.w600,
-        color: context.colors.accent,
-      ),
-    ),
-  );
-}
-
-/// The time, and the ticks of an own message that reached the other
-/// device, at the bubble's end.
-class _TimeLabel extends StatelessWidget {
-  const _TimeLabel({required this.message});
-
-  final MessageDto message;
-
-  static bool _delivered(AckDto? ack) => switch (ack) {
-    AckDto.device || AckDto.read || AckDto.played => true,
-    AckDto.error || AckDto.pending || AckDto.server || null => false,
-  };
+  final bool own;
+  final BubbleInk ink;
 
   @override
   Widget build(BuildContext context) {
-    final time = DateTime.fromMillisecondsSinceEpoch(message.ts * 1000);
-    String two(int n) => n.toString().padLeft(2, '0');
-    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    final l10n = context.l10n;
+    final text = own ? l10n.previewDeletedByYou : l10n.previewDeleted;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          '${two(time.hour)}:${two(time.minute)}',
-          key: ValueKey('time-${message.pk}'),
-          style: TextStyle(
-            fontFamily: SwitchloftFonts.ui,
-            fontSize: 11,
-            height: 1.2,
-            color: color,
+        Icon(Icons.block, size: 15, color: ink.meta),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            text,
+            style: bubbleTextStyle(context)
+                .copyWith(fontStyle: FontStyle.italic, color: ink.meta),
           ),
         ),
-        if (message.fromMe && _delivered(message.ack)) ...[
-          const SizedBox(width: 3),
-          Icon(
-            Icons.done_all,
-            key: ValueKey('ticks-${message.pk}'),
-            size: 14,
-            color: color,
-          ),
-        ],
       ],
-    );
-  }
-}
-
-/// The message a message answers, above its text: who sent it and one
-/// line of it. Not a button yet: #74 makes it one.
-class _QuotePreview extends StatelessWidget {
-  const _QuotePreview({required this.quoted});
-
-  final QuotedDto quoted;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final accent = context.colors.accent;
-    final body = quoted.body ?? '';
-    final text = body.isNotEmpty
-        ? body
-        : (quoted.kind == MessageKindDto.text ? '' : context.l10n.threadMedia);
-    final sender = quoted.senderName;
-    return Container(
-      margin: const EdgeInsetsDirectional.only(bottom: 4),
-      padding: const EdgeInsetsDirectional.fromSTEB(8, 4, 8, 4),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.onSurface.withValues(alpha: 0.06),
-        border: BorderDirectional(start: BorderSide(color: accent, width: 3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (sender != null)
-            Text(
-              sender,
-              textDirection: _directionOf(sender, TextDirection.ltr),
-              style: TextStyle(
-                fontFamily: SwitchloftFonts.ui,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: accent,
-              ),
-            ),
-          Text(
-            text,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textDirection: _directionOf(text, Directionality.of(context)),
-            style: bubbleTextStyle(
-              context,
-            ).copyWith(fontSize: 13, color: theme.colorScheme.onSurfaceVariant),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -306,14 +348,31 @@ class LinkTapRecognizer extends TapGestureRecognizer {
 }
 
 /// The formatted text of a bubble, in the direction of its first strong
-/// letter, or the app's without one. Owns the recognizers for its links and
-/// disposes them.
+/// letter, or the app's without one (R1 to R3, R10). Owns the recognizers
+/// for its links and disposes them.
 class TextBody extends StatefulWidget {
-  /// [text], formatted, with its links opened by [launchLink].
-  const TextBody({super.key, required this.text, required this.launchLink});
+  /// [text], formatted in [ink], with its links opened by [launchLink] and
+  /// its mentions named from [mentions].
+  const TextBody({
+    super.key,
+    required this.text,
+    required this.launchLink,
+    required this.ink,
+    this.nodes,
+    this.mentions = const [],
+  });
 
   /// The message text, with WhatsApp's markers.
   final String text;
+
+  /// [text], parsed; parsed here when null.
+  final List<FormatNode>? nodes;
+
+  /// Whom the message mentions (R3).
+  final List<PersonDto> mentions;
+
+  /// The colors of the bubble.
+  final BubbleInk ink;
 
   /// Opens a tapped link.
   final LinkLauncher launchLink;
@@ -330,14 +389,20 @@ class _TextBodyState extends State<TextBody> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _styles = _formatStyles(context);
+    _styles = _formatStyles(context, widget.ink);
     _span = null;
   }
 
   @override
   void didUpdateWidget(TextBody oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.ink != widget.ink) {
+      _styles = _formatStyles(context, widget.ink);
+      _span = null;
+    }
     if (oldWidget.text != widget.text ||
+        oldWidget.nodes != widget.nodes ||
+        oldWidget.mentions != widget.mentions ||
         oldWidget.launchLink != widget.launchLink) {
       _span = null;
     }
@@ -356,13 +421,14 @@ class _TextBodyState extends State<TextBody> {
       });
     }
     return buildFormattedSpan(
-      parseWhatsApp(widget.text),
+      widget.nodes ?? parseWhatsApp(widget.text),
       _styles!,
       linkRecognizer: (url) {
         final recognizer = LinkTapRecognizer()..onTap = () => _open(url);
         _recognizers.add(recognizer);
         return recognizer;
       },
+      mentionName: mentionNamer(widget.mentions),
     );
   }
 
@@ -384,36 +450,31 @@ class _TextBodyState extends State<TextBody> {
   Widget build(BuildContext context) {
     return Text.rich(
       _span ??= _buildSpan(),
-      textDirection: _directionOf(widget.text, Directionality.of(context)),
-      style: bubbleTextStyle(context),
+      textDirection: ownDirection(widget.text, Directionality.of(context)),
+      style: bubbleTextStyle(context).copyWith(color: widget.ink.body),
     );
   }
 
-  static FormatStyles _formatStyles(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return FormatStyles(
-      bold: const TextStyle(fontWeight: FontWeight.w700),
-      italic: const TextStyle(fontStyle: FontStyle.italic),
-      strike: const TextStyle(decoration: TextDecoration.lineThrough),
-      code: TextStyle(
-        fontFamily: SwitchloftFonts.mono,
-        fontSize: 13,
-        backgroundColor: colors.onSurface.withValues(alpha: 0.08),
-      ),
-      codeBlock: const TextStyle(
-        fontFamily: SwitchloftFonts.mono,
-        fontSize: 13,
-      ),
-      quote: TextStyle(color: colors.onSurfaceVariant),
-      link: TextStyle(
-        color: SwitchloftBubbleColors.link(theme.brightness),
-        decoration: TextDecoration.underline,
-      ),
-      mention: TextStyle(
-        color: context.colors.accent,
-        fontWeight: FontWeight.w600,
-      ),
-    );
-  }
+  static FormatStyles _formatStyles(BuildContext context, BubbleInk ink) =>
+      FormatStyles(
+        bold: const TextStyle(fontWeight: FontWeight.w700),
+        italic: const TextStyle(fontStyle: FontStyle.italic),
+        strike: const TextStyle(decoration: TextDecoration.lineThrough),
+        code: TextStyle(
+          fontFamily: SwitchloftFonts.mono,
+          fontSize: 13,
+          backgroundColor: ink.body.withValues(alpha: 0.08),
+        ),
+        codeBlock: const TextStyle(
+          fontFamily: SwitchloftFonts.mono,
+          fontSize: 13,
+        ),
+        quote: TextStyle(color: ink.meta),
+        link: TextStyle(
+          color: ink.link,
+          decoration: TextDecoration.underline,
+          decorationColor: ink.link,
+        ),
+        mention: TextStyle(color: ink.mention, fontWeight: FontWeight.w600),
+      );
 }

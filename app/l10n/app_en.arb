@@ -569,5 +569,99 @@
         "example": "1.2"
       }
     }
+  },
+  "threadEdited": "Edited",
+  "@threadEdited": {
+    "description": "Label next to the time of a message in the thread that its sender edited after sending it."
+  },
+  "threadYou": "You",
+  "@threadYou": {
+    "description": "The account itself: who reacted to a message, or who sent it, as a screen reader says it."
+  },
+  "threadNamesSeparator": ", ",
+  "@threadNamesSeparator": {
+    "description": "What goes between names in a list, such as the people who reacted to a message. Keep the space after the comma."
+  },
+  "threadSystemJoined": "{names} joined",
+  "@threadSystemJoined": {
+    "description": "A line in a group's thread: people joined the group. names lists them, separated by threadNamesSeparator.",
+    "placeholders": {
+      "names": {
+        "type": "String",
+        "example": "Sara, Omar"
+      }
+    }
+  },
+  "threadSystemLeft": "{names} left",
+  "@threadSystemLeft": {
+    "description": "A line in a group's thread: people left the group. names lists them, separated by threadNamesSeparator.",
+    "placeholders": {
+      "names": {
+        "type": "String",
+        "example": "Sara"
+      }
+    }
+  },
+  "threadSystemPromoted": "{count, plural, =1{{names} is now an admin} other{{names} are now admins}}",
+  "@threadSystemPromoted": {
+    "description": "A line in a group's thread: people were made admins of the group. names lists them; count is how many.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "1"
+      },
+      "names": {
+        "type": "String",
+        "example": "Sara"
+      }
+    }
+  },
+  "threadSystemDemoted": "{count, plural, =1{{names} is no longer an admin} other{{names} are no longer admins}}",
+  "@threadSystemDemoted": {
+    "description": "A line in a group's thread: people are no longer admins of the group. names lists them; count is how many.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "1"
+      },
+      "names": {
+        "type": "String",
+        "example": "Sara"
+      }
+    }
+  },
+  "threadStatusPending": "Sending",
+  "@threadStatusPending": {
+    "description": "Screen reader status of an own message that hasn't reached WhatsApp's server yet (the clock icon)."
+  },
+  "threadStatusSent": "Sent",
+  "@threadStatusSent": {
+    "description": "Screen reader status of an own message on WhatsApp's server (one grey tick)."
+  },
+  "threadStatusDelivered": "Delivered",
+  "@threadStatusDelivered": {
+    "description": "Screen reader status of an own message on the recipient's device (two grey ticks)."
+  },
+  "threadStatusRead": "Read",
+  "@threadStatusRead": {
+    "description": "Screen reader status of an own message the recipient read (two blue ticks)."
+  },
+  "threadStatusPlayed": "Played",
+  "@threadStatusPlayed": {
+    "description": "Screen reader status of an own voice message or video the recipient played."
+  },
+  "threadStatusFailed": "Not sent",
+  "@threadStatusFailed": {
+    "description": "Screen reader status of an own message that failed to send (the red mark)."
+  },
+  "threadReactionsSummary": "Reactions: {list}",
+  "@threadReactionsSummary": {
+    "description": "What a screen reader says of a message's reactions. list is each emoji with its count, separated by threadNamesSeparator.",
+    "placeholders": {
+      "list": {
+        "type": "String",
+        "example": "👍 2, 😂 1"
+      }
+    }
   }
 }

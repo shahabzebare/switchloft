@@ -1,6 +1,6 @@
-// The thread's text bubble (spec M3-10, design notes): the P0-10 spike's
-// bubble on a MessageDto, with the spike's tests of direction, formatting,
-// links and sides.
+// The thread's text bubble (spec M3-10, design notes; spec M3-11): the
+// P0-10 spike's tests of direction, formatting, links and sides, on the
+// production bubble.
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -203,46 +203,10 @@ void main() {
     });
   }
 
-  testWidgets('own messages show the two ticks once delivered, and none '
-      'before (until #74 draws every tick)', (tester) async {
-    await tester.pumpWidget(
-      _host(
-        Column(
-          children: [
-            for (final (pk, ack) in [
-              (1, AckDto.pending),
-              (2, AckDto.server),
-              (3, AckDto.device),
-              (4, AckDto.read),
-              (5, AckDto.error),
-            ])
-              TextBubble(
-                message: fakeMessage(pk: pk, fromMe: true, ack: ack),
-                maxWidth: 400,
-              ),
-            TextBubble(message: fakeMessage(pk: 6), maxWidth: 400),
-          ],
-        ),
-      ),
-    );
-    for (final (pk, shown) in [
-      (1, false),
-      (2, false),
-      (3, true),
-      (4, true),
-      (5, false),
-      (6, false),
-    ]) {
-      expect(
-        find.byKey(ValueKey('ticks-$pk')),
-        shown ? findsOneWidget : findsNothing,
-        reason: 'message $pk',
-      );
-    }
-  });
+  // Every tick, by ack, is in bubble_states_test.dart (spec M3-11, R8).
 
-  testWidgets('a reply shows the quoted sender and text, and "Media" for '
-      'quoted media without text', (tester) async {
+  testWidgets('a reply shows the quoted sender and text, and the kind\'s '
+      'name for quoted media without text (spec M3-11, R4)', (tester) async {
     await tester.pumpWidget(
       _host(
         Column(
@@ -273,7 +237,7 @@ void main() {
     );
     expect(find.text('Sam'), findsOneWidget);
     expect(find.text('Coming?'), findsOneWidget);
-    expect(find.text('Media'), findsOneWidget);
+    expect(find.text('Photo'), findsOneWidget);
   });
 
   testWidgets('a received message shows its sender only when asked, as in '

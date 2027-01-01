@@ -165,12 +165,6 @@ abstract final class SwitchloftBubbleColors {
     Brightness.light => sendersLight,
     Brightness.dark => sendersDark,
   };
-
-  /// A link in a bubble, for [brightness]: the P0-10 spike's colors.
-  static Color link(Brightness brightness) => switch (brightness) {
-    Brightness.light => const Color(0xFF027EB5),
-    Brightness.dark => const Color(0xFF53BDEB),
-  };
 }
 
 /// Switchloft's colors, one instance per theme: [light] and [dark].
