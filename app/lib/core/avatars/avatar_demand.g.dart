@@ -8,27 +8,17 @@ part of 'avatar_demand.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// Which avatars the lists show now, and the one caller of
-/// `CoreApi.ensureAvatars` (spec M3-17, R2; spec M3-22, D7). Each call of
-/// it replaces the one before, so each list says what it shows here, and
-/// this sends the union of every list's: the inbox's first, each chat
-/// once, whenever one of them changes.
+/// The app's [AvatarDemand], on the core it talks to.
 
-@ProviderFor(AvatarDemand)
+@ProviderFor(avatarDemand)
 final avatarDemandProvider = AvatarDemandProvider._();
 
-/// Which avatars the lists show now, and the one caller of
-/// `CoreApi.ensureAvatars` (spec M3-17, R2; spec M3-22, D7). Each call of
-/// it replaces the one before, so each list says what it shows here, and
-/// this sends the union of every list's: the inbox's first, each chat
-/// once, whenever one of them changes.
+/// The app's [AvatarDemand], on the core it talks to.
+
 final class AvatarDemandProvider
-    extends $NotifierProvider<AvatarDemand, Map<AvatarSource, List<ChatRef>>> {
-  /// Which avatars the lists show now, and the one caller of
-  /// `CoreApi.ensureAvatars` (spec M3-17, R2; spec M3-22, D7). Each call of
-  /// it replaces the one before, so each list says what it shows here, and
-  /// this sends the union of every list's: the inbox's first, each chat
-  /// once, whenever one of them changes.
+    extends $FunctionalProvider<AvatarDemand, AvatarDemand, AvatarDemand>
+    with $Provider<AvatarDemand> {
+  /// The app's [AvatarDemand], on the core it talks to.
   AvatarDemandProvider._()
     : super(
         from: null,
@@ -45,50 +35,21 @@ final class AvatarDemandProvider
 
   @$internal
   @override
-  AvatarDemand create() => AvatarDemand();
+  $ProviderElement<AvatarDemand> $createElement($ProviderPointer pointer) =>
+      $ProviderElement(pointer);
+
+  @override
+  AvatarDemand create(Ref ref) {
+    return avatarDemand(ref);
+  }
 
   /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(Map<AvatarSource, List<ChatRef>> value) {
+  Override overrideWithValue(AvatarDemand value) {
     return $ProviderOverride(
       origin: this,
-      providerOverride: $SyncValueProvider<Map<AvatarSource, List<ChatRef>>>(
-        value,
-      ),
+      providerOverride: $SyncValueProvider<AvatarDemand>(value),
     );
   }
 }
 
-String _$avatarDemandHash() => r'57cc1d888190ebe0a13ef56ed1b2b57d6c5f2045';
-
-/// Which avatars the lists show now, and the one caller of
-/// `CoreApi.ensureAvatars` (spec M3-17, R2; spec M3-22, D7). Each call of
-/// it replaces the one before, so each list says what it shows here, and
-/// this sends the union of every list's: the inbox's first, each chat
-/// once, whenever one of them changes.
-
-abstract class _$AvatarDemand
-    extends $Notifier<Map<AvatarSource, List<ChatRef>>> {
-  Map<AvatarSource, List<ChatRef>> build();
-  @$mustCallSuper
-  @override
-  WhenComplete runBuild() {
-    final ref =
-        this.ref
-            as $Ref<
-              Map<AvatarSource, List<ChatRef>>,
-              Map<AvatarSource, List<ChatRef>>
-            >;
-    final element =
-        ref.element
-            as $ClassProviderElement<
-              AnyNotifier<
-                Map<AvatarSource, List<ChatRef>>,
-                Map<AvatarSource, List<ChatRef>>
-              >,
-              Map<AvatarSource, List<ChatRef>>,
-              Object?,
-              Object?
-            >;
-    return element.handleCreate(ref, build);
-  }
-}
+String _$avatarDemandHash() => r'5a931740d0c690b4d2730013c51a8d21e447a06a';

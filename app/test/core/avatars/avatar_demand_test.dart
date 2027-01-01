@@ -18,7 +18,7 @@ void main() {
       overrides: [coreApiProvider.overrideWithValue(core)],
     );
     addTearDown(container.dispose);
-    final demand = container.read(avatarDemandProvider.notifier);
+    final demand = container.read(avatarDemandProvider);
     final [a, b, c, d] = [
       for (final id in ['1@c.us', '2@c.us', '3@lid', '4@c.us']) _chat(id),
     ];

@@ -36,7 +36,7 @@ class _ChatListState extends ConsumerState<ChatList> {
   /// Asks for the avatars of the rows that show, with those of the other
   /// lists (spec M3-22, D7): read here, as `ref` can't be used in
   /// [dispose].
-  late final AvatarDemand _avatars = ref.read(avatarDemandProvider.notifier);
+  late final AvatarDemand _avatars = ref.read(avatarDemandProvider);
 
   @override
   void initState() {

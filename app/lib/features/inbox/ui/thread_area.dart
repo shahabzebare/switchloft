@@ -13,8 +13,9 @@ import '../state/inbox_controller.dart';
 
 /// The thread area of the Inbox screen (spec M3-09, R1): the open chat's
 /// header (its name, the jump to a date and the details toggle) over its
-/// thread (spec M3-10), or, with no chat open, the wordmark, the tagline
-/// and the empty state.
+/// thread (spec M3-10), and, under the thread of a group the account left,
+/// that it is no longer a member (spec M3-22, R8); or, with no chat open,
+/// the wordmark, the tagline and the empty state.
 class ThreadArea extends ConsumerWidget {
   /// The area. [onToggleDrawer] opens or closes the details drawer, which is
   /// [drawerOpen] now.
@@ -86,7 +87,48 @@ class ThreadArea extends ConsumerWidget {
               group: row?.kind == ChatKindDto.group,
             ),
           ),
+          // Where the composer will be (spec M3-22, R8).
+          if (row?.leftGroup ?? false) const _LeftGroup(),
         ],
+      ),
+    );
+  }
+}
+
+/// Under the thread of a group the account left (spec M3-22, R8).
+class _LeftGroup extends StatelessWidget {
+  const _LeftGroup();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Container(
+      key: const ValueKey('left-group-banner'),
+      padding: const EdgeInsetsDirectional.symmetric(
+        horizontal: 16,
+        vertical: 12,
+      ),
+      decoration: BoxDecoration(
+        color: colors.surface2,
+        border: Border(top: BorderSide(color: colors.line)),
+      ),
+      child: Semantics(
+        liveRegion: true,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.info_outline, size: 18, color: colors.ink2),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                context.l10n.groupNoLongerMember,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: colors.ink2),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

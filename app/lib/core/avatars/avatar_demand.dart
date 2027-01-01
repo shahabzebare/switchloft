@@ -22,19 +22,23 @@ enum AvatarSource {
 /// it replaces the one before, so each list says what it shows here, and
 /// this sends the union of every list's: the inbox's first, each chat
 /// once, whenever one of them changes.
-@Riverpod(keepAlive: true)
-class AvatarDemand extends _$AvatarDemand {
-  @override
-  Map<AvatarSource, List<ChatRef>> build() => const {};
+///
+/// It is no provider state that widgets watch: a list tells it what it
+/// shows also as it is disposed, when no provider may change.
+class AvatarDemand {
+  /// The demand on [core].
+  AvatarDemand(this._core);
+
+  final CoreApi _core;
+  final Map<AvatarSource, List<ChatRef>> _shown = {};
 
   /// [source] shows [chats] now: none when it closes.
   void show(AvatarSource source, List<ChatRef> chats) {
-    state = {...state, source: List.unmodifiable(chats)};
-    final union = {for (final source in AvatarSource.values) ...?state[source]}
+    _shown[source] = List.unmodifiable(chats);
+    final union = {for (final source in AvatarSource.values) ...?_shown[source]}
         .toList();
     unawaited(
-      ref
-          .read(coreApiProvider)
+      _core
           .ensureAvatars(union)
           .catchError(
             // Its type only: the text could say anything. The next stop asks
@@ -46,3 +50,7 @@ class AvatarDemand extends _$AvatarDemand {
     );
   }
 }
+
+/// The app's [AvatarDemand], on the core it talks to.
+@Riverpod(keepAlive: true)
+AvatarDemand avatarDemand(Ref ref) => AvatarDemand(ref.watch(coreApiProvider));
