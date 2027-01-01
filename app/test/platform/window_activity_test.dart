@@ -67,6 +67,20 @@ void main() {
     expect(core.windowFocus, [true, false, true]);
   });
 
+  test('the app knows whether the window has the focus: it has until told '
+      'otherwise, as the core assumes (spec M3-18)', () {
+    final activity = WindowActivity(FakeCoreApi());
+    final heard = <bool>[];
+    activity.focused.addListener(() => heard.add(activity.focused.value));
+    expect(activity.focused.value, isTrue);
+    activity
+      ..focusChanged(false)
+      ..focusChanged(false)
+      ..focusChanged(true);
+    expect(heard, [false, true]);
+    expect(activity.focused.value, isTrue);
+  });
+
   test('input goes to the core at most once every 5 s', () async {
     final core = FakeCoreApi();
     final clock = _Clock();

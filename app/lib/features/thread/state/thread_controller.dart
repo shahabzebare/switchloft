@@ -95,6 +95,7 @@ final class ThreadState {
     this.liveVersion = 0,
     this.highlighted,
     this.newCount = 0,
+    this.incoming = 0,
   });
 
   /// The loaded messages.
@@ -146,6 +147,11 @@ final class ThreadState {
   /// How many new messages came while the user read older ones (R6).
   final int newCount;
 
+  /// How many new messages from the other side came since the thread
+  /// opened: it only goes up. The app marks the chat read as it does (spec
+  /// M3-18, R3).
+  final int incoming;
+
   /// The first page as an [AsyncValue]: loading, its error, or done.
   AsyncValue<void> get status => error != null
       ? AsyncError<void>(error!, StackTrace.empty)
@@ -175,6 +181,7 @@ final class ThreadState {
     int? highlighted,
     bool setHighlighted = false,
     int? newCount,
+    int? incoming,
   }) => ThreadState(
     window: window,
     layout: layout ?? this.layout,
@@ -191,6 +198,7 @@ final class ThreadState {
     liveVersion: liveVersion ?? this.liveVersion,
     highlighted: setHighlighted ? highlighted : this.highlighted,
     newCount: newCount ?? this.newCount,
+    incoming: incoming ?? this.incoming,
   );
 }
 
@@ -426,7 +434,11 @@ class ThreadController extends _$ThreadController {
       if (fresh.isEmpty) {
         _changed();
       } else {
-        _arrived(fresh.length, appended: true);
+        _arrived(
+          fresh.length,
+          appended: true,
+          incoming: fresh.where((m) => !m.fromMe).length,
+        );
       }
       _rereadTouched(page.items, since);
       _trim(keep: ThreadEnd.newest);
@@ -799,19 +811,25 @@ class ThreadController extends _$ThreadController {
     final remembered = _newestKnown;
     final live = <MessageDto>[];
     var fresh = 0;
+    var incoming = 0;
     var inserted = false;
     for (final row in rows) {
       if (_window.contains(row.pk)) continue;
       final isNew = remembered == null || _isAfter(row, remembered);
+      var counts = false;
       if (_window.reachedNewest &&
           (newest == null || _isAfter(row, _key(newest)))) {
         live.add(row);
-        if (isNew) fresh++;
+        counts = isNew;
       } else if (_window.insertWithin(row)) {
         inserted = true;
       } else if (isNew && _countedAhead.add(row.pk)) {
         // Newer ones page in first: it counts now, once.
+        counts = true;
+      }
+      if (counts) {
         fresh++;
+        if (!row.fromMe) incoming++;
       }
     }
     if (live.isNotEmpty) _window.addLive(live);
@@ -819,21 +837,23 @@ class ThreadController extends _$ThreadController {
       if (_window.contains(row.pk)) _remember(row);
     }
     if (live.isNotEmpty || inserted || fresh > 0) {
-      _arrived(fresh, appended: live.isNotEmpty);
+      _arrived(fresh, appended: live.isNotEmpty, incoming: incoming);
     } else if (updated) {
       state = state.copyWith(revision: state.revision + 1);
     }
     _trim();
   }
 
-  /// [count] new messages came; [appended] when some went at the bottom.
-  void _arrived(int count, {required bool appended}) {
+  /// [count] new messages came, [incoming] of them from the other side;
+  /// [appended] when some went at the bottom.
+  void _arrived(int count, {required bool appended, int incoming = 0}) {
     final counted = !_atBottom || !_window.reachedNewest;
     state = state.copyWith(
       layout: _window.layout,
       revision: state.revision + 1,
       liveVersion: appended ? state.liveVersion + 1 : null,
       newCount: counted ? state.newCount + count : null,
+      incoming: state.incoming + incoming,
     );
   }
 
