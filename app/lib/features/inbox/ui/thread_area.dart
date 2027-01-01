@@ -7,6 +7,7 @@ import '../../../core/theme/theme.dart';
 import '../../../core/widgets/empty_state.dart';
 import '../../../spikes/spike_flags.dart';
 import '../../../spikes/spikes_page.dart';
+import '../../thread/ui/in_chat_search.dart';
 import '../../thread/ui/jump_to_date.dart';
 import '../../thread/ui/thread_view.dart';
 import '../state/inbox_controller.dart';
@@ -64,6 +65,7 @@ class ThreadArea extends ConsumerWidget {
                         ?.copyWith(color: colors.ink),
                   ),
                 ),
+                InChatSearchButton(chat: open),
                 JumpToDate(chat: open),
                 IconButton(
                   key: const ValueKey('details-toggle'),
@@ -79,11 +81,14 @@ class ThreadArea extends ConsumerWidget {
             ),
           ),
           Expanded(
-            child: ThreadView(
-              // Not the chat row's key: a new thread for each chat.
-              key: ValueKey<(String, ChatRef)>(('thread', open)),
+            child: InChatSearchScope(
               chat: open,
-              group: row?.kind == ChatKindDto.group,
+              child: ThreadView(
+                // Not the chat row's key: a new thread for each chat.
+                key: ValueKey<(String, ChatRef)>(('thread', open)),
+                chat: open,
+                group: row?.kind == ChatKindDto.group,
+              ),
             ),
           ),
         ],

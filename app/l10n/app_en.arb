@@ -569,5 +569,137 @@
         "example": "1.2"
       }
     }
+  },
+  "searchFieldHint": "Search messages",
+  "@searchFieldHint": {
+    "description": "Placeholder of the search field at the top of the chat list, and of the search panel's field: search the messages stored on this computer (spec M3-21)."
+  },
+  "searchOpen": "Search messages",
+  "@searchOpen": {
+    "description": "Screen reader label and tooltip of the search field at the top of the chat list, which opens the search panel."
+  },
+  "searchClose": "Close search",
+  "@searchClose": {
+    "description": "Tooltip of the button that closes the search panel and shows the chat list again."
+  },
+  "searchClear": "Clear",
+  "@searchClear": {
+    "description": "Tooltip of the button in a search field that empties it."
+  },
+  "searchLocalOnly": "Only messages stored on this computer are searched.",
+  "@searchLocalOnly": {
+    "description": "Line in the search panel: the server can't search, so the app searches only the messages it has stored."
+  },
+  "searchFiltersLabel": "Search filters",
+  "@searchFiltersLabel": {
+    "description": "Screen reader label of the search panel's filters (sessions, sender, dates)."
+  },
+  "searchSenderHint": "From",
+  "@searchSenderHint": {
+    "description": "Placeholder of the search panel's sender filter: only messages from a person whose name or number starts with what is typed."
+  },
+  "searchAnyDate": "Any date",
+  "@searchAnyDate": {
+    "description": "Label of the search panel's date filter while no dates are chosen. Choosing it opens a calendar to pick a range of days."
+  },
+  "searchDateRange": "{from} – {to}",
+  "@searchDateRange": {
+    "description": "Label of the search panel's date filter with a range of days chosen: from and to are dates, formatted for the language.",
+    "placeholders": {
+      "from": {
+        "type": "String",
+        "example": "Dec 1, 2026"
+      },
+      "to": {
+        "type": "String",
+        "example": "Dec 25, 2026"
+      }
+    }
+  },
+  "searchClearDates": "Any date",
+  "@searchClearDates": {
+    "description": "Tooltip of the button that removes the search panel's date filter."
+  },
+  "searchPrompt": "Type to search your messages",
+  "@searchPrompt": {
+    "description": "Shown in the search panel before anything is typed."
+  },
+  "searchNoResults": "No messages found",
+  "@searchNoResults": {
+    "description": "Shown in the search panel when nothing matches the search."
+  },
+  "searchFailed": "Couldn't search the messages.",
+  "@searchFailed": {
+    "description": "Shown in the search panel when the search failed in the app's database."
+  },
+  "searchRetry": "Try again",
+  "@searchRetry": {
+    "description": "Button under searchFailed: search again."
+  },
+  "searchResultsLabel": "Search results",
+  "@searchResultsLabel": {
+    "description": "Screen reader label of the list of search results."
+  },
+  "searchHitLabel": "{sender}, {time}: {text}",
+  "@searchHitLabel": {
+    "description": "Screen reader label of one search result: who sent the message, when, and the part of its text that matched.",
+    "placeholders": {
+      "sender": {
+        "type": "String",
+        "example": "Layla"
+      },
+      "time": {
+        "type": "String",
+        "example": "Yesterday"
+      },
+      "text": {
+        "type": "String",
+        "example": "see you at the café"
+      }
+    }
+  },
+  "inChatSearchOpen": "Search in this chat",
+  "@inChatSearchOpen": {
+    "description": "Tooltip of the search button in the thread's header, and placeholder of the search bar over the thread (spec M3-21, R6)."
+  },
+  "inChatSearchCounter": "{current} of {total}",
+  "@inChatSearchCounter": {
+    "description": "The in-chat search bar's counter: which match shows, and how many there are. total can be a number with a plus, such as 1,000+.",
+    "placeholders": {
+      "current": {
+        "type": "String",
+        "example": "2"
+      },
+      "total": {
+        "type": "String",
+        "example": "15"
+      }
+    }
+  },
+  "inChatSearchMany": "{count}+",
+  "@inChatSearchMany": {
+    "description": "The in-chat search bar's count when there are at least as many matches as it counts: count is 1,000, formatted for the language. It means that many or more.",
+    "placeholders": {
+      "count": {
+        "type": "String",
+        "example": "1,000"
+      }
+    }
+  },
+  "inChatSearchNoResults": "No results",
+  "@inChatSearchNoResults": {
+    "description": "The in-chat search bar's counter when nothing in the chat matches."
+  },
+  "inChatSearchNext": "Next match (older)",
+  "@inChatSearchNext": {
+    "description": "Tooltip of the in-chat search bar's button that shows the next match, which is older. Enter does the same."
+  },
+  "inChatSearchPrevious": "Previous match (newer)",
+  "@inChatSearchPrevious": {
+    "description": "Tooltip of the in-chat search bar's button that shows the previous match, which is newer. Shift+Enter does the same."
+  },
+  "inChatSearchClose": "Close search",
+  "@inChatSearchClose": {
+    "description": "Tooltip of the button that closes the in-chat search bar. Escape does the same."
   }
 }

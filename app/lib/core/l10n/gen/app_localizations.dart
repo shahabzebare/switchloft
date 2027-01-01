@@ -757,6 +757,144 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{size} GB'**
   String byteSizeGigabytes(String size);
+
+  /// Placeholder of the search field at the top of the chat list, and of the search panel's field: search the messages stored on this computer (spec M3-21).
+  ///
+  /// In en, this message translates to:
+  /// **'Search messages'**
+  String get searchFieldHint;
+
+  /// Screen reader label and tooltip of the search field at the top of the chat list, which opens the search panel.
+  ///
+  /// In en, this message translates to:
+  /// **'Search messages'**
+  String get searchOpen;
+
+  /// Tooltip of the button that closes the search panel and shows the chat list again.
+  ///
+  /// In en, this message translates to:
+  /// **'Close search'**
+  String get searchClose;
+
+  /// Tooltip of the button in a search field that empties it.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get searchClear;
+
+  /// Line in the search panel: the server can't search, so the app searches only the messages it has stored.
+  ///
+  /// In en, this message translates to:
+  /// **'Only messages stored on this computer are searched.'**
+  String get searchLocalOnly;
+
+  /// Screen reader label of the search panel's filters (sessions, sender, dates).
+  ///
+  /// In en, this message translates to:
+  /// **'Search filters'**
+  String get searchFiltersLabel;
+
+  /// Placeholder of the search panel's sender filter: only messages from a person whose name or number starts with what is typed.
+  ///
+  /// In en, this message translates to:
+  /// **'From'**
+  String get searchSenderHint;
+
+  /// Label of the search panel's date filter while no dates are chosen. Choosing it opens a calendar to pick a range of days.
+  ///
+  /// In en, this message translates to:
+  /// **'Any date'**
+  String get searchAnyDate;
+
+  /// Label of the search panel's date filter with a range of days chosen: from and to are dates, formatted for the language.
+  ///
+  /// In en, this message translates to:
+  /// **'{from} – {to}'**
+  String searchDateRange(String from, String to);
+
+  /// Tooltip of the button that removes the search panel's date filter.
+  ///
+  /// In en, this message translates to:
+  /// **'Any date'**
+  String get searchClearDates;
+
+  /// Shown in the search panel before anything is typed.
+  ///
+  /// In en, this message translates to:
+  /// **'Type to search your messages'**
+  String get searchPrompt;
+
+  /// Shown in the search panel when nothing matches the search.
+  ///
+  /// In en, this message translates to:
+  /// **'No messages found'**
+  String get searchNoResults;
+
+  /// Shown in the search panel when the search failed in the app's database.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t search the messages.'**
+  String get searchFailed;
+
+  /// Button under searchFailed: search again.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get searchRetry;
+
+  /// Screen reader label of the list of search results.
+  ///
+  /// In en, this message translates to:
+  /// **'Search results'**
+  String get searchResultsLabel;
+
+  /// Screen reader label of one search result: who sent the message, when, and the part of its text that matched.
+  ///
+  /// In en, this message translates to:
+  /// **'{sender}, {time}: {text}'**
+  String searchHitLabel(String sender, String time, String text);
+
+  /// Tooltip of the search button in the thread's header, and placeholder of the search bar over the thread (spec M3-21, R6).
+  ///
+  /// In en, this message translates to:
+  /// **'Search in this chat'**
+  String get inChatSearchOpen;
+
+  /// The in-chat search bar's counter: which match shows, and how many there are. total can be a number with a plus, such as 1,000+.
+  ///
+  /// In en, this message translates to:
+  /// **'{current} of {total}'**
+  String inChatSearchCounter(String current, String total);
+
+  /// The in-chat search bar's count when there are at least as many matches as it counts: count is 1,000, formatted for the language. It means that many or more.
+  ///
+  /// In en, this message translates to:
+  /// **'{count}+'**
+  String inChatSearchMany(String count);
+
+  /// The in-chat search bar's counter when nothing in the chat matches.
+  ///
+  /// In en, this message translates to:
+  /// **'No results'**
+  String get inChatSearchNoResults;
+
+  /// Tooltip of the in-chat search bar's button that shows the next match, which is older. Enter does the same.
+  ///
+  /// In en, this message translates to:
+  /// **'Next match (older)'**
+  String get inChatSearchNext;
+
+  /// Tooltip of the in-chat search bar's button that shows the previous match, which is newer. Shift+Enter does the same.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous match (newer)'**
+  String get inChatSearchPrevious;
+
+  /// Tooltip of the button that closes the in-chat search bar. Escape does the same.
+  ///
+  /// In en, this message translates to:
+  /// **'Close search'**
+  String get inChatSearchClose;
 }
 
 class _AppLocalizationsDelegate

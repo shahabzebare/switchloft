@@ -420,4 +420,82 @@ class AppLocalizationsEn extends AppLocalizations {
   String byteSizeGigabytes(String size) {
     return '$size GB';
   }
+
+  @override
+  String get searchFieldHint => 'Search messages';
+
+  @override
+  String get searchOpen => 'Search messages';
+
+  @override
+  String get searchClose => 'Close search';
+
+  @override
+  String get searchClear => 'Clear';
+
+  @override
+  String get searchLocalOnly =>
+      'Only messages stored on this computer are searched.';
+
+  @override
+  String get searchFiltersLabel => 'Search filters';
+
+  @override
+  String get searchSenderHint => 'From';
+
+  @override
+  String get searchAnyDate => 'Any date';
+
+  @override
+  String searchDateRange(String from, String to) {
+    return '$from – $to';
+  }
+
+  @override
+  String get searchClearDates => 'Any date';
+
+  @override
+  String get searchPrompt => 'Type to search your messages';
+
+  @override
+  String get searchNoResults => 'No messages found';
+
+  @override
+  String get searchFailed => 'Couldn\'t search the messages.';
+
+  @override
+  String get searchRetry => 'Try again';
+
+  @override
+  String get searchResultsLabel => 'Search results';
+
+  @override
+  String searchHitLabel(String sender, String time, String text) {
+    return '$sender, $time: $text';
+  }
+
+  @override
+  String get inChatSearchOpen => 'Search in this chat';
+
+  @override
+  String inChatSearchCounter(String current, String total) {
+    return '$current of $total';
+  }
+
+  @override
+  String inChatSearchMany(String count) {
+    return '$count+';
+  }
+
+  @override
+  String get inChatSearchNoResults => 'No results';
+
+  @override
+  String get inChatSearchNext => 'Next match (older)';
+
+  @override
+  String get inChatSearchPrevious => 'Previous match (newer)';
+
+  @override
+  String get inChatSearchClose => 'Close search';
 }
