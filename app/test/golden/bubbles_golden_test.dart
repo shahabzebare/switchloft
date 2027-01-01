@@ -15,7 +15,9 @@ import 'golden_harness.dart';
 // The bubble set (spec M3-11, AC3: R4 to R9, and R12's colors): each state
 // of a bubble in {light, dark} × {LTR, RTL}, on the thread's background.
 // Made and compared on Linux only: CI's Linux job compares them, and CI's
-// manual run with update_goldens makes them.
+// manual run with update_goldens makes them. Emoji other than ❤ show as
+// boxes: the test renderer has no color emoji font, which draws them in
+// the app.
 
 const _sara = PersonDto(id: '15550000002@c.us', displayName: 'Sara');
 const _omar = PersonDto(id: '15550000003@c.us', displayName: 'Omar Khalil');
