@@ -19,6 +19,8 @@ class FakeCoreApi implements CoreApi {
     List<ChatRowDto> chats = const [],
     Map<ChatRef, Set<String>> chatLabels = const {},
     Map<ChatRef, List<MessageDto>> history = const {},
+    Map<ChatRef, GroupInfoDto> groups = const {},
+    Map<ChatRef, List<ParticipantDto>> members = const {},
     this.caps = const CapsDto(capabilities: []),
     this.appInfo = const AppInfo(
       appVersion: '0.0.0',
@@ -32,6 +34,10 @@ class FakeCoreApi implements CoreApi {
        chatLabels = {...chatLabels},
        history = {
          for (final MapEntry(:key, :value) in history.entries) key: [...value],
+       },
+       groups = {...groups},
+       members = {
+         for (final MapEntry(:key, :value) in members.entries) key: [...value],
        };
 
   /// What [listServers] returns. The calls that change servers change it.
@@ -60,6 +66,22 @@ class FakeCoreApi implements CoreApi {
   /// older page never comes back empty short of the start. A test changes
   /// it, then pushes the [UiEvent_MessagesChanged] that says so.
   final Map<ChatRef, List<MessageDto>> history;
+
+  /// What [groupInfo] returns for each group; a group without one throws
+  /// `InvalidInput`, as a chat that isn't a group does. A test changes it,
+  /// then pushes the `ChatChanged` of the group.
+  final Map<ChatRef, GroupInfoDto> groups;
+
+  /// Each group's members, in the core's order (admins first, then by
+  /// name): what [groupParticipants] filters and pages as the core does.
+  final Map<ChatRef, List<ParticipantDto>> members;
+
+  /// Every [groupInfo] call, in order.
+  final List<ChatRef> groupInfoCalls = [];
+
+  /// Every [groupParticipants] call, in order.
+  final List<({ChatRef chat, String query, Cursor? cursor, int limit})>
+  groupParticipantsCalls = [];
 
   /// Every [messages] call, in order.
   final List<({ChatRef chat, Cursor? cursor, Direction dir, int limit})>
@@ -545,6 +567,68 @@ class FakeCoreApi implements CoreApi {
   }
 
   @override
+  Future<GroupInfoDto> groupInfo(ChatRef chat) async {
+    _failOnce();
+    groupInfoCalls.add(chat);
+    final info = groups[chat];
+    if (info == null) {
+      throw const BridgeError(
+        code: ErrorCode.invalidInput,
+        message: "this chat isn't a group",
+      );
+    }
+    return info;
+  }
+
+  @override
+  Future<ParticipantPageDto> groupParticipants(
+    ChatRef chat, {
+    required String query,
+    Cursor? cursor,
+    required int limit,
+  }) async {
+    _failOnce();
+    groupParticipantsCalls.add((
+      chat: chat,
+      query: query,
+      cursor: cursor,
+      limit: limit,
+    ));
+    final all = members[chat] ?? const <ParticipantDto>[];
+    final text = query.trim().toLowerCase();
+    final digits = text.replaceAll(RegExp(r'\D'), '');
+    bool matches(ParticipantDto member) {
+      if (text.isEmpty) return true;
+      final named = [
+        member.name,
+        member.pushname,
+      ].whereType<String>().any((name) => name.toLowerCase().contains(text));
+      final numbered =
+          digits.isNotEmpty &&
+          [member.pn, member.id].whereType<String>().any(
+            (id) => id
+                .split('@')
+                .first
+                .replaceAll(RegExp(r'\D'), '')
+                .contains(digits),
+          );
+      return named || numbered;
+    }
+
+    final matching = all.where(matches).toList();
+    final start = cursor == null ? 0 : int.parse(cursor.value.split(':')[1]);
+    final end = (start + limit.clamp(1, 500)).clamp(0, matching.length);
+    return ParticipantPageDto(
+      items: matching.sublist(start.clamp(0, matching.length), end),
+      next: end < matching.length
+          ? Cursor(value: 'p1:$end:${chat.chatId}')
+          : null,
+      total: all.length,
+      totalMatching: matching.length,
+    );
+  }
+
+  @override
   Future<StorageUsageDto> storageUsage() async {
     storageUsageCalls += 1;
     _failOnce();
@@ -647,6 +731,58 @@ ChatRowDto fakeChat({
   archived: archived,
   muted: muted,
   leftGroup: leftGroup,
+);
+
+/// A group's details for a test: [fakeChat]'s group [pk], a member, with
+/// nothing known but what is given.
+GroupInfoDto fakeGroupInfo({
+  required ChatRef chat,
+  String? subject = 'Switchloft Team',
+  String? description,
+  String? invite,
+  bool? membersCanSendMessages,
+  bool? membersCanAddNewMember,
+  bool? newMembersApprovalRequired,
+  int memberCount = 0,
+  bool isMember = true,
+  bool meIsAdmin = false,
+  bool loading = false,
+  GroupUnavailableDto? unavailable,
+}) => GroupInfoDto(
+  chat: chat,
+  subject: subject,
+  description: description,
+  invite: invite,
+  membersCanSendMessages: membersCanSendMessages,
+  membersCanAddNewMember: membersCanAddNewMember,
+  newMembersApprovalRequired: newMembersApprovalRequired,
+  memberCount: memberCount,
+  isMember: isMember,
+  meIsAdmin: meIsAdmin,
+  loading: loading,
+  unavailable: unavailable,
+);
+
+/// A group member for a test: a participant known by [id], with nothing
+/// else known unless given.
+ParticipantDto fakeMember({
+  required String id,
+  String? pn,
+  String? name,
+  String? pushname,
+  GroupRoleDto role = GroupRoleDto.participant,
+  bool isMe = false,
+  ChatRef? directChat,
+  String? avatarPath,
+}) => ParticipantDto(
+  id: id,
+  pn: pn,
+  name: name,
+  pushname: pushname,
+  role: role,
+  isMe: isMe,
+  directChat: directChat,
+  avatarPath: avatarPath,
 );
 
 /// A session for a test: it works, and has nothing unread.

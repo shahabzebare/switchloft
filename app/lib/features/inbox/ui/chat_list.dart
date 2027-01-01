@@ -1,16 +1,14 @@
-import 'dart:async';
-
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/avatars/avatar_demand.dart';
 import '../../../core/bridge/core_api.dart';
 import '../../../core/l10n/l10n.dart';
 import '../../../core/theme/theme.dart';
 import '../../../core/theme/tokens.dart';
 import '../../../core/widgets/visible_rows.dart';
-import '../data/inbox_repository.dart';
 import '../state/inbox_controller.dart';
 import 'chat_row.dart';
 
@@ -35,9 +33,10 @@ class _ChatListState extends ConsumerState<ChatList> {
   final ScrollController _scroll = ScrollController();
   bool _loadScheduled = false;
 
-  /// Asks for the avatars of the rows that show: read here, as `ref` can't
-  /// be used in [dispose].
-  late final InboxRepository _avatars = ref.read(inboxRepositoryProvider);
+  /// Asks for the avatars of the rows that show, with those of the other
+  /// lists (spec M3-22, D7): read here, as `ref` can't be used in
+  /// [dispose].
+  late final AvatarDemand _avatars = ref.read(avatarDemandProvider.notifier);
 
   @override
   void initState() {
@@ -208,19 +207,8 @@ class _ChatListState extends ConsumerState<ChatList> {
   }
 
   /// Tells the core which chats' avatars the list shows now.
-  void _askForAvatars(List<ChatRef> chats) {
-    unawaited(
-      _avatars
-          .ensureAvatars(chats)
-          .catchError(
-            // Its type only: the text could say anything. The next stop asks
-            // again.
-            (Object error) => debugPrint(
-              'Switchloft: avatars were not asked for: ${error.runtimeType}',
-            ),
-          ),
-    );
-  }
+  void _askForAvatars(List<ChatRef> chats) =>
+      _avatars.show(AvatarSource.inbox, chats);
 }
 
 /// Moves the selection by [delta] rows.

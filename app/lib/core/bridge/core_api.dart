@@ -10,6 +10,7 @@ import '../../src/rust/api/avatars.dart' as rust;
 import '../../src/rust/api/caps.dart' as rust;
 import '../../src/rust/api/inbox.dart' as rust;
 import '../../src/rust/api/lifecycle.dart' as rust;
+import '../../src/rust/api/people.dart' as rust;
 import '../../src/rust/api/servers.dart' as rust;
 import '../../src/rust/api/sessions.dart' as rust;
 import '../../src/rust/api/settings.dart' as rust;
@@ -118,6 +119,24 @@ abstract class CoreApi {
   /// `retryAfterSecs` within 10 minutes of the chat's last refresh.
   Future<void> refreshAvatar(ChatRef chat);
 
+  /// [chat]'s group details, at once, as this computer stores them (spec
+  /// M3-22, R2). When they were never fetched, or more than an hour ago,
+  /// the core asks the server in the background; when that ends, the
+  /// group's chat comes as a [UiEvent_ChatChanged]: read them again then.
+  /// Throws `InvalidInput` for a chat that isn't a group.
+  Future<GroupInfoDto> groupInfo(ChatRef chat);
+
+  /// One page of [chat]'s stored members (spec M3-22, R6): those [query]
+  /// matches by name or number, admins first, then by name. The next page
+  /// passes [ParticipantPageDto.next] back as [cursor] with the same query.
+  /// [limit] is 1 to 500.
+  Future<ParticipantPageDto> groupParticipants(
+    ChatRef chat, {
+    required String query,
+    Cursor? cursor,
+    required int limit,
+  });
+
   /// Stores a setting. [valueJson] is JSON text. A lower
   /// `storage.media_cache_max_bytes` evicts down to it before this returns
   /// (spec M3-13, R4).
@@ -217,6 +236,22 @@ class RustCoreApi implements CoreApi {
 
   @override
   Future<void> refreshAvatar(ChatRef chat) => rust.refreshAvatar(chat: chat);
+
+  @override
+  Future<GroupInfoDto> groupInfo(ChatRef chat) => rust.groupInfo(chat: chat);
+
+  @override
+  Future<ParticipantPageDto> groupParticipants(
+    ChatRef chat, {
+    required String query,
+    Cursor? cursor,
+    required int limit,
+  }) => rust.groupParticipants(
+    chat: chat,
+    query: query,
+    cursor: cursor,
+    limit: limit,
+  );
 
   @override
   Future<StorageUsageDto> storageUsage() => rust.storageUsage();
