@@ -373,21 +373,24 @@ impl Shared {
             match self.transport.new_message_id(session).await {
                 Ok(id) => minted = Some(id),
                 // The send goes without an id only when the server has none
-                // (design notes): one without could never go again safely.
+                // (design notes), or refuses the request for this send (a
+                // 4xx, review 6): one without could never go again safely.
                 // Else it waits and asks again, or fails, never POSTed
                 // (review 3, L-7; review 4, L-B).
                 Err(error) => {
                     let failure = match IdAnswer::of(&error) {
-                        IdAnswer::Without => None,
-                        IdAnswer::NotNow => Some(Failure::NotSent),
+                        IdAnswer::NoIds => {
+                            self.learn_no_ids(session, server).await;
+                            return self.send_claimed(session, on, temp, None, waits).await;
+                        }
+                        IdAnswer::Without => {
+                            return self.send_claimed(session, on, temp, None, waits).await;
+                        }
+                        IdAnswer::NotNow => Failure::NotSent,
                         // Counted as a 429 is, at most three retries, but
                         // in its wait (review 5, L-1).
-                        IdAnswer::Trouble => Some(Failure::RateLimited),
-                        IdAnswer::Refused(failure) => Some(failure),
-                    };
-                    let Some(failure) = failure else {
-                        self.learn_no_ids(session, server).await;
-                        return self.send_claimed(session, on, temp, None, waits).await;
+                        IdAnswer::Trouble => Failure::RateLimited,
+                        IdAnswer::Refused(failure) => failure,
                     };
                     return self.id_failed(temp, &error, failure, waits).await;
                 }
@@ -556,14 +559,17 @@ impl Shared {
     /// pre-generated id: in its chat, then in every chat, as WAHA may file it
     /// under the person's other id (review 2, L6). Found, it is `SENT`; not
     /// there (a 404), it goes back in the queue and out again with the same
-    /// id while that is at most its third retry, else it fails (R6). A
-    /// server that can't be asked now, or whose 2xx answer doesn't decode,
-    /// is asked again after a pause, until the doubt's deadline: `waha-api`
-    /// reads an empty body as `null`, so such an answer may be an empty one
-    /// for a message the server doesn't have (review 5, L-2). Without an id,
-    /// on a server that can't look it up (`lookup` is false), or when the
-    /// lookup fails otherwise, it fails: it may have gone out. A 404 from a
-    /// server that can't look it up would send it twice.
+    /// id while that is at most its third retry, else it fails (R6).
+    ///
+    /// A 2xx answer that doesn't decode is unclear: `waha-api` reads an
+    /// empty body as `null`, so it may be an empty one for a message the
+    /// server doesn't have (review 5, L-2). From its chat, every chat is
+    /// asked too (review 6, L-1); a 404 there then says nothing for sure,
+    /// and it is asked again, as when the server can't be asked now: after a
+    /// pause, until the doubt's deadline. Without an id, on a server that
+    /// can't look it up (`lookup` is false), or when the lookup fails
+    /// otherwise, it fails: it may have gone out. A 404 from a server that
+    /// can't look it up would send it twice.
     async fn check(
         &self,
         session: &SessionKey,
@@ -583,7 +589,8 @@ impl Shared {
             return Ok(());
         };
         let mut found = self.transport.message(session, &entry.chat_id, &id).await;
-        if is_not_found(&found) {
+        let unclear = is_undecodable(&found);
+        if unclear || is_not_found(&found) {
             found = self.transport.message_anywhere(session, &id).await;
         }
         match found {
@@ -594,7 +601,7 @@ impl Shared {
                     .await?;
             }
             Err(error) => match (&error, Failure::of(&error)) {
-                (RemoteError::Api(waha_api::ApiError::NotFound { .. }), _) => {
+                (RemoteError::Api(waha_api::ApiError::NotFound { .. }), _) if !unclear => {
                     waits.remove(&temp);
                     self.changes
                         .write(move |conn| not_there(conn, temp))
@@ -602,8 +609,11 @@ impl Shared {
                 }
                 // Asked again after a pause, until the doubt's deadline
                 // (review 3, M-1). A 2xx that doesn't decode may be an empty
-                // answer: never taken as found (review 5, L-2).
-                (
+                // answer: never taken as found (review 5, L-2). After one
+                // from its chat, a 404 elsewhere is unclear too (review 6,
+                // L-1).
+                (RemoteError::Api(waha_api::ApiError::NotFound { .. }), _)
+                | (
                     _,
                     Failure::NotSent
                     | Failure::MaybeSent
@@ -765,6 +775,14 @@ fn is_not_found<T>(found: &Result<T, RemoteError>) -> bool {
     matches!(
         found,
         Err(RemoteError::Api(waha_api::ApiError::NotFound { .. }))
+    )
+}
+
+/// Whether a lookup's 2xx answer didn't decode, as an empty one doesn't.
+fn is_undecodable<T>(found: &Result<T, RemoteError>) -> bool {
+    matches!(
+        found,
+        Err(RemoteError::Api(waha_api::ApiError::Decode { .. }))
     )
 }
 

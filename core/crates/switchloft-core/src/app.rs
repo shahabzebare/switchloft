@@ -765,12 +765,14 @@ impl App {
         self.outbox.retry(temp).await
     }
 
-    /// Drops a send that waits or failed, with its message (spec M4-01, R10).
+    /// Drops a send that waits or failed, with its message (spec M4-01, R10),
+    /// or one the last run left on its way while its session can't send yet
+    /// (review 6, L-2).
     ///
     /// # Errors
     ///
     /// [`OutboxError::UnknownSend`], or [`OutboxError::WrongState`] when it
-    /// is being sent or went out.
+    /// may be on its way now (in doubt) or went out.
     pub async fn cancel_send(&self, temp: TempId) -> Result<(), OutboxError> {
         self.outbox.cancel(temp).await
     }

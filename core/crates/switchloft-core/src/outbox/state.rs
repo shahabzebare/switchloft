@@ -95,21 +95,30 @@ impl Failure {
 }
 
 /// What a failed `new-message-id` means for the send that asked (review 4,
-/// L-B). The send goes without an id only when the server has none: a
-/// send without one could never go again safely. Nothing here counts in the
-/// send's attempts: it was never POSTed (review 5, L-1).
+/// L-B). The send goes without an id only when the server has none, or
+/// refuses the request for good: a send without one could never go again
+/// safely. Nothing here counts in the send's attempts: it was never POSTed
+/// (review 5, L-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IdAnswer {
     /// No answer came (the network, or no connection): the send waits, and
     /// asks again (R5). It doesn't count: a `GET` changes nothing.
     NotNow,
-    /// A server error, 429, or an answer that doesn't decode: the send waits
-    /// and asks again, up to [`MAX_RETRIES`] retries, as after a 429 (R6).
+    /// A server error, 429, an answer that doesn't decode, or a 4xx that
+    /// says "not now": 408, 409, 422 (the session isn't running, or a
+    /// precondition failed: research apps-integrations-releases §8.2) and
+    /// 425. The send waits and asks again, up to [`MAX_RETRIES`] retries, as
+    /// after a 429 (R6; review 6).
     Trouble,
-    /// The server has no pre-generated ids: 404, 501, or another 4xx than
-    /// 401, 403, 429, 463 and 475. No status is documented for an engine
-    /// without them (`NotImplementedByEngineError`, "presumably a 501/4xx";
-    /// spec, open questions; review 5, L-2). The send goes without one.
+    /// 404 (no such route) or 501: the server has no pre-generated ids. The
+    /// registry learns it, as `Caps::learn` allows for these two only, and
+    /// the send goes without one.
+    NoIds,
+    /// Another 4xx than 401, 403, 429, 463, 475 and the "not now" ones: this
+    /// send goes without an id, and nothing is learned (review 6). No status
+    /// is documented for an engine without ids (`NotImplementedByEngineError`,
+    /// "presumably a 501/4xx"; spec, open questions), and a 4xx doesn't say
+    /// that the route is missing: the next send asks again.
     Without,
     /// 401, 403, a restriction, or a request that couldn't be built or
     /// followed: the send fails, never sent.
@@ -128,7 +137,11 @@ impl IdAnswer {
             ApiError::Server { .. } | ApiError::RateLimited { .. } | ApiError::Decode { .. } => {
                 IdAnswer::Trouble
             }
-            ApiError::NotFound { .. } | ApiError::Unsupported { .. } => IdAnswer::Without,
+            ApiError::Rejected {
+                status: 408 | 409 | 422 | 425,
+                ..
+            } => IdAnswer::Trouble,
+            ApiError::NotFound { .. } | ApiError::Unsupported { .. } => IdAnswer::NoIds,
             ApiError::Rejected { status, .. } if (400..500).contains(status) => IdAnswer::Without,
             ApiError::ReachoutTimelock { .. } => {
                 IdAnswer::Refused(Failure::Restricted(Restriction::ReachoutTimelock))
@@ -450,10 +463,10 @@ mod tests {
         assert_eq!(after(Failure::Accepted, 1, 0), (1, Next::Sent));
     }
 
-    /// Review 4, L-B: only a server without ids makes a send go without one;
-    /// trouble is asked again, and a refusal fails the send. Review 5, L-2:
-    /// a 4xx that isn't 401, 403, 429, 463 or 475 says that the server has
-    /// none, as no status is documented for that.
+    /// Review 4, L-B: a send goes without an id only when the server has
+    /// none (404, 501, learned) or for another 4xx (this send only); trouble
+    /// is asked again, and a refusal fails the send. Review 6: 408, 409, 422
+    /// and 425 say "not now", and are asked again.
     #[test]
     fn a_failed_id_request_means_one_thing_for_the_send() {
         let rejected = |status| {
@@ -466,7 +479,10 @@ mod tests {
         let cases = [
             (rejected(400), IdAnswer::Without),
             (rejected(405), IdAnswer::Without),
-            (rejected(422), IdAnswer::Without),
+            (rejected(408), IdAnswer::Trouble),
+            (rejected(409), IdAnswer::Trouble),
+            (rejected(422), IdAnswer::Trouble),
+            (rejected(425), IdAnswer::Trouble),
             (rejected(302), IdAnswer::Refused(Failure::Rejected)),
             (
                 api(ApiError::Unauthorized {
@@ -504,14 +520,14 @@ mod tests {
                     message: None,
                     trace_id: None,
                 }),
-                IdAnswer::Without,
+                IdAnswer::NoIds,
             ),
             (
                 api(ApiError::Unsupported {
                     message: None,
                     trace_id: None,
                 }),
-                IdAnswer::Without,
+                IdAnswer::NoIds,
             ),
             (
                 api(ApiError::Forbidden {

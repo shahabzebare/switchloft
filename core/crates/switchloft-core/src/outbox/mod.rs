@@ -130,7 +130,8 @@ pub enum OutboxError {
     #[error("no such send")]
     UnknownSend,
     /// The send can't do that now: only a failed one can be retried, and
-    /// only a queued or failed one cancelled.
+    /// only a queued or failed one cancelled, or one the last run left on
+    /// its way while it waits for its session to be able to send.
     #[error("the send can't do that now: it is {}", state_name(*.0))]
     WrongState(OutboxState),
     /// A mention is neither `all` nor a user's id.
@@ -319,20 +320,36 @@ impl Outbox {
     }
 
     /// Drops a send that waits or failed (R10), with its message. The UI
-    /// hears [`UiEvent::MessageRemoved`]. The session's worker is woken: it
-    /// ends when that was the last send of a session whose row is gone
-    /// (review 5, L-4).
+    /// hears [`UiEvent::MessageRemoved`]. A send the last run left on its
+    /// way can go too while it waits for its session to be able to send: no
+    /// request of it is in flight, and an echo that comes later is stored
+    /// as an ordinary message (review 6, L-2). The session's worker is
+    /// woken: it ends when that was the last send of a session whose row is
+    /// gone (review 5, L-4).
     ///
     /// # Errors
     ///
     /// [`OutboxError::UnknownSend`], or [`OutboxError::WrongState`] when it
-    /// is being sent or went out. Nothing changed then.
+    /// is in doubt (a try of this run may have gone out) or went out.
+    /// Nothing changed then.
     pub(crate) async fn cancel(&self, temp: TempId) -> Result<(), OutboxError> {
+        let waiting = lock(&self.shared.recovered)
+            .values()
+            .any(|left| left.contains(&temp));
         let session = self
             .shared
             .changes
-            .write(move |conn| cancel(conn, temp))
+            .write(move |conn| cancel(conn, temp, waiting))
             .await??;
+        {
+            let mut recovered = lock(&self.shared.recovered);
+            if let Some(left) = recovered.get_mut(&session) {
+                left.remove(&temp);
+                if left.is_empty() {
+                    recovered.remove(&session);
+                }
+            }
+        }
         Shared::wake_running(&self.shared, &session);
         Ok(())
     }
@@ -815,16 +832,24 @@ fn retry(
     Ok((Ok(entry.session), events))
 }
 
-/// The write of [`Outbox::cancel`]: returns the send's session.
+/// The write of [`Outbox::cancel`]: returns the send's session. `waiting`
+/// says that the send is one the last run left on its way, still waiting
+/// for its session to be able to send.
 fn cancel(
     conn: &WriteConn<'_>,
     temp: TempId,
+    waiting: bool,
 ) -> Result<(Result<SessionKey, OutboxError>, Vec<UiEvent>), StoreError> {
     let Some(stored) = outbox::get(conn, &temp)? else {
         return Ok((Err(OutboxError::UnknownSend), Vec::new()));
     };
     let entry = stored.entry;
-    if !matches!(entry.state, OutboxState::Queued | OutboxState::Failed) {
+    let cancellable = match entry.state {
+        OutboxState::Queued | OutboxState::Failed => true,
+        OutboxState::Sending => waiting,
+        OutboxState::Sent => false,
+    };
+    if !cancellable {
         return Ok((Err(OutboxError::WrongState(entry.state)), Vec::new()));
     }
     outbox::delete(conn, &temp)?;
