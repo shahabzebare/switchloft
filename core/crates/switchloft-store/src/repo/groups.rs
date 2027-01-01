@@ -2,24 +2,29 @@
 //! `group_participants`): what a group's details drawer shows, kept fresh by
 //! a REST refresh and by `group.v2.*` events.
 //!
-//! **Partial writes.** [`upsert_info`] writes only the fields it is given,
-//! so a `group.v2.update`, which carries only what changed (research
-//! contacts gotcha 13), keeps the rest. Its settings are merged key by key
-//! into `settings_json`, under `GroupInfo`'s own names
-//! (`membersCanSendMessages`, `membersCanAddNewMember`,
-//! `newMembersApprovalRequired`): the security-settings endpoints name them
-//! inverted (gotcha 10), so nothing here phrases them. `fetched_at` is set
-//! only by a REST refresh, never by an event.
+//! **Whole or partial writes.** [`upsert_info`] replaces every field with a
+//! whole group (a REST refresh, `group.v2.join`), so what the group no
+//! longer has goes, and writes only the fields it is given for a
+//! `group.v2.update`, which carries only what changed (research contacts
+//! gotcha 13), so the rest stays. The settings are kept in `settings_json`
+//! under `GroupInfo`'s own names (`membersCanSendMessages`,
+//! `membersCanAddNewMember`, `newMembersApprovalRequired`), merged key by
+//! key by an update: the security-settings endpoints name them inverted
+//! (gotcha 10), so nothing here phrases them. `fetched_at` is set only by a
+//! REST refresh, never by an event.
 //!
 //! **Members.** Stored as WAHA sends them: `participant_id` is the member's
 //! id, `@lid` or `@c.us`, not canonical, and `pn` their phone id when known.
 //! A member whose role is `left` isn't stored (R3). An event names a member
-//! by the id or the phone id it has then, so it matches a stored member by
-//! either, or by the id the alias table files either under. Every change here is idempotent: WAHA can repeat a join or a
-//! leave of the account's own id.
+//! by the id or the phone id it has then, so it matches every stored row of
+//! the person by either, or by another id of theirs in the alias table.
+//! Every change here is idempotent: WAHA can repeat a join or a leave of
+//! the account's own id.
 //!
 //! **Privacy:** members' ids are phone numbers, and a group's subject and
 //! description are user content. Never log them at `info` or above.
+
+use std::collections::HashSet;
 
 use rusqlite::OptionalExtension;
 use serde_json::{Map, Value};
@@ -41,6 +46,10 @@ const SET_INFO: &str = "UPDATE groups SET \
 
 const LEFT_AT: &str =
     "SELECT left_at FROM groups WHERE server_id = ?1 AND session = ?2 AND id = ?3";
+
+const REPLACE_INFO: &str = "UPDATE groups SET \
+     subject = ?2, description = ?3, owner = ?4, invite = ?5, \
+     settings_json = ?6, fetched_at = coalesce(?7, fetched_at) WHERE pk = ?1";
 
 const SET_LEFT: &str = "UPDATE groups SET left_at = ?2 WHERE pk = ?1";
 
@@ -151,6 +160,17 @@ pub struct StoredParticipant {
     pub tag: Option<String>,
 }
 
+/// How [`upsert_info`] writes a group's fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InfoWrite {
+    /// What changed (`group.v2.update`): only what is `Some` is written,
+    /// each setting by itself, and the rest stays (gotcha 13).
+    Patch,
+    /// The whole group (a REST refresh, `group.v2.join`): `None` is written
+    /// as not known, so what the group no longer has goes.
+    Replace,
+}
+
 /// What happened to some members (`group.v2.participants`' `type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParticipantChange {
@@ -178,8 +198,10 @@ pub fn get(
     Ok(row(conn, session, id)?.map(|(_, group)| group))
 }
 
-/// Stores what is `Some` in `fields`, and `fetched_at` when it is given (a
-/// REST refresh). Adds the group when it isn't stored.
+/// Stores `fields` as `write` says: only what is `Some` for a
+/// [`InfoWrite::Patch`], everything for a [`InfoWrite::Replace`]. Sets
+/// `fetched_at` only when it is given (a REST refresh). Adds the group when
+/// it isn't stored.
 ///
 /// # Errors
 ///
@@ -190,12 +212,27 @@ pub fn upsert_info(
     session: &SessionKey,
     id: &ChatId,
     fields: &GroupFields,
+    write: InfoWrite,
     fetched_at: Option<i64>,
 ) -> Result<(), StoreError> {
     let (pk, stored) = match row(conn, session, id)? {
         Some(found) => found,
         None => (add(conn, session, id)?, StoredGroup::default()),
     };
+    if write == InfoWrite::Replace {
+        conn.inner
+            .prepare_cached(REPLACE_INFO)?
+            .execute(rusqlite::params![
+                pk,
+                fields.subject,
+                fields.description,
+                fields.owner,
+                fields.invite,
+                settings_json(&fields.settings),
+                fetched_at,
+            ])?;
+        return Ok(());
+    }
     let was = stored.fields.settings;
     let now = fields.settings;
     let settings = GroupSettings {
@@ -238,8 +275,9 @@ pub fn replace_participants(
 ) -> Result<(), StoreError> {
     let pk = group_pk(conn, session, id)?;
     let kept: Vec<&Participant> = members.iter().filter(|member| !has_left(member)).collect();
+    let ids: HashSet<&str> = kept.iter().map(|member| member.id.as_str()).collect();
     for (stored, _) in member_ids(conn, pk)? {
-        if !kept.iter().any(|member| member.id == stored) {
+        if !ids.contains(stored.as_str()) {
             conn.inner
                 .prepare_cached(DROP_MEMBER)?
                 .execute(rusqlite::params![pk, stored])?;
@@ -282,20 +320,25 @@ pub fn apply_participants(
             ParticipantChange::Promote => Some(Some(ROLE_ADMIN)),
             ParticipantChange::Demote => Some(Some(ROLE_PARTICIPANT)),
         };
-        match (role, stored) {
-            // Gone: a leave, or a join that says they left.
-            (None, Some(stored)) => {
-                conn.inner
-                    .prepare_cached(DROP_MEMBER)?
-                    .execute(rusqlite::params![pk, stored])?;
+        match (role, stored.is_empty()) {
+            // Gone: a leave, or a join that says they left. Every row of
+            // the person goes (fix round 2, L5).
+            (None, false) => {
+                for stored in stored {
+                    conn.inner
+                        .prepare_cached(DROP_MEMBER)?
+                        .execute(rusqlite::params![pk, stored])?;
+                }
             }
-            (None, None) => {}
-            (Some(role), Some(stored)) => {
-                conn.inner
-                    .prepare_cached(SET_MEMBER)?
-                    .execute(rusqlite::params![pk, stored, member.pn, role])?;
+            (None, true) => {}
+            (Some(role), false) => {
+                for stored in stored {
+                    conn.inner
+                        .prepare_cached(SET_MEMBER)?
+                        .execute(rusqlite::params![pk, stored, member.pn, role])?;
+                }
             }
-            (Some(role), None) => {
+            (Some(role), true) => {
                 let role = role.unwrap_or(ROLE_PARTICIPANT);
                 conn.inner
                     .prepare_cached(ADD_MEMBER)?
@@ -467,26 +510,24 @@ fn member_ids(conn: &ReadConn<'_>, pk: i64) -> Result<Vec<(String, Option<String
     Ok(ids)
 }
 
-/// The stored id of the member `member` names: by their id or phone id,
+/// The stored ids of the member `member` names: by their id or phone id,
 /// as an event can name them by the other one, or by another id of the same
-/// person in the alias table (review M1). The person's ids are looked up
-/// once, through the table's index by canonical id; the stored members are
-/// only compared with them.
+/// person in the alias table (review M1); every row that is them. The
+/// person's ids are looked up once, through the table's index by canonical
+/// id; the stored members are only compared with them.
 fn matching(
     conn: &ReadConn<'_>,
     session: &SessionKey,
     pk: i64,
     member: &Participant,
-) -> Result<Option<String>, StoreError> {
-    let stored = member_ids(conn, pk)?;
-    if stored.iter().any(|(id, _)| *id == member.id) {
-        return Ok(Some(member.id.clone()));
-    }
-    let names = person_ids(conn, session, member)?;
-    let found = stored
+) -> Result<Vec<String>, StoreError> {
+    let names: HashSet<String> = person_ids(conn, session, member)?.into_iter().collect();
+    let found = member_ids(conn, pk)?
         .into_iter()
-        .find(|(id, pn)| names.contains(id) || pn.as_ref().is_some_and(|pn| names.contains(pn)));
-    Ok(found.map(|(id, _)| id))
+        .filter(|(id, pn)| names.contains(id) || pn.as_ref().is_some_and(|pn| names.contains(pn)))
+        .map(|(id, _)| id)
+        .collect();
+    Ok(found)
 }
 
 /// Every id of the person `member` is: as sent, the id the alias table files
@@ -606,7 +647,15 @@ mod tests {
                 new_members_approval_required: Some(false),
             },
         };
-        upsert_info(&WriteConn::new(&conn), &key, &group(), &fields, Some(100)).expect("writes");
+        upsert_info(
+            &WriteConn::new(&conn),
+            &key,
+            &group(),
+            &fields,
+            InfoWrite::Replace,
+            Some(100),
+        )
+        .expect("writes");
         assert_eq!(
             get(&ReadConn::new(&conn), &key, &group()).expect("reads"),
             Some(StoredGroup {
@@ -643,7 +692,15 @@ mod tests {
                 new_members_approval_required: None,
             },
         };
-        upsert_info(&WriteConn::new(&conn), &key, &group(), &full, Some(100)).expect("writes");
+        upsert_info(
+            &WriteConn::new(&conn),
+            &key,
+            &group(),
+            &full,
+            InfoWrite::Replace,
+            Some(100),
+        )
+        .expect("writes");
         let patch = GroupFields {
             description: Some("New plans".to_owned()),
             settings: GroupSettings {
@@ -652,7 +709,15 @@ mod tests {
             },
             ..GroupFields::default()
         };
-        upsert_info(&WriteConn::new(&conn), &key, &group(), &patch, None).expect("patches");
+        upsert_info(
+            &WriteConn::new(&conn),
+            &key,
+            &group(),
+            &patch,
+            InfoWrite::Patch,
+            None,
+        )
+        .expect("patches");
         let stored = get(&ReadConn::new(&conn), &key, &group())
             .expect("reads")
             .expect("stored");
@@ -684,7 +749,15 @@ mod tests {
             subject: Some("Team".to_owned()),
             ..GroupFields::default()
         };
-        upsert_info(&WriteConn::new(&conn), &key, &group(), &subject, None).expect("writes");
+        upsert_info(
+            &WriteConn::new(&conn),
+            &key,
+            &group(),
+            &subject,
+            InfoWrite::Patch,
+            None,
+        )
+        .expect("writes");
         let stored = get(&ReadConn::new(&conn), &key, &group())
             .expect("reads")
             .expect("stored");
@@ -853,6 +926,128 @@ mod tests {
         assert_eq!(members(&conn, &key), []);
     }
 
+    /// Fix round 2, M2: a whole group replaces what is stored: what it no
+    /// longer has goes, its settings too, and `fetched_at` is kept when it
+    /// isn't given (a join). An update keeps what it doesn't carry.
+    #[test]
+    fn a_whole_group_replaces_and_an_update_patches() {
+        let dir = TempDir::new("groups-replace-info");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let full = GroupFields {
+            subject: Some("Team".to_owned()),
+            description: Some("Plans".to_owned()),
+            owner: Some("1@c.us".to_owned()),
+            invite: Some("https://chat.whatsapp.com/X".to_owned()),
+            settings: GroupSettings {
+                members_can_send_messages: Some(false),
+                members_can_add_new_member: Some(false),
+                new_members_approval_required: Some(true),
+            },
+        };
+        let write = |fields: &GroupFields, how, at| {
+            upsert_info(&WriteConn::new(&conn), &key, &group(), fields, how, at).expect("writes");
+        };
+        let read = || {
+            get(&ReadConn::new(&conn), &key, &group())
+                .expect("reads")
+                .expect("stored")
+        };
+        write(&full, InfoWrite::Replace, Some(100));
+        write(
+            &GroupFields {
+                description: Some("Still plans".to_owned()),
+                ..GroupFields::default()
+            },
+            InfoWrite::Patch,
+            None,
+        );
+        let patched = read();
+        assert_eq!(patched.fields.invite, full.invite, "an update keeps it");
+        assert_eq!(patched.fields.description.as_deref(), Some("Still plans"));
+        assert_eq!(patched.fields.settings, full.settings);
+
+        let smaller = GroupFields {
+            subject: Some("Team".to_owned()),
+            settings: GroupSettings {
+                members_can_send_messages: Some(true),
+                ..GroupSettings::default()
+            },
+            ..GroupFields::default()
+        };
+        write(&smaller, InfoWrite::Replace, Some(200));
+        assert_eq!(read().fields, smaller, "a refresh replaces it all");
+        assert_eq!(read().fetched_at, Some(200));
+        write(&full, InfoWrite::Replace, None);
+        assert_eq!(read().fields, full, "a join replaces it all");
+        assert_eq!(read().fetched_at, Some(200), "and keeps the fetch time");
+    }
+
+    /// Fix round 2, L5: a leave removes every stored row of the person, by
+    /// either id, also when two rows name them.
+    #[test]
+    fn a_leave_removes_every_row_of_the_person() {
+        let dir = TempDir::new("groups-leave-all");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        let (lid, phone) = (
+            support::lid("100000000000044"),
+            support::chat_id("44444444444"),
+        );
+        aliases::upsert(&WriteConn::new(&conn), &key, &lid, &phone).expect("learns the pair");
+        replace_participants(
+            &WriteConn::new(&conn),
+            &key,
+            &group(),
+            &[
+                member(&lid.to_string(), None, Some("participant")),
+                member(&phone.to_string(), None, Some("participant")),
+                member("100000000000055@lid", None, Some("participant")),
+            ],
+        )
+        .expect("writes");
+        apply_participants(
+            &WriteConn::new(&conn),
+            &key,
+            &group(),
+            ParticipantChange::Leave,
+            &[member(&phone.to_string(), None, None)],
+        )
+        .expect("leaves");
+        assert_eq!(
+            members(&conn, &key),
+            [row("100000000000055@lid", None, "participant")]
+        );
+    }
+
+    /// Fix round 2, L10: a join whose member comes as `left` removes them,
+    /// and adds nobody it doesn't know.
+    #[test]
+    fn a_join_as_left_removes_the_member() {
+        let dir = TempDir::new("groups-join-left");
+        let conn = support::migrated_conn(&dir);
+        let key = support::seed_session(&conn);
+        replace_participants(
+            &WriteConn::new(&conn),
+            &key,
+            &group(),
+            &[member("1@lid", None, Some("admin"))],
+        )
+        .expect("writes");
+        apply_participants(
+            &WriteConn::new(&conn),
+            &key,
+            &group(),
+            ParticipantChange::Join,
+            &[
+                member("1@lid", None, Some("left")),
+                member("2@lid", None, Some("left")),
+            ],
+        )
+        .expect("joins");
+        assert_eq!(members(&conn, &key), []);
+    }
+
     /// Review M1, the other way: a member stored by their phone id matches
     /// an event that names them by their `@lid` alone.
     #[test]
@@ -954,6 +1149,7 @@ mod tests {
             &key,
             &group(),
             &GroupFields::default(),
+            InfoWrite::Patch,
             None,
         )
         .expect("writes");

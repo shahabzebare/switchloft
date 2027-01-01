@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use serde_json::{Value, json};
 use switchloft_store::repo::groups::{self as stored, ROLE_SUPERADMIN};
 use switchloft_store::repo::{aliases, sessions as stored_sessions};
 use tokio::sync::{broadcast, mpsc};
@@ -753,6 +754,216 @@ async fn a_member_known_by_lid_alone_has_the_phone_the_store_knows() {
     assert_eq!(page.items[0].pn.as_deref(), Some(MEMBER));
 }
 
+// ---- Fix round 2 -------------------------------------------------------------------
+
+impl Harness {
+    /// The mock's group as it answers `GET /groups/{id}` now, with `change`
+    /// made to its JSON.
+    fn change_group(&self, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+        let mut info = json!({
+            "id": GROUP_CHAT,
+            "subject": "Switchloft Team",
+            "description": "Planning and updates for the team.",
+            "invite": "https://chat.whatsapp.com/MOCKINVITE0001",
+            "membersCanAddNewMember": false,
+            "membersCanSendMessages": true,
+            "newMembersApprovalRequired": false,
+            "participants": [
+                { "id": ME_LID, "pn": ME, "role": "superadmin" },
+                { "id": LID_CHAT, "pn": ENGLISH_CHAT, "role": "admin" },
+                { "id": MEMBER_LID, "pn": MEMBER, "role": "participant" },
+                { "id": UNKNOWN_LID, "role": "participant" },
+            ],
+        });
+        change(info.as_object_mut().expect("an object"));
+        self.mock.set_group(SESSION, info).expect("sets the group");
+    }
+
+    async fn stored_group(&self) -> Option<stored::StoredGroup> {
+        let (session, id) = (self.session.clone(), self.group().chat_id);
+        self.app
+            .store()
+            .read(move |conn| stored::get(conn, &session, &id))
+            .await
+            .expect("reads")
+    }
+}
+
+/// Fix round 2, M1: an answer in a shape the adapter doesn't know (no
+/// `subject` string) is no refresh of the details: nothing of it is
+/// stored, no fetch time, and the drawer says why. The members still come
+/// from `participants/v2`, with their pairs.
+#[tokio::test]
+async fn an_answer_in_a_foreign_shape_is_not_supported() {
+    let mut harness = Harness::start().await;
+    harness.change_group(|info| {
+        for (from, to) in [("subject", "Subject"), ("description", "Desc")] {
+            let value = info.remove(from).expect("a field");
+            info.insert(to.to_owned(), value);
+        }
+    });
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::NotSupported)
+    );
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(view.fields, GroupFields::default());
+    assert_eq!(view.unavailable, Some(GroupsUnavailable::NotSupported));
+    assert!(!view.loading, "it waits");
+    let stored = harness.stored_group().await.expect("the members' row");
+    assert_eq!(stored.fetched_at, None);
+    assert_eq!(view.member_count, 4, "the members came");
+    assert_eq!(harness.canonical(MEMBER_LID).await.to_string(), MEMBER);
+}
+
+/// Fix round 2, M2: a refresh replaces what the group no longer has.
+#[tokio::test]
+async fn a_refresh_clears_what_the_group_no_longer_has() {
+    let mut harness = Harness::start().await;
+    harness.opened().await;
+    harness.change_group(|info| {
+        info.remove("description");
+        info.remove("invite");
+    });
+    harness.clock.move_by(GROUP_TTL);
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(harness.refresh_ended().await, Ok(()));
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(view.fields.subject.as_deref(), Some("Switchloft Team"));
+    assert_eq!(view.fields.description, None);
+    assert_eq!(view.fields.invite, None);
+}
+
+/// Fix round 2, M3: a refresh whose members include the account says it
+/// is a member again, as after being added back while the app was closed.
+#[tokio::test]
+async fn a_refresh_with_the_account_among_the_members_clears_left() {
+    let mut harness = Harness::start().await;
+    harness.opened().await;
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    harness
+        .app
+        .store()
+        .write(move |conn| stored::set_left(conn, &session, &id, Some(1)))
+        .await
+        .expect("leaves");
+    assert!(
+        !harness
+            .app
+            .group_info(harness.group())
+            .await
+            .expect("reads")
+            .is_member
+    );
+    harness.clock.move_by(GROUP_TTL);
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(harness.refresh_ended().await, Ok(()));
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(view.is_member);
+    assert!(view.me_is_admin, "the account is the superadmin");
+}
+
+/// Fix round 2, L2: a refresh that panics ends all the same: it counts as
+/// failed, and the group isn't left loading.
+#[tokio::test]
+async fn a_refresh_that_panics_still_ends() {
+    let mut harness = Harness::start().await;
+    harness.app.groups().panic_next_refresh();
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::Server { status: None })
+    );
+    let view = harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert!(!view.loading);
+    assert_eq!(
+        view.unavailable,
+        Some(GroupsUnavailable::Server { status: None })
+    );
+}
+
+/// Fix round 2, L3: a session deleted while its refresh ran stores
+/// nothing, and the refresh counts as failed.
+#[tokio::test]
+async fn a_refresh_of_a_deleted_session_fails() {
+    let mut harness = Harness::start().await;
+    let key = harness.session.clone();
+    harness
+        .app
+        .store()
+        .write(move |conn| crate::sessions::forget_session(conn, key, 1).map(|_| ()))
+        .await
+        .expect("deletes the session");
+    harness
+        .app
+        .group_info(harness.group())
+        .await
+        .expect("reads");
+    assert_eq!(
+        harness.refresh_ended().await,
+        Err(GroupsUnavailable::NotSupported)
+    );
+    assert_eq!(harness.stored_group().await, None);
+}
+
+/// Fix round 2, L14: a member known by `@lid` with a phone id, whose pair
+/// the alias table doesn't have, opens the chat filed under the phone id.
+#[tokio::test]
+async fn a_member_with_a_phone_id_but_no_pair_opens_the_phone_chat() {
+    let mut harness = Harness::start().await;
+    harness.opened().await;
+    let (session, id) = (harness.session.clone(), harness.group().chat_id);
+    let write = harness.app.store().write(move |conn| {
+        let stranger = stored::Participant {
+            id: "100000000000077@lid".to_owned(),
+            pn: Some(ENGLISH_CHAT.to_owned()),
+            role: None,
+        };
+        stored::replace_participants(conn, &session, &id, &[stranger])
+    });
+    write.await.expect("writes");
+    assert_eq!(
+        harness.canonical("100000000000077@lid").await.to_string(),
+        "100000000000077@lid",
+        "no pair"
+    );
+    let page = harness.members("", None, 50).await;
+    assert_eq!(page.items[0].direct_chat, Some(harness.chat(ENGLISH_CHAT)));
+}
+
 // ---- Pure rules (R6) ---------------------------------------------------------------
 
 fn view(id: &str, name: Option<&str>, pushname: Option<&str>, pn: Option<&str>) -> MemberView {
@@ -784,7 +995,7 @@ fn members_sort_by_the_name_the_drawer_shows() {
             ..view("8@lid", None, None, None)
         },
     ];
-    members.sort_by(compare);
+    members.sort_by_cached_key(sort_key);
     let ids: Vec<_> = members.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(
         ids,

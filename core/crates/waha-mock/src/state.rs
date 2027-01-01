@@ -456,6 +456,20 @@ impl State {
         Ok(())
     }
 
+    /// Puts `info` in place of the session's group of the same `id`, or
+    /// adds it (a test hook).
+    pub(crate) fn set_group(&self, session: &str, info: Value) -> Result<(), MockError> {
+        let mut sessions = self.write_sessions();
+        let found = sessions
+            .iter_mut()
+            .find(|candidate| candidate.name == session)
+            .ok_or_else(|| MockError::UnknownSession(session.to_owned()))?;
+        let id = info.get("id").cloned();
+        found.groups.retain(|group| group.get("id") != id.as_ref());
+        found.groups.push(info);
+        Ok(())
+    }
+
     /// Gives these ids of a session a profile picture (a test hook).
     pub(crate) fn add_pictures(&self, session: &str, ids: &[&str]) -> Result<(), MockError> {
         let mut sessions = self.write_sessions();

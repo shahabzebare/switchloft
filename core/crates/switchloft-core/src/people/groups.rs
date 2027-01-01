@@ -20,11 +20,16 @@
 //! **When it fails** (R9), the cache stays as it was, and the reason is kept
 //! in memory, with when, until a refresh of the group succeeds. The wait
 //! after it keeps a lasting failure from looping: the UI reads again when a
-//! refresh ends. A view without cached
-//! data says why ([`GroupInfoView::unavailable`]). A 501 or a 404, also an
-//! answer that says nothing, as GOWS gives with its group storage off, is
-//! [`GroupsUnavailable::NotSupported`]. No capability covers reading a
-//! group, so none is asked first.
+//! refresh ends. A view without cached data says why
+//! ([`GroupInfoView::unavailable`]). A 501 or a 404, an answer that says
+//! nothing, as GOWS gives with its group storage off, and one in a shape
+//! this build doesn't know are [`GroupsUnavailable::NotSupported`]; the
+//! members of the last still come from `participants/v2`. No capability
+//! covers reading a group, so none is asked first.
+//!
+//! **Whole answers.** A refresh replaces the stored details: what the group
+//! no longer has goes. Its members include the account when it is one
+//! again, which ends a stored leave (R8).
 //!
 //! **Members** (R6) are read whole and sorted, filtered and paged here: a
 //! group has at most about 1,024 of them. The core sends each one's name
@@ -38,17 +43,16 @@ mod adapter;
 #[cfg(test)]
 mod tests;
 
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use switchloft_store::repo::groups::{
-    self as stored, Participant, ROLE_ADMIN, ROLE_LEFT, ROLE_PARTICIPANT, ROLE_SUPERADMIN,
-    StoredParticipant,
+    self as stored, InfoWrite, Participant, ROLE_ADMIN, ROLE_LEFT, ROLE_PARTICIPANT,
+    ROLE_SUPERADMIN, StoredParticipant,
 };
 use switchloft_store::repo::{aliases, chats, contacts, servers, sessions};
-use switchloft_store::{ReadConn, StoreError};
+use switchloft_store::{ReadConn, StoreError, WriteConn};
 use tokio::task::JoinSet;
 use tracing::Instrument;
 use waha_api::ApiError;
@@ -82,6 +86,7 @@ pub const MAX_PARTICIPANTS_PAGE: u32 = 500;
 
 /// Why a group's details couldn't be fetched (R9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GroupsUnavailable {
     /// The server or its engine doesn't have them: a 501 or a 404, or an
     /// answer that says nothing, as GOWS gives with its group storage off.
@@ -130,6 +135,7 @@ pub struct GroupInfoView {
 
 /// A member's role, as the drawer badges it (R6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum MemberRole {
     /// The group's creator.
     SuperAdmin,
@@ -195,6 +201,9 @@ struct Inner {
     /// Each refresh that ended, for the tests.
     #[cfg(test)]
     refreshed: tokio::sync::broadcast::Sender<(ChatRef, Result<(), GroupsUnavailable>)>,
+    /// Makes the next refresh panic, for the tests.
+    #[cfg(test)]
+    panic_next: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -230,6 +239,8 @@ impl Groups {
                 state: Mutex::default(),
                 #[cfg(test)]
                 refreshed: tokio::sync::broadcast::channel(64).0,
+                #[cfg(test)]
+                panic_next: std::sync::atomic::AtomicBool::new(false),
             }),
             tasks: Mutex::default(),
             runtime: tokio::runtime::Handle::current(),
@@ -329,28 +340,36 @@ impl Groups {
             return Err(GroupsError::NotAGroup);
         }
         let media = self.inner.media.clone();
-        let read = self.inner.changes.store.read(move |conn| {
-            let members = stored::participants(conn, &chat.session, &chat.chat_id)?;
-            let me = Me::of(conn, &chat.session)?;
-            let mut views = Vec::with_capacity(members.len());
-            for member in members {
-                views.push(member_view(conn, &media, &chat.session, &me, member)?);
-            }
-            Ok(views)
-        });
-        let mut members = read.await?;
-        let total = u32::try_from(members.len()).unwrap_or(u32::MAX);
-        members.sort_by(compare);
         let filter = Filter::new(&query);
-        members.retain(|member| filter.matches(member));
-        let total_matching = u32::try_from(members.len()).unwrap_or(u32::MAX);
         let start = usize::try_from(cursor.unwrap_or(0)).unwrap_or(usize::MAX);
         let limit = limit.clamp(1, MAX_PARTICIPANTS_PAGE);
-        let items: Vec<_> = members
-            .into_iter()
-            .skip(start)
-            .take(usize::try_from(limit).unwrap_or(usize::MAX))
-            .collect();
+        let take = usize::try_from(limit).unwrap_or(usize::MAX);
+        let read = self.inner.changes.store.read(move |conn| {
+            let members = stored::participants(conn, &chat.session, &chat.chat_id)?;
+            let total = members.len();
+            let me = Me::of(conn, &chat.session)?;
+            let mut rows = Vec::with_capacity(total);
+            for member in members {
+                let row = member_row(conn, &chat.session, &me, member)?;
+                if filter.matches(&row.view) {
+                    rows.push(row);
+                }
+            }
+            // Each member's key once (fix round 2, L7).
+            rows.sort_by_cached_key(|row| sort_key(&row.view));
+            let matching = rows.len();
+            // The files only of the page's members: each takes a look at the
+            // disk.
+            let mut items = Vec::with_capacity(take.min(matching));
+            for MemberRow { mut view, avatar } in rows.into_iter().skip(start).take(take) {
+                view.avatar_path = media.cached_file(conn, avatar.as_deref())?;
+                items.push(view);
+            }
+            Ok((items, total, matching))
+        });
+        let (items, total, matching) = read.await?;
+        let total = u32::try_from(total).unwrap_or(u32::MAX);
+        let total_matching = u32::try_from(matching).unwrap_or(u32::MAX);
         let end = cursor.unwrap_or(0).saturating_add(limit);
         let next = (end < total_matching).then_some(end);
         Ok(MemberPage {
@@ -365,7 +384,12 @@ impl Groups {
     /// it as refreshing.
     fn start_refresh(&self, chat: ChatRef) {
         let mut tasks = lock(&self.tasks);
-        while tasks.try_join_next().is_some() {}
+        while let Some(joined) = tasks.try_join_next() {
+            // Its message could say anything: only that it did.
+            if joined.is_err_and(|error| error.is_panic()) {
+                tracing::warn!("a group's refresh panicked");
+            }
+        }
         let span = tracing::debug_span!(
             "group",
             server = %chat.session.server,
@@ -373,6 +397,14 @@ impl Groups {
         );
         let inner = Arc::clone(&self.inner);
         tasks.spawn_on(inner.refresh(chat).instrument(span), &self.runtime);
+    }
+
+    /// Makes the next refresh panic.
+    #[cfg(test)]
+    pub(crate) fn panic_next_refresh(&self) {
+        self.inner
+            .panic_next
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// How each refresh ends, from now on.
@@ -390,23 +422,20 @@ impl Inner {
         unix_ms(self.clock.now()) / 1000
     }
 
-    /// One refresh (R2, R3): fetches and stores, then marks it done and
-    /// tells the UI, with the reason kept when it failed (R9).
+    /// One refresh (R2, R3): fetches and stores. [`Ending`] then marks it
+    /// done and tells the UI, with the reason kept when it failed (R9):
+    /// also when it panicked or stopped (fix round 2, L2).
     async fn refresh(self: Arc<Self>, chat: ChatRef) {
-        let result = self.fetch_and_store(&chat).await;
-        if let Err(reason) = &result {
-            tracing::debug!(?reason, "a group's details weren't fetched");
-        }
-        {
-            let now = self.now();
-            let mut state = lock(&self.state);
-            state.refreshing.remove(&chat);
-            match result {
-                Ok(()) => state.failed.remove(&chat),
-                Err(reason) => state.failed.insert(chat.clone(), (reason, now)),
-            };
-        }
-        // After the state: a drawer that reads again sees the refresh end.
+        let mut ending = Ending {
+            inner: Arc::clone(&self),
+            chat: chat.clone(),
+            result: Err(GroupsUnavailable::Server { status: None }),
+        };
+        ending.result = self.fetch_and_store(&chat).await;
+    }
+
+    /// Tells the UI of the group's chat, so a drawer reads it again.
+    async fn tell_ended(self: Arc<Self>, chat: ChatRef) {
         let (session, id) = (chat.session.clone(), chat.chat_id.clone());
         let row = self
             .changes
@@ -420,13 +449,21 @@ impl Inner {
             Ok(None) => {}
             Err(error) => tracing::debug!(%error, "a group's chat wasn't read"),
         }
-        #[cfg(test)]
-        let _ = self.refreshed.send((chat, result));
     }
 
     /// Asks the server for the group and its members, and stores both, with
-    /// the pairs of ids the members carry (R3).
+    /// the pairs of ids the members carry (R3). An answer in a shape this
+    /// build doesn't know stores none of its details, and the refresh fails
+    /// as [`GroupsUnavailable::NotSupported`]; its members are still asked
+    /// for and stored (fix round 2, M1).
     async fn fetch_and_store(&self, chat: &ChatRef) -> Result<(), GroupsUnavailable> {
+        #[cfg(test)]
+        if self
+            .panic_next
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            panic!("a test asked this refresh to panic");
+        }
         let server = chat.session.server;
         let client = match self.servers.upgrade() {
             Some(servers) => servers.client(server).await,
@@ -443,33 +480,97 @@ impl Inner {
             .unwrap_or(Engine::Unknown);
         let (name, id) = (&chat.session.name, &chat.chat_id);
         let raw = client.group(name, id).await.map_err(|e| unavailable(&e))?;
-        if adapter::is_empty(&raw) {
-            return Err(GroupsUnavailable::NotSupported);
-        }
-        let fields = adapter::adapt(engine, &raw);
-        let members = client
-            .group_participants(name, id)
-            .await
-            .map_err(|e| unavailable(&e))?;
+        let fields = match adapter::read(engine, &raw) {
+            adapter::Answer::Empty => return Err(GroupsUnavailable::NotSupported),
+            adapter::Answer::Unrecognised(keys) => {
+                tracing::debug!(
+                    ?keys,
+                    "a group's answer is in a shape this build doesn't know"
+                );
+                None
+            }
+            adapter::Answer::Group(fields) => Some(fields),
+        };
+        let members = match client.group_participants(name, id).await {
+            Ok(members) => members,
+            // The details' own failure says more.
+            Err(_) if fields.is_none() => return Err(GroupsUnavailable::NotSupported),
+            Err(error) => return Err(unavailable(&error)),
+        };
         let now = self.now();
         let (session, id) = (chat.session.clone(), chat.chat_id.clone());
+        let known = fields.is_some();
         let write = self.changes.write(move |conn| {
             // A session deleted meanwhile keeps nothing (spec M2-03b).
             if sessions::is_deleted(conn, &session)? {
-                return Ok(((), Vec::new()));
+                return Ok((false, Vec::new()));
             }
-            stored::upsert_info(conn, &session, &id, &fields, Some(now))?;
+            // The whole group: what it no longer has goes (fix round 2, M2).
+            if let Some(fields) = &fields {
+                stored::upsert_info(conn, &session, &id, fields, InfoWrite::Replace, Some(now))?;
+            }
             // An empty list says nothing about the members: GOWS with its
             // group storage off gives one (R9). The stored ones stay.
             if !members.is_empty() {
-                let members: Vec<_> = members.iter().map(participant).collect();
-                stored::replace_participants(conn, &session, &id, &members)?;
+                let stored_members: Vec<_> = members.iter().map(participant).collect();
+                stored::replace_participants(conn, &session, &id, &stored_members)?;
+                // Among them, the account is a member again, as after it
+                // was added back while the app was closed (fix round 2, M3).
+                // Its absence says nothing: the list can be partial.
+                let mut own = false;
+                for member in &members {
+                    own = own || is_own(conn, &session, &member.id, member.pn.as_deref())?;
+                }
+                if own {
+                    stored::set_left(conn, &session, &id, None)?;
+                }
             }
             let pairs = pairs(&members);
             let events = normalize::learn_in(conn, &session, &pairs, AliasSource::Participants)?;
-            Ok(((), events))
+            Ok((true, events))
         });
-        write.await.map_err(|error| stored_failed(&error))
+        let stored = write.await.map_err(|error| stored_failed(&error))?;
+        if stored && known {
+            Ok(())
+        } else {
+            // A deleted session's (fix round 2, L3), or a shape this build
+            // doesn't know.
+            Err(GroupsUnavailable::NotSupported)
+        }
+    }
+}
+
+/// Ends a refresh as it is dropped, however it ended: the group isn't
+/// refreshing any more, the failure is kept, and the UI hears of it (fix
+/// round 2, L2). A refresh that panicked or stopped ends as `result` was
+/// set before it: a failure.
+struct Ending {
+    inner: Arc<Inner>,
+    chat: ChatRef,
+    result: Result<(), GroupsUnavailable>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        if let Err(reason) = &self.result {
+            tracing::debug!(?reason, "a group's details weren't fetched");
+        }
+        let now = self.inner.now();
+        {
+            let mut state = lock(&self.inner.state);
+            state.refreshing.remove(&self.chat);
+            match self.result {
+                Ok(()) => state.failed.remove(&self.chat),
+                Err(reason) => state.failed.insert(self.chat.clone(), (reason, now)),
+            };
+        }
+        // After the state: a drawer that reads again sees the refresh end.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let inner = Arc::clone(&self.inner);
+            runtime.spawn(inner.tell_ended(self.chat.clone()).in_current_span());
+        }
+        #[cfg(test)]
+        let _ = self.inner.refreshed.send((self.chat.clone(), self.result));
     }
 }
 
@@ -532,6 +633,34 @@ pub(crate) fn is_own(
     pn: Option<&str>,
 ) -> Result<bool, StoreError> {
     Me::of(conn, session)?.is(conn, session, id, pn)
+}
+
+/// Drops the session's own account from the group's stored members, every
+/// row of it: after its own leave (fix round 2, L4).
+///
+/// # Errors
+///
+/// Any [`StoreError`].
+pub(crate) fn drop_own_members(
+    conn: &WriteConn<'_>,
+    session: &SessionKey,
+    id: &ChatId,
+) -> Result<(), StoreError> {
+    let me = Me::of(conn, session)?;
+    let mut own = Vec::new();
+    for member in stored::participants(conn, session, id)? {
+        if me.is(conn, session, &member.id, member.pn.as_deref())? {
+            own.push(Participant {
+                id: member.id,
+                pn: member.pn,
+                role: None,
+            });
+        }
+    }
+    if own.is_empty() {
+        return Ok(());
+    }
+    stored::apply_participants(conn, session, id, stored::ParticipantChange::Leave, &own)
 }
 
 /// Why a request for the group failed (R9).
@@ -604,14 +733,22 @@ impl Me {
     }
 }
 
-/// A stored member as the drawer lists them (R6, R7).
-fn member_view(
+/// A member as the drawer lists them, but for their avatar's file, and the
+/// hash of that file.
+struct MemberRow {
+    view: MemberView,
+    avatar: Option<String>,
+}
+
+/// A stored member as the drawer lists them (R6, R7), with the hash of
+/// their avatar, whose file only the page's members look up (fix round 2,
+/// L7). Their direct chat comes with the read their name needs anyway.
+fn member_row(
     conn: &ReadConn<'_>,
-    media: &MediaLookup,
     session: &SessionKey,
     me: &Me,
     member: StoredParticipant,
-) -> Result<MemberView, StoreError> {
+) -> Result<MemberRow, StoreError> {
     let role = role_of(&member);
     let is_me = me.is(conn, session, &member.id, member.pn.as_deref())?;
     let parsed = ChatId::parse(&member.id)
@@ -623,11 +760,18 @@ fn member_view(
             .filter(|id| matches!(id, ChatId::Contact(_)))
             .map(ToString::to_string)
     });
-    // Filed under their phone id when it is known.
-    let filed = match (&parsed, pn.as_deref().and_then(|pn| ChatId::parse(pn).ok())) {
-        (Some(id), _) => Some(aliases::canonical(conn, session, id)?),
-        (None, Some(pn)) => Some(pn),
-        (None, None) => None,
+    // Filed under their phone id when it is known: by the alias table, else
+    // by the `pn` they came with (fix round 2, L14).
+    let phone = pn.as_deref().and_then(|pn| ChatId::parse(pn).ok());
+    let filed = match (&parsed, phone) {
+        (Some(id), phone) => {
+            let canonical = aliases::canonical(conn, session, id)?;
+            match phone {
+                Some(phone) if canonical == *id && matches!(id, ChatId::Lid(_)) => Some(phone),
+                _ => Some(canonical),
+            }
+        }
+        (None, phone) => phone,
     };
     // The phone id the store knows for them, as `ContactAvatars` names them
     // (review M2).
@@ -658,7 +802,7 @@ fn member_view(
         pushname = sessions::get(conn, session)?.and_then(|row| row.me_pushname);
     }
     let blank = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
-    Ok(MemberView {
+    let view = MemberView {
         id: member.id,
         pn,
         name: blank(name),
@@ -666,32 +810,25 @@ fn member_view(
         role,
         is_me,
         direct_chat,
-        avatar_path: media.cached_file(conn, avatar.as_deref())?,
-    })
+        avatar_path: None,
+    };
+    Ok(MemberRow { view, avatar })
 }
 
-/// Where a member sorts within their role (R6): by the name the drawer
-/// shows, a saved name first, then a pushname, then a phone number, then a
-/// LID, each in any case.
-fn sort_key(member: &MemberView) -> (u8, String) {
-    if let Some(name) = &member.name {
-        return (0, name.to_lowercase());
-    }
-    if let Some(pushname) = &member.pushname {
-        return (1, pushname.to_lowercase());
-    }
-    if let Some(pn) = &member.pn {
-        return (2, digits(pn));
-    }
-    (3, digits(&member.id))
-}
-
-/// Admins first, then by name, then by id (R6).
-fn compare(a: &MemberView, b: &MemberView) -> Ordering {
-    a.role
-        .cmp(&b.role)
-        .then_with(|| sort_key(a).cmp(&sort_key(b)))
-        .then_with(|| a.id.cmp(&b.id))
+/// Where a member sorts (R6): by role, the creator first, then admins;
+/// within a role by the name the drawer shows, a saved name first, then a
+/// pushname, then a phone number, then a LID, each in any case; then by id.
+fn sort_key(member: &MemberView) -> (MemberRole, u8, String, String) {
+    let (tier, name) = if let Some(name) = &member.name {
+        (0, name.to_lowercase())
+    } else if let Some(pushname) = &member.pushname {
+        (1, pushname.to_lowercase())
+    } else if let Some(pn) = &member.pn {
+        (2, digits(pn))
+    } else {
+        (3, digits(&member.id))
+    };
+    (member.role, tier, name, member.id.clone())
 }
 
 /// The digits of an id's user part: a phone number, or a LID's number.

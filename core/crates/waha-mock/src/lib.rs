@@ -299,6 +299,18 @@ impl MockHandle {
         self.state.add_contacts(session, contacts)
     }
 
+    /// Answers `GET /api/{session}/groups/{id}` with `info`, as it is, for
+    /// the group its `id` names, and `participants/v2` with its
+    /// `participants`: for tests of answers in other shapes, or that
+    /// changed (spec M3-22). It replaces that group's seeded info.
+    ///
+    /// # Errors
+    ///
+    /// [`MockError::UnknownSession`] if no session has this name.
+    pub fn set_group(&self, session: &str, info: Value) -> Result<(), MockError> {
+        self.state.set_group(session, info)
+    }
+
     /// Gives these ids of a session a profile picture: its picture routes
     /// then answer with a link to one, for tests of people without a chat
     /// (spec M3-22).

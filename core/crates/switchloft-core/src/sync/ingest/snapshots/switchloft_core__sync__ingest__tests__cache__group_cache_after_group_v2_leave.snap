@@ -33,5 +33,4 @@ Some(
         ),
     },
 )
-100000000000001@lid pn=Some("11111111111@c.us") role=Some("superadmin")
 100000000000044@lid pn=Some("44444444444@c.us") role=Some("admin")

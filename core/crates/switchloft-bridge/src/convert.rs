@@ -634,6 +634,9 @@ fn group_unavailable(reason: GroupsUnavailable) -> GroupUnavailableDto {
         GroupsUnavailable::NotSupported => GroupUnavailableDto::NotSupported,
         GroupsUnavailable::Network => GroupUnavailableDto::Network,
         GroupsUnavailable::Server { status } => GroupUnavailableDto::Server { status },
+        // `GroupsUnavailable` can get more cases: a failure, without a
+        // status.
+        _ => GroupUnavailableDto::Server { status: None },
     }
 }
 
@@ -679,6 +682,9 @@ fn participant(member: MemberView) -> ParticipantDto {
             MemberRole::SuperAdmin => GroupRoleDto::SuperAdmin,
             MemberRole::Admin => GroupRoleDto::Admin,
             MemberRole::Participant => GroupRoleDto::Participant,
+            // `MemberRole` can get more cases: no badge, as for a role this
+            // build doesn't know.
+            _ => GroupRoleDto::Participant,
         },
         is_me,
         direct_chat: direct_chat.map(chat_ref_dto),

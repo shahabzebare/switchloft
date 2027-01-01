@@ -1325,15 +1325,13 @@ mod cache {
             Some("55555555555@c.us"),
             Role::Participant,
         );
-        let mut plain = newcomer.clone();
-        plain.role = Role::Participant;
         for (change, at) in [
             (ParticipantsChange::Join, 1_767_225_700),
             (ParticipantsChange::Promote, 1_767_225_800),
             (ParticipantsChange::Demote, 1_767_225_900),
         ] {
             for _ in 0..2 {
-                h.live(members(change, std::slice::from_ref(&plain), at))
+                h.live(members(change, std::slice::from_ref(&newcomer), at))
                     .await;
             }
         }
@@ -1415,6 +1413,34 @@ mod cache {
             Some("Team"),
             "the chat keeps its name"
         );
+    }
+
+    /// Fix round 2, M2: a join is the whole group: what it doesn't carry
+    /// goes.
+    #[tokio::test]
+    async fn a_join_replaces_what_the_group_no_longer_has() {
+        let h = Harness::new().await.with_account().await;
+        h.live(join(1_767_225_650)).await;
+        h.settle().await;
+        let bare = json!({
+            "timestamp": 1_767_225_700,
+            "group": { "id": GROUP, "subject": "Team" },
+            "_data": {},
+        });
+        h.live(group_event(bare, |join: GroupJoin| {
+            Event::GroupJoin(Box::new(join))
+        }))
+        .await;
+        h.settle().await;
+        let (session, id) = (h.session(), chat_id(GROUP));
+        let group = h
+            .read(move |conn| stored::get(conn, &session, &id))
+            .await
+            .expect("stored");
+        assert_eq!(group.fields.subject.as_deref(), Some("Team"));
+        assert_eq!(group.fields.description, None);
+        assert_eq!(group.fields.invite, None);
+        assert_eq!(group.fields.settings, stored::GroupSettings::default());
     }
 
     /// AC2, R8: `group.v2.leave` sets `left_at` to its time and tells the

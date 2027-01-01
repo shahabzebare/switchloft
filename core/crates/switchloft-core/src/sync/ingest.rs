@@ -35,11 +35,12 @@
 //! repeat (WAHA can send one's own join or leave twice) is the same row.
 //! Each also keeps the group's cache for its drawer current (spec M3-22,
 //! R4), idempotently: a join stores the whole `GroupInfo` and its members,
-//! an update only the fields it carries, a member change applies to the
-//! stored members, and `group.v2.leave`, or a `leave` of the account's own
-//! id, says since when the account is no longer a member (R8), which a join
-//! of its own clears. The members' pairs of ids are learned like senders'.
-//! The UI hears the group's chat for each.
+//! replacing what it doesn't carry; an update stores only the fields it
+//! carries; a member change applies to the stored members; and
+//! `group.v2.leave`, or a `leave` of the account's own id, says since when
+//! the account is no longer a member (R8) and drops its own rows from the
+//! members, which a join of its own clears. The members' pairs of ids are
+//! learned like senders'. The UI hears the group's chat for each.
 //!
 //! **Batches.** One task writes everything, in order. It takes what comes in
 //! the [`WINDOW`] after a batch's first item, up to [`MAX_MESSAGES`], and
@@ -97,7 +98,7 @@ use sha2::{Digest, Sha256};
 use switchloft_store::repo::aliases;
 use switchloft_store::repo::chats::{self, Chat, StoredChat};
 use switchloft_store::repo::groups::{
-    self as groups_repo, GroupFields, GroupSettings, ParticipantChange,
+    self as groups_repo, GroupFields, GroupSettings, InfoWrite, ParticipantChange,
 };
 use switchloft_store::repo::messages::{self, Message, MessageCursor, MessagePk, Place};
 use switchloft_store::repo::reactions;
@@ -1602,20 +1603,26 @@ fn store_group_change(
     match change {
         GroupChange::Join { fields, members } => {
             store_group(conn, session, id, fields.subject.clone(), touched)?;
-            groups_repo::upsert_info(conn, session, id, &fields, None)?;
+            // The whole group: what it no longer has goes (fix round 2, M2).
+            groups_repo::upsert_info(conn, session, id, &fields, InfoWrite::Replace, None)?;
             if let Some(members) = members.filter(|members| !members.is_empty()) {
                 let members: Vec<_> = members.iter().map(people::participant).collect();
                 groups_repo::replace_participants(conn, session, id, &members)?;
             }
             groups_repo::set_left(conn, session, id, None)?;
         }
-        GroupChange::Leave { at } => groups_repo::set_left(conn, session, id, Some(at))?,
+        GroupChange::Leave { at } => {
+            groups_repo::set_left(conn, session, id, Some(at))?;
+            // As an own leave in `group.v2.participants` does (fix round 2,
+            // L4).
+            people::drop_own_members(conn, session, id)?;
+        }
         GroupChange::Update { fields } => {
             // Only a new subject changes the chat's name.
             if fields.subject.is_some() {
                 store_group(conn, session, id, fields.subject.clone(), touched)?;
             }
-            groups_repo::upsert_info(conn, session, id, &fields, None)?;
+            groups_repo::upsert_info(conn, session, id, &fields, InfoWrite::Patch, None)?;
         }
         GroupChange::Members {
             change,
