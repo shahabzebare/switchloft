@@ -247,3 +247,26 @@ async fn a_keychain_that_does_not_answer_never_holds_the_report_up() {
     let connected = within("the connect ends", connecting).await;
     connected.expect("joins").expect("connects");
 }
+
+/// Round 5, L-C (R5): a moment's hold of the servers' sockets, as a media
+/// download or a sync step takes to find its client, doesn't hide the
+/// names: the report waits for it, briefly. Here the test holds them when
+/// the report starts, and lets them go once the report waits.
+#[tokio::test]
+async fn a_short_hold_of_the_sockets_does_not_hide_the_names() {
+    let dir = TempDir::new();
+    let (app, _events, _mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |_| {}).await;
+    let patch = ServerPatch::new(Some("Office".to_owned()), None, None);
+    app.servers().update(server, patch).await.expect("renames");
+
+    let held = app.servers().hold_links_now().await;
+    // `join!` polls the report first, so it waits when `held` goes.
+    let report = app.diagnostics_report(facts(), true);
+    let release = async move { drop(held) };
+    let (report, ()) = within("the report", async { tokio::join!(report, release) }).await;
+    let report = report.expect("a report");
+    assert!(
+        report.lines().any(|line| line == "server-1 \"Office\""),
+        "{report}"
+    );
+}

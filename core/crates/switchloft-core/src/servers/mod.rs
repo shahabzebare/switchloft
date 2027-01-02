@@ -38,6 +38,7 @@ mod url;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
 
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions as stored_sessions;
@@ -329,7 +330,24 @@ impl From<ServersError> for UpdateServerError {
     }
 }
 
-/// Masks the servers' API keys in text: see [`Servers::key_masker`].
+/// How long [`Servers::hold_links`] waits for the sockets.
+const LINKS_WAIT: Duration = Duration::from_millis(50);
+
+/// The servers' sockets, held still: nothing adds, changes or removes a
+/// server, or starts its socket, until it is dropped. See
+/// [`Servers::hold_links`].
+pub(crate) struct HeldLinks(tokio::sync::OwnedMutexGuard<Links>);
+
+impl HeldLinks {
+    /// What masks the API key of every server that has a socket, in names
+    /// the user typed, which the diagnostics report may show (spec M5-05,
+    /// R5). The keys themselves never leave their clients.
+    pub(crate) fn key_masker(&self) -> KeyMasker {
+        KeyMasker(self.0.values().map(|link| link.client.clone()).collect())
+    }
+}
+
+/// Masks the servers' API keys in text: see [`HeldLinks::key_masker`].
 pub(crate) struct KeyMasker(Vec<WahaClient>);
 
 impl KeyMasker {
@@ -881,18 +899,26 @@ impl Servers {
         WeakServers(Arc::downgrade(&self.inner))
     }
 
-    /// What masks the API key of every server that has a socket now, in
-    /// names the user typed, which the diagnostics report may show (spec
-    /// M5-05, R5); the keys themselves never leave their clients.
+    /// The servers' sockets held still, for the diagnostics report to read
+    /// the names and take the keys of one moment (spec M5-05, R5).
     ///
-    /// `None` when the sockets are being changed right now: whoever does
-    /// that holds them, maybe across a keychain call that waits for the
-    /// user. It never waits for them; the report hides every name then.
-    pub(crate) fn key_masker(&self) -> Option<KeyMasker> {
-        let links = self.inner.links.try_lock().ok()?;
-        Some(KeyMasker(
-            links.values().map(|link| link.client.clone()).collect(),
-        ))
+    /// It waits at most [`LINKS_WAIT`]: long enough for the moment a media
+    /// download or a sync step holds them to find its client, never as long
+    /// as a keychain call that asks the user, which whoever changes the
+    /// sockets may hold them across. `None` then, and the report hides
+    /// every name. Dropping the future stops the wait.
+    pub(crate) async fn hold_links(&self) -> Option<HeldLinks> {
+        let links = Arc::clone(&self.inner.links);
+        tokio::time::timeout(LINKS_WAIT, links.lock_owned())
+            .await
+            .ok()
+            .map(HeldLinks)
+    }
+
+    /// The servers' sockets held still, however long that takes, for tests.
+    #[cfg(test)]
+    pub(crate) async fn hold_links_now(&self) -> HeldLinks {
+        HeldLinks(Arc::clone(&self.inner.links).lock_owned().await)
     }
 
     /// What its sessions write and tell through.

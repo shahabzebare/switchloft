@@ -415,10 +415,12 @@ impl App {
     /// the recent errors, read now, with `facts` from the bridge and the UI.
     ///
     /// With `include_names`, the names of servers and sessions have lost
-    /// any API key the servers hold (R5). When the keys can't be masked now,
-    /// as while the servers wait for the keychain, they have no names, and
-    /// the report hides them. Without it, no name, and no key, is read: it
-    /// never waits for the keychain.
+    /// any API key the servers hold (R5): the names and the keys are of one
+    /// moment, as the servers' sockets are held still from before the names
+    /// are read until the keys are taken. When they can't be held within a
+    /// moment, as while the servers wait for the keychain, there are no
+    /// names, and the report hides them. Without it, no name, and no key,
+    /// is read, and nothing waits.
     ///
     /// # Errors
     ///
@@ -428,11 +430,18 @@ impl App {
         facts: ReportEnv,
         include_names: bool,
     ) -> Result<ReportInput, StoreError> {
+        // The names and the keys of one moment: no server or key changes
+        // between the reads and the masker. The store reads never take the
+        // servers' sockets, so holding them can't wait on itself.
+        let held = match include_names {
+            true => self.servers.hold_links().await,
+            false => None,
+        };
         let servers = self.servers.list().await?;
         let views = self.sessions(None).await?;
+        let masker = held.map(|held| held.key_masker());
         // A name as the report shows it is normalized first, so no
         // invisible mark can hide a key from the mask.
-        let masker = include_names.then(|| self.servers.key_masker()).flatten();
         let shown = |name: &str| {
             let masker = masker.as_ref()?;
             Some(masker.mask(&normalized_name(name)))
