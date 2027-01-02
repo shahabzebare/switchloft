@@ -413,19 +413,30 @@ impl App {
     /// What the diagnostics report is made of (spec M5-05, R1–R3): every
     /// server with its connection, every session with what it can do, and
     /// the recent errors, read now, with `facts` from the bridge and the UI.
-    /// The names of servers and sessions it may show have lost any API key
-    /// the servers hold (R5).
+    ///
+    /// With `include_names`, the names of servers and sessions have lost
+    /// any API key the servers hold (R5). When the keys can't be masked now,
+    /// as while the servers wait for the keychain, they have no names, and
+    /// the report hides them. Without it, no name, and no key, is read: it
+    /// never waits for the keychain.
     ///
     /// # Errors
     ///
     /// [`StoreError`] when the database can't be read.
-    pub(crate) async fn diagnostics(&self, facts: ReportEnv) -> Result<ReportInput, StoreError> {
+    pub(crate) async fn diagnostics(
+        &self,
+        facts: ReportEnv,
+        include_names: bool,
+    ) -> Result<ReportInput, StoreError> {
         let servers = self.servers.list().await?;
         let views = self.sessions(None).await?;
         // A name as the report shows it is normalized first, so no
         // invisible mark can hide a key from the mask.
-        let masker = self.servers.key_masker().await;
-        let shown = |name: &str| masker.mask(&normalized_name(name));
+        let masker = include_names.then(|| self.servers.key_masker()).flatten();
+        let shown = |name: &str| {
+            let masker = masker.as_ref()?;
+            Some(masker.mask(&normalized_name(name)))
+        };
         let mut sessions = Vec::with_capacity(views.len());
         for view in views {
             // `None` for a session removed in between: it has no answers.
@@ -468,7 +479,9 @@ impl App {
     /// The diagnostics report (spec M5-05, R4): versions, this computer,
     /// every server and session with what it can do, and the recent errors,
     /// with the servers' and sessions' names only when `include_names` is
-    /// set, and never a key, URL, host, id, phone number or message.
+    /// set, and never an API key the app holds, a URL, host, id, phone
+    /// number or message. With names off it reads no name and waits for no
+    /// keychain.
     ///
     /// # Errors
     ///
@@ -478,7 +491,8 @@ impl App {
         facts: ReportEnv,
         include_names: bool,
     ) -> Result<String, StoreError> {
-        Ok(render(&self.diagnostics(facts).await?, include_names))
+        let input = self.diagnostics(facts, include_names).await?;
+        Ok(render(&input, include_names))
     }
 
     /// Starts, stops, restarts, logs out or deletes a session (spec M2-02),

@@ -33,7 +33,7 @@ fn id(n: u64) -> ServerId {
 fn server(n: u64, name: &str) -> ReportServer {
     ReportServer {
         id: id(n),
-        name: name.to_owned(),
+        name: Some(name.to_owned()),
         base_url: format!("https://waha{n}.example.net:3000/api"),
         engine: Engine::Gows,
         version: Some("2026.10.1".parse().expect("a version")),
@@ -49,7 +49,7 @@ fn session(server: u64, name: &str, capabilities: Vec<(Action, Capability)>) -> 
             server: id(server),
             name: name.to_owned(),
         },
-        name: name.to_owned(),
+        name: Some(name.to_owned()),
         status: SessionStatus::Working,
         me_ids: vec![
             "491701234567@c.us".to_owned(),
@@ -406,7 +406,7 @@ fn a_short_known_value_leaves_names_alone() {
     let mut input = input();
     input.servers.truncate(1);
     input.servers[0].base_url = "http://h:3000".to_owned();
-    input.servers[0].name = "the hub".to_owned();
+    input.servers[0].name = Some("the hub".to_owned());
     input.sessions = vec![session(1, "team 1", Vec::new())];
     input.sessions[0].me_ids = vec!["1@c.us".to_owned()];
     let with = render(&input, true);
@@ -495,7 +495,7 @@ fn names_with_numbers_addresses_or_symbols_are_hidden() {
         ("prod x-api-key=abc123", HIDDEN),
         ("Sales 🚀", HIDDEN),
     ] {
-        input.servers[0].name = name.to_owned();
+        input.servers[0].name = Some(name.to_owned());
         assert_eq!(shown_in(&input, "server-1 "), expected, "{name:?}");
     }
 }
@@ -515,14 +515,25 @@ fn plain_names_show() {
         ("Server 10", "Server 10"),
         ("Équipe Nord", "Équipe Nord"),
         ("team_a-b", "team_a-b"),
+        // Round 4, L-3: combining marks that aren't letters themselves,
+        // on a letter: Thai tone marks, the Devanagari virama and nukta.
+        ("ฝ่ายขาย", "ฝ่ายขาย"),
+        (
+            "\u{926}\u{915}\u{94d}\u{937}\u{93f}\u{923} \u{91f}\u{940}\u{92e}",
+            "\u{926}\u{915}\u{94d}\u{937}\u{93f}\u{923} \u{91f}\u{940}\u{92e}",
+        ),
+        (
+            "\u{91c}\u{93c}\u{948}\u{926}",
+            "\u{91c}\u{93c}\u{948}\u{926}",
+        ),
         ("nas_backup", "<host>_backup"),
         ("NAS-box-2", "<host>-box-2"),
         ("jonas", "jonas"),
     ] {
-        input.servers[0].name = name.to_owned();
+        input.servers[0].name = Some(name.to_owned());
         assert_eq!(shown_in(&input, "server-1 "), expected, "{name:?}");
     }
-    input.servers[0].name = "a".repeat(130);
+    input.servers[0].name = Some("a".repeat(130));
     assert_eq!(shown_in(&input, "server-1 "), "a".repeat(120));
 }
 
@@ -571,7 +582,7 @@ proptest::proptest! {
         }
         name.push_str(&suffix);
         let mut input = input();
-        input.servers[0].name = name.clone();
+        input.servers[0].name = Some(name.clone());
         let shown = shown_in(&input, "server-1 ");
         let digits = shown.chars().filter(|c| c.is_numeric()).count();
         proptest::prop_assert!(digits < 3, "{:?} shows as {:?}", name, shown);
@@ -607,7 +618,7 @@ proptest::proptest! {
         let mut input = input();
         input.servers[0].base_url = "https://waha.acme.io".to_owned();
         input.servers[1].base_url = "http://intranet:3000".to_owned();
-        input.servers[0].name = name.clone();
+        input.servers[0].name = Some(name.clone());
         let shown = shown_in(&input, "server-1 ");
         let seen = shown.nfkc().collect::<String>().to_lowercase();
         proptest::prop_assert!(!seen.contains(host), "{:?} shows as {:?}", name, shown);
@@ -620,7 +631,7 @@ proptest::proptest! {
 fn the_servers_own_host_goes_in_unicode_too() {
     let mut input = input();
     input.servers[0].base_url = "http://xn--bro-hoa:3000".to_owned();
-    input.servers[0].name = "the büro box".to_owned();
+    input.servers[0].name = Some("the büro box".to_owned());
     assert_eq!(shown_in(&input, "server-1 "), "the <host> box");
 }
 
@@ -630,8 +641,8 @@ fn the_servers_own_host_goes_in_unicode_too() {
 fn a_known_value_goes_only_as_a_whole_word() {
     let mut input = input();
     input.servers[0].base_url = "http://nas:5000".to_owned();
-    input.servers[0].name = "nas backup".to_owned();
-    input.sessions[0].name = "jonas".to_owned();
+    input.servers[0].name = Some("nas backup".to_owned());
+    input.sessions[0].name = Some("jonas".to_owned());
     input.sessions[0].key.name = "jonas".to_owned();
     assert_eq!(shown_in(&input, "server-1 "), "<host> backup");
     assert_eq!(shown_in(&input, "session-1 "), "jonas");
@@ -642,7 +653,7 @@ fn a_known_value_goes_only_as_a_whole_word() {
 #[test]
 fn a_session_shows_its_name_to_show() {
     let mut input = input();
-    input.sessions[0].name = "sales team".to_owned();
+    input.sessions[0].name = Some("sales team".to_owned());
     assert_eq!(shown_in(&input, "session-1 "), "sales team");
 }
 

@@ -122,7 +122,7 @@ async fn the_report_has_nothing_personal_and_names_only_when_asked() {
         .await
         .expect("stores");
 
-    let input = app.diagnostics(facts()).await.expect("reads");
+    let input = app.diagnostics(facts(), true).await.expect("reads");
     let without = render(&input, false);
     let with = render(&input, true);
     for report in [&without, &with] {
@@ -174,7 +174,7 @@ async fn a_name_with_the_servers_key_shows_without_it() {
     ] {
         let patch = ServerPatch::new(Some(name.clone()), None, None);
         app.servers().update(server, patch).await.expect("renames");
-        let input = app.diagnostics(facts()).await.expect("reads");
+        let input = app.diagnostics(facts(), true).await.expect("reads");
         let with = render(&input, true).to_lowercase();
         assert!(!with.contains(DEFAULT_API_KEY), "{name:?}\n{with}");
         assert!(
@@ -183,4 +183,67 @@ async fn a_name_with_the_servers_key_shows_without_it() {
             "{name:?}\n{with}"
         );
     }
+}
+
+/// A keychain whose `get` doesn't answer, as one that asks the user for
+/// access: it says when it is asked, and answers "no key" once it is let
+/// go (or after [`WAIT`]).
+struct Unanswered {
+    asked: mpsc::UnboundedSender<()>,
+    answer: std::sync::Mutex<std_mpsc::Receiver<()>>,
+}
+
+impl SecretStore for Unanswered {
+    fn put(&self, _: &KeyRef, _: &Secret) -> Result<(), SecretError> {
+        Ok(())
+    }
+    fn get(&self, _: &KeyRef) -> Result<Option<Secret>, SecretError> {
+        let _ = self.asked.send(());
+        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = answer.recv_timeout(WAIT);
+        Ok(None)
+    }
+    fn delete(&self, _: &KeyRef) -> Result<(), SecretError> {
+        Ok(())
+    }
+}
+
+/// Round 4, M-1 (R5): a keychain that doesn't answer while the servers
+/// connect never holds the report up. Names off needs no key at all; with
+/// names on, the keys can't be masked now, so every name is hidden.
+#[tokio::test]
+async fn a_keychain_that_does_not_answer_never_holds_the_report_up() {
+    let row = Server {
+        key_ref: Some(KeyRef::for_server(&server(1).id).to_string()),
+        ..server(1)
+    };
+    let dir = seeded(vec![row.clone()], vec![session(row.id, "default", None)]).await;
+    let (asked, mut asking) = mpsc::unbounded_channel();
+    let (answer, waits) = std_mpsc::channel();
+    let keys = Keys(Arc::new(Unanswered {
+        asked,
+        answer: std::sync::Mutex::new(waits),
+    }));
+    let (app, _events) = start_with(&dir, keys).await;
+    let servers = app.servers().clone();
+    let connecting = tokio::spawn(async move { servers.connect_all().await });
+    within("the keychain is asked", asking.recv()).await;
+
+    let without = app.diagnostics_report(facts(), false);
+    let without = within("the report with names off", without).await;
+    let without = without.expect("a report");
+    assert!(without.lines().any(|line| line == "server-1"), "{without}");
+    let with = app.diagnostics_report(facts(), true);
+    let with = within("the report with names on", with).await;
+    let with = with.expect("a report");
+    for line in [
+        "server-1 \"(name hidden)\"",
+        "session-1 \"(name hidden)\" on server-1",
+    ] {
+        assert!(with.lines().any(|l| l == line), "{line}\n{with}");
+    }
+
+    drop(answer);
+    let connected = within("the connect ends", connecting).await;
+    connected.expect("joins").expect("connects");
 }

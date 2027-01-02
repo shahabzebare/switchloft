@@ -883,12 +883,16 @@ impl Servers {
 
     /// What masks the API key of every server that has a socket now, in
     /// names the user typed, which the diagnostics report may show (spec
-    /// M5-05, R5). The clients are copied under one short lock, so masking
-    /// many names never holds the servers up; the keys themselves never
-    /// leave their clients.
-    pub(crate) async fn key_masker(&self) -> KeyMasker {
-        let links = self.inner.links.lock().await;
-        KeyMasker(links.values().map(|link| link.client.clone()).collect())
+    /// M5-05, R5); the keys themselves never leave their clients.
+    ///
+    /// `None` when the sockets are being changed right now: whoever does
+    /// that holds them, maybe across a keychain call that waits for the
+    /// user. It never waits for them; the report hides every name then.
+    pub(crate) fn key_masker(&self) -> Option<KeyMasker> {
+        let links = self.inner.links.try_lock().ok()?;
+        Some(KeyMasker(
+            links.values().map(|link| link.client.clone()).collect(),
+        ))
     }
 
     /// What its sessions write and tell through.

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use waha_api::Url;
 use waha_types::redact::{REDACTED, scrub};
@@ -50,8 +51,9 @@ pub(crate) struct ReportServer {
     pub id: ServerId,
     /// The name the user gave it, normalized and with the servers' keys
     /// masked. Printed only with names on, and only when it is plain (see
-    /// [`is_plain`]).
-    pub name: String,
+    /// [`is_plain`]). `None` when it may not show at all: names are off, or
+    /// the keys couldn't be masked now; with names on it is then hidden.
+    pub name: Option<String>,
     /// Its URL. Never printed: only taken out of the names.
     pub base_url: String,
     /// The engine.
@@ -75,8 +77,8 @@ pub(crate) struct ReportSession {
     /// printed: see [`ReportSession::name`].
     pub key: SessionKey,
     /// The session's name as the report may show it with names on, like a
-    /// server's: without any key the app holds.
-    pub name: String,
+    /// server's: without any key the app holds. `None` as a server's.
+    pub name: Option<String>,
     /// The last status WAHA reported.
     pub status: SessionStatus,
     /// The account's ids (`@c.us`, `@lid`, the JID). Never printed: only
@@ -170,7 +172,7 @@ pub(crate) fn render(input: &ReportInput, include_names: bool) -> String {
     for server in &input.servers {
         out.push_str(&labels.server(server.id));
         if include_names {
-            push_name(&mut out, &known.shown(&server.name));
+            push_name(&mut out, &known.shown(server.name.as_deref()));
         }
         out.push('\n');
         push_field(&mut out, "Engine", engine(server.engine));
@@ -194,7 +196,7 @@ pub(crate) fn render(input: &ReportInput, include_names: bool) -> String {
     for session in &input.sessions {
         out.push_str(&labels.session(&session.key.server, &session.key.name));
         if include_names {
-            push_name(&mut out, &known.shown(&session.name));
+            push_name(&mut out, &known.shown(session.name.as_deref()));
         }
         out.push_str(" on ");
         out.push_str(&labels.server(session.key.server));
@@ -350,9 +352,12 @@ impl Known {
 
     /// `name` as the report shows it with names on. It is normalized (see
     /// [`normalized_name`]), loses the known values as whole words, and is
-    /// then shown, cut at [`MAX_TEXT_CHARS`], only when it is plain: else
-    /// it is [`HIDDEN`] whole.
-    fn shown(&self, name: &str) -> String {
+    /// then shown, cut at [`MAX_TEXT_CHARS`], only when it is plain: else,
+    /// and for no name, it is [`HIDDEN`] whole.
+    fn shown(&self, name: Option<&str>) -> String {
+        let Some(name) = name else {
+            return HIDDEN.to_owned();
+        };
         let mut shown = normalized_name(name);
         for (value, stand_in) in &self.values {
             shown = replace_whole_words(&shown, value, stand_in);
@@ -373,7 +378,7 @@ const HOST: &str = "<host>";
 const ID: &str = "<id>";
 const NUMBER: &str = "<number>";
 
-/// What a name that isn't plain shows as, whole.
+/// What a name that isn't plain, or may not show, shows as, whole.
 const HIDDEN: &str = "(name hidden)";
 
 /// How many digits a plain name may have: "Server 10" shows, a phone
@@ -388,9 +393,11 @@ const MAX_TEXT_CHARS: usize = 120;
 
 /// Whether a name, with its known values already taken out, may show: each
 /// character is a letter of any script, a space, `-` or `_`, with at most
-/// [`MAX_NAME_DIGITS`] digits of any script among them; the stand-ins of
-/// known values may be there too. This is a safe list: a phone number, a
-/// host, a URL, an id, a key's mask or any other symbol doesn't pass,
+/// [`MAX_NAME_DIGITS`] digits of any script among them; a combining mark
+/// may follow a letter, a digit or another such mark (Thai tone marks, the
+/// Devanagari virama and nukta aren't letters themselves); the stand-ins
+/// of known values may be there too. This is a safe list: a phone number,
+/// a host, a URL, an id, a key's mask or any other symbol doesn't pass,
 /// however it is written.
 fn is_plain(name: &str) -> bool {
     let rest = [URL, HOST, ID, NUMBER]
@@ -399,10 +406,17 @@ fn is_plain(name: &str) -> bool {
             rest.replace(stand_in, " ")
         });
     let digits = rest.chars().filter(|c| c.is_numeric()).count();
-    digits <= MAX_NAME_DIGITS
-        && rest
-            .chars()
-            .all(|c| c.is_alphabetic() || c.is_numeric() || matches!(c, ' ' | '-' | '_'))
+    if digits > MAX_NAME_DIGITS {
+        return false;
+    }
+    // Whether the character before may carry a combining mark.
+    let mut carries = false;
+    rest.chars().all(|c| {
+        let letter = c.is_alphabetic() || c.is_numeric();
+        let mark = carries && is_combining_mark(c);
+        carries = letter || mark;
+        letter || mark || matches!(c, ' ' | '-' | '_')
+    })
 }
 
 /// A name as the report works with it (R5): without the characters that
