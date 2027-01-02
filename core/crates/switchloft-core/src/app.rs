@@ -430,8 +430,10 @@ impl App {
         facts: ReportEnv,
         include_names: bool,
     ) -> Result<ReportInput, StoreError> {
-        // The names and the keys of one moment: no server or key changes
-        // between the reads and the masker. The store reads never take the
+        // The names and the keys of one moment: no key changes, and no
+        // server is added, removed or given a new socket, between the reads
+        // and the masker (a rename or a socket's own reconnect changes no
+        // key). The store reads never take the
         // servers' sockets, so holding them can't wait on itself.
         let held = match include_names {
             true => self.servers.hold_links().await,

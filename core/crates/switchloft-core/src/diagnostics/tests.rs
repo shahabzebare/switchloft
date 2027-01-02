@@ -458,6 +458,24 @@ fn names_with_numbers_addresses_or_symbols_are_hidden() {
     for (name, expected) in [
         // Digits, in any script and with any separator.
         ("0770\u{61c}123\u{61c}4567", HIDDEN),
+        // The combining Devanagari digits (U+A8E0-A8E9) are marks, not
+        // numbers, and Saurashtra letters share their block: three on a
+        // letter would spell any number.
+        (
+            "\u{a882}\u{a8e1}\u{a8e2}\u{a8e3}\u{a882}\u{a8e4}\u{a8e5}\u{a8e6}\
+             \u{a882}\u{a8e7}\u{a8e8}\u{a8e9}\u{a882}\u{a8e0}",
+            HIDDEN,
+        ),
+        ("\u{a8fe}\u{a8e1}\u{a8e2}\u{a8e3}", HIDDEN),
+        // The combining Grantha digits (U+11366-1136C) on Grantha letters.
+        ("\u{11305}\u{11366}\u{11367}\u{11368}", HIDDEN),
+        (
+            "\u{11305}\u{11366}7\u{11305}\u{1136b}\u{11366}\u{11367}\u{11305}\u{11368}\
+             \u{11369}\u{1136a}\u{11305}\u{1136b}\u{1136c}\u{11367}",
+            HIDDEN,
+        ),
+        // Plain and combining digits count together.
+        ("Server 1 \u{a882}\u{a8e1}\u{a8e2}", HIDDEN),
         ("0770\u{2060}1234567", HIDDEN),
         ("0770\u{ad}123\u{ad}4567", HIDDEN),
         ("0770•123•4567", HIDDEN),
@@ -525,6 +543,26 @@ fn plain_names_show() {
         ("Office", "Office"),
         ("sales", "sales"),
         ("فريق العمل", "فريق العمل"),
+        // Vocalized Arabic script and Hebrew (harakat and points are
+        // letters to Unicode), as Arabic is a launch language.
+        // مُحَمَّد: the marks in NFKC order (fatha, ccc 30, before shadda, 33).
+        (
+            "\u{645}\u{64f}\u{62d}\u{64e}\u{645}\u{64e}\u{651}\u{62f}",
+            "\u{645}\u{64f}\u{62d}\u{64e}\u{645}\u{64e}\u{651}\u{62f}",
+        ),
+        // The same as typed, shadda before fatha: it shows in NFKC order.
+        (
+            "\u{645}\u{64f}\u{62d}\u{64e}\u{645}\u{651}\u{64e}\u{62f}",
+            "\u{645}\u{64f}\u{62d}\u{64e}\u{645}\u{64e}\u{651}\u{62f}",
+        ),
+        // گُل, and שָׁלוֹם (qamats, ccc 18, before the shin dot, 24).
+        ("\u{6af}\u{64f}\u{644}", "\u{6af}\u{64f}\u{644}"),
+        (
+            "\u{5e9}\u{5b8}\u{5c1}\u{5dc}\u{5d5}\u{5b9}\u{5dd}",
+            "\u{5e9}\u{5b8}\u{5c1}\u{5dc}\u{5d5}\u{5b9}\u{5dd}",
+        ),
+        // Two combining digits are two digits, as in "Server 10".
+        ("\u{a882}\u{a8e1}\u{a8e2}", "\u{a882}\u{a8e1}\u{a8e2}"),
         ("default", "default"),
         ("Server 10", "Server 10"),
         ("Équipe Nord", "Équipe Nord"),

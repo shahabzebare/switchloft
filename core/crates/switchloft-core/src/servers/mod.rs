@@ -333,9 +333,10 @@ impl From<ServersError> for UpdateServerError {
 /// How long [`Servers::hold_links`] waits for the sockets.
 const LINKS_WAIT: Duration = Duration::from_millis(50);
 
-/// The servers' sockets, held still: nothing adds, changes or removes a
-/// server, or starts its socket, until it is dropped. See
-/// [`Servers::hold_links`].
+/// The servers' sockets, held still: until it is dropped, no server is
+/// added, removed or given a new socket, and no key changes. A socket may
+/// still reconnect on its own, with the same key, and a rename may still
+/// store a new name, which changes no key. See [`Servers::hold_links`].
 pub(crate) struct HeldLinks(tokio::sync::OwnedMutexGuard<Links>);
 
 impl HeldLinks {

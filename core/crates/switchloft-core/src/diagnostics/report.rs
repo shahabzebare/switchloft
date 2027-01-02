@@ -393,9 +393,12 @@ const MAX_TEXT_CHARS: usize = 120;
 
 /// Whether a name, with its known values already taken out, may show: each
 /// character is a letter of any script, a space, `-` or `_`, with at most
-/// [`MAX_NAME_DIGITS`] digits of any script among them; a letter may carry
-/// up to [`MAX_MARKS`] combining marks of its own 128-character block (Thai
-/// tone marks, the Devanagari virama and nukta aren't letters themselves);
+/// [`MAX_NAME_DIGITS`] digits of any script among them (the combining
+/// digits too, which Unicode counts as marks: see [`is_digit`]); a letter
+/// may carry up to [`MAX_MARKS`] combining marks of its own 128-character
+/// block that aren't alphabetic themselves (Thai tone marks, the Devanagari
+/// virama and nukta; harakat and Hebrew points are alphabetic to Unicode,
+/// `char::is_alphabetic`, so the limit doesn't count them);
 /// the stand-ins of known values may be there too. This is a safe list: a
 /// phone number or host written with digits, dots or colons, a URL, an id,
 /// a key's mask or any other symbol doesn't pass.
@@ -405,7 +408,7 @@ fn is_plain(name: &str) -> bool {
         .fold(name.to_owned(), |rest, stand_in| {
             rest.replace(stand_in, " ")
         });
-    let digits = rest.chars().filter(|c| c.is_numeric()).count();
+    let digits = rest.chars().filter(|&c| is_digit(c)).count();
     if digits > MAX_NAME_DIGITS {
         return false;
     }
@@ -428,6 +431,15 @@ fn is_plain(name: &str) -> bool {
         base = None;
         c.is_numeric() || matches!(c, ' ' | '-' | '_')
     })
+}
+
+/// Whether `c` stands for a digit: a number of any script, or a combining
+/// digit, which Unicode files as a mark with no numeric value. Those are
+/// the Devanagari Extended digits U+A8E0 to U+A8E9 and the Grantha digits
+/// U+11366 to U+1136C: every combining mark named as a digit in Unicode
+/// 15.0, as checked against its character table.
+fn is_digit(c: char) -> bool {
+    c.is_numeric() || matches!(c, '\u{a8e0}'..='\u{a8e9}' | '\u{11366}'..='\u{1136c}')
 }
 
 /// How many combining marks one letter may carry.
