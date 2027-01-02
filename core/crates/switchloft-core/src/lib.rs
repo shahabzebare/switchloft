@@ -20,10 +20,13 @@
 //! and hands the UI its local files (Plan §4.6), and [`storage`] says how
 //! much disk that and the database use (Plan §5.3). [`avatars`] fetches the
 //! profile pictures the UI shows into the same cache (Plan §4.9).
+//! [`diagnostics`] keeps the recent errors and builds the report a user can
+//! paste into a bug report (Plan §8).
 
 pub mod app;
 pub mod avatars;
 pub mod caps;
+pub mod diagnostics;
 pub mod events;
 pub mod inbox;
 pub mod media;

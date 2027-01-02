@@ -422,6 +422,60 @@ class AppLocalizationsAr extends AppLocalizations {
       'تعذّر حفظ هذا الإعداد. حاول مرة أخرى.';
 
   @override
+  String get settingsAboutDiagnostics => 'التشخيص';
+
+  @override
+  String get diagnosticsTitle => 'التشخيص';
+
+  @override
+  String get diagnosticsBack => 'العودة إلى «حول التطبيق»';
+
+  @override
+  String get diagnosticsIntro =>
+      'الإصدارات والخوادم وما تستطيعه كل جلسة وآخر الأخطاء، للصقها في بلاغ عن مشكلة. لا يتضمن أبدًا مفاتيح الوصول أو عناوين الخوادم أو أرقام الهواتف أو معرّفات المحادثات أو الرسائل.';
+
+  @override
+  String get diagnosticsIncludeNames => 'تضمين أسماء الخوادم والجلسات';
+
+  @override
+  String diagnosticsIncludeNamesHint(String server, String session) {
+    return 'عند إيقافه تظهر باسم $server و$session وهكذا. وتُخفى في الحالتين الأسماء التي فيها أرقام أو عناوين أو رموز أخرى.';
+  }
+
+  @override
+  String get diagnosticsCopy => 'نسخ التقرير';
+
+  @override
+  String get diagnosticsCopied => 'نُسخ التقرير إلى الحافظة.';
+
+  @override
+  String get diagnosticsSave => 'حفظ كملف';
+
+  @override
+  String get diagnosticsSaved => 'حُفظ التقرير.';
+
+  @override
+  String get diagnosticsSaveFailed => 'تعذّر حفظ التقرير.';
+
+  @override
+  String get diagnosticsFileTypeText => 'نص';
+
+  @override
+  String get diagnosticsOpenLogs => 'فتح مجلد السجلات';
+
+  @override
+  String get diagnosticsOpenLogsFailed => 'تعذّر فتح مجلد السجلات.';
+
+  @override
+  String get diagnosticsPreview => 'التقرير';
+
+  @override
+  String get diagnosticsLoadFailed => 'تعذّر إنشاء التقرير.';
+
+  @override
+  String get diagnosticsRetry => 'حاول مرة أخرى';
+
+  @override
   String byteSizeBytes(String size) {
     return '$size بايت';
   }

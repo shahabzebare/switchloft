@@ -7,6 +7,7 @@
 
 pub mod avatars;
 pub mod caps;
+pub mod diagnostics;
 pub mod inbox;
 pub mod lifecycle;
 pub mod media;

@@ -38,6 +38,7 @@ mod url;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
 
 use switchloft_store::repo::servers::{self, Server};
 use switchloft_store::repo::sessions as stored_sessions;
@@ -52,6 +53,7 @@ use waha_types::{Engine, ServerId, SessionKey, Tier, WahaEnvironment};
 use waha_ws::{ApiKey, Backoff, Scope, WsClient, WsConfig, WsError, WsHandle, WsOutput};
 
 use crate::caps::{self, Caps, ServerFacts, SessionFacts, SettingsLearnedStore};
+use crate::diagnostics::{ErrorRing, RestErrors};
 use crate::events::{Changes, ServerView, UiEvent};
 use crate::normalize::Normalizer;
 use crate::sessions::{self, ActionLog, Call, CallRequest, SessionAction, StartedAction};
@@ -328,6 +330,38 @@ impl From<ServersError> for UpdateServerError {
     }
 }
 
+/// How long [`Servers::hold_links`] waits for the sockets.
+const LINKS_WAIT: Duration = Duration::from_millis(50);
+
+/// The servers' sockets, held still: until it is dropped, no server is
+/// added, removed or given a new socket, and no key changes. A socket may
+/// still reconnect on its own, with the same key, and a rename may still
+/// store a new name, which changes no key. See [`Servers::hold_links`].
+pub(crate) struct HeldLinks(tokio::sync::OwnedMutexGuard<Links>);
+
+impl HeldLinks {
+    /// What masks the API key of every server that has a socket, in names
+    /// the user typed, which the diagnostics report may show (spec M5-05,
+    /// R5). The keys themselves never leave their clients.
+    pub(crate) fn key_masker(&self) -> KeyMasker {
+        KeyMasker(self.0.values().map(|link| link.client.clone()).collect())
+    }
+}
+
+/// Masks the servers' API keys in text: see [`HeldLinks::key_masker`].
+pub(crate) struct KeyMasker(Vec<WahaClient>);
+
+impl KeyMasker {
+    /// `text` scrubbed, with every copy of each server's key as `***`: in
+    /// any ASCII case and percent-encoded too (`WahaClient::mask_key`).
+    pub(crate) fn mask(&self, text: &str) -> String {
+        let scrubbed = waha_types::redact::scrub(text).into_owned();
+        self.0
+            .iter()
+            .fold(scrubbed, |text, client| client.mask_key(&text))
+    }
+}
+
 /// The servers the user added, with their keys and sockets.
 ///
 /// Clones share everything. When the last one is dropped, every socket
@@ -379,6 +413,8 @@ struct Inner {
     updates: Arc<tokio::sync::Mutex<()>>,
     /// The last action started on each session (spec M2-02, R9).
     started: ActionLog,
+    /// The last errors of the REST clients and the sockets (spec M5-05, R3).
+    errors: Arc<ErrorRing>,
     /// The REST clients' rate limit, for tests that send many requests:
     /// `None` keeps the client's default.
     #[cfg(test)]
@@ -516,6 +552,7 @@ impl Servers {
             links: Arc::default(),
             updates: Arc::default(),
             started: ActionLog::default(),
+            errors: Arc::default(),
             #[cfg(test)]
             rest_rate: std::sync::Mutex::default(),
         });
@@ -847,6 +884,12 @@ impl Servers {
         self.inner.resyncs.subscribe()
     }
 
+    /// The last errors of every server's REST client and socket (spec
+    /// M5-05, R3).
+    pub fn errors(&self) -> &ErrorRing {
+        &self.inner.errors
+    }
+
     /// The capability registry.
     pub(crate) fn caps(&self) -> &Caps {
         &self.inner.caps
@@ -855,6 +898,28 @@ impl Servers {
     /// The servers, without keeping them running.
     pub(crate) fn downgrade(&self) -> WeakServers {
         WeakServers(Arc::downgrade(&self.inner))
+    }
+
+    /// The servers' sockets held still, for the diagnostics report to read
+    /// the names and take the keys of one moment (spec M5-05, R5).
+    ///
+    /// It waits at most [`LINKS_WAIT`]: long enough for the moment a media
+    /// download or a sync step holds them to find its client, never as long
+    /// as a keychain call that asks the user, which whoever changes the
+    /// sockets may hold them across. `None` then, and the report hides
+    /// every name. Dropping the future stops the wait.
+    pub(crate) async fn hold_links(&self) -> Option<HeldLinks> {
+        let links = Arc::clone(&self.inner.links);
+        tokio::time::timeout(LINKS_WAIT, links.lock_owned())
+            .await
+            .ok()
+            .map(HeldLinks)
+    }
+
+    /// The servers' sockets held still, however long that takes, for tests.
+    #[cfg(test)]
+    pub(crate) async fn hold_links_now(&self) -> HeldLinks {
+        HeldLinks(Arc::clone(&self.inner.links).lock_owned().await)
     }
 
     /// What its sessions write and tell through.
@@ -1260,6 +1325,8 @@ impl Inner {
             .map_err(|reason| ServersError::HttpClient(ConfigError::BaseUrl(reason)))?;
         let mut rest = ClientConfig::new(base.url().clone());
         rest.api_key = Some(waha_api::ApiKey::new(key.expose()));
+        let errors = RestErrors::new(Arc::clone(&self.errors), id, self.wakes.clock());
+        rest.observer = Some(Arc::new(errors));
         #[cfg(test)]
         if let Some(rate) = *self
             .rest_rate

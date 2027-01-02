@@ -134,7 +134,10 @@ impl WahaClient {
             method,
         };
         let call = self.call(&REQUEST_CODE, session_scope(session), &[session]);
-        match call.body(&body).send().await {
+        let sent = call
+            .body(&body)
+            .send_accepting(|error| matches!(error, ApiError::Decode { .. }));
+        match sent.await {
             // A 2xx that isn't JSON: the request worked, but gave no code.
             Err(ApiError::Decode { .. }) => Ok(PairingCode { code: None }),
             result => result,
@@ -205,7 +208,9 @@ impl WahaClient {
         session: &str,
     ) -> Result<Option<T>, ApiError> {
         let call = self.call(endpoint, session_scope(session), &[session]);
-        match call.send().await {
+        let nothing_pending =
+            |error: &ApiError| matches!(error, ApiError::Rejected { status: 422, .. });
+        match call.send_accepting(nothing_pending).await {
             Ok(pending) => Ok(Some(pending)),
             Err(ApiError::Rejected { status: 422, .. }) => Ok(None),
             Err(err) => Err(err),

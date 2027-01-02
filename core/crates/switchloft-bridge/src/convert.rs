@@ -8,6 +8,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 
 use switchloft_core::caps::{Action, Capability, Reason};
+use switchloft_core::diagnostics::ReportEnv;
 use switchloft_core::events::{self as core, Server, ServerView, SessionView};
 use switchloft_core::inbox::{
     self, ChatCursor, ChatKind, ChatRow, MediaInfo, MediaState, MessageCursor, MessageRef,
@@ -26,16 +27,17 @@ use waha_types::{
     ReachoutTimelock, ServerId, SessionKey, SessionStatus, StatusData, Tier,
 };
 
+use crate::build_info;
 use crate::dto::{
     AckDto, ActionDto, BridgeError, CapabilityDto, CappingDto, CappingStatusDto, ChatKindDto,
-    ChatPage, ChatRef, ChatRowDto, ClearResultDto, ConnectionDto, Cursor, Direction,
-    DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto, FailureDto,
-    InboxQuery, KeyProblemDto, KeyScopeDto, MeDto, MediaDto, MediaFileDto, MediaStateDto,
-    MediaVariant, MessageCappingDto, MessageDto, MessageKindDto, MessagePage, MsgRef, PersonDto,
-    PreviewDto, ProbeStateDto, ProbeStepDto, QuotedDto, ReachoutTimelockDto, ReactionDto,
-    ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef, SessionStatusDto,
-    SessionUnreadDto, StatusChangeDto, StatusDataDto, StorageUsageDto, SupportDto, TierDto,
-    TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
+    ChatPage, ChatRef, ChatRowDto, ClearResultDto, ConnectionDto, Cursor, DiagnosticsAppDto,
+    Direction, DisconnectReasonDto, EngineDto, ErrorCode, FailedEventDto, FailedReasonDto,
+    FailureDto, InboxQuery, KeyProblemDto, KeyScopeDto, MeDto, MediaDto, MediaFileDto,
+    MediaStateDto, MediaVariant, MessageCappingDto, MessageDto, MessageKindDto, MessagePage,
+    MsgRef, PersonDto, PreviewDto, ProbeStateDto, ProbeStepDto, QuotedDto, ReachoutTimelockDto,
+    ReactionDto, ServerDto, SessionActionDto, SessionDetailDto, SessionDto, SessionRef,
+    SessionStatusDto, SessionUnreadDto, StatusChangeDto, StatusDataDto, StorageUsageDto,
+    SupportDto, TierDto, TimelockDto, UiEvent, UnreadSummaryDto, UnsupportedReasonDto,
 };
 
 // ---- From Dart -----------------------------------------------------------------
@@ -1218,5 +1220,31 @@ fn action(action: Action) -> ActionDto {
         Action::DeleteSession => ActionDto::DeleteSession,
         Action::LifecycleRoutes => ActionDto::LifecycleRoutes,
         Action::DownloadMedia => ActionDto::DownloadMedia,
+    }
+}
+
+/// What the diagnostics report says about the build and the UI (spec
+/// M5-05, R1): Dart's side, the app's version and the build's.
+pub(crate) fn report_env(app: DiagnosticsAppDto, app_version: &str) -> ReportEnv {
+    let DiagnosticsAppDto {
+        flutter_version,
+        dart_version,
+        os,
+        os_version,
+        cpu_arch,
+        ui_language,
+        ui_direction,
+    } = app;
+    ReportEnv {
+        app_version: app_version.to_owned(),
+        git_commit: build_info::GIT_COMMIT.to_owned(),
+        frb_version: build_info::FRB_VERSION.to_owned(),
+        flutter_version,
+        dart_version,
+        os,
+        os_version,
+        cpu_arch,
+        ui_language,
+        ui_direction,
     }
 }

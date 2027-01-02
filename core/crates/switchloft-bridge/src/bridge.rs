@@ -17,10 +17,10 @@ use crate::coalesce::{BatchSink, Events};
 use crate::convert;
 use crate::dto::{
     AddServerInput, AppInfo, BridgeError, CapsDto, ChatPage, ChatRef, ChatRowDto, ClearResultDto,
-    Cursor, Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto, MediaVariant, MessageDto,
-    MessagePage, MsgRef, ServerDto, ServerPatchInput, SessionActionDto, SessionDetailDto,
-    SessionDto, SessionFilter, SessionRef, SettingDto, StorageUsageDto, UiEvent, UiEventBatch,
-    UnreadSummaryDto,
+    Cursor, DiagnosticsAppDto, Direction, ErrorCode, InboxQuery, InitConfig, MediaFileDto,
+    MediaVariant, MessageDto, MessagePage, MsgRef, ServerDto, ServerPatchInput, SessionActionDto,
+    SessionDetailDto, SessionDto, SessionFilter, SessionRef, SettingDto, StorageUsageDto, UiEvent,
+    UiEventBatch, UnreadSummaryDto,
 };
 
 /// The core of this process.
@@ -77,6 +77,8 @@ pub(crate) struct Core {
     info: AppInfo,
     app: App,
     events: Events,
+    /// The folder of the log files, as `init` got it.
+    logs_dir: String,
 }
 
 impl Core {
@@ -92,6 +94,7 @@ impl Core {
             locale: _,
             platform,
         } = cfg;
+        let logs_folder = logs_dir.clone();
         let (data_dir, cache_dir, logs_dir) = (
             PathBuf::from(app_data_dir),
             PathBuf::from(cache_dir),
@@ -125,7 +128,25 @@ impl Core {
                 told.push(UiEvent::Error(error.into()));
             }
         });
-        Ok(Self { info, app, events })
+        Ok(Self {
+            info,
+            app,
+            events,
+            logs_dir: logs_folder,
+        })
+    }
+
+    pub(crate) fn logs_dir(&self) -> &str {
+        &self.logs_dir
+    }
+
+    pub(crate) async fn diagnostics_report(
+        &self,
+        include_names: bool,
+        app: DiagnosticsAppDto,
+    ) -> Result<String, BridgeError> {
+        let facts = convert::report_env(app, &self.info.app_version);
+        Ok(self.app.diagnostics_report(facts, include_names).await?)
     }
 
     pub(crate) fn set_window_state(

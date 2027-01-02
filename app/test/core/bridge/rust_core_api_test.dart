@@ -23,6 +23,8 @@ class RecordingApi implements RustLibApi {
     #crateApiThreadMessagesAround: Future.value(const MessagePage(items: [])),
     #crateApiThreadMessageAtOrAfter: Future<MsgRef?>.value(),
     #crateApiThreadMessageRows: Future.value(<MessageDto>[]),
+    #crateApiDiagnosticsDiagnosticsReport: Future.value('report'),
+    #crateApiDiagnosticsLogsDir: Future.value('/logs'),
   };
 
   @override
@@ -125,5 +127,35 @@ void main() {
       [for (final pk in rows[#pks]! as List) (pk as BigInt).toInt()],
       [3, 1],
     );
+  });
+
+  test('the diagnostics calls reach their functions (spec M5-05)', () async {
+    final api = RecordingApi();
+    RustLib.initMock(api: api);
+    addTearDown(RustLib.dispose);
+    const CoreApi core = RustCoreApi();
+    const app = DiagnosticsAppDto(
+      flutterVersion: '3.50.1',
+      dartVersion: '3.14.0',
+      os: 'macos',
+      osVersion: '15.2',
+      cpuArch: 'arm64',
+      uiLanguage: 'ar',
+      uiDirection: 'rtl',
+    );
+
+    expect(
+      await core.diagnosticsReport(includeNames: true, app: app),
+      'report',
+    );
+    expect(await core.logsDir(), '/logs');
+    expect(api.calls.map((call) => call.$1), [
+      #crateApiDiagnosticsDiagnosticsReport,
+      #crateApiDiagnosticsLogsDir,
+    ]);
+    expect(api.calls.map((call) => call.$2), [
+      {#includeNames: true, #app: app},
+      isEmpty,
+    ]);
   });
 }

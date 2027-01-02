@@ -24,6 +24,7 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
 use serde_json::Value;
 use switchloft_store::repo::media as media_repo;
@@ -38,6 +39,9 @@ use waha_ws::WsOutput;
 
 use crate::avatars::{AvatarError, Avatars};
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
+use crate::diagnostics::{
+    ReportEnv, ReportInput, ReportServer, ReportSession, normalized_name, render,
+};
 use crate::events::{Changes, ChatRef, SessionView, UiEvent};
 use crate::inbox::{ChatPage, Direction, Inbox, InboxError, InboxQuery, MessagePage, MessageRef};
 use crate::media::{
@@ -48,7 +52,7 @@ use crate::servers::{ServerOutput, Servers};
 use crate::sessions::{
     ActionError, EMPTY_LIST_PREFIX, SessionAction, SessionDetail, StartedAction,
 };
-use crate::sleep::{Clock, SystemClock};
+use crate::sleep::{Clock, SystemClock, unix_ms};
 use crate::storage::{self, Cleared, StorageUsage};
 use crate::sync::engine::{LastEventTs, SyncEngine, forget_removed};
 use crate::sync::ingest::{Ingest, TxHook};
@@ -404,6 +408,102 @@ impl App {
                 .map(|action| (action, self.caps.can(&server, Some(&session), action)))
                 .to_vec()
         }))
+    }
+
+    /// What the diagnostics report is made of (spec M5-05, R1–R3): every
+    /// server with its connection, every session with what it can do, and
+    /// the recent errors, read now, with `facts` from the bridge and the UI.
+    ///
+    /// With `include_names`, the names of servers and sessions have lost
+    /// any API key the servers hold (R5): the names and the keys are of one
+    /// moment, as the servers' sockets are held still from before the names
+    /// are read until the keys are taken. When they can't be held within a
+    /// moment, as while the servers wait for the keychain, there are no
+    /// names, and the report hides them. Without it, no name, and no key,
+    /// is read, and nothing waits.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub(crate) async fn diagnostics(
+        &self,
+        facts: ReportEnv,
+        include_names: bool,
+    ) -> Result<ReportInput, StoreError> {
+        // The names and the keys of one moment: no key changes, and no
+        // server is added, removed or given a new socket, between the reads
+        // and the masker (a rename or a socket's own reconnect changes no
+        // key). The store reads never take the
+        // servers' sockets, so holding them can't wait on itself.
+        let held = match include_names {
+            true => self.servers.hold_links().await,
+            false => None,
+        };
+        let servers = self.servers.list().await?;
+        let views = self.sessions(None).await?;
+        let masker = held.map(|held| held.key_masker());
+        // A name as the report shows it is normalized first, so no
+        // invisible mark can hide a key from the mask.
+        let shown = |name: &str| {
+            let masker = masker.as_ref()?;
+            Some(masker.mask(&normalized_name(name)))
+        };
+        let mut sessions = Vec::with_capacity(views.len());
+        for view in views {
+            // `None` for a session removed in between: it has no answers.
+            let capabilities = self.capabilities(view.key.clone()).await?;
+            sessions.push(ReportSession {
+                me_ids: [view.me_id, view.me_lid]
+                    .into_iter()
+                    .flatten()
+                    .map(|id| id.to_string())
+                    .collect(),
+                name: shown(&view.key.name),
+                key: view.key,
+                status: view.status,
+                capabilities: capabilities.unwrap_or_default(),
+            });
+        }
+        let mut reported = Vec::with_capacity(servers.len());
+        for view in servers {
+            reported.push(ReportServer {
+                id: view.server.id,
+                name: shown(&view.server.name),
+                base_url: view.server.base_url,
+                engine: view.server.engine,
+                version: view.server.version,
+                tier: view.server.tier,
+                state: view.state,
+                last_seen_at: view.server.last_seen_at,
+            });
+        }
+        let servers = reported;
+        Ok(ReportInput {
+            env: facts,
+            at_ms: unix_ms(SystemTime::now()),
+            servers,
+            sessions,
+            errors: self.servers.errors().entries(),
+        })
+    }
+
+    /// The diagnostics report (spec M5-05, R4): versions, this computer,
+    /// every server and session with what it can do, and the recent errors,
+    /// with the servers' and sessions' names only when `include_names` is
+    /// set, and never an API key the app holds, a URL, host, id, phone
+    /// number or message. With names off it reads no name and waits for no
+    /// keychain.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the database can't be read.
+    pub async fn diagnostics_report(
+        &self,
+        facts: ReportEnv,
+        include_names: bool,
+    ) -> Result<String, StoreError> {
+        let input = self.diagnostics(facts, include_names).await?;
+        Ok(render(&input, include_names))
     }
 
     /// Starts, stops, restarts, logs out or deletes a session (spec M2-02),

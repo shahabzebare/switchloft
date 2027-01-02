@@ -247,8 +247,9 @@ impl ApiError {
         }
     }
 
-    /// The variant's name, for [`Debug`](fmt::Debug).
-    fn variant_name(&self) -> &'static str {
+    /// The kind of error, as its variant's name: `Server`, `Network`,
+    /// `NotFound` and so on. It holds nothing from the server.
+    pub fn kind_name(&self) -> &'static str {
         match self {
             ApiError::Unauthorized { .. } => "Unauthorized",
             ApiError::Forbidden { .. } => "Forbidden",
@@ -272,7 +273,7 @@ impl ApiError {
 /// `Debug` is what usually ends up in logs.
 impl fmt::Debug for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = f.debug_struct(self.variant_name());
+        let mut out = f.debug_struct(self.kind_name());
         match self {
             ApiError::Network { kind, trace_id } => {
                 out.field("kind", kind);

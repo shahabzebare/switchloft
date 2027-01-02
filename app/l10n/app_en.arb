@@ -530,6 +530,84 @@
   "@settingsStorageSaveFailed": {
     "description": "Settings › Storage: shown when the cache limit or the video switch couldn't be saved. The section shows the stored value again."
   },
+  "settingsAboutDiagnostics": "Diagnostics",
+  "@settingsAboutDiagnostics": {
+    "description": "About section: the button that opens the Diagnostics page, with a report to paste into a bug report."
+  },
+  "diagnosticsTitle": "Diagnostics",
+  "@diagnosticsTitle": {
+    "description": "Diagnostics page (Settings › About › Diagnostics): its heading."
+  },
+  "diagnosticsBack": "Back to About",
+  "@diagnosticsBack": {
+    "description": "Diagnostics page: the button that goes back to the About section. \"About\" is the About section's name (settingsSectionAbout)."
+  },
+  "diagnosticsIntro": "Versions, servers, what each session can do and the recent errors, to paste into a bug report. It never includes API keys, server addresses, phone numbers, chat ids or messages.",
+  "@diagnosticsIntro": {
+    "description": "Diagnostics page: what the report holds, and what it never holds."
+  },
+  "diagnosticsIncludeNames": "Include server and session names",
+  "@diagnosticsIncludeNames": {
+    "description": "Diagnostics page: the switch that adds the names the user gave the servers and sessions to the report. Off by default."
+  },
+  "diagnosticsIncludeNamesHint": "When it's off, they show as {server}, {session} and so on. Names with numbers, addresses or other symbols are hidden either way.",
+  "@diagnosticsIncludeNamesHint": {
+    "description": "Diagnostics page: the line under the names switch. server and session are the labels the report, which is in English, gives the first server and session. Even with the switch on, a name with more than two digits, an address or a symbol other than - and _ shows in the report as \"(name hidden)\".",
+    "placeholders": {
+      "server": {
+        "type": "String",
+        "example": "server-1"
+      },
+      "session": {
+        "type": "String",
+        "example": "session-1"
+      }
+    }
+  },
+  "diagnosticsCopy": "Copy report",
+  "@diagnosticsCopy": {
+    "description": "Diagnostics page: the button that copies the whole report to the clipboard."
+  },
+  "diagnosticsCopied": "The report is on the clipboard.",
+  "@diagnosticsCopied": {
+    "description": "Diagnostics page: shown after Copy report."
+  },
+  "diagnosticsSave": "Save as file",
+  "@diagnosticsSave": {
+    "description": "Diagnostics page: the button that saves the report as a text file where the user picks."
+  },
+  "diagnosticsSaved": "The report is saved.",
+  "@diagnosticsSaved": {
+    "description": "Diagnostics page: shown after the report was saved as a file."
+  },
+  "diagnosticsSaveFailed": "Couldn't save the report.",
+  "@diagnosticsSaveFailed": {
+    "description": "Diagnostics page: shown when the report couldn't be saved as a file."
+  },
+  "diagnosticsFileTypeText": "Text",
+  "@diagnosticsFileTypeText": {
+    "description": "Diagnostics page, Save as file: the name of the file type (a .txt file) in the system's save dialog, as Windows and Linux show it."
+  },
+  "diagnosticsOpenLogs": "Open logs folder",
+  "@diagnosticsOpenLogs": {
+    "description": "Diagnostics page: the button that opens the folder of the app's log files in the system's file manager."
+  },
+  "diagnosticsOpenLogsFailed": "Couldn't open the logs folder.",
+  "@diagnosticsOpenLogsFailed": {
+    "description": "Diagnostics page: shown when the logs folder couldn't be opened."
+  },
+  "diagnosticsPreview": "The report",
+  "@diagnosticsPreview": {
+    "description": "Diagnostics page: the heading above the preview of the report. The report itself is in English, for the developers."
+  },
+  "diagnosticsLoadFailed": "Couldn't build the report.",
+  "@diagnosticsLoadFailed": {
+    "description": "Diagnostics page: shown in place of the report when the core couldn't build it."
+  },
+  "diagnosticsRetry": "Try again",
+  "@diagnosticsRetry": {
+    "description": "Diagnostics page: the button that builds the report again after it couldn't be built."
+  },
   "byteSizeBytes": "{size} B",
   "@byteSizeBytes": {
     "description": "A size in bytes, for example of the media cache. size is a number formatted for the language.",

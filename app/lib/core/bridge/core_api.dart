@@ -8,6 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show Int64List;
 
 import '../../src/rust/api/avatars.dart' as rust;
 import '../../src/rust/api/caps.dart' as rust;
+import '../../src/rust/api/diagnostics.dart' as rust;
 import '../../src/rust/api/inbox.dart' as rust;
 import '../../src/rust/api/lifecycle.dart' as rust;
 import '../../src/rust/api/servers.dart' as rust;
@@ -131,6 +132,20 @@ abstract class CoreApi {
   /// (spec M3-13, R6). Files the OS won't delete now stay, and are counted
   /// (R7).
   Future<ClearResultDto> clearMediaCache();
+
+  /// The diagnostics report, as plain text (spec M5-05, R4): versions, this
+  /// computer, every server and session with what it can do, and the last
+  /// errors. It never holds a key, URL, host, id, phone number or message.
+  /// Servers and sessions are `server-1`, `session-1` and so on, with their
+  /// names only when [includeNames] is set (R5). [app] is what only Dart
+  /// knows. It is read when it is asked for: ask again after a change.
+  Future<String> diagnosticsReport({
+    required bool includeNames,
+    required DiagnosticsAppDto app,
+  });
+
+  /// The folder the core writes its log files in (spec M5-05, R7).
+  Future<String> logsDir();
 }
 
 /// The real core, in the Rust library that ships with the app.
@@ -223,4 +238,13 @@ class RustCoreApi implements CoreApi {
 
   @override
   Future<ClearResultDto> clearMediaCache() => rust.clearMediaCache();
+
+  @override
+  Future<String> diagnosticsReport({
+    required bool includeNames,
+    required DiagnosticsAppDto app,
+  }) => rust.diagnosticsReport(includeNames: includeNames, app: app);
+
+  @override
+  Future<String> logsDir() => rust.logsDir();
 }

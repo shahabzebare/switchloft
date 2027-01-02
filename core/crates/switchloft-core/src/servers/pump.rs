@@ -17,6 +17,7 @@ use waha_ws::{DisconnectReason, Envelope, WsOutput, WsSignal};
 
 use super::{Inner, KeyScope, ServerOutput, ServerState, load_caps};
 use crate::caps::Caps;
+use crate::diagnostics::SocketErrors;
 use crate::events::{Changes, ServerView, UiEvent};
 use crate::sessions::{CallRequest, Called, Listed, LiveSessions};
 
@@ -103,6 +104,8 @@ pub(super) struct Pump {
     resyncs: broadcast::Sender<ServerId>,
     /// How often in a row the socket dropped or didn't open.
     failures: u32,
+    /// Where the socket's errors go (spec M5-05, R3).
+    errors: SocketErrors,
     /// What the last event said the server runs.
     runs: Option<Runs>,
 }
@@ -137,6 +140,7 @@ impl Pump {
             outputs: inner.outputs.clone(),
             resyncs: inner.resyncs.clone(),
             failures: 0,
+            errors: SocketErrors::new(Arc::clone(&inner.errors), row.id, inner.wakes.clock()),
             runs: None,
         }
     }
@@ -245,6 +249,7 @@ impl Pump {
     }
 
     async fn on_drop(&mut self, reason: &DisconnectReason) {
+        self.errors.dropped(reason);
         self.failures = self.failures.saturating_add(1);
         let state = match reason {
             DisconnectReason::Unauthorized | DisconnectReason::Forbidden => ServerState::AuthFailed,

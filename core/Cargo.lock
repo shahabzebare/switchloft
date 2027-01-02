@@ -2726,6 +2726,7 @@ dependencies = [
 name = "switchloft-core"
 version = "0.0.0"
 dependencies = [
+ "idna",
  "insta",
  "proptest",
  "rusqlite",
@@ -2741,6 +2742,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "waha-api",
  "waha-mock",
  "waha-types",
