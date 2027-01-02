@@ -1656,3 +1656,20 @@ fn mask_key_takes_the_key_out_of_text() {
     assert_eq!(client.mask_key("lab x-api-key=abc123"), "lab x-api-key=***");
     assert_eq!(client.mask_key("nothing"), "nothing");
 }
+
+/// Spec M5-05, R5 (review LOW-E): `mask_key` also takes out the key in
+/// another letter case and percent-encoded, with either case of hex.
+#[test]
+fn mask_key_takes_out_the_key_in_any_case_and_percent_encoded() {
+    let mut config = ClientConfig::new(url("http://127.0.0.1:9"));
+    config.api_key = Some(ApiKey::new("k3y/Se+cret"));
+    let client = WahaClient::new(config).expect("client builds");
+    for (text, masked) in [
+        ("a K3Y/SE+CRET b", "a *** b"),
+        ("a k3y%2FSe%2Bcret b", "a *** b"),
+        ("a K3Y%2fSE%2bCRET b", "a *** b"),
+        ("a k3y/Se+cret b", "a *** b"),
+    ] {
+        assert_eq!(client.mask_key(text), masked, "{text}");
+    }
+}

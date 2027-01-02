@@ -513,10 +513,16 @@ impl WahaClient {
 
     /// `text` scrubbed (see [`waha_types::redact::scrub`]), with every copy
     /// of this client's API key as `***`, for text that may hold it, such
-    /// as a name the user typed (spec M5-05, R5). The key itself is never
-    /// handed out.
+    /// as a name the user typed (spec M5-05, R5): as it is, in any ASCII
+    /// case, and percent-encoded with either case of hex digits. The key
+    /// itself is never handed out.
     pub fn mask_key(&self, text: &str) -> String {
-        self.loggable(text)
+        let masked = self.loggable(text);
+        let Some(key) = self.key().filter(|key| !key.is_empty()) else {
+            return masked;
+        };
+        let masked = replace_ignoring_ascii_case(&masked, key, REDACTED);
+        replace_ignoring_ascii_case(&masked, &path::segment(key), REDACTED)
     }
 
     /// Tells the observer, if there is one, that a request to `endpoint`
@@ -575,6 +581,24 @@ impl WahaClient {
             Scope::Session(name) => Scope::Session(self.loggable(name)),
         }
     }
+}
+
+/// `text` with every copy of `value`, in any ASCII case, as `with`.
+fn replace_ignoring_ascii_case(text: &str, value: &str, with: &str) -> String {
+    // ASCII lowercasing keeps every byte where it is, so the offsets found
+    // in the lowercase copy are the text's.
+    let lower = text.to_ascii_lowercase();
+    let value = value.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    while let Some(found) = lower[from..].find(&value) {
+        let start = from + found;
+        out.push_str(&text[from..start]);
+        out.push_str(with);
+        from = start + value.len();
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// Checks that the base URL is `http` or `https` with no credentials, query
