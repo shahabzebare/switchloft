@@ -494,6 +494,20 @@ fn names_with_numbers_addresses_or_symbols_are_hidden() {
         ("waha.acme.io/x", HIDDEN),
         ("prod x-api-key=abc123", HIDDEN),
         ("Sales 🚀", HIDDEN),
+        // Round 5, L-A: combining marks that no script writes with the
+        // letter before them, on a digit, or too many on one letter.
+        (
+            "Office a\u{a8e4}\u{a8e9}\u{a8e1}\u{a8e7}\u{a8e0}\u{a8e1}\u{a8e2}\u{a8e3}\u{a8e4}\u{a8e5}\u{a8e6}\u{a8e7}",
+            HIDDEN,
+        ),
+        ("a\u{20e3}", HIDDEN),
+        ("1\u{20e3}", HIDDEN),
+        ("o\u{338}k", HIDDEN),
+        (
+            "x\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}",
+            HIDDEN,
+        ),
+        ("\u{915}\u{94d}\u{94d}\u{94d}\u{94d}", HIDDEN),
     ] {
         input.servers[0].name = Some(name.to_owned());
         assert_eq!(shown_in(&input, "server-1 "), expected, "{name:?}");
@@ -526,6 +540,12 @@ fn plain_names_show() {
             "\u{91c}\u{93c}\u{948}\u{926}",
             "\u{91c}\u{93c}\u{948}\u{926}",
         ),
+        // Round 5, L-A: up to three marks of the letter's own block.
+        (
+            "\u{915}\u{94d}\u{94d}\u{94d}",
+            "\u{915}\u{94d}\u{94d}\u{94d}",
+        ),
+        ("ที่", "ที่"),
         ("nas_backup", "<host>_backup"),
         ("NAS-box-2", "<host>-box-2"),
         ("jonas", "jonas"),

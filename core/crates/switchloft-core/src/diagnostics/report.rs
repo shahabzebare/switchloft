@@ -393,12 +393,12 @@ const MAX_TEXT_CHARS: usize = 120;
 
 /// Whether a name, with its known values already taken out, may show: each
 /// character is a letter of any script, a space, `-` or `_`, with at most
-/// [`MAX_NAME_DIGITS`] digits of any script among them; a combining mark
-/// may follow a letter, a digit or another such mark (Thai tone marks, the
-/// Devanagari virama and nukta aren't letters themselves); the stand-ins
-/// of known values may be there too. This is a safe list: a phone number,
-/// a host, a URL, an id, a key's mask or any other symbol doesn't pass,
-/// however it is written.
+/// [`MAX_NAME_DIGITS`] digits of any script among them; a letter may carry
+/// up to [`MAX_MARKS`] combining marks of its own 128-character block (Thai
+/// tone marks, the Devanagari virama and nukta aren't letters themselves);
+/// the stand-ins of known values may be there too. This is a safe list: a
+/// phone number or host written with digits, dots or colons, a URL, an id,
+/// a key's mask or any other symbol doesn't pass.
 fn is_plain(name: &str) -> bool {
     let rest = [URL, HOST, ID, NUMBER]
         .iter()
@@ -409,14 +409,35 @@ fn is_plain(name: &str) -> bool {
     if digits > MAX_NAME_DIGITS {
         return false;
     }
-    // Whether the character before may carry a combining mark.
-    let mut carries = false;
+    // The letter the next combining mark would sit on, and how many it has.
+    let mut base: Option<char> = None;
+    let mut marks = 0;
     rest.chars().all(|c| {
-        let letter = c.is_alphabetic() || c.is_numeric();
-        let mark = carries && is_combining_mark(c);
-        carries = letter || mark;
-        letter || mark || matches!(c, ' ' | '-' | '_')
+        if c.is_alphabetic() {
+            (base, marks) = (Some(c), 0);
+            return true;
+        }
+        if let Some(letter) = base
+            && is_combining_mark(c)
+            && marks < MAX_MARKS
+            && same_block(letter, c)
+        {
+            marks += 1;
+            return true;
+        }
+        base = None;
+        c.is_numeric() || matches!(c, ' ' | '-' | '_')
     })
+}
+
+/// How many combining marks one letter may carry.
+const MAX_MARKS: usize = 3;
+
+/// Whether `a` and `b` are in the same 128-character block, as a letter and
+/// the marks of its script are: Thai, Lao and the Brahmic blocks from
+/// U+0900 to U+0DFF are aligned that way.
+fn same_block(a: char, b: char) -> bool {
+    u32::from(a) >> 7 == u32::from(b) >> 7
 }
 
 /// A name as the report works with it (R5): without the characters that
