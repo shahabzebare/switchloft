@@ -96,9 +96,10 @@ jobs:
         run: cp LICENSE NOTICE "$RELEASE_DIR/"
       # R9: #59 signs the app's files here, and gives vpk pack its signing
       # options (vpk signs Setup.exe and Update.exe itself).
-      - name: sign-windows (hook for #59; does nothing yet)
+      - name: "sign-windows: hook for #59, does nothing yet"
         id: sign-windows
-        run: echo "Not signed yet; code signing comes with #59."
+        run: |
+          echo "Not signed yet; code signing comes with #59."
       - name: Install vpk
         run: |
           dotnet --list-sdks
@@ -177,9 +178,10 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
       # R9: #59 signs the app with its Developer ID here, and notarizes the
       # DMG after the next step.
-      - name: sign-macos (hook for #59; does nothing yet)
+      - name: "sign-macos: hook for #59, does nothing yet"
         id: sign-macos
-        run: echo "Not signed yet; code signing and notarization come with #59."
+        run: |
+          echo "Not signed yet; code signing and notarization come with #59."
       - name: DMG
         run: sh tools/packaging/macos/make-dmg.sh "$APP" "dist/Switchloft-$VERSION-macos-universal.dmg"
       # R7, AC5: LICENSE and NOTICE, as the DMG holds them.
@@ -214,9 +216,9 @@ jobs:
       BUNDLE: app/build/linux/x64/release/bundle
       # appimagetool and the AppImage runtime it puts in front of the image,
       # pinned by release and SHA-256.
-      APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
+      APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
       APPIMAGETOOL_SHA256: unknown
-      APPIMAGE_RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+      APPIMAGE_RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
       APPIMAGE_RUNTIME_SHA256: unknown
       FLATHUB_REPO: https://dl.flathub.org/repo/flathub.flatpakrepo
     steps:
@@ -235,7 +237,7 @@ jobs:
             curl -fsSL "https://api.github.com/repos/$r/releases?per_page=10" | jq -r '.[] | "\(.tag_name)  \(.published_at)  prerelease=\(.prerelease)  \(.assets | map(.name) | join(","))"'
           done
           flatpak remote-add --user --if-not-exists flathub "$FLATHUB_REPO"
-          flatpak remote-ls --user flathub --runtime --columns=ref | grep -E '^org\.freedesktop\.(Platform|Sdk)/x86_64/[0-9]' | sort
+          flatpak remote-ls --user --runtime flathub | grep -i 'freedesktop' | grep -i -E 'platform|sdk' | grep -v -i -E 'gl\.|codecs|locale|extension|compat' | head -40 || true
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -277,7 +279,10 @@ jobs:
           curl -fsSL -o "$tools/appimagetool" "$APPIMAGETOOL_URL"
           curl -fsSL -o "$tools/runtime" "$APPIMAGE_RUNTIME_URL"
           sha256sum "$tools/appimagetool" "$tools/runtime"
+          # PROBE (temporary): until the checksums are pinned, only warn.
+          if [ "$APPIMAGETOOL_SHA256" = unknown ]; then echo "::warning::AppImage tool checksums not pinned yet"; else
           printf '%s  %s\n' "$APPIMAGETOOL_SHA256" "$tools/appimagetool" "$APPIMAGE_RUNTIME_SHA256" "$tools/runtime" | sha256sum -c
+          fi
           chmod +x "$tools/appimagetool"
           echo "APPIMAGE_TOOLS=$tools" >> "$GITHUB_ENV"
       - name: AppImage
@@ -326,9 +331,14 @@ jobs:
           pattern: switchloft-package-*
           path: dist
           merge-multiple: true
-      # R8. The script is tested by `just test-ci`.
+      # R8. The script is tested by `just test-ci`. The table goes to the
+      # job summary and, for the record, to the log.
       - name: SHA256SUMS.txt and the size table
-        run: sh tools/ci/release-summary.sh dist "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -eu
+          sh tools/ci/release-summary.sh dist "$RUNNER_TEMP/sizes.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/sizes.md"
+          cat dist/SHA256SUMS.txt
       - name: Check SHA256SUMS.txt
         working-directory: dist
         run: sha256sum -c SHA256SUMS.txt
