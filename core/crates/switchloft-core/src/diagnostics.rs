@@ -11,7 +11,10 @@
 //! `server-1`, `session-1` and so on, unless the user wants their names in
 //! it. It never holds a key, a URL or host, a chat or message id, a phone
 //! number, message text, a caption, a file name or the account's ids, with
-//! names or without (R5).
+//! names or without (R5). With names on, a name is normalized (invisible
+//! characters out, NFKC), loses its keys and the known hosts, URLs and ids,
+//! and shows only when what is left is plain: letters of any script,
+//! spaces, `-`, `_` and two digits at most. Else it is `(name hidden)`.
 
 mod error_ring;
 mod report;
@@ -21,4 +24,4 @@ mod tests;
 pub use error_ring::{ERROR_RING_CAPACITY, ErrorEntry, ErrorRing, ErrorSource};
 pub(crate) use error_ring::{RestErrors, SocketErrors};
 pub use report::ReportEnv;
-pub(crate) use report::{ReportInput, ReportServer, ReportSession, render};
+pub(crate) use report::{ReportInput, ReportServer, ReportSession, normalized_name, render};

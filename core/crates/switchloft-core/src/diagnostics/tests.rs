@@ -175,7 +175,9 @@ fn names_on_adds_the_names_and_nothing_else() {
     assert_eq!(stripped, without);
 }
 
-/// R5: a name keeps no URL, host, number or id, even with names on.
+/// R5: a name keeps no URL, host, number or id, even with names on: a
+/// known value goes, and a name with anything else than letters, spaces,
+/// `-`, `_` and two digits is hidden whole.
 #[test]
 fn a_name_loses_urls_hosts_numbers_and_ids() {
     let mut input = input();
@@ -209,12 +211,12 @@ fn a_name_loses_urls_hosts_numbers_and_ids() {
         assert!(!with.contains(secret), "{secret}\n{with}");
     }
     for line in [
-        "server-1 \"Office <url> (main)\"",
+        "server-1 \"(name hidden)\"",
         "server-2 \"<host>\"",
-        "server-3 \"lab <host> box\"",
+        "server-3 \"(name hidden)\"",
         "server-4 \"<host>\"",
-        "session-1 \"<number>\" on server-1",
-        "session-2 \"<id>\" on server-1",
+        "session-1 \"(name hidden)\" on server-1",
+        "session-2 \"(name hidden)\" on server-1",
         "session-3 \"<number>\" on server-2",
         "session-4 \"team 7\" on server-3",
     ] {
@@ -418,119 +420,197 @@ fn a_short_known_value_leaves_names_alone() {
 
 // ---- Review: the name cleaner (names on) -----------------------------------
 
-/// How the report shows a server named `name` with names on, next to the
-/// servers and sessions of [`input`].
-fn shown(name: &str) -> String {
-    let mut input = input();
-    input.servers[0].name = name.to_owned();
-    shown_in(&input, "server-1 ")
-}
-
 /// The name shown on the line of `input`'s report with names on that
-/// starts with `label`.
+/// starts with `label`: `server-N ` or `session-N `.
 fn shown_in(input: &ReportInput, label: &str) -> String {
     let with = render(input, true);
     let line = with
         .lines()
         .find(|line| line.starts_with(label))
         .unwrap_or_else(|| panic!("{label}\n{with}"));
-    let name = line.strip_prefix(label).unwrap_or_default();
-    let name = name.split(" on server-").next().unwrap_or_default();
-    name.strip_prefix('"')
+    let quoted = line.strip_prefix(label).unwrap_or_default();
+    let quoted = if label.starts_with("session-") {
+        quoted
+            .rsplit_once(" on server-")
+            .map_or(quoted, |(name, _)| name)
+    } else {
+        quoted
+    };
+    quoted
+        .strip_prefix('"')
         .and_then(|name| name.strip_suffix('"'))
         .unwrap_or_else(|| panic!("{line}"))
         .to_owned()
 }
 
-/// HIGH-1 (R5): a phone number goes in any script of digits, and with any
-/// separator between its groups: dashes, underscores, commas, minus signs
-/// and the invisible marks of bidirectional text.
+/// What a name shows as when it can't show.
+const HIDDEN: &str = "(name hidden)";
+
+/// Round 3 (R5; HIGH-A, MEDIUM-B, MEDIUM-C, LOW-D): a name with a number,
+/// an address or another symbol is hidden whole, however it is written:
+/// digits of other scripts or keycaps, separators no list knows, invisible
+/// marks, hosts glued to a word, other full stops or full-width letters, a
+/// URL with a path. The configured host goes in any of its forms.
 #[test]
-fn numbers_go_in_any_script_and_with_any_separator() {
+fn names_with_numbers_addresses_or_symbols_are_hidden() {
+    let mut input = input();
+    input.servers[1].base_url = "https://waha.acme.io".to_owned();
     for (name, expected) in [
-        ("مكتب ٠٧٧٠١٢٣٤٥٦٧", "مكتب <number>"),
-        ("۰۷۵۰ ۱۲۳ ۴۵۶۷", "<number>"),
-        ("＋９６４ ７７０ １２３ ４５６７", "<number>"),
-        ("Office 0770–123–4567", "Office <number>"),
-        ("964_770_123_4567", "<number>"),
-        ("0770\u{200E} 123\u{200E} 4567", "<number>"),
-        ("0770\u{2066}123\u{2069}4567", "<number>"),
-        ("0770 \u{2212}123,4567", "<number>"),
-        ("call 0770\u{FEFF}1234567", "call <number>"),
+        // Digits, in any script and with any separator.
+        ("0770\u{61c}123\u{61c}4567", HIDDEN),
+        ("0770\u{2060}1234567", HIDDEN),
+        ("0770\u{ad}123\u{ad}4567", HIDDEN),
+        ("0770•123•4567", HIDDEN),
+        ("0770|123|4567", HIDDEN),
+        ("0770·123·4567", HIDDEN),
+        ("0770~123~4567", HIDDEN),
+        (
+            "0\u{fe0f}\u{20e3}7\u{fe0f}\u{20e3}7\u{fe0f}\u{20e3}0\u{fe0f}\u{20e3}1\u{fe0f}\u{20e3}",
+            HIDDEN,
+        ),
+        ("مكتب ٠٧٧٠١٢٣٤٥٦٧", HIDDEN),
+        ("۰۷۵۰ ۱۲۳ ۴۵۶۷", HIDDEN),
+        ("＋９６４ ７７０ １２３ ４５６７", HIDDEN),
+        ("Office 0770–123–4567", HIDDEN),
+        ("964_770_123_4567", HIDDEN),
+        ("sales-2026", HIDDEN),
+        // Hosts, with invisible marks, glued to a word, or in other forms.
+        ("backup waha\u{200b}.acme.io", "backup <host>"),
+        ("acme\u{200e}.io", HIDDEN),
+        ("Prod:waha.acme.io", HIDDEN),
+        ("IP:10.0.0.5", HIDDEN),
+        ("Prod%20waha.acme.io", HIDDEN),
+        ("[EU]waha.acme.io", HIDDEN),
+        ("eu::waha.acme.io", HIDDEN),
+        ("waha。acme。io", "<host>"),
+        ("ｗａｈａ．ａｃｍｅ．ｉｏ", "<host>"),
+        ("WAHA.ACME.IO", "<host>"),
+        ("Backup of waha.acme.io.", HIDDEN),
+        ("lab 10.0.0.5/waha", HIDDEN),
+        ("fe80::1%en0", HIDDEN),
+        ("münchen-waha.de", HIDDEN),
+        // URLs with a path or a query, and keys.
+        ("Office https://waha.acme.io/dashboard?key=1", HIDDEN),
+        ("waha.acme.io/x", HIDDEN),
+        ("prod x-api-key=abc123", HIDDEN),
+        ("Sales 🚀", HIDDEN),
     ] {
-        assert_eq!(shown(name), expected, "{name:?}");
+        input.servers[0].name = name.to_owned();
+        assert_eq!(shown_in(&input, "server-1 "), expected, "{name:?}");
     }
 }
 
-/// HIGH-1 (R5): a number at the end of a long name goes before the name
-/// is cut, so no part of it is left.
+/// Round 3 (R5; LOW-G): plain names show as they are: letters of any
+/// script, spaces, `-`, `_` and up to two digits. A known host in one goes
+/// as a whole word, which only letters and digits bound.
 #[test]
-fn a_number_at_the_cut_goes_whole() {
-    let name = format!("{} 07701234567", "a".repeat(115));
-    let shown = shown(&name);
-    assert!(!shown.chars().any(char::is_numeric), "{shown}");
-    assert_eq!(shown.chars().count(), 120, "{shown}");
+fn plain_names_show() {
+    let mut input = input();
+    input.servers[1].base_url = "http://nas:5000".to_owned();
+    for (name, expected) in [
+        ("Office", "Office"),
+        ("sales", "sales"),
+        ("فريق العمل", "فريق العمل"),
+        ("default", "default"),
+        ("Server 10", "Server 10"),
+        ("Équipe Nord", "Équipe Nord"),
+        ("team_a-b", "team_a-b"),
+        ("nas_backup", "<host>_backup"),
+        ("NAS-box-2", "<host>-box-2"),
+        ("jonas", "jonas"),
+    ] {
+        input.servers[0].name = name.to_owned();
+        assert_eq!(shown_in(&input, "server-1 "), expected, "{name:?}");
+    }
+    input.servers[0].name = "a".repeat(130);
+    assert_eq!(shown_in(&input, "server-1 "), "a".repeat(120));
 }
-
-/// What may stand between the digits of a phone number.
-const SEPARATORS: &[&str] = &[
-    "", " ", "-", ".", "/", "(", ")", "_", ",", "\u{a0}", "\u{2009}", "\u{2010}", "\u{2011}",
-    "\u{2012}", "\u{2013}", "\u{2014}", "\u{2015}", "\u{2212}", "\u{200b}", "\u{200c}", "\u{200d}",
-    "\u{200e}", "\u{200f}", "\u{202a}", "\u{202b}", "\u{202c}", "\u{202d}", "\u{202e}", "\u{2066}",
-    "\u{2067}", "\u{2068}", "\u{2069}", "\u{feff}",
-];
 
 /// The zero of each script of digits: ASCII, Arabic-Indic, Extended
-/// Arabic-Indic and full-width.
-const ZEROS: [char; 4] = ['0', '\u{660}', '\u{6f0}', '\u{ff10}'];
+/// Arabic-Indic, full-width, Devanagari, Bengali and mathematical bold.
+const ZEROS: [char; 7] = [
+    '0',
+    '\u{660}',
+    '\u{6f0}',
+    '\u{ff10}',
+    '\u{966}',
+    '\u{9e6}',
+    '\u{1d7ce}',
+];
 
-proptest::proptest! {
-    /// HIGH-1 (R5): a name with a phone number of 6 to 15 digits, in any
-    /// of four scripts, with any separators, inside any text, keeps none
-    /// of its digits.
-    #[test]
-    fn a_name_keeps_no_digit_of_a_phone_number(
-        prefix in "[a-zA-Z ]{0,20}",
-        plus in proptest::option::of(proptest::sample::select(vec!["+", "\u{ff0b}"])),
-        digits in proptest::collection::vec(0u32..10, 6..=15),
-        script in 0usize..ZEROS.len(),
-        separators in proptest::collection::vec(proptest::sample::select(SEPARATORS), 15),
-        suffix in "[a-zA-Z ]{0,20}",
-    ) {
-        let zero = u32::from(ZEROS[script]);
-        let mut number = plus.unwrap_or_default().to_owned();
-        for (at, digit) in digits.iter().enumerate() {
-            if at > 0 {
-                number.push_str(separators[at]);
-            }
-            number.extend(char::from_u32(zero + digit));
-        }
-        let name = format!("{prefix}{number}{suffix}");
-        let shown = shown(&name);
-        let kept = shown.chars().filter(|c| c.is_numeric()).count();
-        proptest::prop_assert_eq!(kept, 0, "{:?} shows as {:?}", name, shown);
-    }
+/// Any character that isn't a letter or a digit: any character, with a
+/// letter or digit as `·` (a filter would reject too many).
+fn not_alphanumeric() -> impl proptest::strategy::Strategy<Value = char> {
+    use proptest::strategy::Strategy;
+    proptest::prelude::any::<char>().prop_map(|c| if c.is_alphanumeric() { '\u{b7}' } else { c })
 }
 
-/// MEDIUM-1 (R5): a host goes however it is written: with a dot or colon
-/// after it, a path, brackets or a bar around it, an IPv6 zone or prefix
-/// length, or in letters other than ASCII.
-#[test]
-fn hosts_go_however_they_are_written() {
-    for (name, expected) in [
-        ("Backup of waha.acme.io.", "Backup of <host>."),
-        ("host waha.acme.io:", "host <host>:"),
-        ("Prod (waha.acme.io/dashboard)", "Prod (<host>/dashboard)"),
-        ("lab 10.0.0.5/waha", "lab <host>/waha"),
-        ("fe80::1%en0", "<host>"),
-        ("2001:db8::1/64", "<host>"),
-        ("[::1]:8080", "<host>"),
-        ("<waha.acme.io>", "<<host>>"),
-        ("prod|waha.acme.io", "prod|<host>"),
-        ("münchen-waha.de", "<host>"),
-        ("واحة.مثال.شبكة", "<host>"),
-    ] {
-        assert_eq!(shown(name), expected, "{name:?}");
+proptest::proptest! {
+    /// Round 3 (R5), an oracle that knows nothing of the cleaner: a name
+    /// with 6 to 15 digits in a row, in any of seven scripts, with up to
+    /// three of any characters that aren't letters or digits between them,
+    /// inside any text, never shows 3 digits or more.
+    #[test]
+    fn a_name_with_a_long_number_shows_fewer_than_three_digits(
+        prefix in "(?s).{0,20}",
+        digits in proptest::collection::vec(0u32..10, 6..=15),
+        script in 0usize..ZEROS.len(),
+        between in proptest::collection::vec(
+            proptest::collection::vec(not_alphanumeric(), 0..=3),
+            15,
+        ),
+        suffix in "(?s).{0,20}",
+    ) {
+        let zero = u32::from(ZEROS[script]);
+        let mut name = prefix.clone();
+        for (at, digit) in digits.iter().enumerate() {
+            if at > 0 {
+                name.extend(&between[at]);
+            }
+            name.extend(char::from_u32(zero + digit));
+        }
+        name.push_str(&suffix);
+        let mut input = input();
+        input.servers[0].name = name.clone();
+        let shown = shown_in(&input, "server-1 ");
+        let digits = shown.chars().filter(|c| c.is_numeric()).count();
+        proptest::prop_assert!(digits < 3, "{:?} shows as {:?}", name, shown);
+    }
+
+    /// Round 3 (R5): a configured host, with or without dots, in any mix of
+    /// letter cases, in full width or not, with ZWSP or LRM anywhere in it,
+    /// inside any text, never shows.
+    #[test]
+    fn a_configured_host_never_shows(
+        which in 0usize..2,
+        upper in proptest::collection::vec(proptest::prelude::any::<bool>(), 12),
+        wide in proptest::prelude::any::<bool>(),
+        marks in proptest::collection::vec(
+            proptest::option::of(proptest::sample::select(vec!['\u{200b}', '\u{200e}'])),
+            12,
+        ),
+        prefix in "(?s).{0,12}",
+        suffix in "(?s).{0,12}",
+    ) {
+        use unicode_normalization::UnicodeNormalization;
+
+        let host = ["waha.acme.io", "intranet"][which];
+        let mut written = String::new();
+        for (at, c) in host.chars().enumerate() {
+            let c = if upper[at] { c.to_ascii_uppercase() } else { c };
+            // U+FF01 to U+FF5E are ASCII's full-width forms.
+            let c = if wide { char::from_u32(u32::from(c) + 0xfee0).unwrap_or(c) } else { c };
+            written.push(c);
+            written.extend(marks[at]);
+        }
+        let name = format!("{prefix} {written} {suffix}");
+        let mut input = input();
+        input.servers[0].base_url = "https://waha.acme.io".to_owned();
+        input.servers[1].base_url = "http://intranet:3000".to_owned();
+        input.servers[0].name = name.clone();
+        let shown = shown_in(&input, "server-1 ");
+        let seen = shown.nfkc().collect::<String>().to_lowercase();
+        proptest::prop_assert!(!seen.contains(host), "{:?} shows as {:?}", name, shown);
     }
 }
 
@@ -557,19 +637,13 @@ fn a_known_value_goes_only_as_a_whole_word() {
     assert_eq!(shown_in(&input, "session-1 "), "jonas");
 }
 
-/// LOW-5 (R5): an `x-api-key=` value in a name goes.
-#[test]
-fn a_key_in_a_name_goes() {
-    assert_eq!(shown("prod x-api-key=abc123"), "prod x-api-key=***");
-}
-
 /// LOW-5 (R5): the report shows a session by the name it was given to
 /// show, which the core has already taken the keys out of, not by its key.
 #[test]
 fn a_session_shows_its_name_to_show() {
     let mut input = input();
-    input.sessions[0].name = "sales ***".to_owned();
-    assert_eq!(shown_in(&input, "session-1 "), "sales ***");
+    input.sessions[0].name = "sales team".to_owned();
+    assert_eq!(shown_in(&input, "session-1 "), "sales team");
 }
 
 /// LOW-4 (R5): what the UI's side says keeps only plain characters, and

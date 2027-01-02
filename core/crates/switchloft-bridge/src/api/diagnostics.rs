@@ -8,8 +8,9 @@ use crate::dto::{BridgeError, DiagnosticsAppDto};
 /// versions, this computer, every server and session with what it can do,
 /// and the last errors. It holds no key, URL, host, chat or message id,
 /// phone number or message content. Servers and sessions are `server-1`,
-/// `session-1` and so on; with `include_names`, their names follow, without
-/// anything in them that looks like a URL, host, id or number (R5).
+/// `session-1` and so on; with `include_names`, their names follow, each
+/// only when it is plain (letters, spaces, `-`, `_` and two digits at most,
+/// once a known host, URL or id is out), else as `(name hidden)` (R5).
 ///
 /// `app` is what Dart knows: Flutter, Dart, the OS and the UI's language.
 /// Build it again after the servers or sessions change: it is read when it

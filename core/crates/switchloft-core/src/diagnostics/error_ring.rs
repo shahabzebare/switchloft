@@ -343,4 +343,30 @@ mod tests {
         ring.record(second.clone());
         assert_eq!(ring.entries(), [first, second]);
     }
+
+    /// Review nit (R3): a REST error of the same server in between splits a
+    /// run of socket errors.
+    #[test]
+    fn a_rest_error_in_between_splits_a_run() {
+        let server = ServerId::new();
+        let ring = ErrorRing::default();
+        ring.record(socket(server, "Network", None, 1));
+        let mut rest = entry(2);
+        rest.server = server;
+        ring.record(rest);
+        ring.record(socket(server, "Network", None, 3));
+        let counts: Vec<(ErrorSource, u32)> = ring
+            .entries()
+            .iter()
+            .map(|entry| (entry.source, entry.count))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                (ErrorSource::WebSocket, 1),
+                (ErrorSource::Rest, 1),
+                (ErrorSource::WebSocket, 1),
+            ]
+        );
+    }
 }

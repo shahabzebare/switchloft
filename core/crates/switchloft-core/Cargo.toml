@@ -26,6 +26,9 @@ switchloft-sys.workspace = true
 # diagnostics: a server's host in Unicode, to take it out of names (spec
 # M5-05, R5).
 idna.workspace = true
+# diagnostics: names are NFKC before the report checks them (spec M5-05,
+# R5).
+unicode-normalization.workspace = true
 # caps: reads session config_json (SessionFacts) and encodes learned
 # capabilities for the settings table.
 serde_json.workspace = true

@@ -39,7 +39,9 @@ use waha_ws::WsOutput;
 
 use crate::avatars::{AvatarError, Avatars};
 use crate::caps::{Action, Capability, Caps, LEARNED_SETTINGS_PREFIX};
-use crate::diagnostics::{ReportEnv, ReportInput, ReportServer, ReportSession, render};
+use crate::diagnostics::{
+    ReportEnv, ReportInput, ReportServer, ReportSession, normalized_name, render,
+};
 use crate::events::{Changes, ChatRef, SessionView, UiEvent};
 use crate::inbox::{ChatPage, Direction, Inbox, InboxError, InboxQuery, MessagePage, MessageRef};
 use crate::media::{
@@ -420,6 +422,10 @@ impl App {
     pub(crate) async fn diagnostics(&self, facts: ReportEnv) -> Result<ReportInput, StoreError> {
         let servers = self.servers.list().await?;
         let views = self.sessions(None).await?;
+        // A name as the report shows it is normalized first, so no
+        // invisible mark can hide a key from the mask.
+        let masker = self.servers.key_masker().await;
+        let shown = |name: &str| masker.mask(&normalized_name(name));
         let mut sessions = Vec::with_capacity(views.len());
         for view in views {
             // `None` for a session removed in between: it has no answers.
@@ -430,7 +436,7 @@ impl App {
                     .flatten()
                     .map(|id| id.to_string())
                     .collect(),
-                name: self.servers.mask_keys(&view.key.name).await,
+                name: shown(&view.key.name),
                 key: view.key,
                 status: view.status,
                 capabilities: capabilities.unwrap_or_default(),
@@ -440,7 +446,7 @@ impl App {
         for view in servers {
             reported.push(ReportServer {
                 id: view.server.id,
-                name: self.servers.mask_keys(&view.server.name).await,
+                name: shown(&view.server.name),
                 base_url: view.server.base_url,
                 engine: view.server.engine,
                 version: view.server.version,

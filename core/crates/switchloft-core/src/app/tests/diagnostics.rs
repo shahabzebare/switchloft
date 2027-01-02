@@ -141,7 +141,7 @@ async fn the_report_has_nothing_personal_and_names_only_when_asked() {
     // With names on, the only addition is the names, as they are shown.
     let sessions = app.sessions(None).await.expect("lists");
     assert!(sessions.len() >= 2, "both of the mock's sessions");
-    let shown_server = "Office <url> <host> <number>";
+    let shown_server = "(name hidden)";
     let mut stripped = with.replace(&format!(" \"{shown_server}\""), "");
     for session in &sessions {
         stripped = stripped.replace(&format!(" \"{}\"", session.key.name), "");
@@ -157,22 +157,30 @@ async fn the_report_has_nothing_personal_and_names_only_when_asked() {
     }
 }
 
-/// LOW-5 (R5): a name that holds the server's real API key shows without
-/// it, with names on: the core masks the keys it holds before the report
-/// is written, and never hands them out.
+/// LOW-5, MEDIUM-B (R5): a name that holds the server's real API key, also
+/// with an invisible mark inside it, never shows the key, with names on:
+/// the core takes the marks out and masks the keys it holds before the
+/// report is written, and never hands them out. A name with a masked key
+/// is hidden whole.
 #[tokio::test]
 async fn a_name_with_the_servers_key_shows_without_it() {
     let dir = TempDir::new();
     let (app, _events, _mock, server) = connected_to(&dir, waha_mock::Engine::Gows, |_| {}).await;
-    let name = format!("prod {DEFAULT_API_KEY} box");
-    let patch = ServerPatch::new(Some(name), None, None);
-    app.servers().update(server, patch).await.expect("renames");
-
-    let input = app.diagnostics(facts()).await.expect("reads");
-    let with = render(&input, true);
-    assert!(!with.contains(DEFAULT_API_KEY), "{with}");
-    assert!(
-        with.lines().any(|line| line == "server-1 \"prod *** box\""),
-        "{with}"
-    );
+    let (head, tail) = DEFAULT_API_KEY.split_at(3);
+    for name in [
+        format!("prod {DEFAULT_API_KEY} box"),
+        format!("prod {head}\u{200b}{tail} box"),
+        format!("prod {} box", DEFAULT_API_KEY.to_uppercase()),
+    ] {
+        let patch = ServerPatch::new(Some(name.clone()), None, None);
+        app.servers().update(server, patch).await.expect("renames");
+        let input = app.diagnostics(facts()).await.expect("reads");
+        let with = render(&input, true).to_lowercase();
+        assert!(!with.contains(DEFAULT_API_KEY), "{name:?}\n{with}");
+        assert!(
+            with.lines()
+                .any(|line| line == "server-1 \"(name hidden)\""),
+            "{name:?}\n{with}"
+        );
+    }
 }

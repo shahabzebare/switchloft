@@ -329,6 +329,20 @@ impl From<ServersError> for UpdateServerError {
     }
 }
 
+/// Masks the servers' API keys in text: see [`Servers::key_masker`].
+pub(crate) struct KeyMasker(Vec<WahaClient>);
+
+impl KeyMasker {
+    /// `text` scrubbed, with every copy of each server's key as `***`: in
+    /// any ASCII case and percent-encoded too (`WahaClient::mask_key`).
+    pub(crate) fn mask(&self, text: &str) -> String {
+        let scrubbed = waha_types::redact::scrub(text).into_owned();
+        self.0
+            .iter()
+            .fold(scrubbed, |text, client| client.mask_key(&text))
+    }
+}
+
 /// The servers the user added, with their keys and sockets.
 ///
 /// Clones share everything. When the last one is dropped, every socket
@@ -867,16 +881,14 @@ impl Servers {
         WeakServers(Arc::downgrade(&self.inner))
     }
 
-    /// `text` scrubbed, and with every copy of the API key of every server
-    /// that has a socket as `***` (spec M5-05, R5): for names the user
-    /// typed, which the diagnostics report may show. The keys themselves
-    /// never leave their clients.
-    pub(crate) async fn mask_keys(&self, text: &str) -> String {
+    /// What masks the API key of every server that has a socket now, in
+    /// names the user typed, which the diagnostics report may show (spec
+    /// M5-05, R5). The clients are copied under one short lock, so masking
+    /// many names never holds the servers up; the keys themselves never
+    /// leave their clients.
+    pub(crate) async fn key_masker(&self) -> KeyMasker {
         let links = self.inner.links.lock().await;
-        let scrubbed = waha_types::redact::scrub(text).into_owned();
-        links
-            .values()
-            .fold(scrubbed, |text, link| link.client.mask_key(&text))
+        KeyMasker(links.values().map(|link| link.client.clone()).collect())
     }
 
     /// What its sessions write and tell through.
