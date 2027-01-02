@@ -1,0 +1,60 @@
+# Switchloft as a Flatpak (spec M2-15, R6). release.yml builds it with
+# flatpak-builder as a smoke test and uploads the bundle as a workflow
+# artifact only. The Flathub submission (#108) will build from source.
+#
+# It packs the Flutter release bundle, so build that first, then from the
+# repo root:
+#
+#   flutter build linux --release        (in app/)
+#   flatpak-builder --user --install-deps-from=flathub --force-clean \
+#     build-dir tools/packaging/flatpak/app.switchloft.Switchloft.yml
+#
+# Runtime: org.freedesktop.Platform, its newest branch, not GNOME's. The
+# Flutter Linux embedder needs GTK 3 and the libraries under it (GLib, Pango,
+# Cairo, libepoxy), which the freedesktop runtime has. The keychain talks to
+# the Secret Service over D-Bus from Rust (the keyring crate over zbus), so
+# it needs no libsecret, and nothing else in Switchloft uses a GNOME library:
+# the GNOME runtime would only make the install bigger.
+app-id: app.switchloft.Switchloft
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: switchloft
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  # WAHA servers.
+  - --share=network
+  # The keychain: the Secret Service (plan §4.8).
+  - --talk-name=org.freedesktop.secrets
+  # Flathub updates Flatpak builds, so Switchloft's own updater stays off
+  # (plan §4.8). The updater (#60) reads this; nothing does yet.
+  - --env=SWITCHLOFT_UPDATER=disabled
+modules:
+  - name: switchloft
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/lib/switchloft /app/bin
+      - cp -a bundle/. /app/lib/switchloft/
+      # The bundle finds lib/ and data/ next to the real file.
+      - ln -s ../lib/switchloft/switchloft /app/bin/switchloft
+      - install -Dm644 app.switchloft.Switchloft.desktop -t /app/share/applications
+      - |
+        for size in 16 24 32 48 64 128 256 512; do
+          install -Dm644 "switchloft-$size.png" "/app/share/icons/hicolor/${size}x$size/apps/app.switchloft.Switchloft.png"
+        done
+      - install -Dm644 LICENSE NOTICE -t /app/share/licenses/app.switchloft.Switchloft
+    sources:
+      - type: dir
+        path: ../../../app/build/linux/x64/release/bundle
+        dest: bundle
+      - type: file
+        path: ../linux/app.switchloft.Switchloft.desktop
+      - type: dir
+        path: ../../../brand/icon/png
+      - type: file
+        path: ../../../LICENSE
+      - type: file
+        path: ../../../NOTICE

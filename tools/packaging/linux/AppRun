@@ -1,0 +1,6 @@
+#!/bin/sh
+# The AppImage's entry point (spec M2-15, R6): starts the Flutter bundle at
+# the AppDir's root. The AppImage runtime sets APPDIR; the fallback covers an
+# extracted AppDir run by hand.
+here=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+exec "$here/switchloft" "$@"

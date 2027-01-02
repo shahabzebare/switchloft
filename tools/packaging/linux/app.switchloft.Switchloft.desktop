@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Switchloft
+GenericName=WAHA client
+Comment=Desktop client for WAHA
+Exec=switchloft
+Icon=app.switchloft.Switchloft
+Terminal=false
+Categories=Network;InstantMessaging;Chat;

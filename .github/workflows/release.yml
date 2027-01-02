@@ -1,0 +1,385 @@
+name: Release
+
+# Builds Switchloft's installable packages for Windows, macOS and Linux
+# (spec M2-15; plan §10).
+#
+# - A `v*` tag push builds every package and attaches it to a draft GitHub
+#   Release for the tag. A maintainer checks the draft and publishes it.
+#   Before tagging, set `version` in app/pubspec.yaml to the tag without its
+#   v (v0.1.0 → version: 0.1.0+<build>): the first job fails otherwise.
+# - A manual run (Actions → Release → Run workflow, on any branch) is a dry
+#   run: it checks its `version` input the same way, builds every package as
+#   a workflow artifact, and creates no release. Its Windows packages carry
+#   the version 0.0.2-dryrun (see the windows job).
+#
+# Jobs: version → windows, macos, linux → summary → publish (tag pushes only).
+# Only `publish` can write to the repo. No job restores a cache, so a release
+# is built from a clean checkout and pinned tools only.
+#
+# Not signed yet: the sign-windows and sign-macos steps are the hooks code
+# signing and notarization fill in (#59).
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version in app/pubspec.yaml, without +build (the dry run checks it as a tag push checks its tag)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run per tag or branch at a time; a release run is never cancelled.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Linux packages for Flutter desktop builds, plus X11/Xi for window_manager
+  # (as in ci.yml).
+  LINUX_PACKAGES: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libx11-dev libxi-dev
+  # Velopack's CLI, the same release as the velopack crate (plan §4.1), so
+  # the updater (#60) reads the feed it writes.
+  VPK_VERSION: 1.2.161
+
+jobs:
+  version:
+    name: version check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      deb_version: ${{ steps.check.outputs.deb_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Spec M2-15, R2. The script is tested by `just test-ci`.
+      - name: The version matches app/pubspec.yaml
+        id: check
+        env:
+          # A tag push checks its tag; a manual run checks its input.
+          WANTED: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+        run: sh tools/ci/release-version.sh app/pubspec.yaml "$WANTED" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: windows (Velopack)
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      # vpk takes versions from 0.0.1 up, and a dry run's version may be
+      # 0.0.0 (app/pubspec.yaml's until the first release sets it), so a
+      # manual run packs a fixed dry-run version. A tag push packs the tag's.
+      # 0.0.1-dryrun would sort below 0.0.1.
+      PACK_VERSION: ${{ github.event_name == 'push' && needs.version.outputs.version || '0.0.2-dryrun' }}
+      RELEASE_DIR: app/build/windows/x64/runner/Release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load version pins
+        run: cat tools/toolchain/versions.env >> "$GITHUB_ENV"
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: false
+      # Spec M2-15, R3; the Rust core builds with the release profile in
+      # core/Cargo.toml (thin LTO, one codegen unit, stripped; plan §10).
+      - name: Release build, symbols split out
+        working-directory: app
+        run: flutter build windows --release --split-debug-info=build/symbols/windows
+      # R7: the Release folder becomes the install folder.
+      - name: LICENSE and NOTICE in the install folder
+        run: cp LICENSE NOTICE "$RELEASE_DIR/"
+      # R9: #59 signs the app's files here, and gives vpk pack its signing
+      # options (vpk signs Setup.exe and Update.exe itself).
+      - name: "sign-windows: hook for #59, does nothing yet"
+        id: sign-windows
+        run: |
+          echo "Not signed yet; code signing comes with #59."
+      - name: Install vpk
+        run: |
+          dotnet --list-sdks
+          dotnet tool install --global vpk --version "$VPK_VERSION"
+          echo "$USERPROFILE\\.dotnet\\tools" >> "$GITHUB_PATH"
+      # R4: Setup.exe, the full package, the delta package against the newest
+      # published release (if there is one) and the feed files.
+      - name: Velopack packages
+        run: sh tools/packaging/windows/make-velopack.sh "$RELEASE_DIR" "$PACK_VERSION" "https://github.com/$GITHUB_REPOSITORY" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switchloft-package-windows
+          path: dist/*
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switchloft-symbols-windows
+          path: app/build/symbols/windows
+          retention-days: 90
+          if-no-files-found: error
+
+  macos:
+    name: macos (universal DMG)
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PRODUCTS: app/build/macos/Build/Products/Release
+      APP: app/build/macos/Build/Products/Release/Switchloft.app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load version pins
+        run: cat tools/toolchain/versions.env >> "$GITHUB_ENV"
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: false
+      # R3, R5. A release build is universal: Xcode builds arm64 and x86_64,
+      # and cargokit (the FRB build glue) builds the Rust core for
+      # aarch64-apple-darwin and x86_64-apple-darwin and joins them with lipo.
+      # The Xcode project copies LICENSE and NOTICE into Contents/Resources
+      # (R7) before the build seals the bundle.
+      - name: Universal release build, symbols split out
+        working-directory: app
+        run: flutter build macos --release --split-debug-info=build/symbols/macos
+      # R5, AC3: the app's binary, the framework the Rust core is linked
+      # into, and the Rust library cargokit made all hold both.
+      - name: The app and the Rust library hold x86_64 and arm64
+        run: |
+          set -eu
+          rust_lib=$(find "$PRODUCTS" -name libswitchloft_bridge.a -not -path '*.app/*' | head -n 1)
+          if [ -z "$rust_lib" ]; then
+            echo "::error::cargokit's libswitchloft_bridge.a is not in $PRODUCTS."
+            exit 1
+          fi
+          for bin in "$APP/Contents/MacOS/Switchloft" \
+              "$APP/Contents/Frameworks/switchloft_bridge.framework/switchloft_bridge" \
+              "$rust_lib"; do
+            archs=$(lipo -archs "$bin")
+            echo "lipo -archs $bin: $archs"
+            for arch in x86_64 arm64; do
+              case " $archs " in
+                *" $arch "*) ;;
+                *) echo "::error::$bin has no $arch slice."; exit 1 ;;
+              esac
+            done
+          done
+      - name: LICENSE and NOTICE are in the sealed bundle
+        run: |
+          ls -l "$APP/Contents/Resources/LICENSE" "$APP/Contents/Resources/NOTICE"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+      # R9: #59 signs the app with its Developer ID here, and notarizes the
+      # DMG after the next step.
+      - name: "sign-macos: hook for #59, does nothing yet"
+        id: sign-macos
+        run: |
+          echo "Not signed yet; code signing and notarization come with #59."
+      - name: DMG
+        run: sh tools/packaging/macos/make-dmg.sh "$APP" "dist/Switchloft-$VERSION-macos-universal.dmg"
+      # R7, AC5: LICENSE and NOTICE, as the DMG holds them.
+      - name: List LICENSE and NOTICE in the DMG
+        run: |
+          mnt="$RUNNER_TEMP/dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "dist/Switchloft-$VERSION-macos-universal.dmg"
+          ls -l "$mnt" "$mnt/Switchloft.app/Contents/Resources/LICENSE" "$mnt/Switchloft.app/Contents/Resources/NOTICE"
+          hdiutil detach "$mnt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switchloft-package-macos
+          path: dist/*
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switchloft-symbols-macos
+          path: app/build/symbols/macos
+          retention-days: 90
+          if-no-files-found: error
+
+  linux:
+    name: linux (AppImage, .deb, Flatpak)
+    needs: version
+    # The oldest glibc Switchloft supports (Ubuntu 22.04, plan §0).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DEB_VERSION: ${{ needs.version.outputs.deb_version }}
+      BUNDLE: app/build/linux/x64/release/bundle
+      # appimagetool and the AppImage runtime it puts in front of the image,
+      # pinned by release and SHA-256.
+      APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+      APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+      APPIMAGE_RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+      APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+      FLATHUB_REPO: https://dl.flathub.org/repo/flathub.flatpakrepo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load version pins
+        run: cat tools/toolchain/versions.env >> "$GITHUB_ENV"
+      - name: Install Linux build and packaging packages
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES flatpak flatpak-builder
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: false
+      - name: Release build, symbols split out
+        working-directory: app
+        run: flutter build linux --release --split-debug-info=build/symbols/linux
+      # R6, R7.
+      - name: .deb
+        run: sh tools/packaging/linux/make-deb.sh "$BUNDLE" "$VERSION" "$DEB_VERSION" dist
+      # AC4, AC5: the control file and where LICENSE and NOTICE sit.
+      - name: Show the .deb
+        run: |
+          deb="dist/switchloft_${VERSION}_amd64.deb"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+      # R6: the manifest, built as a smoke test. The bundle is a workflow
+      # artifact only, not a release file (Flathub, #108, builds its own).
+      - name: Flatpak
+        run: |
+          set -eu
+          flatpak remote-add --user --if-not-exists flathub "$FLATHUB_REPO"
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --force-clean --state-dir="$RUNNER_TEMP/flatpak-state" \
+            --repo="$RUNNER_TEMP/flatpak-repo" "$RUNNER_TEMP/flatpak-build" \
+            tools/packaging/flatpak/app.switchloft.Switchloft.yml
+          echo "flatpak-builder succeeded: tools/packaging/flatpak/app.switchloft.Switchloft.yml"
+          mkdir -p flatpak
+          flatpak build-bundle --runtime-repo="$FLATHUB_REPO" "$RUNNER_TEMP/flatpak-repo" \
+            "flatpak/Switchloft-$VERSION-x86_64.flatpak" app.switchloft.Switchloft
+          ls -l flatpak
+          find "$RUNNER_TEMP/flatpak-build/files/share/licenses" -type f
+      - name: Download appimagetool and the AppImage runtime
+        run: |
+          set -eu
+          tools="$RUNNER_TEMP/appimage-tools"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/appimagetool" "$APPIMAGETOOL_URL"
+          curl -fsSL -o "$tools/runtime" "$APPIMAGE_RUNTIME_URL"
+          printf '%s  %s\n' "$APPIMAGETOOL_SHA256" "$tools/appimagetool" "$APPIMAGE_RUNTIME_SHA256" "$tools/runtime" | sha256sum -c
+          chmod +x "$tools/appimagetool"
+          echo "APPIMAGE_TOOLS=$tools" >> "$GITHUB_ENV"
+      - name: AppImage
+        run: sh tools/packaging/linux/make-appimage.sh "$BUNDLE" "$VERSION" "$APPIMAGE_TOOLS/appimagetool" "$APPIMAGE_TOOLS/runtime" dist
+      # AC5: LICENSE and NOTICE in the AppDir, as the AppImage unpacks it.
+      - name: List LICENSE and NOTICE in the AppImage
+        run: |
+          set -eu
+          image="$PWD/dist/Switchloft-$VERSION-x86_64.AppImage"
+          cd "$RUNNER_TEMP"
+          "$image" --appimage-extract > /dev/null
+          ls -la squashfs-root
+          rm -rf squashfs-root
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switchloft-package-linux
+          path: dist/*
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switchloft-flatpak
+          path: flatpak/*
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switchloft-symbols-linux
+          path: app/build/symbols/linux
+          retention-days: 90
+          if-no-files-found: error
+
+  # Runs on dry runs too, so a manual run shows the table. Read-only: the
+  # checksums are made here, and `publish` only uploads.
+  summary:
+    name: checksums and sizes
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: switchloft-package-*
+          path: dist
+          merge-multiple: true
+      # R8. The script is tested by `just test-ci`. The table goes to the
+      # job summary and, for the record, to the log.
+      - name: SHA256SUMS.txt and the size table
+        run: |
+          set -eu
+          sh tools/ci/release-summary.sh dist "$RUNNER_TEMP/sizes.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/sizes.md"
+          cat dist/SHA256SUMS.txt
+      - name: Check SHA256SUMS.txt
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switchloft-package-checksums
+          path: dist/SHA256SUMS.txt
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    name: publish (draft release)
+    # Tag pushes only: a manual run creates no release.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [version, summary]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # Every package, the Velopack feed files and SHA256SUMS.txt; not the
+      # symbols or the Flatpak bundle, which stay workflow artifacts.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: switchloft-package-*
+          path: dist
+          merge-multiple: true
+      - name: Check SHA256SUMS.txt
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS.txt
+      # R8: create the draft, or update it when the tag's run is re-run. A
+      # release that is already published is left alone.
+      - name: Create or update the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -eu
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$draft" != true ]; then
+              echo "::error::The release for $TAG is already published. This workflow only creates and updates drafts, so it changed nothing."
+              exit 1
+            fi
+            gh release upload "$TAG" dist/* --clobber
+            echo "Updated the draft release for $TAG."
+          else
+            gh release create "$TAG" dist/* --draft --verify-tag --title "Switchloft $VERSION" \
+              --notes "Built by the Release workflow from $GITHUB_SHA. Check the files against SHA256SUMS.txt, write the notes, then publish."
+            echo "Created the draft release for $TAG."
+          fi
