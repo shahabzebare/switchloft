@@ -10,11 +10,13 @@
 #   repo URL        https://github.com/<owner>/<repo>, whose newest published
 #                   release the delta package is made against
 #
-# Pack id Switchloft, channel `release`. `vpk download github` first fetches
-# the newest published release's full package and feed, so `vpk pack` can
-# make the delta against it and carry the feed forward; with no published
-# release there is no delta. Only the files this pack writes go to <out>:
-# the earlier release's full package stays with that release.
+# Pack id Switchloft, channel `release`, runtime win-x64 (without it vpk
+# labels the package x86; Switchloft is x64, plan §10). `vpk download
+# github` first fetches the newest published release's full package and
+# feed, so `vpk pack` can make the delta against it and carry the feed
+# forward; with no published release there is no delta. Only the files this
+# pack writes go to <out>: the earlier release's full package stays with
+# that release.
 #
 # Runs in Git Bash on Windows, with vpk on PATH.
 set -eu
@@ -40,7 +42,7 @@ ls -l "$releases"
 touch "$work/marker"
 sleep 1
 vpk pack --packId Switchloft --packVersion "$version" --packDir "$packdir" \
-  --mainExe switchloft.exe --channel release --outputDir "$releases" \
+  --mainExe switchloft.exe --channel release --runtime win-x64 --outputDir "$releases" \
   --packTitle Switchloft --packAuthors "The Switchloft Authors" \
   --icon "$root/app/windows/runner/resources/app_icon.ico"
 
