@@ -439,7 +439,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String diagnosticsIncludeNamesHint(String server, String session) {
-    return 'عند إيقافه تظهر باسم $server و$session وهكذا. وتُحذف العناوين والأرقام من الأسماء في الحالتين.';
+    return 'عند إيقافه تظهر باسم $server و$session وهكذا. وتُخفى في الحالتين الأسماء التي فيها أرقام أو عناوين أو رموز أخرى.';
   }
 
   @override

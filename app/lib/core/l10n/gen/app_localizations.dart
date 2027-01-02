@@ -764,10 +764,10 @@ abstract class AppLocalizations {
   /// **'Include server and session names'**
   String get diagnosticsIncludeNames;
 
-  /// Diagnostics page: the line under the names switch. server and session are the labels the report, which is in English, gives the first server and session.
+  /// Diagnostics page: the line under the names switch. server and session are the labels the report, which is in English, gives the first server and session. Even with the switch on, a name with more than two digits, an address or a symbol other than - and _ shows in the report as "(name hidden)".
   ///
   /// In en, this message translates to:
-  /// **'When it\'s off, they show as {server}, {session} and so on. Addresses and numbers in the names are left out either way.'**
+  /// **'When it\'s off, they show as {server}, {session} and so on. Names with numbers, addresses or other symbols are hidden either way.'**
   String diagnosticsIncludeNamesHint(String server, String session);
 
   /// Diagnostics page: the button that copies the whole report to the clipboard.

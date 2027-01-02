@@ -550,9 +550,9 @@
   "@diagnosticsIncludeNames": {
     "description": "Diagnostics page: the switch that adds the names the user gave the servers and sessions to the report. Off by default."
   },
-  "diagnosticsIncludeNamesHint": "When it's off, they show as {server}, {session} and so on. Addresses and numbers in the names are left out either way.",
+  "diagnosticsIncludeNamesHint": "When it's off, they show as {server}, {session} and so on. Names with numbers, addresses or other symbols are hidden either way.",
   "@diagnosticsIncludeNamesHint": {
-    "description": "Diagnostics page: the line under the names switch. server and session are the labels the report, which is in English, gives the first server and session.",
+    "description": "Diagnostics page: the line under the names switch. server and session are the labels the report, which is in English, gives the first server and session. Even with the switch on, a name with more than two digits, an address or a symbol other than - and _ shows in the report as \"(name hidden)\".",
     "placeholders": {
       "server": {
         "type": "String",

@@ -419,7 +419,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String diagnosticsIncludeNamesHint(String server, String session) {
-    return 'When it\'s off, they show as $server, $session and so on. Addresses and numbers in the names are left out either way.';
+    return 'When it\'s off, they show as $server, $session and so on. Names with numbers, addresses or other symbols are hidden either way.';
   }
 
   @override
