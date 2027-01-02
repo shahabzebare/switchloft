@@ -80,6 +80,8 @@ Each pull request that adds a dependency, font or bundled asset adds a row here.
 | zeroize (Rust crate; switchloft-sys secrets) | 1.9.2 | Apache-2.0 OR MIT | linked (switchloft-sys) | https://github.com/RustCrypto/utils |
 | WAHA OpenAPI document (`tools/openapi/2026.12.1.json`, unmodified), from the source of WAHA's docs site | 2026.12.1 | Apache-2.0 (WAHA, whose server generates it) | tests only, not shipped | https://github.com/devlikeapro/waha-docs/blob/0cb70aa99ebaf73fc5acae268eea726c78100554/static/swagger/openapi.json |
 | Velopack (the vpk CLI makes the Windows installer; its Setup.exe stub and Update.exe ship in the installer and the install folder) | 1.2.161 | MIT | bundled (Windows installer); vpk itself is a build tool, not shipped | https://github.com/velopack/velopack |
+| AppImage type2-runtime (`runtime-x86_64`, the program at the start of the AppImage that mounts or unpacks it; statically linked, with libfuse 3 under LGPL-2.1 and squashfuse under BSD-2-Clause) | 20251108 | MIT | bundled (AppImage) | https://github.com/AppImage/type2-runtime |
+| appimagetool (makes the AppImage in release.yml) | 1.9.1 | MIT | build tool, not shipped | https://github.com/AppImage/appimagetool |
 
 Indirect Rust crates (for example those flutter_rust_bridge pulls in) are not
 listed one by one yet. A generated third-party license list is decided with the

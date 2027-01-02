@@ -9,15 +9,15 @@
 #   flatpak-builder --user --install-deps-from=flathub --force-clean \
 #     build-dir tools/packaging/flatpak/app.switchloft.Switchloft.yml
 #
-# Runtime: org.freedesktop.Platform, not GNOME's. The Flutter Linux embedder
-# needs GTK 3 and the libraries under it (GLib, Pango, Cairo, libepoxy),
-# which the freedesktop runtime has. The keychain talks to the Secret Service
-# over D-Bus from Rust (the keyring crate over zbus), so it needs no
-# libsecret, and nothing else in Switchloft uses a GNOME library: the GNOME
-# runtime would only make the install bigger.
+# Runtime: org.freedesktop.Platform, its newest branch, not GNOME's. The
+# Flutter Linux embedder needs GTK 3 and the libraries under it (GLib, Pango,
+# Cairo, libepoxy), which the freedesktop runtime has. The keychain talks to
+# the Secret Service over D-Bus from Rust (the keyring crate over zbus), so
+# it needs no libsecret, and nothing else in Switchloft uses a GNOME library:
+# the GNOME runtime would only make the install bigger.
 app-id: app.switchloft.Switchloft
 runtime: org.freedesktop.Platform
-runtime-version: '25.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: switchloft
 finish-args:
