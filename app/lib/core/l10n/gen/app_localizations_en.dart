@@ -438,6 +438,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get diagnosticsSaveFailed => 'Couldn\'t save the report.';
 
   @override
+  String get diagnosticsFileTypeText => 'Text';
+
+  @override
   String get diagnosticsOpenLogs => 'Open logs folder';
 
   @override

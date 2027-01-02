@@ -117,6 +117,7 @@
   "diagnosticsSave": "حفظ كملف",
   "diagnosticsSaved": "حُفظ التقرير.",
   "diagnosticsSaveFailed": "تعذّر حفظ التقرير.",
+  "diagnosticsFileTypeText": "نص",
   "diagnosticsOpenLogs": "فتح مجلد السجلات",
   "diagnosticsOpenLogsFailed": "تعذّر فتح مجلد السجلات.",
   "diagnosticsPreview": "التقرير",

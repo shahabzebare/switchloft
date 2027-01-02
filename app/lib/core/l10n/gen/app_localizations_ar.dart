@@ -458,6 +458,9 @@ class AppLocalizationsAr extends AppLocalizations {
   String get diagnosticsSaveFailed => 'تعذّر حفظ التقرير.';
 
   @override
+  String get diagnosticsFileTypeText => 'نص';
+
+  @override
   String get diagnosticsOpenLogs => 'فتح مجلد السجلات';
 
   @override

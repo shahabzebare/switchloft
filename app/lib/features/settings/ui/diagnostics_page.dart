@@ -70,6 +70,7 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
     try {
       final path = await save(
         suggestedName: kDiagnosticsFileName,
+        typeLabel: l10n.diagnosticsFileTypeText,
         text: report,
       );
       if (path != null) _say(l10n.diagnosticsSaved);
@@ -106,7 +107,12 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
     };
     final provider = diagnosticsReportProvider(language, direction);
     final report = ref.watch(provider);
-    final shown = report.value;
+    // Only a report that came, and nothing newer is on its way, may be
+    // copied, saved or selected: a rebuild keeps the one before, which can
+    // have names the switch no longer wants.
+    final settled = report.hasValue && !report.isLoading && !report.hasError;
+    final shown = settled ? report.value : null;
+    final stale = report.isLoading && !report.hasError ? report.value : null;
     final includeNames = ref.watch(diagnosticsIncludeNamesProvider);
     final save = ref.watch(reportSaverProvider);
     final hint = text.bodySmall?.copyWith(color: colors.ink2);
@@ -186,10 +192,12 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
           style: text.titleSmall?.copyWith(color: colors.ink),
         ),
         const SizedBox(height: 8),
-        if (shown != null)
-          _Preview(key: DiagnosticsPage.previewKey, report: shown)
-        else if (report.hasError)
+        if (report.hasError)
           _Failed(onRetry: () => ref.invalidate(provider))
+        else if (shown != null)
+          _Preview(key: DiagnosticsPage.previewKey, report: shown)
+        else if (stale != null)
+          _Preview(key: DiagnosticsPage.previewKey, report: stale, stale: true)
         else
           const Padding(
             padding: EdgeInsetsDirectional.all(24),
@@ -201,28 +209,55 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
 }
 
 /// The report as it is copied and saved: monospaced, selectable, and left
-/// to right in every language, as it is English.
+/// to right in every language, as it is English. A [stale] one, while the
+/// next is on its way, is dimmed under a bar that moves, and can't be
+/// selected.
 class _Preview extends StatelessWidget {
-  const _Preview({super.key, required this.report});
+  const _Preview({super.key, required this.report, this.stale = false});
 
   final String report;
+
+  /// Whether a newer report is on its way.
+  final bool stale;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return _Card(
-      child: Padding(
-        padding: const EdgeInsetsDirectional.all(16),
-        child: SelectableText(
-          report,
-          textDirection: TextDirection.ltr,
-          style: TextStyle(
-            fontFamily: SwitchloftFonts.mono,
-            fontSize: 12,
-            height: 1.5,
-            color: colors.ink,
+    final style = TextStyle(
+      fontFamily: SwitchloftFonts.mono,
+      fontSize: 12,
+      height: 1.5,
+      color: colors.ink,
+    );
+    if (!stale) {
+      return _Card(
+        child: Padding(
+          padding: const EdgeInsetsDirectional.all(16),
+          child: SelectableText(
+            report,
+            textDirection: TextDirection.ltr,
+            style: style,
           ),
         ),
+      );
+    }
+    return _Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const LinearProgressIndicator(minHeight: 2),
+          Opacity(
+            opacity: 0.5,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.all(16),
+              child: Text(
+                report,
+                textDirection: TextDirection.ltr,
+                style: style,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

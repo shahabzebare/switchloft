@@ -800,6 +800,12 @@ abstract class AppLocalizations {
   /// **'Couldn\'t save the report.'**
   String get diagnosticsSaveFailed;
 
+  /// Diagnostics page, Save as file: the name of the file type (a .txt file) in the system's save dialog, as Windows and Linux show it.
+  ///
+  /// In en, this message translates to:
+  /// **'Text'**
+  String get diagnosticsFileTypeText;
+
   /// Diagnostics page: the button that opens the folder of the app's log files in the system's file manager.
   ///
   /// In en, this message translates to:

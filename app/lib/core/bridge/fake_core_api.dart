@@ -162,6 +162,11 @@ class FakeCoreApi implements CoreApi {
   /// What the next [diagnosticsReport] call throws, once.
   BridgeError? nextDiagnosticsError;
 
+  /// What the next [diagnosticsReport] call waits for before it answers,
+  /// when it is set. That call takes it; its report is written when it is
+  /// let go, and [nextDiagnosticsError] is read then.
+  Completer<void>? holdDiagnostics;
+
   /// What [logsDir] returns.
   String logsDirectory = '/home/user/.local/state/app.switchloft.Switchloft';
 
@@ -569,6 +574,9 @@ class FakeCoreApi implements CoreApi {
     required DiagnosticsAppDto app,
   }) async {
     diagnosticsCalls.add((includeNames: includeNames, app: app));
+    final hold = holdDiagnostics;
+    holdDiagnostics = null;
+    if (hold != null) await hold.future;
     _failOnce();
     final error = nextDiagnosticsError;
     nextDiagnosticsError = null;

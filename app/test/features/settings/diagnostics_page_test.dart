@@ -2,6 +2,8 @@
 // report's preview with every section (R1, R2, R6, AC4), Copy report (R6,
 // AC4), Save as file (R6), the names switch (R5), Open logs folder (R7,
 // AC5) and the updates from the core's events, with no polling (R8).
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,8 +51,9 @@ FakeCoreApi _core() => FakeCoreApi(
   ],
 );
 
-/// Every saved report: the name it was offered and its text.
-typedef _Saved = List<({String suggestedName, String text})>;
+/// Every saved report: the name it was offered, its type's label and its
+/// text.
+typedef _Saved = List<({String suggestedName, String typeLabel, String text})>;
 
 /// The app on [core], with fixed facts, links to [opened], reports saved
 /// to [saved] when it is given, and the clipboard's text in [clipboard].
@@ -94,8 +97,16 @@ Future<ProviderContainer> _app(
         reportSaverProvider.overrideWithValue(
           saved == null
               ? null
-              : ({required suggestedName, required text}) async {
-                  saved.add((suggestedName: suggestedName, text: text));
+              : ({
+                  required suggestedName,
+                  required typeLabel,
+                  required text,
+                }) async {
+                  saved.add((
+                    suggestedName: suggestedName,
+                    typeLabel: typeLabel,
+                    text: text,
+                  ));
                   return '/home/user/$suggestedName';
                 },
         ),
@@ -274,7 +285,7 @@ void main() {
 
   testWidgets('Save as file offers switchloft-diagnostics.txt with the '
       'preview\'s text (R6)', (tester) async {
-    final saved = <({String suggestedName, String text})>[];
+    final _Saved saved = [];
     await _app(tester, _core(), saved: saved);
     await _openPage(tester);
 
@@ -282,9 +293,93 @@ void main() {
     await tester.tap(find.byKey(DiagnosticsPage.saveKey));
     await tester.pumpAndSettle();
     expect(saved, [
-      (suggestedName: 'switchloft-diagnostics.txt', text: _preview(tester)),
+      (
+        suggestedName: 'switchloft-diagnostics.txt',
+        typeLabel: _en.diagnosticsFileTypeText,
+        text: _preview(tester),
+      ),
     ]);
     expect(find.text(_en.diagnosticsSaved), findsOneWidget);
+  });
+
+  testWidgets('in Arabic, the save dialog names the file type in Arabic '
+      '(R6)', (tester) async {
+    final _Saved saved = [];
+    await _app(tester, _core(), saved: saved);
+    tester.container().read(localeProvider.notifier).set(AppLanguage.ar);
+    await _openPage(tester);
+
+    await tester.tap(find.byKey(DiagnosticsPage.saveKey));
+    await tester.pumpAndSettle();
+    final ar = lookupAppLocalizations(const Locale('ar'));
+    expect(ar.diagnosticsFileTypeText, isNot(_en.diagnosticsFileTypeText));
+    expect(saved.single.typeLabel, ar.diagnosticsFileTypeText);
+  });
+
+  testWidgets('while the report with other names comes, the old one can '
+      'be neither copied nor saved (R5, R6)', (tester) async {
+    final core = _core();
+    final clipboard = <String>[];
+    final _Saved saved = [];
+    await _app(tester, core, clipboard: clipboard, saved: saved);
+    await _openPage(tester);
+    await tester.tap(find.byKey(DiagnosticsPage.namesKey));
+    await tester.pumpAndSettle();
+    final named = _preview(tester);
+    expect(named, contains('"Office"'));
+
+    // Names off: the next report waits.
+    final hold = core.holdDiagnostics = Completer<void>();
+    await tester.tap(find.byKey(DiagnosticsPage.namesKey));
+    await tester.pump();
+    expect(core.diagnosticsCalls.last.includeNames, isFalse);
+    expect(_isEnabled(tester, DiagnosticsPage.copyKey), isFalse);
+    expect(_isEnabled(tester, DiagnosticsPage.saveKey), isFalse);
+    await tester.tap(find.byKey(DiagnosticsPage.copyKey));
+    await tester.tap(find.byKey(DiagnosticsPage.saveKey));
+    await tester.pump();
+    expect(clipboard, isEmpty);
+    expect(saved, isEmpty);
+    expect(
+      find.descendant(
+        of: find.byKey(DiagnosticsPage.previewKey),
+        matching: find.byType(SelectableText),
+      ),
+      findsNothing,
+      reason: 'the old report is not selectable either',
+    );
+
+    hold.complete();
+    await tester.pumpAndSettle();
+    expect(_preview(tester), isNot(contains('"Office"')));
+    await tester.tap(find.byKey(DiagnosticsPage.copyKey));
+    await tester.pumpAndSettle();
+    expect(clipboard, [_preview(tester)]);
+  });
+
+  testWidgets('when the report with other names fails, the page says so, '
+      'and the old one is gone (R5, R6)', (tester) async {
+    final core = _core();
+    final clipboard = <String>[];
+    await _app(tester, core, clipboard: clipboard);
+    await _openPage(tester);
+    await tester.tap(find.byKey(DiagnosticsPage.namesKey));
+    await tester.pumpAndSettle();
+    expect(_preview(tester), contains('"Office"'));
+
+    core.nextDiagnosticsError = const BridgeError(
+      code: ErrorCode.store,
+      message: 'the database failed',
+    );
+    await tester.tap(find.byKey(DiagnosticsPage.namesKey));
+    await tester.pumpAndSettle();
+    expect(find.text(_en.diagnosticsLoadFailed), findsOneWidget);
+    expect(find.byKey(DiagnosticsPage.previewKey), findsNothing);
+    expect(_isEnabled(tester, DiagnosticsPage.copyKey), isFalse);
+    expect(_isEnabled(tester, DiagnosticsPage.saveKey), isFalse);
+    await tester.tap(find.byKey(DiagnosticsPage.copyKey));
+    await tester.pump();
+    expect(clipboard, isEmpty);
   });
 
   testWidgets('without a way to save a file, Save as file is off (R6)', (

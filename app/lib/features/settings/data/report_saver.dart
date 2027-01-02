@@ -6,10 +6,12 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 part 'report_saver.g.dart';
 
 /// Saves [text] as a file where the user picks, with [suggestedName] to
-/// start from (spec M5-05, R6). Returns where it went, or null when the
+/// start from (spec M5-05, R6). [typeLabel] names the file type in the
+/// dialog, in the UI's language. Returns where it went, or null when the
 /// user cancelled. Throws when it couldn't be written.
 typedef ReportSaver = Future<String?> Function({
   required String suggestedName,
+  required String typeLabel,
   required String text,
 });
 
@@ -23,12 +25,13 @@ ReportSaver? reportSaver(Ref ref) => saveWithDialog;
 /// there. Null when the user cancelled.
 Future<String?> saveWithDialog({
   required String suggestedName,
+  required String typeLabel,
   required String text,
 }) async {
   final location = await getSaveLocation(
     suggestedName: suggestedName,
-    acceptedTypeGroups: const [
-      XTypeGroup(label: 'Text', extensions: ['txt']),
+    acceptedTypeGroups: [
+      XTypeGroup(label: typeLabel, extensions: const ['txt']),
     ],
   );
   if (location == null) return null;

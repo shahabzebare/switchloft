@@ -584,6 +584,10 @@
   "@diagnosticsSaveFailed": {
     "description": "Diagnostics page: shown when the report couldn't be saved as a file."
   },
+  "diagnosticsFileTypeText": "Text",
+  "@diagnosticsFileTypeText": {
+    "description": "Diagnostics page, Save as file: the name of the file type (a .txt file) in the system's save dialog, as Windows and Linux show it."
+  },
   "diagnosticsOpenLogs": "Open logs folder",
   "@diagnosticsOpenLogs": {
     "description": "Diagnostics page: the button that opens the folder of the app's log files in the system's file manager."
